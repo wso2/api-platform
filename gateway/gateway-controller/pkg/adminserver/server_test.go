@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,8 @@ func newAdminProtectMiddleware(t *testing.T, roles []string) func(http.Handler) 
 		ResourceRoles: map[string][]string{
 			"GET " + AdminAPIBasePath + "/config_dump":     {"admin"},
 			"GET " + AdminAPIBasePath + "/xds_sync_status": {"admin"},
+			"POST " + AdminAPIBasePath + "/mcp":            {"admin"},
+			"POST /mcp":                                    {"admin"},
 		},
 	}, slog.Default())
 	return func(next http.Handler) http.Handler {
@@ -682,4 +685,207 @@ func TestAdminServer_SetAPIServerWhileServing(t *testing.T) {
 
 	s.SetAPIServer(&stubAPIServer{})
 	<-done
+}
+
+// Administrative MCP endpoint
+
+// stubMCPHandler stands in for the real MCP handler: these tests exercise the
+// transport chain the admin server wraps it in (IP allowlist, OAuth challenge,
+// authentication, authorization), not the MCP protocol itself.
+func stubMCPHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	})
+}
+
+// challengeMiddleware mirrors handlers.MCPChallengeMiddleware closely enough to
+// pin the ordering: it decorates any 401/403 with a Bearer challenge, and only
+// when the header is not already set.
+func challengeMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&challengeRecorder{ResponseWriter: w}, r)
+	})
+}
+
+type challengeRecorder struct {
+	http.ResponseWriter
+	written bool
+}
+
+func (c *challengeRecorder) WriteHeader(status int) {
+	if !c.written {
+		c.written = true
+		if (status == http.StatusUnauthorized || status == http.StatusForbidden) &&
+			c.Header().Get("WWW-Authenticate") == "" {
+			c.Header().Set("WWW-Authenticate",
+				`Bearer resource_metadata="https://gw.example.com/.well-known/oauth-protected-resource"`)
+		}
+	}
+	c.ResponseWriter.WriteHeader(status)
+}
+
+func (c *challengeRecorder) Write(b []byte) (int, error) {
+	if !c.written {
+		c.WriteHeader(http.StatusOK)
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+func newMCPTestServer(t *testing.T, allowedIPs []string, roles []string) *Server {
+	t.Helper()
+	s := newTestServer(&config.AdminServerConfig{
+		Port:       9092,
+		AllowedIPs: allowedIPs,
+		MCPServer:  config.MCPServerConfig{Enabled: true},
+	}, &stubAPIServer{}, okHealth, newAdminProtectMiddleware(t, roles), slog.Default())
+	s.SetMCP(&MCPConfig{
+		Handler:   stubMCPHandler(),
+		Challenge: challengeMiddleware,
+		Metadata: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"resource":"https://gw.example.com/api/admin/v1/mcp",` +
+				`"authorization_servers":["https://idp.example.com"]}`))
+		},
+	})
+	return s
+}
+
+func mcpRequest(t *testing.T, s *Server, remoteAddr string, withCreds bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, AdminAPIBasePath+"/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
+	}
+	if withCreds {
+		req.SetBasicAuth(testAdminUser, testAdminPass)
+	}
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAdminServer_MCP_DisabledReturns404(t *testing.T) {
+	s := newTestServer(&config.AdminServerConfig{
+		Port:       9092,
+		AllowedIPs: []string{"*"},
+	}, &stubAPIServer{}, okHealth, newAdminProtectMiddleware(t, []string{"admin"}), slog.Default())
+
+	rec := mcpRequest(t, s, "", true)
+
+	// With MCP disabled in configuration the generated route exists but
+	// HandleAdminMcp answers 404 — a gateway with the endpoint switched off is
+	// indistinguishable from one that never implemented it.
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestAdminServer_MCP_UnavailableUntilSetMCP(t *testing.T) {
+	s := newTestServer(&config.AdminServerConfig{
+		Port:       9092,
+		AllowedIPs: []string{"*"},
+		MCPServer:  config.MCPServerConfig{Enabled: true},
+	}, &stubAPIServer{}, okHealth, newAdminProtectMiddleware(t, []string{"admin"}), slog.Default())
+
+	// Enabled but not yet handed over: the controller is still starting.
+	rec := mcpRequest(t, s, "", true)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/.well-known/oauth-protected-resource"+AdminAPIBasePath+"/mcp", nil)
+	metaRec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(metaRec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, metaRec.Code)
+
+	// Once handed over, it is served.
+	s.SetMCP(&MCPConfig{Handler: stubMCPHandler()})
+	rec = mcpRequest(t, s, "", true)
+	assert.NotEqual(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotEqual(t, http.StatusNotFound, rec.Code)
+}
+
+func TestAdminServer_MCP_RequiresAuth(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"admin"})
+
+	rec := mcpRequest(t, s, "", false)
+
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	challenge := rec.Header().Get("WWW-Authenticate")
+	assert.True(t, strings.HasPrefix(challenge, "Bearer "), "got %q", challenge)
+	assert.Contains(t, challenge, "resource_metadata=")
+}
+
+func TestAdminServer_MCP_NonAdminForbidden(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"developer"})
+
+	rec := mcpRequest(t, s, "", true)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Header().Get("WWW-Authenticate"), "Bearer ")
+}
+
+func TestAdminServer_MCP_AdminAllowed(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"admin"})
+
+	rec := mcpRequest(t, s, "", true)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "jsonrpc")
+}
+
+func TestAdminServer_MCP_MetadataIsUnauthenticated(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"admin"})
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/.well-known/oauth-protected-resource"+AdminAPIBasePath+"/mcp", nil)
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+
+	// A client with no token has to read this to begin the OAuth flow.
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "authorization_servers")
+}
+
+func TestAdminServer_MCP_MetadataStillIPGated(t *testing.T) {
+	s := newMCPTestServer(t, []string{"10.0.0.1"}, []string{"admin"})
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/.well-known/oauth-protected-resource"+AdminAPIBasePath+"/mcp", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+
+	// Unauthenticated is not unrestricted: a client that cannot reach the
+	// endpoint gains nothing from reading how to authenticate to it.
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+// TestAdminServer_MCP_LegacyAliasDeprecated pins that the generated router's
+// unprefixed alias works and carries the RFC 8594 deprecation header, exactly
+// as the other legacy admin routes do.
+func TestAdminServer_MCP_LegacyAliasDeprecated(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"admin"})
+
+	req := httptest.NewRequest(http.MethodPost, "/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetBasicAuth(testAdminUser, testAdminPass)
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "true", rec.Header().Get("Deprecation"))
+}
+
+func TestAdminServer_MCP_MethodNotAllowed(t *testing.T) {
+	s := newMCPTestServer(t, []string{"*"}, []string{"admin"})
+
+	req := httptest.NewRequest(http.MethodGet, AdminAPIBasePath+"/mcp", nil)
+	req.SetBasicAuth(testAdminUser, testAdminPass)
+	rec := httptest.NewRecorder()
+	s.httpSrv.Handler.ServeHTTP(rec, req)
+
+	// Only POST is registered on the mux.
+	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 }

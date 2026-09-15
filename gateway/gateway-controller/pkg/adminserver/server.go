@@ -33,13 +33,38 @@ type apiServerRef struct {
 	apiServer
 }
 
+// adminMcpRelPath is the MCP operation's path in api/admin-openapi.yaml
+const adminMcpRelPath = "/mcp"
+
+// MCPConfig carries everything the administrative MCP endpoint needs, expressed
+// purely as http.Handler and middleware values. The handler is built from the API
+// server, so it is handed over with SetMCP once the controller has started.
+type MCPConfig struct {
+	// Handler serves POST <AdminAPIBasePath>/mcp
+	Handler http.Handler
+
+	// Challenge attaches the RFC 6750 WWW-Authenticate challenge that lets an
+	// MCP client start, or step up, an OAuth flow. It arrives already scoped
+	// to the MCP route.
+	Challenge func(http.Handler) http.Handler
+
+	// Metadata serves the RFC 9728 protected resource document. Registered
+	// outside the authentication chain, a client with no token has to read it
+	// to begin the OAuth flow
+	Metadata http.HandlerFunc
+}
+
 // Server is the controller admin HTTP server for debug endpoints.
 type Server struct {
 	cfg *config.AdminServerConfig
 	// api serves config_dump and xds_sync_status. It is set by SetAPIServer once the
 	// controller has finished starting; until then those endpoints answer 503, while
 	// the health probe is already served.
-	api     atomic.Pointer[apiServerRef]
+	api atomic.Pointer[apiServerRef]
+	// mcp serves the administrative MCP endpoint when controller.admin_server.mcp_server
+	// is enabled. It is set by SetMCP once the controller has finished starting; until
+	// then the endpoint and its discovery document answer 503.
+	mcp     atomic.Pointer[MCPConfig]
 	health  http.Handler
 	httpSrv *http.Server
 	logger  *slog.Logger
@@ -50,7 +75,8 @@ type Server struct {
 // health serves the public health probes: the versioned liveness and readiness paths
 // and the legacy liveness path all answer from it.
 // The server can be started before the rest of the controller, so health probes get
-// an answer during startup; call SetAPIServer once the debug endpoints can be served.
+// an answer during startup; call SetAPIServer once the debug endpoints can be served,
+// and SetMCP once the administrative MCP endpoint can.
 //
 // authMiddleware is the protection chain applied to every admin endpoint except
 // the public health probe. In production it composes the shared authentication
@@ -77,20 +103,37 @@ func NewServer(cfg *config.AdminServerConfig, health http.Handler,
 	}
 	authMW := createSelectiveAuthMiddleware(authMiddleware)
 
+	// Middleware shared by every generated route. The MCP challenge comes after
+	// authMW so it is outermost and can decorate the 401 the authenticator writes.
+	// It passes requests through unchanged until SetMCP provides one, and that one
+	// arrives from main.go already scoped to the MCP route patterns, so REST 401s
+	// are untouched.
+	versionedMW := []adminapi.MiddlewareFunc{
+		createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
+		authMW,
+		s.mcpChallenge,
+	}
+	legacyMW := []adminapi.MiddlewareFunc{
+		createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
+		deprecatedAdminPathMiddleware(AdminAPIBasePath),
+		authMW,
+		s.mcpChallenge,
+		// Must stay last, so it runs first; see legacyReadyNotFoundMiddleware.
+		legacyReadyNotFoundMiddleware,
+	}
+
 	// Share a single mux so both registrations populate the same router.
 	mux := http.NewServeMux()
 
 	// Versioned admin API routes — the current, non-deprecated form.
 	// BaseURL must match the `servers.url` prefix in api/admin-openapi.yaml.
-	// The auth middleware is placed last so it is the outermost wrapper and runs
-	// first — an unauthenticated request is rejected before the IP check.
+	// The auth middleware is placed after the IP check so it is the outer
+	// wrapper and runs first — an unauthenticated request is rejected before
+	// the IP check.
 	adminapi.HandlerWithOptions(s, adminapi.StdHTTPServerOptions{
-		BaseURL:    AdminAPIBasePath,
-		BaseRouter: mux,
-		Middlewares: []adminapi.MiddlewareFunc{
-			createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
-			authMW,
-		},
+		BaseURL:     AdminAPIBasePath,
+		BaseRouter:  mux,
+		Middlewares: versionedMW,
 	})
 
 	// Legacy unprefixed admin routes for backwards compatibility. These are
@@ -99,15 +142,9 @@ func NewServer(cfg *config.AdminServerConfig, health http.Handler,
 	// kubelet probes, etc.) have been migrated. Readiness never had a legacy
 	// path, so the outermost wrapper answers it as not found.
 	adminapi.HandlerWithOptions(s, adminapi.StdHTTPServerOptions{
-		BaseURL:    "",
-		BaseRouter: mux,
-		Middlewares: []adminapi.MiddlewareFunc{
-			createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
-			deprecatedAdminPathMiddleware(AdminAPIBasePath),
-			authMW,
-			// Must stay last, so it runs first; see legacyReadyNotFoundMiddleware.
-			legacyReadyNotFoundMiddleware,
-		},
+		BaseURL:     "",
+		BaseRouter:  mux,
+		Middlewares: legacyMW,
 	})
 
 	// Go runtime profiling endpoints, registered only when explicitly enabled.
@@ -122,6 +159,18 @@ func NewServer(cfg *config.AdminServerConfig, health http.Handler,
 		mux.Handle("/debug/pprof/profile", protect(http.HandlerFunc(pprof.Profile)))
 		mux.Handle("/debug/pprof/symbol", protect(http.HandlerFunc(pprof.Symbol)))
 		mux.Handle("/debug/pprof/trace", protect(http.HandlerFunc(pprof.Trace)))
+	}
+
+	// The OAuth discovery document. A client with no token reads this to learn
+	// where to log in, so it is registered WITHOUT the auth middleware. The IP
+	// allowlist still applies. The MCP route itself is registered by the
+	// generated router above.
+	if cfg.MCPServer.Enabled {
+		ipmw := createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs)
+		mux.Handle("GET /.well-known/oauth-protected-resource"+AdminAPIBasePath+adminMcpRelPath,
+			ipmw(http.HandlerFunc(s.serveMCPMetadata)))
+		logger.Info("Administrative MCP endpoint enabled",
+			slog.String("path", AdminAPIBasePath+adminMcpRelPath))
 	}
 
 	s.httpSrv = &http.Server{
@@ -147,6 +196,36 @@ func (s *Server) apiServerOrUnavailable(w http.ResponseWriter) apiServer {
 		return nil
 	}
 	return ref.apiServer
+}
+
+// SetMCP makes the administrative MCP endpoint available. Call it after SetAPIServer,
+// and only when controller.admin_server.mcp_server is enabled.
+func (s *Server) SetMCP(m *MCPConfig) {
+	s.mcp.Store(m)
+}
+
+// mcpChallenge applies the MCP challenge middleware once SetMCP has provided one, and
+// passes every request through unchanged before that. It is in the middleware lists
+// from the start, because NewServer fixes them when it builds the router.
+func (s *Server) mcpChallenge(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m := s.mcp.Load(); m != nil && m.Challenge != nil {
+			m.Challenge(next).ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// serveMCPMetadata serves the MCP endpoint's discovery document, or answers 503
+// while the controller is still starting.
+func (s *Server) serveMCPMetadata(w http.ResponseWriter, r *http.Request) {
+	m := s.mcp.Load()
+	if m == nil || m.Metadata == nil {
+		http.Error(w, "Service unavailable: the gateway controller is starting", http.StatusServiceUnavailable)
+		return
+	}
+	m.Metadata(w, r)
 }
 
 // Start starts the admin HTTP server in a blocking manner.
@@ -199,6 +278,23 @@ func (s *Server) GetXDSSyncStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// HandleAdminMcp implements adminapi.ServerInterface. It answers 404 when the MCP
+// endpoint is disabled in configuration, so a gateway with MCP switched off is
+// indistinguishable from one that does not implement it, and 503 while the
+// controller is still starting.
+func (s *Server) HandleAdminMcp(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.MCPServer.Enabled {
+		http.NotFound(w, r)
+		return
+	}
+	m := s.mcp.Load()
+	if m == nil || m.Handler == nil {
+		http.Error(w, "Service unavailable: the gateway controller is starting", http.StatusServiceUnavailable)
+		return
+	}
+	m.Handler.ServeHTTP(w, r)
 }
 
 // GetHealth implements adminapi.ServerInterface. It reports whether the controller and

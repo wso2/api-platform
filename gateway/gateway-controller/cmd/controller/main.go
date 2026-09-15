@@ -35,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/adminserver"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -970,7 +971,7 @@ func main() {
 		"POST " + managementAPIBasePath + "/mcp": true,
 	}
 
-	if cfg.Controller.MCPServer.Enabled {
+	if cfg.Controller.Server.MCPServer.Enabled {
 		base := strings.TrimRight(cfg.Controller.Server.ExternalBaseURL, "/")
 		const mcpRelPath = "/mcp"
 		mcpResource := base + managementAPIBasePath + mcpRelPath
@@ -981,35 +982,12 @@ func main() {
 		roleMapping := cfg.Controller.Auth.IDP.RoleMapping
 		mcpHandler := apiServer.EnableMCP(authConfig.ResourceRoles, roleMapping, mcpResourceMetadata)
 
-		// controller.mcp_server.advertised_scopes holds LOCAL ROLE names, not raw
-		// IdP scopes — the same names every other authorization surface here uses.
-		// They are translated into the IdP's scope names once, immediately below.
-		// Empty means "every role the endpoint admits".
-		baselineRoles := mcpHandler.MCPBaselineRoles()
-		entryRoles := cfg.Controller.MCPServer.AdvertisedScopes
-		if len(entryRoles) == 0 {
-			entryRoles = baselineRoles
-		}
-		// Fail closed on the effective outcome (GO-AUTH-011): advertising a role
-		// no MCP operation accepts hands every client a scope that can never
-		// authorize anything, and the failure is otherwise silent — the client
-		// completes the OAuth flow and is still refused.
-		for _, r := range entryRoles {
-			if !slices.Contains(baselineRoles, r) {
-				log.Error("invalid controller.mcp_server.advertised_scopes entry — refusing to start; "+
-					"entries must be local role names, which are translated through auth.idp.role_mapping",
-					slog.String("entry", r),
-					slog.Any("roles_accepted_by_mcp_operations", baselineRoles))
-				os.Exit(1)
-			}
-		}
-
-		// Translated once, here. Everything downstream — the metadata document
-		// and both challenge middlewares — receives IdP scope names only.
-		advertisedScopes := authenticators.MapRolesToScopes(roleMapping, entryRoles)
-		log.Info("MCP endpoint advertising scopes",
-			slog.Any("entry_roles", entryRoles),
-			slog.Any("advertised_scopes", advertisedScopes))
+		// Translated once here. Everything downstream - the metadata document
+		// and both challenge middlewares receives IdP scope names only.
+		advertisedScopes := resolveAdvertisedScopes(
+			"management", "controller.server.mcp_server.advertised_scopes",
+			cfg.Controller.Server.MCPServer.AdvertisedScopes,
+			mcpHandler.MCPBaselineRoles(), roleMapping, log)
 
 		mcpChallenge = onlyForPatterns(
 			handlers.MCPChallengeMiddleware(mcpResourceMetadata, advertisedScopes),
@@ -1082,6 +1060,45 @@ func main() {
 	// become available now that the controller is running.
 	if controllerAdminServer != nil {
 		controllerAdminServer.SetAPIServer(apiServer)
+
+		// Administrative MCP endpoint. Its handler is built from the API server, so it is
+		// handed to the already running admin server here, after SetAPIServer.
+		if cfg.Controller.AdminServer.MCPServer.Enabled {
+			base := strings.TrimRight(cfg.Controller.AdminServer.ExternalBaseURL, "/")
+			const adminMcpRelPath = "/mcp"
+			// Both forms the generated router registers, so the legacy alias
+			// gets the challenge too.
+			adminMcpRoutePatterns := map[string]bool{
+				"POST " + adminAPIBasePath + adminMcpRelPath: true,
+				"POST " + adminMcpRelPath:                    true,
+			}
+			adminMcpResource := base + adminAPIBasePath + adminMcpRelPath
+			// RFC 9728 path-insertion form, for a resource whose URI has a path.
+			adminMcpResourceMetadata := base + "/.well-known/oauth-protected-resource" +
+				adminAPIBasePath + adminMcpRelPath
+
+			roleMapping := cfg.Controller.Auth.IDP.RoleMapping
+			adminMcpHandler := apiServer.EnableAdminMCP(
+				adminResourceRoles(), roleMapping, adminMcpResourceMetadata)
+
+			advertisedScopes := resolveAdvertisedScopes(
+				"admin", "controller.admin_server.mcp_server.advertised_scopes",
+				cfg.Controller.AdminServer.MCPServer.AdvertisedScopes,
+				adminMcpHandler.MCPBaselineRoles(), roleMapping, log)
+
+			controllerAdminServer.SetMCP(&adminserver.MCPConfig{
+				Handler: adminMcpHandler,
+				Challenge: onlyForPatterns(
+					handlers.MCPChallengeMiddleware(adminMcpResourceMetadata, advertisedScopes),
+					adminMcpRoutePatterns),
+				Metadata: handlers.NewProtectedResourceMetadataHandler(handlers.ProtectedResourceMetadata{
+					Resource:               adminMcpResource,
+					AuthorizationServers:   []string{cfg.Controller.Auth.IDP.Issuer},
+					ScopesSupported:        advertisedScopes,
+					BearerMethodsSupported: []string{"header"},
+				}),
+			})
+		}
 	}
 
 	// Start metrics server if enabled
@@ -1506,6 +1523,7 @@ func adminResourceRoles() map[string][]string {
 	relativeRoles := map[string][]string{
 		"GET /config_dump":     {adminRole},
 		"GET /xds_sync_status": {adminRole},
+		"POST /mcp":            {adminRole},
 	}
 
 	// pprof endpoints are registered directly on the mux (not via a BaseURL), so
@@ -1588,6 +1606,38 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 	costStore := counters.NewCostStore(log)
 	log.Info("AI cost counters reported to this controller are kept only in its memory")
 	return counters.NewRouting(shared, costStore), costStore, inRedis, memory
+}
+
+// resolveAdvertisedScopes turns an operator-configured entry set (LOCAL ROLE
+// names, the same names every other authorization surface here uses) into the
+// IdP scope names published as the endpoint's scopes_supported. An empty entry
+// set means "every role the endpoint admits".
+func resolveAdvertisedScopes(
+	endpoint string,
+	configKey string,
+	entryRoles []string,
+	baselineRoles []string,
+	roleMapping map[string][]string,
+	log *slog.Logger,
+) []string {
+	if len(entryRoles) == 0 {
+		entryRoles = baselineRoles
+	}
+	for _, r := range entryRoles {
+		if !slices.Contains(baselineRoles, r) {
+			log.Error("invalid "+configKey+" entry — refusing to start; "+
+				"entries must be local role names, which are translated through auth.idp.role_mapping",
+				slog.String("entry", r),
+				slog.Any("roles_accepted_by_mcp_operations", baselineRoles))
+			os.Exit(1)
+		}
+	}
+	scopes := authenticators.MapRolesToScopes(roleMapping, entryRoles)
+	log.Info("MCP endpoint advertising scopes",
+		slog.String("endpoint", endpoint),
+		slog.Any("entry_roles", entryRoles),
+		slog.Any("advertised_scopes", scopes))
+	return scopes
 }
 
 // onlyForPatterns applies mw on the listed routes and is a pass-through on every
