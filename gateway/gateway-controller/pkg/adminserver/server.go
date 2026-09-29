@@ -217,12 +217,17 @@ func (s *Server) mcpChallenge(next http.Handler) http.Handler {
 	})
 }
 
-// serveMCPMetadata serves the MCP endpoint's discovery document, or answers 503
-// while the controller is still starting.
+// serveMCPMetadata serves the MCP endpoint's discovery document. It answers 503 while
+// the controller is still starting, and 404 once it has started without OAuth
+// discovery (no IdP), since there is then no authorization server to name.
 func (s *Server) serveMCPMetadata(w http.ResponseWriter, r *http.Request) {
 	m := s.mcp.Load()
-	if m == nil || m.Metadata == nil {
+	if m == nil {
 		http.Error(w, "Service unavailable: the gateway controller is starting", http.StatusServiceUnavailable)
+		return
+	}
+	if m.Metadata == nil {
+		http.NotFound(w, r)
 		return
 	}
 	m.Metadata(w, r)
@@ -281,9 +286,10 @@ func (s *Server) GetXDSSyncStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleAdminMcp implements adminapi.ServerInterface. It answers 404 when the MCP
-// endpoint is disabled in configuration, so a gateway with MCP switched off is
-// indistinguishable from one that does not implement it, and 503 while the
-// controller is still starting.
+// endpoint is disabled in configuration, so to an authenticated admin a gateway with
+// MCP switched off looks the same as one that does not implement it, and 503 while
+// the controller is still starting. As with config_dump, these checks run after
+// authentication.
 func (s *Server) HandleAdminMcp(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.MCPServer.Enabled {
 		http.NotFound(w, r)
