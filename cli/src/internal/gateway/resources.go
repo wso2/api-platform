@@ -32,6 +32,7 @@ const (
 	ResourceKindLLMProxy    = "LlmProxy"
 	ResourceKindGraphQLAPI  = "GraphQLApi"
 	ResourceKindBudget      = "Budget"
+	ResourceKindSoapAPI     = "SoapApi"
 )
 
 // Resource represents a parsed gateway resource
@@ -143,6 +144,21 @@ func (h *BudgetHandler) UpdateEndpoint(handle string) string {
 	return fmt.Sprintf(utils.GatewayBudgetByIDPath, handle)
 }
 
+// SoapAPIHandler handles SoapApi kind resources
+type SoapAPIHandler struct{}
+
+func (h *SoapAPIHandler) GetEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, handle)
+}
+
+func (h *SoapAPIHandler) CreateEndpoint() string {
+	return utils.GatewaySoapAPIsPath
+}
+
+func (h *SoapAPIHandler) UpdateEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, handle)
+}
+
 // GetResourceHandler returns the appropriate handler for a resource kind
 func GetResourceHandler(kind string) ResourceHandler {
 	switch kind {
@@ -158,6 +174,8 @@ func GetResourceHandler(kind string) ResourceHandler {
 		return &GraphQLAPIHandler{}
 	case ResourceKindBudget:
 		return &BudgetHandler{}
+	case ResourceKindSoapAPI:
+		return &SoapAPIHandler{}
 	default:
 		return nil
 	}
