@@ -266,9 +266,8 @@ Feature: Azure Service Bus End-to-End Flow
     Then the response should be successful
     And the WebSub API "asb-restart" version "v1.0" is reachable within 30 seconds
 
-    # The route answers before Start() finishes provisioning, and a subscribe in
-    # that window reaches the sync topic with nothing subscribed to it yet. The
-    # cache subscription is that subscriber, so its existence closes the window.
+    # Routes go live only after Start() has created the cache subscription, so
+    # this holds once the API is reachable; it checks that order directly.
     And the ASB cache subscription for API "asb-restart-v1-0" version "v1.0" should exist within 30 seconds
 
     When I subscribe to topic "issues" on API "asb-restart" version "v1.0" with callback "http://wh-listener:8090/"
@@ -281,8 +280,8 @@ Feature: Azure Service Bus End-to-End Flow
     When I restart the event gateway
     And the WebSub API "asb-restart" version "v1.0" is reachable within 60 seconds
 
-    # Replay runs inside Start(), behind the route as above. Nothing observable
-    # marks it done, so this is a timing assumption rather than a condition.
+    # Routes come back only after the replay; this wait gives the restored
+    # consumer time to start receiving before the publish.
     And I wait for 15 seconds
 
     # Nobody re-subscribed. If this delivers, the subscriber list came back
@@ -295,6 +294,107 @@ Feature: Azure Service Bus End-to-End Flow
     # Cleanup
     Given I authenticate using basic auth as "admin"
     When I delete the WebSub API "asb-restart-v1-0"
+    Then the response should be successful
+
+  # ==================== API UPDATE ====================
+
+  # An update used to delete every topic of the API, so a subscriber silently
+  # stopped receiving. The policy change applies in place; the channel change
+  # restarts the receiver but keeps the topics, so neither may lose the subscriber.
+  Scenario: A subscription survives policy and channel updates
+    Given I authenticate using basic auth as "admin"
+    When I create a WebSub API with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "asb-update-v1-0" },
+        "spec": {
+          "displayName": "asb-update",
+          "version": "v1.0",
+          "context": "/asb-update",
+          "channels": { "issues": {} },
+          "broker": { "type": "azureservicebus" },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And the WebSub API "asb-update" version "v1.0" is reachable within 30 seconds
+
+    When I subscribe to topic "issues" on API "asb-update" version "v1.0" with callback "http://wh-listener:8090/"
+    Then the response status code should be 202
+    Then the ASB snapshot for API "asb-update-v1-0" version "v1.0" should contain 1 subscribers within 60 seconds
+
+    # Policy-only change: nothing restarts.
+    Given I authenticate using basic auth as "admin"
+    When I update the WebSub API "asb-update-v1-0" with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "asb-update-v1-0" },
+        "spec": {
+          "displayName": "asb-update",
+          "version": "v1.0",
+          "context": "/asb-update",
+          "channels": { "issues": {} },
+          "allChannels": {
+            "on_subscription": {
+              "policies": [
+                {
+                  "name": "basic-auth",
+                  "version": "v1",
+                  "params": { "username": "admin", "password": "admin" }
+                }
+              ]
+            }
+          },
+          "broker": { "type": "azureservicebus" },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And I wait for 10 seconds
+
+    When I publish event "asb-after-policy-update" to topic "issues" on API "asb-update" version "v1.0"
+    Then the response status code should be 202
+    And I wait for event delivery for 15 seconds
+    Then the webhook listener should have received the event "asb-after-policy-update"
+
+    # Channel change: the receiver restarts and restores the subscriber.
+    Given I authenticate using basic auth as "admin"
+    When I update the WebSub API "asb-update-v1-0" with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "asb-update-v1-0" },
+        "spec": {
+          "displayName": "asb-update",
+          "version": "v1.0",
+          "context": "/asb-update",
+          "channels": { "issues": {}, "commits": {} },
+          "broker": { "type": "azureservicebus" },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And I wait for 10 seconds
+    And the WebSub API "asb-update" version "v1.0" is reachable within 60 seconds
+    And I wait for 15 seconds
+
+    # Nobody re-subscribed. If this delivers, the update kept the subscriber.
+    When I publish event "asb-after-channel-update" to topic "issues" on API "asb-update" version "v1.0"
+    Then the response status code should be 202
+    And I wait for event delivery for 15 seconds
+    Then the webhook listener should have received the event "asb-after-channel-update"
+
+    # Cleanup
+    Given I authenticate using basic auth as "admin"
+    When I delete the WebSub API "asb-update-v1-0"
     Then the response should be successful
 
   # ==================== SELF-HEALING ====================

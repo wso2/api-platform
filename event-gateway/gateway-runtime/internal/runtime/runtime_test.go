@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -559,4 +560,231 @@ func (testNoopPolicy) OnRequestHeaders(context.Context, *policy.RequestHeaderCon
 
 func (testNoopPolicy) OnResponseHeaders(context.Context, *policy.ResponseHeaderContext, map[string]interface{}) policy.ResponseHeaderAction {
 	return policy.DownstreamResponseHeaderModifications{}
+}
+
+var noop = []binding.PolicyRef{{Name: "test-noop", Version: "v1.0.0"}}
+
+func TestOnlyPoliciesChanged(t *testing.T) {
+	base := binding.WebSubApiBinding{
+		Name:         "orders",
+		Context:      "/orders",
+		Version:      "v1",
+		Channels:     []binding.ChannelDef{{Name: "created"}},
+		BrokerDriver: binding.BrokerDriverSpec{Type: "kafka"},
+	}
+
+	tests := []struct {
+		name   string
+		change func(*binding.WebSubApiBinding)
+		want   bool
+	}{
+		{"api policy", func(w *binding.WebSubApiBinding) { w.Policies.Subscribe = noop }, true},
+		{"channel policy", func(w *binding.WebSubApiBinding) {
+			w.Channels = []binding.ChannelDef{{Name: "created", Policies: binding.PolicyBindings{Inbound: noop}}}
+		}, true},
+		{"channel added", func(w *binding.WebSubApiBinding) {
+			w.Channels = []binding.ChannelDef{{Name: "created"}, {Name: "shipped"}}
+		}, false},
+		{"context", func(w *binding.WebSubApiBinding) { w.Context = "/orders-v2" }, false},
+		{"version", func(w *binding.WebSubApiBinding) { w.Version = "v2" }, false},
+		{"broker type", func(w *binding.WebSubApiBinding) { w.BrokerDriver.Type = "azureservicebus" }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			updated := base
+			updated.Channels = append([]binding.ChannelDef(nil), base.Channels...)
+			tt.change(&updated)
+			if got := onlyPoliciesChanged(base, updated); got != tt.want {
+				t.Fatalf("onlyPoliciesChanged = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateWebSubApiBinding_PolicyOnlyChangeLeavesReceiverAndTopics(t *testing.T) {
+	rt, drivers := newUpdateTestRuntime(t)
+	wsb := ordersAPI("created")
+	wsb.Policies.Subscribe = noop
+	if err := rt.AddWebSubApiBinding(wsb); err != nil {
+		t.Fatalf("AddWebSubApiBinding: %v", err)
+	}
+	receiverBefore := rt.activeReceivers[wsb.Name]
+	subKey := rt.hub.GetBinding(wsb.Name).SubscribeChainKey
+
+	updated := wsb
+	updated.Policies = binding.PolicyBindings{Outbound: noop}
+	if err := rt.UpdateWebSubApiBinding(updated); err != nil {
+		t.Fatalf("UpdateWebSubApiBinding: %v", err)
+	}
+
+	if rt.activeReceivers[wsb.Name] != receiverBefore {
+		t.Fatal("expected a policy-only change to keep the running receiver")
+	}
+	if got := drivers.deletedTopics(); len(got) != 0 {
+		t.Fatalf("expected no topics deleted, got %v", got)
+	}
+	if rt.engine.GetChain(subKey) != nil {
+		t.Fatal("expected the removed subscribe policy chain to be unregistered")
+	}
+	if rt.engine.GetChain(rt.hub.GetBinding(wsb.Name).OutboundChainKey) == nil {
+		t.Fatal("expected the new outbound policy chain to be registered")
+	}
+}
+
+func TestUpdateWebSubApiBinding_ChannelChangeDeletesOnlyRemovedTopic(t *testing.T) {
+	rt, drivers := newUpdateTestRuntime(t)
+	wsb := ordersAPI("created", "shipped")
+	if err := rt.AddWebSubApiBinding(wsb); err != nil {
+		t.Fatalf("AddWebSubApiBinding: %v", err)
+	}
+
+	if err := rt.UpdateWebSubApiBinding(ordersAPI("created", "cancelled")); err != nil {
+		t.Fatalf("UpdateWebSubApiBinding: %v", err)
+	}
+
+	want := []string{binding.WebSubApiTopicName("orders", "v1", "shipped")}
+	if got := drivers.deletedTopics(); !equalStrings(got, want) {
+		t.Fatalf("deleted topics = %v, want %v", got, want)
+	}
+	if _, ok := rt.hub.GetBinding("orders").Channels["cancelled"]; !ok {
+		t.Fatal("expected the added channel to be registered")
+	}
+}
+
+func TestUpdateWebSubApiBinding_VersionOrBrokerChangeDeletesOldTopics(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*binding.WebSubApiBinding)
+	}{
+		{"version", func(w *binding.WebSubApiBinding) { w.Version = "v2" }},
+		{"broker type", func(w *binding.WebSubApiBinding) { w.BrokerDriver.Type = "azureservicebus" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt, drivers := newUpdateTestRuntime(t)
+			wsb := ordersAPI("created")
+			if err := rt.AddWebSubApiBinding(wsb); err != nil {
+				t.Fatalf("AddWebSubApiBinding: %v", err)
+			}
+
+			updated := wsb
+			tt.change(&updated)
+			if err := rt.UpdateWebSubApiBinding(updated); err != nil {
+				t.Fatalf("UpdateWebSubApiBinding: %v", err)
+			}
+
+			want := []string{
+				binding.WebSubApiTopicName("orders", "v1", "created"),
+				rt.webSubSubscriptionSyncTopic("orders", "v1"),
+			}
+			if got := drivers.deletedTopics(); !equalStrings(got, want) {
+				t.Fatalf("deleted topics = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestRemoveWebSubApiBinding_DeletesAllTopics(t *testing.T) {
+	rt, drivers := newUpdateTestRuntime(t)
+	if err := rt.AddWebSubApiBinding(ordersAPI("created")); err != nil {
+		t.Fatalf("AddWebSubApiBinding: %v", err)
+	}
+	if err := rt.RemoveWebSubApiBinding("orders"); err != nil {
+		t.Fatalf("RemoveWebSubApiBinding: %v", err)
+	}
+
+	want := []string{
+		binding.WebSubApiTopicName("orders", "v1", "created"),
+		rt.webSubSubscriptionSyncTopic("orders", "v1"),
+	}
+	if got := drivers.deletedTopics(); !equalStrings(got, want) {
+		t.Fatalf("deleted topics = %v, want %v", got, want)
+	}
+}
+
+func ordersAPI(channels ...string) binding.WebSubApiBinding {
+	wsb := binding.WebSubApiBinding{
+		Name:         "orders",
+		Context:      "/orders",
+		Version:      "v1",
+		BrokerDriver: binding.BrokerDriverSpec{Type: "kafka"},
+	}
+	for _, ch := range channels {
+		wsb.Channels = append(wsb.Channels, binding.ChannelDef{Name: ch})
+	}
+	return wsb
+}
+
+func newUpdateTestRuntime(t *testing.T) (*Runtime, *deleteRecorder) {
+	t.Helper()
+	eng, err := enginepkg.New(nil)
+	if err != nil {
+		t.Fatalf("failed to create engine: %v", err)
+	}
+	if err := eng.RegisterPolicy(&policy.PolicyDefinition{Name: "test-noop", Version: "v1.0.0"}, newTestNoopPolicy); err != nil {
+		t.Fatalf("failed to register test policy: %v", err)
+	}
+
+	drivers := &deleteRecorder{}
+	newDriver := func(map[string]interface{}) (connectors.BrokerDriver, error) {
+		return &recordingBrokerDriver{recorder: drivers}, nil
+	}
+	reg := connectors.NewRegistry()
+	reg.RegisterBrokerDriver("kafka", newDriver)
+	reg.RegisterBrokerDriver("azureservicebus", newDriver)
+	reg.RegisterReceiver("websub", func(connectors.ReceiverConfig) (connectors.Receiver, error) {
+		return &flakyReceiver{}, nil
+	})
+
+	return &Runtime{
+		cfg:                 &config.Config{},
+		engine:              eng,
+		hub:                 hub.NewHub(eng),
+		registry:            reg,
+		activeReceivers:     make(map[string]connectors.Receiver),
+		activeBrokerDrivers: make(map[string]connectors.BrokerDriver),
+		bindingPaths:        make(map[string][]string),
+		bindingTopics:       make(map[string][]string),
+		webSubApis:          make(map[string]binding.WebSubApiBinding),
+		websubMux:           NewDynamicMux(),
+	}, drivers
+}
+
+type deleteRecorder struct {
+	mu      sync.Mutex
+	deleted []string
+}
+
+func (d *deleteRecorder) deletedTopics() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.deleted...)
+}
+
+type recordingBrokerDriver struct {
+	testBrokerDriver
+	recorder *deleteRecorder
+}
+
+func (b *recordingBrokerDriver) DeleteTopics(_ context.Context, topics []string) error {
+	b.recorder.mu.Lock()
+	defer b.recorder.mu.Unlock()
+	b.recorder.deleted = append(b.recorder.deleted, topics...)
+	return nil
+}
+
+func equalStrings(got, want []string) bool {
+	got = append([]string(nil), got...)
+	want = append([]string(nil), want...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }

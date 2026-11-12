@@ -37,6 +37,7 @@ import (
 // BindingManager can add/remove WebSubApi and WebBrokerApi bindings dynamically.
 type BindingManager interface {
 	AddWebSubApiBinding(wsb binding.WebSubApiBinding) error
+	UpdateWebSubApiBinding(wsb binding.WebSubApiBinding) error
 	RemoveWebSubApiBinding(name string) error
 	AddWebBrokerApiBinding(wbb binding.WebBrokerApiBinding) error
 	RemoveWebBrokerApiBinding(name string) error
@@ -148,6 +149,7 @@ func (h *Handler) HandleResources(ctx context.Context, resources []*discoveryv3.
 
 	// Decode incoming resources
 	incoming := make(map[string]EventChannelResource)
+	var deleted []string
 	for _, res := range resources {
 		if res.Resource == nil {
 			continue
@@ -183,15 +185,31 @@ func (h *Handler) HandleResources(ctx context.Context, resources []*discoveryv3.
 			slog.Warn("EventChannelConfig resource missing UUID, skipping")
 			continue
 		}
-		// Deletion markers are pushed by the controller to work around
-		// a go-control-plane LinearCache limitation for custom type URLs.
-		// Treat them as absent so the diff logic removes the binding.
+		// The controller sends a deletion marker for each deleted API.
 		if ecr.Deleted {
 			slog.Info("Received deletion marker via xDS", "uuid", ecr.UUID)
+			deleted = append(deleted, ecr.UUID)
 			continue
 		}
 
 		incoming[ecr.UUID] = ecr
+	}
+
+	// A push of only markers is partial: remove just those APIs.
+	// Any other push carries every live API, so the full diff below applies.
+	if len(incoming) == 0 && len(deleted) > 0 {
+		for _, uuid := range deleted {
+			old, ok := h.current[uuid]
+			if !ok {
+				continue
+			}
+			slog.Info("Removing binding via xDS", "name", old.Name, "uuid", uuid, "kind", old.Kind)
+			if err := h.removeBinding(old); err != nil {
+				slog.Error("Failed to remove binding", "name", old.Name, "kind", old.Kind, "error", err)
+			}
+			delete(h.current, uuid)
+		}
+		return nil
 	}
 
 	// Compute diff: removals
@@ -210,8 +228,15 @@ func (h *Handler) HandleResources(ctx context.Context, resources []*discoveryv3.
 			if reflect.DeepEqual(old, ecr) {
 				continue
 			}
-			// Update: remove then re-add
 			slog.Info("Updating binding via xDS", "name", ecr.Name, "uuid", uuid, "kind", ecr.Kind)
+			// A WebSubApi applies only what changed, so its subscriptions survive.
+			if ecr.Kind == "WebSubApi" && old.Kind == ecr.Kind && old.Name == ecr.Name {
+				if err := h.manager.UpdateWebSubApiBinding(h.toWebSubApiBinding(ecr)); err != nil {
+					return fmt.Errorf("failed to update binding %q: %w", ecr.Name, err)
+				}
+				continue
+			}
+			// Other updates: remove then re-add
 			if err := h.removeBinding(old); err != nil {
 				slog.Error("Failed to remove binding for update", "name", old.Name, "kind", old.Kind, "error", err)
 			}

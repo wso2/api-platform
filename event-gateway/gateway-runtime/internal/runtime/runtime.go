@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"reflect"
 	"sync"
 	"time"
 
@@ -63,8 +64,9 @@ type Runtime struct {
 	mu                  sync.RWMutex
 	activeReceivers     map[string]connectors.Receiver
 	activeBrokerDrivers map[string]connectors.BrokerDriver
-	bindingPaths        map[string][]string // name → registered mux paths
-	bindingTopics       map[string][]string // name → Kafka topics (data + internal sub)
+	bindingPaths        map[string][]string                 // name → registered mux paths
+	bindingTopics       map[string][]string                 // name → Kafka topics (data + internal sub)
+	webSubApis          map[string]binding.WebSubApiBinding // name → last applied definition
 	websubMux           *DynamicMux
 	wsMux               *DynamicMux // WebSocket mux for dynamic WebBrokerApi bindings
 	runCtx              context.Context
@@ -106,6 +108,7 @@ func New(cfg *config.Config, rawConfig map[string]interface{}, registry *connect
 		activeBrokerDrivers: make(map[string]connectors.BrokerDriver),
 		bindingPaths:        make(map[string][]string),
 		bindingTopics:       make(map[string][]string),
+		webSubApis:          make(map[string]binding.WebSubApiBinding),
 		websubMux:           NewDynamicMux(),
 		wsMux:               NewDynamicMux(),
 	}, nil
@@ -1032,58 +1035,59 @@ func (r *Runtime) buildChain(routeKey string, policies []binding.PolicyRef) erro
 }
 
 func (r *Runtime) unregisterBindingChains(b *hub.ChannelBinding) {
-	if b == nil {
-		return
-	}
-	if b.SubscribeChainKey != "" {
-		r.engine.UnregisterChain(b.SubscribeChainKey)
-	}
-	if b.UnsubscribeChainKey != "" {
-		r.engine.UnregisterChain(b.UnsubscribeChainKey)
-	}
-	if b.InboundChainKey != "" {
-		r.engine.UnregisterChain(b.InboundChainKey)
-	}
-	if b.OutboundChainKey != "" {
-		r.engine.UnregisterChain(b.OutboundChainKey)
-	}
-	for _, chKeys := range b.ChannelChainKeys {
-		if chKeys.SubscribeChainKey != "" {
-			r.engine.UnregisterChain(chKeys.SubscribeChainKey)
-		}
-		if chKeys.UnsubscribeChainKey != "" {
-			r.engine.UnregisterChain(chKeys.UnsubscribeChainKey)
-		}
-		if chKeys.InboundChainKey != "" {
-			r.engine.UnregisterChain(chKeys.InboundChainKey)
-		}
-		if chKeys.OutboundChainKey != "" {
-			r.engine.UnregisterChain(chKeys.OutboundChainKey)
-		}
+	for _, key := range bindingChainKeys(b) {
+		r.engine.UnregisterChain(key)
 	}
 }
 
-// AddWebSubApiBinding dynamically adds a WebSubApi binding at runtime (xDS mode).
-func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
-	r.mu.Lock()
+// bindingChainKeys returns every policy chain key a hub binding refers to.
+func bindingChainKeys(b *hub.ChannelBinding) []string {
+	if b == nil {
+		return nil
+	}
+	var keys []string
+	add := func(key string) {
+		if key != "" {
+			keys = append(keys, key)
+		}
+	}
+	add(b.SubscribeChainKey)
+	add(b.UnsubscribeChainKey)
+	add(b.InboundChainKey)
+	add(b.OutboundChainKey)
+	for _, chKeys := range b.ChannelChainKeys {
+		add(chKeys.SubscribeChainKey)
+		add(chKeys.UnsubscribeChainKey)
+		add(chKeys.InboundChainKey)
+		add(chKeys.OutboundChainKey)
+	}
+	return keys
+}
 
-	vhost := defaultVhost(wsb.Vhost)
-
-	// Build channel-name → Kafka-topic map.
+// webSubChannelTopics maps each channel of a WebSubApi to its broker topic.
+func webSubChannelTopics(wsb binding.WebSubApiBinding) map[string]string {
 	channels := make(map[string]string, len(wsb.Channels))
 	for _, ch := range wsb.Channels {
-		kafkaTopic := binding.WebSubApiTopicName(wsb.Name, wsb.Version, ch.Name)
-		channels[ch.Name] = kafkaTopic
+		channels[ch.Name] = binding.WebSubApiTopicName(wsb.Name, wsb.Version, ch.Name)
 	}
-	internalSubTopic := r.webSubSubscriptionSyncTopic(wsb.Name, wsb.Version)
+	return channels
+}
 
-	// Build policy chains for the API.
+// brokerTypeOf returns the broker driver type of a WebSubApi, defaulting to kafka.
+func brokerTypeOf(wsb binding.WebSubApiBinding) string {
+	if wsb.BrokerDriver.Type != "" {
+		return wsb.BrokerDriver.Type
+	}
+	return "kafka"
+}
+
+// applyWebSubApiPolicies builds the policy chains of a WebSubApi and registers
+// its hub binding. Chains are overwritten in place, never removed first.
+func (r *Runtime) applyWebSubApiPolicies(wsb binding.WebSubApiBinding, vhost string, channels map[string]string) error {
 	subKey, unsubKey, inKey, outKey, chChainKeys, err := r.buildWebSubApiPolicyChains(wsb, vhost)
 	if err != nil {
-		r.mu.Unlock()
-		return fmt.Errorf("failed to build chains for WebSubApi %q: %w", wsb.Name, err)
+		return err
 	}
-
 	r.hub.RegisterBinding(hub.ChannelBinding{
 		APIID:               wsb.APIID,
 		Name:                wsb.Name,
@@ -1098,13 +1102,64 @@ func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
 		Channels:            channels,
 		ChannelChainKeys:    chChainKeys,
 	})
+	return nil
+}
+
+// onlyPoliciesChanged reports whether two WebSubApi definitions differ in
+// their API-level or channel-level policies and nothing else.
+func onlyPoliciesChanged(old, updated binding.WebSubApiBinding) bool {
+	return reflect.DeepEqual(withoutPolicies(old), withoutPolicies(updated))
+}
+
+func withoutPolicies(wsb binding.WebSubApiBinding) binding.WebSubApiBinding {
+	wsb.Policies = binding.PolicyBindings{}
+	channels := make([]binding.ChannelDef, len(wsb.Channels))
+	for i, ch := range wsb.Channels {
+		channels[i] = binding.ChannelDef{Name: ch.Name}
+	}
+	wsb.Channels = channels
+	return wsb
+}
+
+// updateWebSubApiPolicies swaps the policy chains of a running WebSubApi
+// without touching its receiver or topics. The caller holds r.mu.
+func (r *Runtime) updateWebSubApiPolicies(wsb binding.WebSubApiBinding) error {
+	before := make(map[string]any)
+	for _, key := range bindingChainKeys(r.hub.GetBinding(wsb.Name)) {
+		if chain := r.engine.GetChain(key); chain != nil {
+			before[key] = chain
+		}
+	}
+
+	if err := r.applyWebSubApiPolicies(wsb, defaultVhost(wsb.Vhost), webSubChannelTopics(wsb)); err != nil {
+		return err
+	}
+
+	// A chain that was not rebuilt belongs to a policy list that is now empty.
+	for key, chain := range before {
+		if r.engine.GetChain(key) == chain {
+			r.engine.UnregisterChain(key)
+		}
+	}
+	r.webSubApis[wsb.Name] = wsb
+	return nil
+}
+
+// AddWebSubApiBinding dynamically adds a WebSubApi binding at runtime (xDS mode).
+func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
+	r.mu.Lock()
+
+	vhost := defaultVhost(wsb.Vhost)
+	channels := webSubChannelTopics(wsb)
+	internalSubTopic := r.webSubSubscriptionSyncTopic(wsb.Name, wsb.Version)
+
+	if err := r.applyWebSubApiPolicies(wsb, vhost, channels); err != nil {
+		r.mu.Unlock()
+		return fmt.Errorf("failed to build chains for WebSubApi %q: %w", wsb.Name, err)
+	}
 
 	// Create broker-driver.
-	brokerDriverType := "kafka"
-	if wsb.BrokerDriver.Type != "" {
-		brokerDriverType = wsb.BrokerDriver.Type
-	}
-	brokerDriver, err := r.registry.CreateBrokerDriver(brokerDriverType, wsb.BrokerDriver.Config)
+	brokerDriver, err := r.registry.CreateBrokerDriver(brokerTypeOf(wsb), wsb.BrokerDriver.Config)
 	if err != nil {
 		r.mu.Unlock()
 		return fmt.Errorf("failed to create broker-driver for WebSubApi %q: %w", wsb.Name, err)
@@ -1145,6 +1200,10 @@ func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
 		return fmt.Errorf("failed to create receiver for WebSubApi %q: %w", wsb.Name, err)
 	}
 	r.activeReceivers[wsb.Name] = receiver
+	if r.webSubApis == nil {
+		r.webSubApis = make(map[string]binding.WebSubApiBinding)
+	}
+	r.webSubApis[wsb.Name] = wsb
 
 	startNow := r.running
 	startCtx := r.runCtx
@@ -1170,8 +1229,46 @@ func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
 	return nil
 }
 
+// UpdateWebSubApiBinding applies a changed WebSubApi definition. A policy-only
+// change is applied in place. Any other change restarts the receiver but keeps
+// every topic the new definition still uses, so subscriptions and queued events survive.
+func (r *Runtime) UpdateWebSubApiBinding(wsb binding.WebSubApiBinding) error {
+	r.mu.Lock()
+	old, known := r.webSubApis[wsb.Name]
+	if known && onlyPoliciesChanged(old, wsb) {
+		err := r.updateWebSubApiPolicies(wsb)
+		r.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("failed to update policies for WebSubApi %q: %w", wsb.Name, err)
+		}
+		slog.Info("Updated WebSubApi policies in place", "name", wsb.Name)
+		return nil
+	}
+
+	keep := map[string]bool{r.webSubSubscriptionSyncTopic(wsb.Name, wsb.Version): true}
+	for _, topic := range webSubChannelTopics(wsb) {
+		keep[topic] = true
+	}
+	// A different broker holds none of the old topics, so nothing is kept.
+	if known && brokerTypeOf(old) != brokerTypeOf(wsb) {
+		keep = nil
+	}
+	r.mu.Unlock()
+
+	if err := r.removeWebSubApiBinding(wsb.Name, keep); err != nil {
+		return err
+	}
+	return r.AddWebSubApiBinding(wsb)
+}
+
 // RemoveWebSubApiBinding dynamically removes a WebSubApi binding at runtime (xDS mode).
 func (r *Runtime) RemoveWebSubApiBinding(name string) error {
+	return r.removeWebSubApiBinding(name, nil)
+}
+
+// removeWebSubApiBinding removes a WebSubApi binding and deletes its broker
+// topics, except those in keep.
+func (r *Runtime) removeWebSubApiBinding(name string, keep map[string]bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1184,13 +1281,20 @@ func (r *Runtime) RemoveWebSubApiBinding(name string) error {
 		}
 		delete(r.activeReceivers, name)
 	}
+	delete(r.webSubApis, name)
 
 	// Delete Kafka topics (data + internal subscription) before closing the broker driver.
 	if bd, ok := r.activeBrokerDrivers[name]; ok {
-		if topics, ok := r.bindingTopics[name]; ok && len(topics) > 0 {
+		var toDelete []string
+		for _, topic := range r.bindingTopics[name] {
+			if !keep[topic] {
+				toDelete = append(toDelete, topic)
+			}
+		}
+		if len(toDelete) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if err := bd.DeleteTopics(ctx, topics); err != nil {
+			if err := bd.DeleteTopics(ctx, toDelete); err != nil {
 				slog.Error("Failed to delete broker topics during removal", "name", name, "error", err)
 			}
 		}
