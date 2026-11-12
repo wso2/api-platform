@@ -12,6 +12,7 @@ import (
 	"time"
 
 	adminapi "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/admin"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/handlers"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
 
@@ -103,13 +104,18 @@ func NewServer(cfg *config.AdminServerConfig, health http.Handler,
 	}
 	authMW := createSelectiveAuthMiddleware(authMiddleware)
 
-	// Middleware shared by every generated route. The MCP challenge comes after
-	// authMW so it is outermost and can decorate the 401 the authenticator writes.
-	// It passes requests through unchanged until SetMCP provides one, and that one
-	// arrives from main.go already scoped to the MCP route patterns, so REST 401s
-	// are untouched.
+	// Middleware shared by every generated route. The last entry is outermost
+	// and runs first, so authentication runs before the IP allowlist. The MCP
+	// challenge is outermost so it can decorate the 401 the authenticator writes;
+	// EndMCPChallenge, just inside authentication, stops it decorating a later
+	// refusal such as the IP allowlist's 403, which no new token can fix. Both
+	// pass requests through unchanged until SetMCP provides a challenge, and that
+	// one arrives from main.go scoped to the versioned MCP route, so REST 401s are
+	// untouched. MCP is new and has no legacy alias, so the legacy routes get no
+	// challenge.
 	versionedMW := []adminapi.MiddlewareFunc{
 		createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
+		handlers.EndMCPChallenge,
 		authMW,
 		s.mcpChallenge,
 	}
@@ -117,7 +123,6 @@ func NewServer(cfg *config.AdminServerConfig, health http.Handler,
 		createSelectiveIPWhitelistMiddleware(cfg.AllowedIPs),
 		deprecatedAdminPathMiddleware(AdminAPIBasePath),
 		authMW,
-		s.mcpChallenge,
 		// Must stay last, so it runs first; see legacyReadyNotFoundMiddleware.
 		legacyReadyNotFoundMiddleware,
 	}
@@ -287,11 +292,12 @@ func (s *Server) GetXDSSyncStatus(w http.ResponseWriter, r *http.Request) {
 
 // HandleAdminMcp implements adminapi.ServerInterface. It answers 404 when the MCP
 // endpoint is disabled in configuration, so to an authenticated admin a gateway with
-// MCP switched off looks the same as one that does not implement it, and 503 while
-// the controller is still starting. As with config_dump, these checks run after
-// authentication.
+// MCP switched off looks the same as one that does not implement it. It also answers
+// 404 on the generated router's legacy unprefixed alias: MCP is new, so it is served
+// only under AdminAPIBasePath. It answers 503 while the controller is still starting.
+// As with config_dump, these checks run after authentication.
 func (s *Server) HandleAdminMcp(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.MCPServer.Enabled {
+	if !s.cfg.MCPServer.Enabled || r.Pattern == "POST "+adminMcpRelPath {
 		http.NotFound(w, r)
 		return
 	}
