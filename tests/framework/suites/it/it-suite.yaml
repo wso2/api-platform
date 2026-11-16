@@ -449,6 +449,22 @@ blocks:
         features:
           - features/gateway/mtls/hostnames.feature
 
+  # Failover grading with the collector OFF, which is the branch no other block reaches: the
+  # shared gateway-analytics overlay enables analytics everywhere else, so every other run
+  # exercises the collector's path-filtered sink. Here the gateway emits the failover-only,
+  # response-flag-filtered sink instead, and a post-commitment truncation must still suspend
+  # the member that produced it (FR-030o).
+  - name: model-failover-collector-off
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: tests/framework/core/catalog/overlays/gateway-collector-disabled.toml
+      - name: testbench
+    runners:
+      - name: model-failover-verdict-no-collector
+        features:
+          - features/gateway/ai/model_failover_verdict_sink.feature
+
   - name: gateway-core
     parallel: 12
     components:

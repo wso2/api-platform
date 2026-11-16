@@ -165,6 +165,10 @@ var singleEngineBlocks = map[string]components.DBType{
 	"gateway-mtls-trust-any":                          components.SQLite,
 	"gateway-faultflow":                               components.SQLite,
 	"gateway-mtls-observability-default-identity":     components.SQLite,
+	// Exercises which ACCESS-LOG SINK the gateway emits, which is decided by whether the
+	// collector is enabled and has nothing to do with the store behind the controller.
+	// Sweeping three engines would triple the run for an identical result.
+	"model-failover-collector-off": components.SQLite,
 }
 
 const coverageSubject = "platform-gateway"

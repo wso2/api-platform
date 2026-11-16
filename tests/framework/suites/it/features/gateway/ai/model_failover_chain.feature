@@ -512,3 +512,162 @@ Feature: Walking a failover chain
     Then the response should be successful
     When I delete the LLM provider "${CTX:vendorName}"
     Then the response should be successful
+
+  Scenario: A two-model chain attached to the provider itself substitutes each attempt's model
+    # Every other scenario in this suite attaches model-failover to an LlmProxy. This one
+    # attaches it to the LlmProvider DIRECTLY, which FR-030a requires to work: "There MUST NOT
+    # be a hard-coded kind allowlist; applicability is decided by whether targets resolve."
+    #
+    # The per-attempt chain is the only thing that can rewrite the body between attempts,
+    # because downstream filters do not re-run per attempt. It is compiled inside a type
+    # switch on LLMProxyConfiguration, so a provider never reaches it: the attempt-indexed
+    # model list is published and nothing is wired up to read it, and every attempt carries
+    # whatever model the client sent.
+    #
+    # Two models behind ONE upstream, so the only observable difference between a working
+    # substitution and none at all is which model name arrives on attempt 2. The names are
+    # deliberately not substrings of one another, or both assertions would hold for either.
+    Given I generate a unique resource name from "kind-script" and store it as "scriptId"
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:scriptId}" with body:
+      """
+      {"forwardPort": 3000, "steps": [{"status": 503}]}
+      """
+    Then the response should be successful
+    And I resolve the "fault-injection" service path at "/${CTX:scriptId}" and store it as "kindPath"
+
+    Given I generate a unique resource name from "kind-vendor" and store it as "vendorName"
+    And I generate a unique API version from "kind-vendor" and store it as "vendorVersion"
+    And I generate a unique API context from "/kind-vendor" and store it as "vendorContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}            |
+      | name                   | ${CTX:vendorName}                    |
+      | displayName            | ${CTX:vendorName}                    |
+      | version                | ${CTX:vendorVersion}                 |
+      | template               | openai                               |
+      | spec.context           | ${CTX:vendorContext}                 |
+      | spec.upstream.url      | http://testbench:3026${CTX:kindPath} |
+      | accessControl.mode     | allow_all                            |
+      | spec.operationPolicies | [{"name":"model-failover","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"gpt-3.5-turbo"}]}]}}]}] |
+    Then the response should be successful
+
+    # Attempt 1 takes the script's 503 and fails over. Attempt 2 exhausts the script and is
+    # forwarded to the echo, which reflects the body it was actually sent.
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:vendorContext}/chat/completions" until status 200 with body:
+      """
+      {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hello"}]}
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-attempt-count" should be "2"
+
+    # The discriminating assertion. With no per-attempt chain on this kind, attempt 2 repeats
+    # attempt 1's body byte for byte and "gpt-4o" arrives here instead.
+    And the response body should contain "gpt-3.5-turbo"
+    And the response body should not contain "gpt-4o"
+
+    When I delete the LLM provider "${CTX:vendorName}"
+    Then the response should be successful
+
+  Scenario: A model-less request fans out across the chain, and a zero retry budget stops it
+    # PINS CURRENT BEHAVIOUR, and the behaviour is a known half-measure. FR-030b says a policy
+    # that cannot steer a request must be inert, and only half of that holds: the policy
+    # publishes nothing, but the ROUTE still carries the cluster specifier and the retry policy,
+    # so a request carrying no model is still fanned across providers it was never matched to.
+    #
+    # Left as it is deliberately (2026-11-16). Setting x-envoy-max-retries to 0 on the inert
+    # path would stop the fan-out — measured here, and Envoy does honour 0 — but it would also
+    # remove a real rescue: attempt 2 is byte-identical to attempt 1 on this path, so a
+    # model-less request whose primary is simply DOWN is currently served by the fallback, and
+    # a zero budget would fail it instead. The second half of this scenario keeps that lever
+    # measured and available rather than assumed.
+    #
+    # The probe needs no product change: model-failover going inert sets no header, so a
+    # set-headers policy's value survives for the router to read. x-envoy-max-retries is the one
+    # header the downstream ext_proc filter is allowed to mutate, which is what makes this
+    # expressible from configuration.
+    Given I generate a unique resource name from "budget-dead" and store it as "deadName"
+    And I generate a unique API version from "budget-dead" and store it as "deadVersion"
+    And I generate a unique API context from "/budget-dead" and store it as "deadContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                      |
+      | name               | ${CTX:deadName}                                |
+      | displayName        | ${CTX:deadName}                                |
+      | version            | ${CTX:deadVersion}                             |
+      | template           | openai                                         |
+      | spec.context       | ${CTX:deadContext}                             |
+      | spec.upstream.url  | http://budget-nonexistent-host:9080/dead       |
+      | accessControl.mode | allow_all                                      |
+    Then the response should be successful
+
+    Given I generate a unique resource name from "budget-live" and store it as "liveName"
+    And I generate a unique API version from "budget-live" and store it as "liveVersion"
+    And I generate a unique API context from "/budget-live" and store it as "liveContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}             |
+      | name               | ${CTX:liveName}                       |
+      | displayName        | ${CTX:liveName}                       |
+      | version            | ${CTX:liveVersion}                    |
+      | template           | openai                                |
+      | spec.context       | ${CTX:liveContext}                    |
+      | spec.upstream.url  | http://testbench:3000/budget-upstream |
+      | accessControl.mode | allow_all                             |
+    Then the response should be successful
+
+    # CONTROL. Primary is dead, fallback is live, and the request names no model at all, so the
+    # FR-060 guard makes the policy inert. If the route were truly inert the request would make
+    # ONE attempt; two is the fan-out this measurement exists to characterise.
+    Given I generate a unique resource name from "budget-control" and store it as "controlName"
+    And I generate a unique API version from "budget-control" and store it as "controlVersion"
+    And I generate a unique API context from "/budget-control" and store it as "controlContext"
+    When I create LLM proxy from "resources/templates/llm-proxy.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                      |
+      | name                   | ${CTX:controlName}                                                                                                                                                             |
+      | displayName            | ${CTX:controlName}                                                                                                                                                             |
+      | version                | ${CTX:controlVersion}                                                                                                                                                          |
+      | context                | ${CTX:controlContext}                                                                                                                                                          |
+      | provider.id            | ${CTX:deadName}                                                                                                                                                                |
+      | spec.providers         | [{"id":"${CTX:deadName}","isPrimary":true},{"id":"${CTX:liveName}"}]                                                                                                           |
+      | spec.operationPolicies | [{"name":"model-failover","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"gpt-4o","provider":"${CTX:liveName}"}]}]}}]}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:controlContext}/chat/completions" until status 200 with body:
+      """
+      {"prompt": "no model key at all"}
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-attempt-count" should be "2"
+
+    # THE MEASUREMENT. Identical, plus a set-headers policy supplying the zero budget the
+    # inert path would set. Honoured => 503 after ONE attempt, because the only attempt lands
+    # on the dead primary. Ignored => this is byte-for-byte the control: 200 on attempt 2.
+    Given I generate a unique resource name from "budget-zero" and store it as "zeroName"
+    And I generate a unique API version from "budget-zero" and store it as "zeroVersion"
+    And I generate a unique API context from "/budget-zero" and store it as "zeroContext"
+    When I create LLM proxy from "resources/templates/llm-proxy.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                      |
+      | name                   | ${CTX:zeroName}                                                                                                                                                                |
+      | displayName            | ${CTX:zeroName}                                                                                                                                                                |
+      | version                | ${CTX:zeroVersion}                                                                                                                                                             |
+      | context                | ${CTX:zeroContext}                                                                                                                                                             |
+      | provider.id            | ${CTX:deadName}                                                                                                                                                                |
+      | spec.providers         | [{"id":"${CTX:deadName}","isPrimary":true},{"id":"${CTX:liveName}"}]                                                                                                           |
+      | spec.operationPolicies | [{"name":"set-headers","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"request":{"headers":[{"name":"x-envoy-max-retries","value":"0"}]}}}]},{"name":"model-failover","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"gpt-4o","provider":"${CTX:liveName}"}]}]}}]}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:zeroContext}/chat/completions" until status 503 with body:
+      """
+      {"prompt": "no model key at all"}
+      """
+    Then the response status code should be 503
+    And the response header "x-envoy-attempt-count" should be "1"
+
+    When I delete the LLM proxy "${CTX:controlName}"
+    Then the response should be successful
+    When I delete the LLM proxy "${CTX:zeroName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:deadName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:liveName}"
+    Then the response should be successful
