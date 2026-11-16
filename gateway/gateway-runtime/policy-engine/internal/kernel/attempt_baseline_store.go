@@ -155,8 +155,22 @@ func (s *attemptBaselineStore) Lookup(requestID string) (requestBaseline, bool) 
 	return entry.baseline, true
 }
 
-// Forget drops a request's entry. Best-effort tidying for the paths that know a request is
-// finished; correctness does not depend on it being called, which is why the TTL exists.
+// Forget drops a request's entry once nothing can read it again.
+//
+// Called from the downstream stream's teardown in Process, which is the last point at which
+// this entry is reachable: every reader lives inside that stream — the per-attempt dispatch
+// during the request, and all five callers of servingUpstreamChain during the response (three
+// unwind phases, the body-delivery gate, the streaming-capability gate). From the moment the
+// stream ends the entry is garbage, rather than baselineTTL later.
+//
+// Still best-effort, and the TTL remains the correctness guarantee: a stream that dies before
+// its teardown runs leaves an entry behind, and expiry is what reclaims it. An early delete
+// would surface as the missing-baseline warning on a retry (upstream_dispatch.go), which is the
+// diagnostic that exists for exactly this.
+//
+// Unconditional, unlike the correlation store's Complete. A correlation entry must outlive the
+// stream because its access-log entry is still to come; nothing arrives for a baseline after
+// the stream ends, so holding one back buys nothing.
 func (s *attemptBaselineStore) Forget(requestID string) {
 	if requestID == "" {
 		return

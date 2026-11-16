@@ -289,6 +289,16 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			s.completeCorrelationEntry(execCtx)
 		}
 	}()
+	// Registered alongside the correlation completion and for the same reason: this is the
+	// last point at which the per-request attempt stores can still be read. Every reader of
+	// the baseline lives inside this stream, so the entry is reclaimable the moment it ends
+	// rather than baselineTTL later (FR-038a). The TTL remains the guarantee; this only stops
+	// a busy gateway holding five minutes of finished requests it can never consult again.
+	defer func() {
+		if execCtx != nil && s.baselines != nil {
+			s.baselines.Forget(execCtx.attemptKey)
+		}
+	}()
 	defer func() {
 		if span != nil {
 			span.End()

@@ -266,3 +266,54 @@ func TestAttemptBaselineStore_EachAttemptRenewsTheLease(t *testing.T) {
 		t.Fatal("entry outlived its renewed lease; abandoned requests would accumulate")
 	}
 }
+
+// The teardown delete is an optimisation over the TTL, so it must reclaim an entry that is still
+// well inside its expiry window — otherwise it is doing nothing the sweep would not have done.
+func TestAttemptBaselineStore_ForgetReclaimsBeforeTheTTLWouldHave(t *testing.T) {
+	now := time.Now()
+	store := newAttemptBaselineStore()
+	store.now = func() time.Time { return now }
+
+	store.Remember("ak-1", requestBaseline{Path: "/v1/chat/completions"})
+	store.RememberServingCluster("ak-1", "cluster-a")
+	if _, ok := store.Lookup("ak-1"); !ok {
+		t.Fatal("baseline not stored")
+	}
+
+	store.Forget("ak-1")
+
+	// Clock has NOT moved: anything still found here was reclaimed by expiry, not by Forget.
+	if _, ok := store.Lookup("ak-1"); ok {
+		t.Error("baseline survived Forget while still inside its TTL")
+	}
+	if _, ok := store.ServingCluster("ak-1"); ok {
+		t.Error("serving cluster survived Forget: the unwind's half of the entry must go too")
+	}
+	store.mu.Lock()
+	remaining := len(store.entries)
+	store.mu.Unlock()
+	if remaining != 0 {
+		t.Errorf("store holds %d entries after Forget, want 0", remaining)
+	}
+}
+
+// Forget must not disturb a concurrent request's entry. The teardown runs per stream, and a busy
+// gateway tears one down while others are mid-flight.
+func TestAttemptBaselineStore_ForgetLeavesOtherRequestsAlone(t *testing.T) {
+	store := newAttemptBaselineStore()
+	store.Remember("ak-1", requestBaseline{Path: "/one"})
+	store.Remember("ak-2", requestBaseline{Path: "/two"})
+
+	store.Forget("ak-1")
+
+	if _, ok := store.Lookup("ak-1"); ok {
+		t.Error("ak-1 should be gone")
+	}
+	baseline, ok := store.Lookup("ak-2")
+	if !ok {
+		t.Fatal("ak-2 was reclaimed by another request's teardown")
+	}
+	if baseline.Path != "/two" {
+		t.Errorf("ak-2 baseline = %q, want /two", baseline.Path)
+	}
+}
