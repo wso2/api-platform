@@ -92,3 +92,166 @@ Feature: Failover on the fault flow
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
+
+  Scenario: A cross-vendor error is translated back before the fault chain sees it
+    # The scenario above proves the fault flow keeps GRADING and keeps SUBSTITUTING. This one
+    # covers the third thing the response path does and that one cannot reach: the UNWIND, the
+    # serving provider's reverse translation (FR-037h). Its chain has no transformer, so a
+    # regression that skipped the unwind on this path would leave it passing.
+    #
+    # The unwind is NOT gated by handle_upstream_faults — it is called before responsePolicies(),
+    # which is the only thing the flag diverts — and the engine's own error formatting defers to
+    # a body a policy authored. Both are read off the code; this is what measures them.
+    #
+    # The fallback must ANSWER rather than exhaust the chain. 400 is not failover-worthy, so the
+    # final attempt counts as having served and the client receives the upstream's body. Were the
+    # chain spent instead, the policy's own failover_exhausted body would replace it and the
+    # translation would be invisible.
+    Given I generate a unique resource name from "xfault-script" and store it as "scriptId"
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:scriptId}" with body:
+      """
+      {"forwardPort": 3008, "steps": [{"status": 400}]}
+      """
+    Then the response should be successful
+    And I resolve the "fault-injection" service path at "/${CTX:scriptId}" and store it as "faultPath"
+
+    # The primary resolves to nothing, which on an LlmProxy reaches the proxy as an ordinary
+    # retriable 503 from the provider's own inner route — so attempt 2 happens.
+    Given I generate a unique resource name from "xfault-lead" and store it as "leadName"
+    And I generate a unique API version from "xfault-lead" and store it as "leadVersion"
+    And I generate a unique API context from "/xfault-lead" and store it as "leadContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                  |
+      | name               | ${CTX:leadName}                            |
+      | displayName        | ${CTX:leadName}                            |
+      | version            | ${CTX:leadVersion}                         |
+      | template           | openai                                     |
+      | spec.context       | ${CTX:leadContext}                         |
+      | spec.upstream.url  | http://xfault-nonexistent:9080/dead        |
+      | accessControl.mode | allow_all                                  |
+    Then the response should be successful
+
+    # The fallback is the Anthropic side, reached through the script so it answers 400.
+    Given I generate a unique resource name from "xfault-next" and store it as "nextName"
+    And I generate a unique API version from "xfault-next" and store it as "nextVersion"
+    And I generate a unique API context from "/xfault-next" and store it as "nextContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                |
+      | name               | ${CTX:nextName}                          |
+      | displayName        | ${CTX:nextName}                          |
+      | version            | ${CTX:nextVersion}                       |
+      | template           | openai                                   |
+      | spec.context       | ${CTX:nextContext}                       |
+      | spec.upstream.url  | http://testbench:3026${CTX:faultPath}    |
+      | accessControl.mode | allow_all                                |
+    Then the response should be successful
+
+    Given I generate a unique resource name from "xfault-proxy" and store it as "proxyName"
+    And I generate a unique API version from "xfault-proxy" and store it as "proxyVersion"
+    And I generate a unique API context from "/xfault-proxy" and store it as "proxyContext"
+    And I generate a unique value from "xfault-credential" and store it as "nextCredential"
+    When I create LLM proxy from "resources/templates/llm-proxy.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                              |
+      | name                   | ${CTX:proxyName}                                                                                                                                                       |
+      | displayName            | ${CTX:proxyName}                                                                                                                                                       |
+      | version                | ${CTX:proxyVersion}                                                                                                                                                    |
+      | context                | ${CTX:proxyContext}                                                                                                                                                    |
+      | provider.id            | ${CTX:leadName}                                                                                                                                                        |
+      | spec.providers         | [{"id":"${CTX:leadName}","isPrimary":true},{"id":"${CTX:nextName}","alias":"xfault-next","auth":{"type":"api-key","header":"x-api-key","value":"${CTX:nextCredential}"},"transformer":{"type":"openai-to-anthropic-transformer","version":"v0"}}] |
+      | spec.operationPolicies | [{"name":"model-failover","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"claude-sonnet-4-5-20250929","provider":"xfault-next"}]}]}}]}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:proxyContext}/chat/completions" until status 400 with body:
+      """
+      {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hello"}]}
+      """
+    Then the response status code should be 400
+    And the response header "x-envoy-attempt-count" should be "2"
+
+    # The posture assertion, as above: without it this scenario passes on the ordinary path too.
+    And the "gateway-runtime" log since the latest request should contain "skipping the response policies for the fault policies"
+
+    # THE DISCRIMINATING ASSERTION. translateErrorResponse wraps the fallback's error in the
+    # shape the CLIENT asked in, keyed by status — "code" and an OpenAI error type that only
+    # that translation produces. Skip the unwind on this path and the fallback's own body
+    # arrives instead, carrying neither.
+    And the response body should contain "invalid_request_error"
+    And the response body should contain "400"
+
+    When I delete the LLM proxy "${CTX:proxyName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:nextName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:leadName}"
+    Then the response should be successful
+
+  Scenario: An exhausted chain on an LlmProxy is answered by the policy, not the upstream
+    # The same assertion as the first scenario, on an LlmProxy instead of a RestApi, and it
+    # exists to answer one question: whether the exhaustion edit survives on a kind whose
+    # per-attempt chain has ALWAYS carried model-failover.
+    #
+    # The RestApi above only gained a per-attempt chain recently. A proxy has had one since
+    # per-attempt placement existed, and the response unwind executes every policy on the
+    # serving chain -- so if running model-failover from that position is what breaks the
+    # edit, a proxy has been breaking the same way and nothing covered it.
+    Given I generate a unique resource name from "pxfault-lead" and store it as "leadName"
+    And I generate a unique API version from "pxfault-lead" and store it as "leadVersion"
+    And I generate a unique API context from "/pxfault-lead" and store it as "leadContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                      |
+      | name               | ${CTX:leadName}                                |
+      | displayName        | ${CTX:leadName}                                |
+      | version            | ${CTX:leadVersion}                             |
+      | template           | openai                                         |
+      | spec.context       | ${CTX:leadContext}                             |
+      | spec.upstream.url  | http://testbench:3002/status/pxfault-primary   |
+      | accessControl.mode | allow_all                                      |
+    Then the response should be successful
+
+    Given I generate a unique resource name from "pxfault-next" and store it as "nextName"
+    And I generate a unique API version from "pxfault-next" and store it as "nextVersion"
+    And I generate a unique API context from "/pxfault-next" and store it as "nextContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                      |
+      | name               | ${CTX:nextName}                                |
+      | displayName        | ${CTX:nextName}                                |
+      | version            | ${CTX:nextVersion}                             |
+      | template           | openai                                         |
+      | spec.context       | ${CTX:nextContext}                             |
+      | spec.upstream.url  | http://testbench:3002/status/pxfault-secondary |
+      | accessControl.mode | allow_all                                      |
+    Then the response should be successful
+
+    # statusCodes names 400 so both members' own 400 is failover-worthy and the chain is spent,
+    # matching the RestApi scenario exactly.
+    Given I generate a unique resource name from "pxfault-proxy" and store it as "proxyName"
+    And I generate a unique API version from "pxfault-proxy" and store it as "proxyVersion"
+    And I generate a unique API context from "/pxfault-proxy" and store it as "proxyContext"
+    When I create LLM proxy from "resources/templates/llm-proxy.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                              |
+      | name                   | ${CTX:proxyName}                                                                                                                                                       |
+      | displayName            | ${CTX:proxyName}                                                                                                                                                       |
+      | version                | ${CTX:proxyVersion}                                                                                                                                                    |
+      | context                | ${CTX:proxyContext}                                                                                                                                                    |
+      | provider.id            | ${CTX:leadName}                                                                                                                                                        |
+      | spec.providers         | [{"id":"${CTX:leadName}","isPrimary":true},{"id":"${CTX:nextName}","alias":"pxfault-next"}]                                                                            |
+      | spec.operationPolicies | [{"name":"model-failover","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"suspendAfterFailures":1,"suspendDuration":120,"statusCodes":[400],"targets":[{"model":"gpt-4o","fallbacks":[{"model":"claude-sonnet-4-5-20250929","provider":"pxfault-next"}]}]}}]}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:proxyContext}/chat/completions" until status 503 and the response body contains "failover_exhausted" with body:
+      """
+      {"model": "gpt-4o", "messages": [{"role": "user", "content": "Hello"}]}
+      """
+    Then the "gateway-runtime" log since the latest request should contain "skipping the response policies for the fault policies"
+    And the response status code should be 503
+    And the response body should contain "failover_exhausted"
+    And the response body should not contain "status code must be 200-599"
+
+    When I delete the LLM proxy "${CTX:proxyName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:nextName}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:leadName}"
+    Then the response should be successful
