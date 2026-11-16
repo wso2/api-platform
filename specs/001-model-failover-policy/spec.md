@@ -382,7 +382,32 @@ though the routing policy keeps nominating it, and that load spreads across the 
   under different provider configurations.
 - **FR-003**: The publisher MUST be able to configure which response statuses are treated as
   failover-worthy, with rate-limit (429) and server-error (5xx) statuses available as selectable
-  conditions.
+  conditions. *(Amended 2026-11-16: selection ADDS to the server-error range rather than
+  replacing it — see FR-003b, which makes 5xx unconditional.)*
+- **FR-003b** *(added 2026-11-16)*: The set of statuses the system GRADES as failures MUST cover
+  every status the generated retry policy FAILS OVER on. The configured status list MUST NOT be
+  able to make the system fail over on a status it then declines to record.
+
+  The two had drifted in one direction. The generated retry policy carries Envoy's `5xx` token
+  unconditionally, so every 5xx is retried whatever the status list says; the status list,
+  however, replaced the default 5xx range outright when a publisher set it. Narrowing it to
+  exclude 503 therefore did not stop the failover — it only stopped part of the record of it.
+  Attempts 1..N-1 were still charged, because they are charged by position and never consulted
+  for status (FR-030n), while the FINAL attempt fell to the success branch. A chain ending on a
+  dead provider left that provider reading as healthy, so the next request was dispatched
+  straight back to it, and the suspension that the whole health subsystem exists to produce
+  never arrived.
+
+  The resolution is that the 5xx range is graded unconditionally and the configured list governs
+  only non-5xx statuses, which is exactly the part of it Envoy honours as a retry trigger
+  (`retriable_status_codes`). A publisher cannot switch off grading for a 5xx because a publisher
+  cannot switch off failover for a 5xx; offering the first without the second was never a
+  quieter target, only an inconsistent one.
+
+  This is deliberately not resolved in the other direction. Rebuilding the trigger set so that
+  `retry_on` narrows with the list would mean dropping `5xx` and `gateway-error`, which was
+  assessed and rejected under T030l: it costs the most common real failure this feature exists to
+  handle — a provider that accepts a request, begins inference, then dies without responding.
 - **FR-004**: The publisher MUST be able to configure the number of consecutive failures that
   suspends a target, the base suspension duration, the maximum suspension duration, and the healthy
   period that resets escalation. Each MUST have a documented default, and suspension MUST be
@@ -422,6 +447,41 @@ though the routing policy keeps nominating it, and that load spreads across the 
   preference list MUST likewise be accepted and inert, not rejected. The gateway rejects no
   deployment today for an unresolvable policy reference, and failover MUST NOT become the first
   policy that blocks a deployment for an environment mismatch.
+- **FR-006c** *(added 2026-11-16)*: A target dropped under FR-006a MUST be reported in the
+  deployment response. Accepting the deployment and saying nothing are two different decisions,
+  and only the first is required.
+
+  FR-006a and FR-006b were read as one rule and implemented as silence: the controller resolved an
+  unroutable provider to `""`, dropped the target, and told no one. The operator got a successful
+  deployment with a chain quietly shorter than the one they wrote, and a typo was indistinguishable
+  from a deliberate environment difference. Neither requirement asks for that — both are about not
+  REJECTING.
+
+  Reported through the existing deploy-response warning channel (`status.warnings`, as mtls-auth
+  and upstream-TLS already use), so the deployment still succeeds. Evaluated against the derived
+  `RestApi`, which makes one implementation serve all three kinds: an `LlmProxy`'s providers and an
+  `LlmProvider`'s upstreams are both lowered to `upstreamDefinitions` before the check runs. The
+  predicate deciding "resolvable" MUST be the same one the transform uses to build the chain, or a
+  deployment could warn about a target it kept, or keep one it warned about.
+- **FR-006d** *(added 2026-11-16)*: Where a proxy DECLARES that two attached providers speak
+  different wire formats and supplies no transformer to bridge them, that MUST be reported in the
+  deployment response.
+
+  This is the one cross-vendor mistake that is statically detectable, and the distinction is worth
+  recording because it bounds what validation can ever do here. A proxy names each vendor: every
+  attachment references an `LlmProvider` carrying a `template`, so two values the controller
+  already holds can be compared. The same mistake on an `LlmProvider` — a fallback pointing at a
+  foreign vendor — is NOT detectable at any price, because the fallback can only name an
+  `upstreamDefinition`, which carries a URL and no vendor claim at all. A second OpenAI region and
+  Anthropic are structurally identical there, so FR-006d deliberately does not extend to it.
+
+  The baseline is the proxy's `inboundTemplate` — the format clients send — and not the primary
+  provider's template, so a primary that does not itself speak the inbound format is reported too.
+  A warning rather than a rejection: the transformer has always been optional, and a proxy whose
+  providers share one format legitimately carries none. What was wrong was the silence. Such a
+  request reaches the provider in a shape it cannot parse and is answered with a 4xx, which the
+  grading path banks as a SUCCESS (a 4xx "is the client's problem"), so the member is never
+  suspended and the chain keeps selecting a target that can never serve it.
 - **FR-007**: The failover configuration MUST be expressible in the same declarative,
   version-controllable form as the platform's other API configuration, so it can be reviewed and
   deployed through the existing GitOps flow.
@@ -725,6 +785,59 @@ though the routing policy keeps nominating it, and that load spreads across the 
   targets — `RestApi` and `LlmProxy` today, and any future AI-capable kind. There MUST NOT be a
   hard-coded kind allowlist; applicability is decided by whether targets resolve, exactly as
   `model-round-robin` behaves today.
+
+  *(Amended 2026-11-16 — this held for the downstream half only.)* The PER-ATTEMPT chain was
+  compiled inside a type switch on `LLMProxyConfiguration`, which is such an allowlist reached
+  through the back door: the policy attached, validated and deployed on any kind, published its
+  ranking and raised the retry budget, while the half that acts per attempt was silently absent.
+  Since the per-attempt chain is the only thing that can rewrite a request between attempts —
+  downstream filters run once, and Envoy re-invokes only the upstream ones — every attempt on a
+  `RestApi` or `LlmProvider` carried the model the client sent, and grading, which attributes by
+  POSITION, charged member N for a retry that re-ran member 1's model.
+
+  Measured on an `LlmProvider` with a two-model chain before the fix: `x-envoy-attempt-count: 2`,
+  and attempt 2 reached the upstream still asking for the chain's FIRST model. The chain walked;
+  only the substitution was missing. Pinned by the IT scenario "A two-model chain attached to the
+  provider itself substitutes each attempt's model".
+
+  *(Amended again 2026-11-16 — one narrow denylist, for kinds that carry no model at all.)* The
+  prohibition above is on an allowlist of kinds that MAY attach the policy, and it stands. It is
+  not a prohibition on refusing a kind whose requests provably cannot carry a model AND which has
+  nothing to lose by the refusal: `GraphQLApi` and `Agent`. For those, attaching model-failover
+  MUST be rejected at deploy time.
+
+  The distinction is the same one FR-006d draws. FR-006a and FR-006b protect a chain naming a
+  provider absent from THIS environment — the identical configuration is correct elsewhere, so
+  refusing it would make failover the one policy that blocks a GitOps rollout. A `GraphQLApi` is a
+  `GraphQLApi` in every environment. Its configuration is not unresolvable, it is meaningless, and
+  it is meaningless identically everywhere.
+
+  Refusing rather than ignoring, because the policy is NOT inert there. The route still generates
+  a cluster specifier and a retry policy, so every request on it is re-attempted against providers
+  the publisher never chose for it, each attempt billed. FR-060 stops the policy STEERING such a
+  request; only this stops the route being generated. `RestApi` is deliberately absent from the
+  denylist: it proxies anything, including an LLM backend whose body does carry a model, which is
+  exactly the case the no-allowlist rule exists to keep open.
+
+  `Mcp` is absent too, and for a different reason worth recording, because "carries no model" was
+  not sufficient to decide it. An MCP request carries no model either — its primitives are tools,
+  prompts and resources — so the first test put it in the denylist. But an MCP proxy has
+  `upstreamDefinitions` and NO failover mechanism of its own: `spec.resilience` carries timeouts
+  only. Attaching model-failover there generates the priority groups and the retry budget, and
+  although the policy goes inert at request time under FR-060, the gateway still retries one MCP
+  server onto the next. That is the only endpoint failover an MCP proxy has, so refusing it would
+  remove a working capability and offer nothing in its place. The test for the denylist is
+  therefore narrower than "no model concept": the kind must also gain something from the refusal. The precedent for a kind-scoped
+  refusal already exists in this validator — `mtls-auth` is refused outside `RestApi` on the same
+  reasoning, that the policy cannot do its job there at all.
+
+  The chains are now built in the RestAPI transform for every kind, from the resolved failover
+  targets — the same list `xds.failoverTargetClusters` already attaches the upstream filter from,
+  so a cluster reachable as an attempt was paying for the ext_proc round trip regardless and this
+  adds policies to a call that already happens rather than a new one (FR-043). An `LlmProxy`
+  replaces the map with its richer per-provider form, which carries each provider's transformer
+  and credential; those have no counterpart on a single-vendor kind, where an `UpstreamDefinition`
+  carries no auth field and there is nothing to translate between.
 - **FR-030b**: Attaching the policy to an operation whose targets cannot resolve MUST be accepted and
   the policy MUST be **inert** — the request path behaves exactly as if the policy were absent.
   Nothing is logged, counted, or surfaced about the inert state. A kind with no model concept
@@ -1379,6 +1492,29 @@ platform capability; model failover is its first consumer, not its only one.
   that rewrites a path rewrites an already-rewritten one — Probes D and E both observed exactly
   that accumulation in raw Envoy (`/ctx-attempt-2/ctx-attempt-1/...`), so it MUST be handled by
   the engine rather than left to each policy author to remember.
+
+  *(Amended 2026-11-16 — reclaimed at stream teardown, not only by expiry.)* Server-side state
+  keyed by request needs a bound, and that bound was a 5-minute TTL alone: a `Forget` existed but
+  no production path called it, so a busy gateway held every finished request's baseline for five
+  minutes after nothing could read it again. The entry is now dropped when the downstream
+  ext_proc stream is torn down, beside the correlation store's completion hook.
+
+  That point is chosen because it is the last at which the entry is reachable. Every reader lives
+  inside that stream — the per-attempt dispatch during the request, and all five callers of
+  `servingUpstreamChain` during the response. "At the unwind" would have been wrong: one of those
+  five is the STREAMING unwind, which resolves the chain per SSE chunk, so deleting at the header
+  phase would break a cross-vendor streamed response.
+
+  The TTL remains the correctness guarantee and MUST NOT be removed. A stream that dies before
+  its teardown runs still leaves an entry, and expiry is what reclaims it; the delete is an
+  optimisation over expiry, never a replacement. An early delete surfaces as the missing-baseline
+  warning on a retry, which is the diagnostic that already exists for this. Measured: the
+  `@model-failover-chain` suite passes with six multi-attempt assertions (five at attempt 2, one
+  at 3) and the cross-vendor re-point assertion, with that warning never emitted.
+
+  Unconditional, unlike the correlation store's completion, which waits for `responseFinished`.
+  A correlation entry must outlive the stream because its access-log entry is still to come;
+  nothing arrives for a baseline after the stream ends.
 - **FR-038b** *(added 2026-11-05, after the implementation was found to cover only half of
   FR-038)*: The reset MUST cover **request headers**, not only the request line. The first
   implementation snapshotted path, method and authority alone, so a previous attempt's headers —
