@@ -70,6 +70,16 @@ const (
 	// reachable set to what the control plane anticipated — the deploy-time constraint that
 	// ruled out composite clusters in the first place (FR-057, FR-058).
 	ProviderClustersParam = "__providerClusters"
+
+	// PerAttemptParam marks the instance built for the UPSTREAM position, where the policy's
+	// only job is substituting this attempt's model.
+	//
+	// Declared rather than inferred, for the reason PolicyPositionMetadataKey exists: the two
+	// positions are distinguishable on the REQUEST path, where Envoy writes per-attempt
+	// metadata the policy reads, and indistinguishable on the RESPONSE path, where the unwind
+	// hands the policy the same downstream context the route chain does. A hook that cannot
+	// tell where it is running must be told (FR-037j).
+	PerAttemptParam = "__perAttempt"
 )
 
 var defaultFailoverStatusCodes = []uint32{429, 500, 502, 503, 504}
@@ -496,7 +506,7 @@ func perAttemptPolicies(apiPolicies *[]management.Policy, operations *[]manageme
 			return []models.Policy{{
 				Name:    FailoverPolicyName,
 				Version: p.Version,
-				Params:  map[string]interface{}{},
+				Params:  map[string]interface{}{PerAttemptParam: true},
 			}}
 		}
 	}

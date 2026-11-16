@@ -410,10 +410,17 @@ func TestPerAttemptPolicies_OnlyWhenFailoverIsAttached(t *testing.T) {
 	}
 }
 
-// One instance serves every operation, with no params: the per-operation configuration was
-// already consumed by the downstream pass that produced the ranking, and the upstream instance
-// reads that ranking out of dynamic metadata instead.
-func TestPerAttemptPolicies_SingleParameterlessInstance(t *testing.T) {
+// One instance serves every operation, carrying only its position marker: the per-operation
+// configuration was already consumed by the downstream pass that produced the ranking, and the
+// upstream instance reads that ranking out of dynamic metadata instead.
+//
+// The marker is the one param it does carry, and it is load-bearing rather than informational.
+// The response unwind runs every policy on the serving attempt's chain, this policy among them,
+// and hands it the same downstream context the route chain gets — so unlike the request half it
+// cannot tell the positions apart and has to be told (FR-037j). Without it the unwound instance
+// marked the request graded before the fault chain ran, and an exhausted chain answered with the
+// upstream's own error instead of this gateway's.
+func TestPerAttemptPolicies_SingleInstanceCarryingOnlyItsPositionMarker(t *testing.T) {
 	ops := []management.Operation{
 		{Policies: &[]management.Policy{{Name: FailoverPolicyName, Version: "v0"}}},
 		{Policies: &[]management.Policy{{Name: FailoverPolicyName, Version: "v0"}}},
@@ -423,8 +430,13 @@ func TestPerAttemptPolicies_SingleParameterlessInstance(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d entries, want 1 regardless of how many operations attach it", len(got))
 	}
-	if len(got[0].Params) != 0 {
-		t.Fatalf("params = %v, want none", got[0].Params)
+	if len(got[0].Params) != 1 {
+		t.Fatalf("params = %v, want exactly the position marker", got[0].Params)
+	}
+	if marked, _ := got[0].Params[PerAttemptParam].(bool); !marked {
+		t.Fatalf("params = %v, want %s=true: without it the unwound instance grades and "+
+			"marks the request, and the fault chain's exhaustion response never runs",
+			got[0].Params, PerAttemptParam)
 	}
 }
 
