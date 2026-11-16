@@ -118,6 +118,10 @@ func (pv *PolicyValidator) ValidateGraphQLAPIPolicies(apiConfig *api.GraphQLAPI)
 			errors = append(errors, err)
 			continue
 		}
+		if err, refused := refuseFailoverWithoutModels(policy.Name, "GraphQLApi", fieldPath); refused {
+			errors = append(errors, err)
+			continue
+		}
 		errs := pv.validatePolicy(policy, fieldPath)
 		errors = append(errors, errs...)
 	}
@@ -212,6 +216,10 @@ func (pv *PolicyValidator) ValidateAgentPolicies(agentConfig *api.AgentConfigura
 		for i, policy := range *operationConfigs.Policies {
 			fieldPath := fmt.Sprintf("spec.a2a.operationConfigs.policies[%d]", i)
 			if err, refused := refuseMtlsAuthOutsideRestAPI(policy.Name, fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
+			if err, refused := refuseFailoverWithoutModels(policy.Name, "Agent", fieldPath); refused {
 				errors = append(errors, err)
 				continue
 			}

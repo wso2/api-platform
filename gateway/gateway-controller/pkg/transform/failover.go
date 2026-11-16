@@ -17,7 +17,10 @@
 package transform
 
 import (
+	"fmt"
+
 	management "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/clientca"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
@@ -165,6 +168,103 @@ type FailoverAttachment struct {
 
 // Attached reports whether either level attached the policy.
 func (a FailoverAttachment) Attached() bool { return a.Policies != nil }
+
+// FailoverProviderResolvable reports whether a failover target's `provider` names something this
+// API can actually route an attempt to.
+//
+// THE SINGLE PREDICATE. resolveFailoverCluster in restapi.go decides the same question when it
+// builds the chain, and ResolveFailoverWarnings asks it again to tell the operator what was
+// dropped. Two spellings of "resolvable" would mean a deployment that warns about a target it
+// kept, or keeps one it warned about — so both read this.
+//
+// An empty provider means the API's own main upstream, which always exists. Anything else must
+// name an upstreamDefinition carrying a usable URL: a definition with no targets resolves to no
+// cluster, so naming it is the same as naming nothing.
+func FailoverProviderResolvable(defs *[]management.UpstreamDefinition, provider string) bool {
+	if provider == "" {
+		return true
+	}
+	if defs == nil {
+		return false
+	}
+	for _, def := range *defs {
+		if def.Name != provider {
+			continue
+		}
+		return len(def.Upstreams) > 0 && def.Upstreams[0].Url != ""
+	}
+	return false
+}
+
+// WarningCodeFailoverTargetDropped is raised for a failover target naming a provider this API
+// cannot route to. The target is dropped from the chain and the deployment still succeeds
+// (FR-006a); the warning is what stops that being invisible (FR-006c).
+const WarningCodeFailoverTargetDropped = "FAILOVER_TARGET_DROPPED"
+
+// ResolveFailoverWarnings reports every failover target dropped for naming an unroutable
+// provider, as a deploy-response warning rather than a validation error.
+//
+// WHY A WARNING AND NOT AN ERROR. FR-006b is explicit that failover must not become the first
+// policy that blocks a deployment over an environment mismatch: a chain naming a provider that
+// exists in staging and not here must still deploy. That rules out rejecting. It does NOT rule
+// out saying so, and the two had been conflated — the controller resolved the target to "", kept
+// the silence, and the operator got a successful deployment with a chain quietly shorter than the
+// one they wrote. A typo and a deliberate environment difference looked identical.
+//
+// Run against the DERIVED RestAPI, so one implementation covers all three kinds: an LlmProxy's
+// providers and an LlmProvider's upstreams are both lowered to upstreamDefinitions before this
+// sees them.
+func ResolveFailoverWarnings(apiConfig management.RestAPI) []clientca.Warning {
+	spec := apiConfig.Spec
+	var warnings []clientca.Warning
+	// De-duplicated by (field, provider): an API-level chain is attached to every operation that
+	// does not override it, and one warning per operation would bury the signal it exists for.
+	seen := make(map[string]struct{})
+
+	collect := func(field string, policies *[]management.Policy) {
+		params, found := failoverParams(policies)
+		if !found {
+			return
+		}
+		for _, member := range flattenChainMembers(params["targets"]) {
+			if FailoverProviderResolvable(spec.UpstreamDefinitions, member.Provider) {
+				continue
+			}
+			key := field + "\x00" + member.Provider
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			warnings = append(warnings, clientca.Warning{
+				Code:  WarningCodeFailoverTargetDropped,
+				Field: field,
+				Message: fmt.Sprintf("Failover target names provider %q, which is not an upstream "+
+					"of this API. That target is dropped from the chain and the rest of the chain "+
+					"still works, so the deployment is accepted — but the chain is shorter than "+
+					"the one written here. Name an upstreamDefinition of this API, or omit "+
+					"`provider` to use its main upstream. A fallback on another vendor is not "+
+					"expressible here; attach the chain to an LlmProxy instead.", member.Provider),
+			})
+		}
+	}
+
+	{
+		for i, op := range spec.Operations {
+			// Same precedence the transform applies: an operation attaching its own
+			// model-failover overrides the API-level one whole, so only the winning
+			// attachment's targets describe what this operation will actually do.
+			attachment := ResolveFailoverAttachment(spec.Policies, op.Policies)
+			switch {
+			case attachment.Policies == nil:
+			case attachment.APILevel:
+				collect("spec.policies", attachment.Policies)
+			default:
+				collect(fmt.Sprintf("spec.operations[%d].policies", i), attachment.Policies)
+			}
+		}
+	}
+	return warnings
+}
 
 // ResolveFailoverAttachment picks the authoritative list between an API-level and an
 // operation-level attachment. Operation-level wins; neither attaching yields a zero value whose

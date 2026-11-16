@@ -25,6 +25,38 @@ import (
 // FailoverPolicyName is the policy these checks apply to.
 const FailoverPolicyName = "model-failover"
 
+// refuseFailoverWithoutModels reports the validation error for a model-failover reference on an
+// API kind whose requests carry no model at all.
+//
+// WHY THIS IS A REFUSAL AND NOT A DROPPED TARGET. FR-006a/FR-006b protect a chain naming a
+// provider that is absent from THIS environment: the same configuration is correct elsewhere, so
+// refusing it would make failover the one policy that blocks a GitOps rollout. None of that
+// applies here. A GraphQLApi is a GraphQLApi in every environment, and no request it can ever
+// carry has a model to fail over between — the configuration is not unresolvable, it is
+// meaningless, and it is meaningless identically everywhere (FR-030a, amended).
+//
+// Without this the policy is not inert, which is what makes it worth refusing rather than
+// ignoring: the route still generates a cluster specifier and a retry policy, so every request
+// on it is retried across providers the publisher never chose for it, each attempt billed. The
+// request-time guard (FR-060) stops the policy STEERING such a request; only this stops the
+// route being generated at all.
+//
+// Scoped to kinds that structurally cannot carry a model. RestApi is deliberately absent: it
+// proxies anything, including an LLM backend whose body does carry one, which is exactly the
+// case FR-030a exists to keep open.
+func refuseFailoverWithoutModels(policyName, kind, fieldPath string) (ValidationError, bool) {
+	if policyName != FailoverPolicyName {
+		return ValidationError{}, false
+	}
+	return ValidationError{
+		Field: fieldPath,
+		Message: "model-failover is not supported on " + kind + ": its requests carry no model, " +
+			"so there is nothing to fail over between. Attached here it would still generate a " +
+			"retry policy and re-attempt every request against providers this API never named. " +
+			"Attach it to a RestApi, LlmProvider or LlmProxy instead",
+	}, true
+}
+
 // validateFailoverParams checks the model-failover constraints that the policy's own JSON
 // schema cannot express.
 //

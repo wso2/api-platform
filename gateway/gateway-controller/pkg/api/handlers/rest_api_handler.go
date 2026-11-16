@@ -34,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
@@ -220,6 +221,9 @@ func (h *RestAPIHandler) buildDeployResponse(sourceConfig any, stored *models.St
 		warnings = append(warnings, h.service.ResolveHostnameScopeWarnings(rendered)...)
 	}
 	warnings = append(warnings, h.service.ResolveUpstreamTLSWarnings(resolved)...)
+	// A failover target naming a provider this API cannot route to is dropped rather than
+	// rejected (FR-006a). Reported here so that drop is visible at deploy time (FR-006c).
+	warnings = append(warnings, transform.ResolveFailoverWarnings(resolved)...)
 	h.logDeployWarnings(stored, warnings)
 	return buildRestAPIResourceResponseWithWarnings(resolved, stored, warnings)
 }

@@ -118,6 +118,23 @@ type CollectorConfig struct {
 	// to the ALS access log (see xds.buildIgnorePathsAccessLogFilter) — Envoy
 	// itself never emits the log entry for a matching path, so the policy-engine
 	// never receives the request at all. Matched case-sensitively by prefix.
+	//
+	// IT ALSO SUPPRESSES model-failover's post-commitment grading, which is not
+	// obvious from the name. The ALS stream has two consumers, analytics and the
+	// failover verdict path, and while the collector is enabled they share ONE
+	// access log with this filter on it (createAccessLogConfig emits the
+	// failover-only, response-flag-filtered sink solely in the else branch). An
+	// entry Envoy never sends reaches neither consumer, so for a failover-enabled
+	// API under one of these prefixes a provider that truncates every stream is
+	// never recorded as failing and never suspended — the FR-030n immunity the
+	// verdict path exists to remove.
+	//
+	// Prefixes are matched against the CLIENT-facing path, so for an LlmProxy the
+	// path that matters is the proxy's own context and not the provider's: the
+	// verdict is delivered by route name, and only the proxy's route carries the
+	// failover policy. Health and metrics prefixes are unaffected either way — no
+	// failover route lives there. Avoid ignoring a prefix that also covers an API
+	// with model-failover attached.
 	IgnorePathPrefixes []string `koanf:"ignore_path_prefixes"`
 	// Server tunes the Envoy→policy-engine gRPC access-log (ALS)
 	// transport that ships collected data. It is part of the collector and is

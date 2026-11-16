@@ -22,6 +22,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/clientca"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 )
 
 // buildResourceStatus derives the server-managed status block from a stored
@@ -138,19 +139,49 @@ func buildResourceResponse(cfg any, status api.ResourceStatus) any {
 // persisted, or the accept list would stop tracking pool changes.
 func buildRestAPIResourceResponseWithWarnings(resolvedCfg api.RestAPI, stored *models.StoredConfig, warnings []clientca.Warning) any {
 	status := buildResourceStatus(stored)
-	if len(warnings) > 0 {
-		apiWarnings := make([]api.Warning, len(warnings))
-		for i, w := range warnings {
-			code := api.WarningCode(w.Code)
-			apiWarnings[i] = api.Warning{
-				Code:    &code,
-				Field:   stringPtr(w.Field),
-				Message: stringPtr(w.Message),
-			}
-		}
-		status.Warnings = &apiWarnings
-	}
+	attachWarnings(&status, warnings)
 	return buildResourceResponse(resolvedCfg, status)
+}
+
+// attachWarnings renders deploy-response warnings onto a resource status.
+//
+// Shared by every kind rather than written per handler: a warning the REST path surfaces and the
+// LLM path drops would be worse than no warning at all, because the operator would have learned
+// to expect one.
+func attachWarnings(status *api.ResourceStatus, warnings []clientca.Warning) {
+	if len(warnings) == 0 {
+		return
+	}
+	apiWarnings := make([]api.Warning, len(warnings))
+	for i, w := range warnings {
+		code := api.WarningCode(w.Code)
+		apiWarnings[i] = api.Warning{
+			Code:    &code,
+			Field:   stringPtr(w.Field),
+			Message: stringPtr(w.Message),
+		}
+	}
+	status.Warnings = &apiWarnings
+}
+
+// buildLLMResourceResponseWithFailoverWarnings builds an LLM resource's deploy response, carrying
+// any failover targets that were dropped for naming an unroutable provider.
+//
+// The check runs on the RENDERED RestAPI rather than the authored LlmProvider/LlmProxy, because
+// that is where both halves of the question live in one shape: an LlmProxy's providers and an
+// LlmProvider's upstreams are both lowered to upstreamDefinitions before this point, so one
+// implementation serves all three kinds (FR-006c).
+func buildLLMResourceResponseWithFailoverWarnings(cfg any, stored *models.StoredConfig,
+	extra ...clientca.Warning) any {
+
+	status := buildResourceStatus(stored)
+	var warnings []clientca.Warning
+	if rendered, ok := renderedRestAPI(stored); ok {
+		warnings = append(warnings, transform.ResolveFailoverWarnings(rendered)...)
+	}
+	warnings = append(warnings, extra...)
+	attachWarnings(&status, warnings)
+	return buildResourceResponse(cfg, status)
 }
 
 // buildResourceResponseFromStored is a convenience wrapper that extracts the
