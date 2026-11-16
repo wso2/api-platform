@@ -1463,6 +1463,39 @@ platform capability; model failover is its first consumer, not its only one.
   index into a published ranking goes wrong the moment a member is suspended or skipped, whereas
   the cluster names the target directly. The namespace is written on every per-attempt chain and
   is read-only to policies.
+- **FR-037j** *(added 2026-11-17)*: A policy that the unwind invokes MUST be able to tell the
+  UPSTREAM position from the DOWNSTREAM one, and model-failover MUST do nothing at the upstream
+  position on the response path.
+
+  The unwind runs every policy on the serving attempt's chain, which is how a provider's
+  transformer gets its reverse half. model-failover sits in that same chain, for one reason:
+  substituting this attempt's model, which is a request-only act. It has no response job there.
+
+  It cannot work this out for itself. On the REQUEST path the two positions are distinguishable,
+  because Envoy writes per-attempt metadata the policy reads (`attemptCluster`). On the RESPONSE
+  path the unwind hands the policy the same downstream context the route chain does, and the
+  differing route key goes to the executor rather than to the policy. A hook that cannot tell
+  where it is running must be told, which is the reasoning `PolicyPositionMetadataKey` already
+  applies to the ext_proc stream: decide structurally, never heuristically.
+
+  **What the unaware version broke was not a double grade.** The per-attempt instance resolves
+  its own health store by route name, so its grading landed where nothing reads it. The damage
+  was to the `graded` marker `OnResponseHeaders` sets and `OnFault` reads — a guard that exists
+  so one request cannot be recorded twice when a `200` is graded normally and then rejected by a
+  later response policy. Run from the unwind it set that marker before the fault chain executed,
+  so `OnFault` returned early and an exhausted chain answered with the final upstream's own error
+  instead of this gateway's (FR-014).
+
+  Reached on every kind whose per-attempt chain carries this policy. On an `LlmProxy` that has
+  been every failover deployment since per-attempt placement existed; T107 extended it to
+  `RestApi` and `LlmProvider`, which is how it finally reached a test. `gateway-faultflow` ran
+  one `RestApi` scenario and nothing else exercised the response path, so nothing caught it.
+
+  The position is therefore declared at construction — the controller builds the upstream
+  instance with a marker parameter, and the policy's response hook returns immediately when it
+  is set. The marker is load-bearing, not informational, and the transform test asserting the
+  instance is "parameterless" was inverted to require it.
+
 - **FR-038**: Each attempt MUST begin from the **post-downstream baseline** — the request as it
   stood when the downstream chain finished, before any upstream chain ran. Concretely, each
   attempt:
