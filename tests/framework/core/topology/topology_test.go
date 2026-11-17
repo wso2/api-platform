@@ -92,6 +92,11 @@ func testRegistry(t *testing.T) *components.Registry {
 		AliasIsFixed: true,
 		Endpoints:    []components.Endpoint{{Name: "tcp", Port: 9092, Scheme: "tcp"}},
 	}
+	aliased := &components.Definition{
+		Name: "mock-hosts", Image: components.ImageRef{Ref: "h:test"}, Alias: "mock-hosts",
+		ExtraAliases: []string{"a.mock-hosts", "b.mock-hosts"},
+		Endpoints:    []components.Endpoint{{Name: "http", Port: 8080, Scheme: "http"}},
+	}
 
 	r := components.NewRegistry()
 	require.NoError(t, r.Register(owner))
@@ -100,6 +105,7 @@ func testRegistry(t *testing.T) *components.Registry {
 	require.NoError(t, r.Register(pgOnly))
 	require.NoError(t, r.Register(stateless))
 	require.NoError(t, r.Register(fixed))
+	require.NoError(t, r.Register(aliased))
 	require.NoError(t, r.Validate())
 	return r
 }
@@ -764,6 +770,18 @@ blocks:
     runners: [{name: r, features: [f.feature]}]
 `,
 			wants: "fixed alias and cannot have replicas",
+		},
+		{
+			name: "replicas on a component with extra aliases",
+			src: `
+suite: s
+defaults: {db: {gateway-controller: sqlite, api-portal: postgres}}
+blocks:
+  - name: b
+    components: [{name: mock-hosts, replicas: 2}]
+    runners: [{name: r, features: [f.feature]}]
+`,
+			wants: "has extra aliases and cannot have replicas",
 		},
 		{
 			name: "duplicate block name",

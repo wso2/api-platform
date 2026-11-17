@@ -1538,3 +1538,28 @@ func TestComposeRejectsDuplicateStagedNames(t *testing.T) {
 		require.NoError(t, definition.Validate())
 	})
 }
+
+// Extra aliases are further names for a single-image component; an empty one, one equal to the
+// alias, and extra aliases on a compose stack are refused.
+func TestDefinitionValidate_ExtraAliases(t *testing.T) {
+	d := controllerLike()
+	d.ExtraAliases = []string{"env-dev.testbench", "env-prod.testbench"}
+	require.NoError(t, d.Validate())
+
+	for name, extra := range map[string][]string{
+		"empty":          {" "},
+		"the same alias": {d.Alias},
+		"listed twice":   {"env-dev.testbench", "env-dev.testbench"},
+	} {
+		bad := controllerLike()
+		bad.ExtraAliases = extra
+		require.ErrorContains(t, bad.Validate(), "extra alias", name)
+	}
+
+	compose := Definition{Name: "stack", Alias: "stack", ExtraAliases: []string{"other"},
+		Compose: &ComposeSpec{ComposeFile: "compose/stack.yaml"}}
+	require.ErrorContains(t, compose.Validate(), "extra aliases apply only to a single-image component")
+	external := Definition{Name: "remote", Alias: "remote", ExtraAliases: []string{"other"},
+		External: &ExternalSpec{Endpoints: []ExternalEndpoint{{Name: "api"}}}}
+	require.ErrorContains(t, external.Validate(), "extra aliases apply only to a single-image component")
+}

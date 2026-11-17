@@ -37,11 +37,11 @@ import (
 )
 
 func (g *Gateway) registerResourceTemplateSteps(sc *godog.ScenarioContext) {
-	sc.Step(`^I create (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) from "([^"]*)" with values:$`,
+	sc.Step(`^I create (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) from "([^"]*)" with values:$`,
 		g.createResourceFromTemplate)
 	sc.Step(`^I create (LLM provider|Budget) on the (first|second) gateway from "([^"]*)" with values:$`,
 		g.createResourceFromTemplateAt)
-	sc.Step(`^I update (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)" from "([^"]*)" with values:$`,
+	sc.Step(`^I update (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) "([^"]*)" from "([^"]*)" with values:$`,
 		g.updateResourceFromTemplate)
 	sc.Step(`^the first attached LLM provider policy should be "([^"]*)" version "([^"]*)"$`,
 		g.firstLLMProviderPolicyIs)
