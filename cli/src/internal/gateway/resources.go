@@ -32,6 +32,7 @@ const (
 	ResourceKindLLMProxy    = "LlmProxy"
 	ResourceKindGraphQLAPI  = "GraphQLApi"
 	ResourceKindBudget      = "Budget"
+	ResourceKindBackend     = "Backend"
 )
 
 // Resource represents a parsed gateway resource
@@ -143,6 +144,21 @@ func (h *BudgetHandler) UpdateEndpoint(handle string) string {
 	return fmt.Sprintf(utils.GatewayBudgetByIDPath, handle)
 }
 
+// BackendHandler handles gateway-wide Backend kind resources
+type BackendHandler struct{}
+
+func (h *BackendHandler) GetEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewayBackendByIDPath, handle)
+}
+
+func (h *BackendHandler) CreateEndpoint() string {
+	return utils.GatewayBackendsPath
+}
+
+func (h *BackendHandler) UpdateEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewayBackendByIDPath, handle)
+}
+
 // GetResourceHandler returns the appropriate handler for a resource kind
 func GetResourceHandler(kind string) ResourceHandler {
 	switch kind {
@@ -158,6 +174,8 @@ func GetResourceHandler(kind string) ResourceHandler {
 		return &GraphQLAPIHandler{}
 	case ResourceKindBudget:
 		return &BudgetHandler{}
+	case ResourceKindBackend:
+		return &BackendHandler{}
 	default:
 		return nil
 	}
