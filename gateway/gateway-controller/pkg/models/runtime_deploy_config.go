@@ -165,6 +165,12 @@ type RouteUpstream struct {
 	// the policy engine as the route's single default upstream field, regardless
 	// of which slot it is.
 	Default *policyenginev1.UpstreamInfo
+
+	// DefaultBackend names the global Backend this route's own upstream refers to: the API's
+	// upstream.main.ref (or upstream.sandbox.ref, on a sandbox route) names no entry of its
+	// upstreamDefinitions. Such a route has no compiled-in cluster: it always routes by
+	// cluster header, and the policy engine resolves the Backend per request. Empty otherwise.
+	DefaultBackend string
 }
 
 // PolicyChain is an ordered list of policies for a route.
@@ -192,6 +198,10 @@ type UpstreamCluster struct {
 	Endpoints      []Endpoint
 	TLS            *UpstreamTLS
 	ConnectTimeout *time.Duration // ConnectTimeout is the per-upstream TCP connect timeout
+	// HostTemplate is set for a templated Backend: its endpoint as scheme://host[:port] with its
+	// placeholder, such as {env}. Such a cluster is a dynamic forward proxy cluster with no fixed
+	// endpoints: the host each request reaches is the one its key expands to.
+	HostTemplate string
 }
 
 // Endpoint is a single upstream host:port target.

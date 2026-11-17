@@ -48,6 +48,10 @@ type RestAPIHandler struct {
 	// artifact kind. Internally gated (origin/connection/enabled) and run asynchronously;
 	// they are nil when no control plane is configured (e.g. in unit tests).
 	pushArtifactUndeploy func(cfg *models.StoredConfig, log *slog.Logger)
+
+	// backendWarnings reports an upstream that refers to a Backend that can't serve it yet. Nil
+	// until the gateway-wide Backend service is wired.
+	backendWarnings func(spec api.APIConfigData) []clientca.Warning
 }
 
 // NewRestAPIHandler creates a new RestAPIHandler.
@@ -220,6 +224,9 @@ func (h *RestAPIHandler) buildDeployResponse(sourceConfig any, stored *models.St
 		warnings = append(warnings, h.service.ResolveHostnameScopeWarnings(rendered)...)
 	}
 	warnings = append(warnings, h.service.ResolveUpstreamTLSWarnings(resolved)...)
+	if h.backendWarnings != nil {
+		warnings = append(warnings, h.backendWarnings(source.Spec)...)
+	}
 	h.logDeployWarnings(stored, warnings)
 	return buildRestAPIResourceResponseWithWarnings(resolved, stored, warnings)
 }
