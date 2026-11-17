@@ -84,6 +84,7 @@ A non-fatal, deploy-time finding attached to a resource's status.
 |code|MTLS_HOSTNAME_NOT_SCOPED|
 |code|TLS_VERIFY_HOSTNAME_DISABLED|
 |code|TLS_IDENTITY_EXPIRED|
+|code|TLS_NO_TRUST_SOURCE|
 
 ## RestAPIRequest
 
@@ -667,6 +668,159 @@ Reusable upstream configuration with optional timeout and load balancing setting
 |» weight|integer|false|none|Relative weight for load balancing across multiple upstream targets. Reserved for future multi-target load balancing; not applied yet (only the first target is currently used).|
 |tls|object|false|none|Optional mutual-TLS presentation and trust for this backend. `identity` (string) names a gateway identity — a certificate uploaded to POST /certificates with usage: identity — to present on the connection. `trustedCAs` (array of string) lists usage: upstream certificates to trust for this backend in place of the gateway-wide trust bundle; omit to use the gateway bundle. `verifyHostName` (boolean, default true) controls SAN/hostname verification against the target. Every target in a definition carrying `tls` must use https://. Unknown keys are rejected at deploy time.|
 
+## BackendRequest
+
+<a id="schemabackendrequest"></a>
+<a id="schema_BackendRequest"></a>
+<a id="tocSbackendrequest"></a>
+<a id="tocsbackendrequest"></a>
+
+```json
+{
+  "apiVersion": "gateway.choreolabs.com/v1",
+  "kind": "Backend",
+  "metadata": {
+    "name": "tenant-a",
+    "labels": {
+      "team": "orders"
+    }
+  },
+  "spec": {
+    "displayName": "Orders backend for tenant A",
+    "basePath": "/v1",
+    "endpoints": [
+      {
+        "url": "http://orders-tenant-a:9080"
+      }
+    ],
+    "timeout": {
+      "connect": "2s"
+    }
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|true|none|Backend specification version|
+|kind|string|true|none|Resource kind|
+|metadata|[Metadata](#schemametadata)|true|none|none|
+|spec|[BackendConfiguration](#schemabackendconfiguration)|true|none|A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends, and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|apiVersion|gateway.choreolabs.com/v1|
+|kind|Backend|
+
+## Backend
+
+<a id="schemabackend"></a>
+<a id="schema_Backend"></a>
+<a id="tocSbackend"></a>
+<a id="tocsbackend"></a>
+
+```json
+{
+  "apiVersion": "gateway.choreolabs.com/v1",
+  "kind": "Backend",
+  "metadata": {
+    "name": "tenant-a",
+    "labels": {
+      "team": "orders"
+    }
+  },
+  "spec": {
+    "displayName": "Orders backend for tenant A",
+    "basePath": "/v1",
+    "endpoints": [
+      {
+        "url": "http://orders-tenant-a:9080"
+      }
+    ],
+    "timeout": {
+      "connect": "2s"
+    }
+  },
+  "status": {
+    "id": "tenant-a",
+    "state": "deployed",
+    "createdAt": "2026-04-24T07:21:13Z",
+    "updatedAt": "2026-04-24T07:21:13Z"
+  }
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[BackendRequest](#schemabackendrequest)|false|none|none|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» status|[ResourceStatus](#schemaresourcestatus)|false|read-only|Server-managed lifecycle fields. Populated on responses. status.id is the Backend's metadata.name. Create and update responses add status.warnings when the Backend's tls settings warrant one.|
+
+## BackendConfiguration
+
+<a id="schemabackendconfiguration"></a>
+<a id="schema_BackendConfiguration"></a>
+<a id="tocSbackendconfiguration"></a>
+<a id="tocsbackendconfiguration"></a>
+
+```json
+{
+  "displayName": "Billing backend (EU)",
+  "basePath": "/v2",
+  "timeout": {
+    "connect": "2s"
+  },
+  "endpoints": [
+    {
+      "url": "https://billing-eu-1.internal.example.com:8443",
+      "weight": 70
+    },
+    {
+      "url": "https://billing-eu-2.internal.example.com:8443",
+      "weight": 30
+    }
+  ],
+  "tls": {
+    "identity": "gateway-billing",
+    "trustedCAs": [
+      "billing-ca"
+    ],
+    "verifyHostName": true
+  }
+}
+
+```
+
+A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends, and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|false|none|Human-readable name|
+|description|string|false|none|Free-form description|
+|basePath|string|false|none|Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.|
+|timeout|[UpstreamTimeout](#schemaupstreamtimeout)|false|none|Timeout configuration for upstream requests|
+|endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a policy computes (dynamic-endpoint `backendKeyExpression`).|
+|» url|string|true|none|Backend URL (host and port only, path comes from basePath). For a templated Backend, one placeholder sits in the host's first label, between optional fixed text, followed by at least one fixed label, for example `https://api-{env}.example.com`. The Backend's author names the placeholder: a lowercase letter, then up to 31 lowercase letters, digits or underscores, in braces. The key that fills it is one lowercase DNS label, so every host the Backend reaches ends in the template's fixed domain.|
+|» weight|integer|false|none|Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1.|
+|tls|object|false|none|Optional mutual-TLS presentation and trust for this backend, with the same keys as an upstreamDefinitions entry: `identity`, `trustedCAs` and `verifyHostName`. Every endpoint of a Backend carrying `tls` must use https://. Unknown keys are rejected.|
+
 ## UpstreamTimeout
 
 <a id="schemaupstreamtimeout"></a>
@@ -737,7 +891,7 @@ Upstream backend configuration (single target or reference)
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |url|string(uri)|false|none|Direct backend URL to route traffic to|
-|ref|string|false|none|Reference to a predefined upstreamDefinition|
+|ref|string|false|none|Reference to a predefined upstreamDefinition. In a RestApi, a name that is not one of the API's upstreamDefinitions refers to the gateway-wide Backend of that name: requests go to the Backend's current endpoints, and get 503 while it does not exist. A Backend an API's upstream refers to cannot be deleted (409).|
 |hostRewrite|string|false|none|Controls how the Host header is handled when routing to the upstream. `auto` delegates host rewriting to Envoy, which rewrites the Host header using the upstream cluster host. `manual` disables automatic rewriting and expects explicit configuration.|
 |tls|object|false|none|Not supported on an inline upstream (a `url`-based main/sandbox entry); a tls block placed here is rejected at deploy time. Put it on the upstreamDefinitions entry referenced via `ref`.|
 
