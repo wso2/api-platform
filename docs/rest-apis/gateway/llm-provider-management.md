@@ -313,7 +313,7 @@ Status Code **200**
 |---|---|---|---|---|
 |»»»»» *anonymous*|[Upstream](schemas.md#schemaupstream)|false|none|Upstream backend configuration (single target or reference)|
 |»»»»»» url|string(uri)|false|none|Direct backend URL to route traffic to|
-|»»»»»» ref|string|false|none|Reference to a predefined upstreamDefinition|
+|»»»»»» ref|string|false|none|Reference to a predefined upstreamDefinition. In a RestApi, a name that is not one of the API's upstreamDefinitions refers to the gateway-wide Backend of that name: requests go to the Backend's current endpoints, and get 503 while it does not exist. A Backend an API's upstream refers to cannot be deleted (409).|
 |»»»»»» hostRewrite|string|false|none|Controls how the Host header is handled when routing to the upstream. `auto` delegates host rewriting to Envoy, which rewrites the Host header using the upstream cluster host. `manual` disables automatic rewriting and expects explicit configuration.|
 |»»»»»» tls|object|false|none|Not supported on an inline upstream (a `url`-based main/sandbox entry); a tls block placed here is rejected at deploy time. Put it on the upstreamDefinitions entry referenced via `ref`.|
 
@@ -430,6 +430,7 @@ Status Code **200**
 |code|MTLS_HOSTNAME_NOT_SCOPED|
 |code|TLS_VERIFY_HOSTNAME_DISABLED|
 |code|TLS_IDENTITY_EXPIRED|
+|code|TLS_NO_TRUST_SOURCE|
 
 ## Get LLM provider by identifier
 
