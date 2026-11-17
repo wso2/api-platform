@@ -390,6 +390,7 @@ func (h *ResourceHandler) HandleRouteConfigUpdate(ctx context.Context, resources
 
 		rc.Metadata.ErrorFormat = routeErrorFormat(ctx, routeKey, data)
 		rc.Metadata.DefaultUpstreamCluster = getStringFromMap(data, "default_upstream_cluster")
+		rc.Metadata.DefaultBackend = getStringFromMap(data, "default_backend")
 		rc.Metadata.UpstreamBasePath = getStringFromMap(data, "upstream_base_path")
 
 		if m, ok := data["default_upstream"].(map[string]interface{}); ok {
