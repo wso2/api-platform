@@ -15,6 +15,22 @@
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: ADD COLUMN IF NOT EXISTS, CREATE ... IF NOT EXISTS.
 
+-- Global Backends: gateway-wide backends that APIs route to. Each row has an artifacts row.
+CREATE TABLE IF NOT EXISTS backends (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+-- Postgres: the creating role owns this table. If a DBA applies the migration
+-- rather than the controller's own database user, grant it to that user or
+-- the gateway cannot read it.
+
 -- Models: the authored Model as JSON, kind 'Model'.
 CREATE TABLE IF NOT EXISTS models (
     uuid TEXT NOT NULL,
