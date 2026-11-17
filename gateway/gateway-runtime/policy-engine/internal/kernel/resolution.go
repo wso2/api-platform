@@ -417,7 +417,8 @@ func (ec *PolicyExecutionContext) bindPendingChainAndProcess(
 		ec.startMCPSpan(bodyResult)
 	}
 
-	return TranslateRequestBodyActionsWithHeaderMerge(headerResult, bodyResult, ec)
+	resp, err := TranslateRequestBodyActionsWithHeaderMerge(headerResult, bodyResult, ec)
+	return ec.failClosedOnUnavailableBackend(ctx, "request_body", resp, err)
 }
 
 // denyResolution builds the response for a request whose operation could not be

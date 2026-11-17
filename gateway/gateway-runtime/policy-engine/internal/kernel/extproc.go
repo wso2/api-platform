@@ -1152,12 +1152,19 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	ec.resolverName = rc.ResolverName
 	ec.errorFormat = routeMetadata.ErrorFormat
 	ec.defaultUpstreamCluster = routeMetadata.DefaultUpstreamCluster
+	ec.defaultBackend = routeMetadata.DefaultBackend
 	ec.upstreamBasePath = routeMetadata.UpstreamBasePath
 	ec.apiContext = routeMetadata.Context
 	ec.upstreamDefinitionPaths = routeMetadata.UpstreamDefinitionPaths
 	ec.upstreamDefinitionURLs = routeMetadata.UpstreamDefinitionURLs
 	ec.defaultUpstream = routeMetadata.DefaultUpstream
 	ec.genai.kind = s.genaiKindFor(policy.APIKind(routeMetadata.APIKind))
+	if ec.defaultBackend != "" {
+		// The route's own upstream is a Backend: policies see its current record as the
+		// default upstream. A Backend that doesn't exist leaves an empty one; routing then
+		// fails closed.
+		ec.defaultUpstream = defaultBackendUpstream(ec.defaultBackend)
+	}
 	ec.buildRequestContexts(req.GetRequestHeaders(), routeMetadata)
 
 	// req.Attributes lives on the ProcessingRequest, not the HttpHeaders message
@@ -1302,6 +1309,7 @@ type RouteMetadata struct {
 	AgentID                 string
 	EnvironmentID           string
 	DefaultUpstreamCluster  string            // Default cluster for dynamic cluster routing
+	DefaultBackend          string            // Global Backend the route's own upstream names, if any
 	UpstreamBasePath        string            // Base path for the upstream (e.g., /anything)
 	UpstreamDefinitionPaths map[string]string // Maps upstream definition names to their URL base paths
 
