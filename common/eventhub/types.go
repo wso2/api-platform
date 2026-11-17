@@ -55,6 +55,8 @@ const (
 	EventTypeWebhookSecret EventType = "WEBHOOK_SECRET"
 	// EventTypeBudget represents a budget change event
 	EventTypeBudget EventType = "BUDGET"
+	// EventTypeBackend represents a gateway-wide Backend change event
+	EventTypeBackend EventType = "BACKEND"
 
 	// EmptyEventData is the canonical JSON payload for events that do not
 	// require additional data beyond the top-level event fields.

@@ -668,3 +668,24 @@ func TestRouteMetadataCarriesAgentAndEnvironmentWhenStamped(t *testing.T) {
 	assert.Equal(t, "support-agent", meta["agent_id"])
 	assert.Equal(t, "production", meta["environment_id"])
 }
+
+// A route whose own upstream is a global Backend names it for the policy engine. Every other
+// route omits the field, so its resource stays byte-identical.
+func TestRouteWithABackendUpstreamNamesIt(t *testing.T) {
+	rdc := restRDC()
+	rdc.Routes["GET|/petstore/v1/pets|localhost"].Upstream = models.RouteUpstream{
+		UseClusterHeader: true,
+		DefaultBackend:   "catalog",
+	}
+
+	resources, err := testTranslator().TranslateRuntimeConfigs([]*models.RuntimeDeployConfig{rdc})
+	require.NoError(t, err)
+	routes := resources[RouteConfigTypeURL]
+
+	withBackend := decodeRouteConfig(t, routes["GET|/petstore/v1/pets|localhost"])
+	assert.Equal(t, "catalog", withBackend["default_backend"])
+	assert.NotContains(t, withBackend, "default_upstream_cluster", "no compiled-in cluster to fall back to")
+	assert.NotContains(t, withBackend, "default_upstream", "the engine reads the Backend's current record")
+
+	assert.NotContains(t, decodeRouteConfig(t, routes["POST|/petstore/v1/pets|localhost"]), "default_backend")
+}

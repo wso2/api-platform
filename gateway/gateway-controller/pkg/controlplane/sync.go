@@ -773,7 +773,9 @@ func (c *Client) pushGatewayArtifacts() {
 	// control plane cannot import yet is left out rather than pushed.
 	full := make([]*models.StoredConfig, 0, len(configs))
 	for _, meta := range configs {
-		if !models.IsControlPlaneSyncedKind(meta.Kind) {
+		if meta.Kind == models.KindBackend || !models.IsControlPlaneSyncedKind(meta.Kind) {
+			// Gateway-wide Backends are not imported by the control plane yet; they stay
+			// gateway-local until it can manage them.
 			continue
 		}
 		cfg, err := c.db.GetConfig(meta.UUID)

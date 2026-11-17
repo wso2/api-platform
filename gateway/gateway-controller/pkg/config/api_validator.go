@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,8 +194,6 @@ func (v *APIValidator) validateUpstreamUrl(label string, upUrl *string) []Valida
 }
 
 func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDefinitions *[]api.UpstreamDefinition) []ValidationError {
-	var errors []ValidationError
-
 	if ref == nil || strings.TrimSpace(*ref) == "" {
 		return []ValidationError{
 			{
@@ -206,32 +205,26 @@ func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDe
 
 	refName := strings.TrimSpace(*ref)
 
-	// Check if upstream definitions are provided
-	if upstreamDefinitions == nil || len(*upstreamDefinitions) == 0 {
-		errors = append(errors, ValidationError{
-			Field:   "spec.upstream." + label + ".ref",
-			Message: fmt.Sprintf("Referenced upstream definition '%s' not found: no upstreamDefinitions provided", refName),
-		})
-		return errors
-	}
-
-	// Check if the referenced definition exists
-	found := false
-	for _, def := range *upstreamDefinitions {
-		if def.Name == refName {
-			found = true
-			break
+	// An entry of the API's own upstreamDefinitions takes precedence.
+	if upstreamDefinitions != nil {
+		for _, def := range *upstreamDefinitions {
+			if def.Name == refName {
+				return nil
+			}
 		}
 	}
 
-	if !found {
-		errors = append(errors, ValidationError{
-			Field:   "spec.upstream." + label + ".ref",
-			Message: fmt.Sprintf("Referenced upstream definition '%s' not found in upstreamDefinitions", refName),
-		})
+	// Any other name refers to the gateway-wide Backend of that name. It need not exist yet:
+	// requests get 503 until it does, and the deploy response warns about it.
+	if IsValidBackendName(refName) {
+		return nil
 	}
 
-	return errors
+	return []ValidationError{{
+		Field: "spec.upstream." + label + ".ref",
+		Message: fmt.Sprintf("Referenced upstream '%s' is not an entry of upstreamDefinitions, and it is not a valid "+
+			"Backend name either (3 to 40 lowercase letters, digits and single hyphens)", refName),
+	}}
 }
 
 // validateUpstreamDefinitions validates the upstreamDefinitions array. Delegates to the shared
@@ -368,6 +361,17 @@ func validateUpstreamDefinitionsList(fieldPrefix string, definitions *[]api.Upst
 						Field:   fmt.Sprintf("%s[%d].upstreams[%d].url", fieldPrefix, i, j),
 						Message: "URL must not include a fragment; only host[:port] is used",
 					})
+				}
+
+				// url.Parse checks a port's syntax but not its range. An out-of-range port would
+				// reach the cluster as an invalid port value and Envoy would reject the update.
+				if port := parsedURL.Port(); port != "" {
+					if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+						errors = append(errors, ValidationError{
+							Field:   fmt.Sprintf("%s[%d].upstreams[%d].url", fieldPrefix, i, j),
+							Message: "URL port must be between 1 and 65535",
+						})
+					}
 				}
 			}
 
