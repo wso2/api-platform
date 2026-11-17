@@ -46,6 +46,7 @@ var managementCollections = map[cleanup.Kind]string{
 	cleanup.KindModel:               "/models",
 	cleanup.KindModelEndpoint:       "/model-endpoints",
 	cleanup.KindBudget:              "/budgets",
+	cleanup.KindBackend:             "/backends",
 }
 
 // RegisterDeleters registers how the cleanup sweep deletes each resource kind a gateway
