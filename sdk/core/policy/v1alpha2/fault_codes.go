@@ -218,6 +218,10 @@ const (
 	FaultCodeResolutionBadRequest = "905006"
 	// FaultCodeResolutionUnsupportedEncoding is a content coding the gateway cannot decode.
 	FaultCodeResolutionUnsupportedEncoding = "905007"
+	// FaultCodeBackendUnavailable is a request routed to a global Backend the gateway does not
+	// hold — a fixed target that is not deployed yet, or one removed while the request was in
+	// flight. The request fails closed rather than falling back to another upstream.
+	FaultCodeBackendUnavailable = "905008"
 )
 
 // Guardrail error codes for FaultDetails.Code, for a guardrail that rejected content.
@@ -407,6 +411,15 @@ const (
 	// endpoint, so the code cannot tell a caller which models exist. Pair it with
 	// FaultTypeRouting and DirectionRequest.
 	FaultCodeModelNotFound = "960006"
+	// FaultCodeNoBackendAvailable is a backend-routing policy that can route the request to no
+	// Backend it may use: the value it chose names none, or one outside the API's allowlist,
+	// or the Backend it chose can't take the request. The policy could not route, so the
+	// request never reached an upstream.
+	//
+	// The Backend counterpart of FaultCodeNoModelAvailable. Not FaultCodeBackendUnavailable:
+	// that is the engine failing to reach a Backend a policy did choose. Pair it with
+	// FaultTypeMediation and DirectionRequest.
+	FaultCodeNoBackendAvailable = "960007"
 )
 
 // Blocks a policy may allocate in.
