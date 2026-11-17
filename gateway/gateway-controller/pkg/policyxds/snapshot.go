@@ -515,6 +515,12 @@ func (t *Translator) createRouteConfigResource(
 		data["default_upstream"] = route.Upstream.Default.ToMap()
 	}
 
+	// A route whose own upstream is a global Backend. Omitted otherwise, so every other route's
+	// resource stays byte-identical.
+	if route.Upstream.DefaultBackend != "" {
+		data["default_backend"] = route.Upstream.DefaultBackend
+	}
+
 	return toAnyResource(data, RouteConfigTypeURL)
 }
 
