@@ -44,7 +44,7 @@ Ranges above decide the *category*. This decides who may allocate a number at al
 | `900000`–`904999` | Reserved (data plane) | Reuse only. Frontier is `904015`. |
 | `905000`–`905999` | This gateway (engine) | Conditions the reserved blocks do not cover. |
 | `906000`–`906399` | This gateway (guardrail) | Every guardrail rejection. See below. |
-| `960000`–`964999` | WSO2-shipped policies | `960000`–`960005` are shared by every shipped policy; see below. |
+| `960000`–`964999` | WSO2-shipped policies | `960000`–`960006` are shared by every shipped policy; see below. |
 | `965000`–`969999` | **Reserved for users** | See below. |
 | `990000`–`999999` | Reserved (control plane) | Not for data-plane bodies. |
 
@@ -86,10 +86,46 @@ it takes next.
 | Route has no policy chain | `905005` |
 | Resolver could not turn the request into an operation | `905006` |
 | Content coding the gateway cannot decode | `905007` |
+| A request routed to a global Backend the gateway can't reach | `905008` |
 | Resolver found no operation for the request | `900906` |
 
 `905005` is distinct from `905003` because it is a different thing to fix: the chain never
 arrived, rather than arrived and failed. Both are opaque 500s to the caller.
+
+`905008` is a `503` with the body
+`{"error":"Service Unavailable","message":"The request could not be processed.","error_id":"<id>"}`.
+The engine answers it for a fixed `targetUpstream`, or an API's own `upstream.main.ref` or
+`upstream.sandbox.ref`, that names neither one of the API's upstream definitions nor a Backend on
+the gateway (for example a Backend not created yet), a Backend removed while the request was in
+flight, a Backend that moved to a new revision after a policy checked it (for example against a
+dynamic-endpoint's `availableBackends`), which the log marks with
+`revision_changed=true`, a templated Backend routed to without a valid key, which the log marks
+with `key_rejected=true`, and a templated Backend whose key expands its host to a hostname the
+network access control denies, which the log marks with `host_refused=true`. The request fails closed rather than falling back to the API's
+own upstream, and the gateway doesn't retry it. Subsequent requests succeed once the Backend
+exists on the gateway that serves them, with no change to the API, provided that a Backend
+chosen through `availableBackends` is still on the list; one that isn't gets dynamic-endpoint's
+answer for a value that names no allowed Backend. The Backend name goes to
+the log under the `x-error-id`, never to the caller.
+
+dynamic-endpoint answers every request it can't route with the same `503` and the body
+`{"error":"Service Unavailable","message":"The request could not be processed."}`, and records
+it as the shared policy fault `960006` (`FaultCodeNoBackendAvailable`): no allowed Backend while
+`onNoMatch` is `reject`, an expression that fails or returns something other than a string, and
+a templated Backend without a valid key. The caller can't tell these apart, or tell them from the
+engine's own `905008`, so it can't probe which Backends exist.
+
+`905008` covers the decision the policy engine makes. Once it has answered, Envoy routes the
+request to the cluster it named. After a Backend update, the gateway removes the previous
+revision's cluster as soon as the policy engine holds the new record. A request the engine routed
+to that cluster just before can reach Envoy just after, in a window of milliseconds. Envoy then
+answers with its own `503` (response flag `NC`, no cluster), without a `905008` body.
+
+A templated Backend's host is resolved per request. When it does not resolve, or resolves only to
+addresses the gateway's network access control refuses, the router answers `503`, and fault
+policies and the error response formatter see an upstream it could not reach (`101503`). When the
+DNS cache is full (`router.upstream.backend_dns_cache.max_hosts`), they see an unavailable
+upstream (`303001`).
 
 Resolution failures are coded by the **status**, never one code per internal failure kind. The
 status already tells a caller which class of thing went wrong, so a code tracking it discloses
@@ -131,6 +167,7 @@ A policy describes its own rejection, so these are the policy's to choose. Reuse
 | A model-routing policy has no model left to route to | `960003` | `FaultCodeNoModelAvailable` |
 | A request header could not be used | `960004` | `FaultCodeInvalidRequestHeader` |
 | The request path or query string could not be used | `960005` | `FaultCodeInvalidRequestURI` |
+| A backend-routing policy has no Backend it may route the request to | `960006` | `FaultCodeNoBackendAvailable` |
 
 ### Guardrail codes: `906000`–`906399`
 
@@ -202,6 +239,7 @@ policy's name already reaches the fault chain and analytics as `FaultDetails.Pol
 | `960003` | `FaultCodeNoModelAvailable` | a model-routing policy has no model left to send the request to — every configured model suspended or excluded. Not `303001`: the router was never asked. |
 | `960004` | `FaultCodeInvalidRequestHeader` | a request header the policy needed is missing, malformed, or contradicts the body — for example an MCP mirrored header that does not match the JSON-RPC message. The failure is the caller's. |
 | `960005` | `FaultCodeInvalidRequestURI` | the request path or query string the policy needed could not be used — a query string that does not parse, a path that does not match the shape the policy rewrites. The failure is the caller's. |
+| `960006` | `FaultCodeNoBackendAvailable` | a backend-routing policy can route the request to no Backend it may use — the value it chose names none, or one outside the API's allowlist, or the Backend it chose can't take the request. The request never reached an upstream. |
 
 The block is deliberately outside every classification range, so a code in it is categorised as
 `other`. That is the correct outcome rather than a limitation — the ranges encode an existing

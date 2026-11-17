@@ -133,6 +133,7 @@ type RouteMetadataEntry struct {
 	ProviderName            string            `json:"provider_name,omitempty"`
 	ProjectID               string            `json:"project_id,omitempty"`
 	DefaultUpstreamCluster  string            `json:"default_upstream_cluster"`
+	DefaultBackend          string            `json:"default_backend,omitempty"`
 	UpstreamBasePath        string            `json:"upstream_base_path"`
 	UpstreamDefinitionPaths map[string]string `json:"upstream_definition_paths"`
 
