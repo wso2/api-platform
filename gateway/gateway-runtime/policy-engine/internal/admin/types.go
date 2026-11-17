@@ -135,6 +135,7 @@ type RouteMetadataEntry struct {
 	AgentID                 string            `json:"agent_id,omitempty"`
 	EnvironmentID           string            `json:"environment_id,omitempty"`
 	DefaultUpstreamCluster  string            `json:"default_upstream_cluster"`
+	DefaultBackend          string            `json:"default_backend,omitempty"`
 	UpstreamBasePath        string            `json:"upstream_base_path"`
 	UpstreamDefinitionPaths map[string]string `json:"upstream_definition_paths"`
 	UpstreamDefinitionURLs  map[string]string `json:"upstream_definition_urls,omitempty"`
