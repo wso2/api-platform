@@ -68,6 +68,9 @@ services:
       - APIP_EGW_CONTROLPLANE_ENABLED=true
       - APIP_EGW_LOGGING_LEVEL=debug
       - APIP_EGW_CONTROLPLANE_XDS_ADDRESS=gateway-controller:18001
+      # Traces go to otel-collector:4317 (the default endpoint).
+      - APIP_EGW_TRACING_ENABLED=${APIP_EGW_TRACING_ENABLED:-false}
+      - APIP_EGW_TRACING_INSECURE=true
     extra_hosts:
       # Allow callbacks to services running on the Docker host (useful on Linux).
       - "host.docker.internal:host-gateway"
@@ -111,6 +114,27 @@ services:
     #   retries: 15
     networks:
       - egw-network
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"   # Jaeger UI
+    networks:
+      - egw-network
+    profiles: ["tracing"]
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.112.0
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./observability/otel-collector/config.yaml:/etc/otel-collector-config.yaml:ro
+    networks:
+      - egw-network
+    depends_on:
+      - jaeger
+    profiles: ["tracing"]
 
 networks:
   egw-network:

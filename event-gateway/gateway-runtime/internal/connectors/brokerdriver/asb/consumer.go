@@ -32,8 +32,10 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus/admin"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // messageReceiver is the subset of *azservicebus.Receiver the consume path uses,
@@ -122,6 +124,7 @@ type Consumer struct {
 
 	driver  *ASBBrokerDriver
 	groupID string
+	host    string // the namespace host, recorded on receive spans
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -218,6 +221,7 @@ func (c *Consumer) reopen(ctx context.Context) error {
 
 	_ = c.receiver.Close(ctx)
 	c.receiver = receiver
+	c.host = conn.host
 	return nil
 }
 
@@ -247,12 +251,21 @@ func (c *Consumer) handleMessageWithBudget(ctx context.Context, rm *azservicebus
 
 	msg := receivedMessageToMessage(rm, c.topic)
 
-	handlerErr, lockHeld := c.runHandler(ctx, msg, budget, renewInterval,
+	// Declared before the span so the deferred close can report the handler's
+	// outcome, whichever branch below returns.
+	var handlerErr error
+
+	ctx, span := startReceiveSpan(ctx, c.topic, c.groupID, c.host, rm)
+	defer func() { endSpan(span, handlerErr) }()
+
+	var lockHeld bool
+	handlerErr, lockHeld = c.runHandler(ctx, msg, budget, renewInterval,
 		func(renewCtx context.Context) error {
 			return c.receiver.RenewMessageLock(renewCtx, rm, nil)
 		})
 
 	if !lockHeld && ctx.Err() == nil {
+		span.AddEvent(eventLockLost)
 		slog.Warn("Left ASB message unsettled: lock no longer held",
 			"topic", c.topic,
 			"subscription", c.groupID,
@@ -264,15 +277,19 @@ func (c *Consumer) handleMessageWithBudget(ctx context.Context, rm *azservicebus
 
 	if c.mode == settleOnHandlerResult && handlerErr != nil {
 		reason := "handler-failed"
-		desc := handlerErr.Error()
-		if err := c.receiver.DeadLetterMessage(ctx, rm, &azservicebus.DeadLetterOptions{
+		desc := tracing.SafeError(handlerErr).Error()
+		dlSpan := startDeadLetterSpan(ctx, c.topic, c.host, reason, desc)
+		err := c.receiver.DeadLetterMessage(ctx, rm, &azservicebus.DeadLetterOptions{
 			Reason:           &reason,
 			ErrorDescription: &desc,
-		}); err != nil {
+		})
+		endSpan(dlSpan, err)
+		if err != nil {
 			c.reportSettleFailure(ctx, "Failed to dead-letter ASB message", err)
 			return
 		}
 
+		span.SetAttributes(semconv.MessagingServicebusDispositionStatusDeadLetter)
 		slog.Warn("Dead-lettered ASB message: delivery failed permanently",
 			"topic", c.topic,
 			"subscription", c.groupID,
@@ -296,6 +313,7 @@ func (c *Consumer) handleMessageWithBudget(ctx context.Context, rm *azservicebus
 		c.reportSettleFailure(ctx, "Failed to complete ASB message", err)
 		return
 	}
+	span.SetAttributes(semconv.MessagingServicebusDispositionStatusComplete)
 }
 
 // runHandler runs the handler with the message lock held open, reporting whether
@@ -470,6 +488,7 @@ func newMultiTopicConsumer(e *ASBBrokerDriver, groupID string, topics []string, 
 			ephemeral: ephemeral,
 			driver:    e,
 			groupID:   subscriptionName,
+			host:      conn.host,
 		})
 	}
 

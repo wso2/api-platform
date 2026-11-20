@@ -84,11 +84,14 @@ func newConn(cfg ConnectionConfig, adminOpts *admin.ClientOptions) (*nsConn, err
 		_ = client.Close(context.Background())
 		return nil, fmt.Errorf("failed to create asb admin client: %w", err)
 	}
+	host := namespaceHost(cfg)
+	publisher := NewPublisher(client)
+	publisher.host = host
 	return &nsConn{
-		host:      namespaceHost(cfg),
+		host:      host,
 		client:    client,
 		admin:     adminClient,
-		publisher: NewPublisher(client),
+		publisher: publisher,
 	}, nil
 }
 

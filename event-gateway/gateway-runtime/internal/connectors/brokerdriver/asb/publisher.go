@@ -49,6 +49,7 @@ const (
 	applicationPropertyTombstone = "x-eventgateway-tombstone"
 	applicationPropertyKey       = "x-eventgateway-key"
 	applicationPropertyHeaders   = "x-eventgateway-headers"
+	applicationPropertyLabel     = "x-eventgateway-label"
 )
 
 const maxMessageIDLength = 128
@@ -60,6 +61,8 @@ type Publisher struct {
 
 	mu      sync.Mutex
 	senders map[string]messageSender
+
+	host string // the namespace host, recorded on publish spans
 }
 
 // NewPublisher creates a new ASB publisher over the shared client.
@@ -84,9 +87,14 @@ func (p *Publisher) Publish(ctx context.Context, topic string, msg *connectors.M
 		return fmt.Errorf("failed to encode message for topic %s: %w", topic, err)
 	}
 
+	ctx, span := startPublishSpan(ctx, topic, p.host, sbMsg)
+
 	if err := sender.SendMessage(ctx, sbMsg, nil); err != nil {
-		return fmt.Errorf("failed to publish to topic %s: %w", topic, err)
+		wrapped := fmt.Errorf("failed to publish to topic %s: %w", topic, err)
+		endSpan(span, wrapped)
+		return wrapped
 	}
+	endSpan(span, nil)
 	return nil
 }
 

@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/binding"
@@ -126,6 +127,10 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 		cfg.Channel.Name, cfg.Channel.Channels,
 	)
 
+	apiPath := strings.Trim(binding.WebSubApiBasePath(cfg.Channel.Context, cfg.Channel.Version), "/")
+	hubHandler.apiPath = apiPath
+	webhookHandler.apiPath = apiPath
+
 	return &WebSubReceiver{
 		hubHandler:     hubHandler,
 		webhookHandler: webhookHandler,
@@ -188,8 +193,8 @@ func (e *WebSubReceiver) Start(ctx context.Context) error {
 
 	basePath := binding.WebSubApiBasePath(e.channel.Context, e.channel.Version)
 	if e.mux != nil {
-		e.mux.Handle(basePath+"/hub", e.hubHandler)
-		e.mux.Handle(basePath+"/webhook-receiver", e.webhookHandler)
+		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", e.hubHandler))
+		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", e.webhookHandler))
 	}
 
 	slog.Info("WebSub receiver started",

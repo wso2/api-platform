@@ -27,9 +27,13 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/subscription"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // HubHandler implements the WebSub hub handler for subscribe/unsubscribe.
@@ -45,6 +49,7 @@ type HubHandler struct {
 	consumerMgr  *ConsumerManager
 	syncProducer *subscription.SyncProducer
 	defaultLease int
+	apiPath      string // e.g. "orders/v1", for readable span names
 }
 
 // NewHubHandler creates a new hub handler for subscribe/unsubscribe.
@@ -93,6 +98,10 @@ func (h *HubHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mode := r.FormValue("hub.mode")
+	trace.SpanFromContext(r.Context()).SetAttributes(
+		attribute.String(attrHubMode, mode),
+		attribute.String(attrChannel, r.FormValue("hub.topic")),
+	)
 	switch mode {
 	case "subscribe":
 		h.handleSubscribe(w, r)
@@ -202,7 +211,7 @@ func (h *HubHandler) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 
 	// Publish subscription state to sync topic.
 	if h.syncProducer != nil {
-		if err := h.syncProducer.PublishSubscription(r.Context(), sub); err != nil {
+		if err := h.syncProducer.PublishSubscription(h.syncContext(r.Context()), sub); err != nil {
 			slog.Error("Failed to sync subscription", "error", err)
 		}
 	}
@@ -280,7 +289,7 @@ func (h *HubHandler) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 
 	// Publish tombstone to sync topic so all instances honour the unsubscription on restart.
 	if h.syncProducer != nil {
-		if err := h.syncProducer.PublishTombstone(r.Context(), topic, callback); err != nil {
+		if err := h.syncProducer.PublishTombstone(h.syncContext(r.Context()), topic, callback); err != nil {
 			slog.Error("Failed to sync unsubscription", "error", err)
 		}
 	}
@@ -296,6 +305,7 @@ type WebhookReceiverHandler struct {
 	brokerDriver connectors.BrokerDriver
 	bindingName  string
 	channels     map[string]string // channel-name → Kafka topic
+	apiPath      string            // e.g. "orders/v1", for readable span names
 }
 
 // NewWebhookReceiverHandler creates a new webhook receiver handler.
@@ -324,6 +334,7 @@ func (h *WebhookReceiverHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	channelName := r.URL.Query().Get("topic")
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String(attrChannel, channelName))
 	if channelName == "" {
 		http.Error(w, "query parameter 'topic' is required", http.StatusBadRequest)
 		return
@@ -371,7 +382,8 @@ func (h *WebhookReceiverHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := h.publishToBrokerDriver(r.Context(), kafkaTopic, processed); err != nil {
+	ctx := tracing.WithLabel(r.Context(), channelLabel(h.apiPath, channelName))
+	if err := h.publishToBrokerDriver(ctx, kafkaTopic, processed); err != nil {
 		slog.Error("Webhook receiver publish failed",
 			"broker", h.brokerDriver.Type(), "channel", channelName, "topic", kafkaTopic, "error", err)
 		http.Error(w, "publish failed", http.StatusInternalServerError)

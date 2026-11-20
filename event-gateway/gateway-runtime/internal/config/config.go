@@ -47,6 +47,7 @@ type Config struct {
 	ControlPlane ControlPlaneConfig `koanf:"controlplane"`
 	Logging      LoggingConfig      `koanf:"logging"`
 	HTTPClient   HTTPClientConfig   `koanf:"http_client"`
+	Tracing      TracingConfig      `koanf:"tracing"`
 	RuntimeID    string             `koanf:"runtime_id"`
 }
 
@@ -136,6 +137,20 @@ type ControlPlaneConfig struct {
 type LoggingConfig struct {
 	Level  string `koanf:"level"`
 	Format string `koanf:"format"`
+}
+
+// TracingConfig holds OpenTelemetry settings. Off by default, with TLS on unless
+// Insecure is set, since spans carry topic names and callback URLs.
+type TracingConfig struct {
+	Enabled            bool              `koanf:"enabled"`
+	Endpoint           string            `koanf:"endpoint"`
+	Insecure           bool              `koanf:"insecure"`
+	ServiceName        string            `koanf:"service_name"`
+	ServiceVersion     string            `koanf:"service_version"`
+	SamplingRate       float64           `koanf:"sampling_rate"`
+	BatchTimeout       time.Duration     `koanf:"batch_timeout"`
+	MaxExportBatchSize int               `koanf:"max_export_batch_size"`
+	ResourceAttributes map[string]string `koanf:"resource_attributes"`
 }
 
 // HTTPClientConfig configures the shared outbound *http.Client used by WebSub's
@@ -268,6 +283,9 @@ func DefaultConfig() *Config {
 			DefaultLeaseSeconds:        0,
 			SubscriptionsTopicName:     "__subscriptions",
 		},
+		Tracing: TracingConfig{
+			SamplingRate: 1.0,
+		},
 		Logging: LoggingConfig{
 			Level:  "info",
 			Format: "text",
@@ -396,6 +414,8 @@ func mapEnvKey(key string) string {
 		return "runtime_id"
 	case strings.HasPrefix(name, "server_"):
 		return "server." + strings.TrimPrefix(name, "server_")
+	case strings.HasPrefix(name, "tracing_"):
+		return "tracing." + strings.TrimPrefix(name, "tracing_")
 	case strings.HasPrefix(name, "kafka_"):
 		return "kafka." + strings.TrimPrefix(name, "kafka_")
 	case strings.HasPrefix(name, "asb_"):
@@ -438,7 +458,8 @@ func mapEnvValue(path, value string) interface{} {
 			return n
 		}
 	case "kafka.tls", "controlplane.enabled", "server.websub_enabled", "server.websub_tls_enabled",
-		"server.websocket_tls_enabled":
+		"server.websocket_tls_enabled",
+		"tracing.enabled", "tracing.insecure":
 		if b, err := strconv.ParseBool(value); err == nil {
 			return b
 		}
@@ -466,6 +487,10 @@ func splitCSV(value string) []string {
 
 func validate(cfg *Config) error {
 	if err := validateServerPorts(cfg.Server); err != nil {
+		return err
+	}
+
+	if err := validateTracingConfig(cfg.Tracing); err != nil {
 		return err
 	}
 
@@ -772,5 +797,18 @@ func validateReadableFile(filePath, fieldName, enabledFieldName string) error {
 		return fmt.Errorf("failed to close %s file %q after validation: %w", fieldName, trimmedPath, err)
 	}
 
+	return nil
+}
+
+// validateTracingConfig rejects a zero sampling rate: the OTel sampler treats it
+// as unset and would export every span to an operator who asked for none.
+func validateTracingConfig(cfg TracingConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	if cfg.SamplingRate <= 0 || cfg.SamplingRate > 1 {
+		return fmt.Errorf("tracing.sampling_rate must be greater than 0 and at most 1 when tracing is enabled, got %v",
+			cfg.SamplingRate)
+	}
 	return nil
 }

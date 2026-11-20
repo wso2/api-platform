@@ -50,7 +50,7 @@ func (p *SyncProducer) EnsureSyncTopic(ctx context.Context) error {
 // PublishSubscription publishes a subscription state change synchronously.
 // It blocks until the record is acknowledged by Kafka so that the data is
 // durable before the caller (HTTP handler) returns.
-func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription) error {
+func (p *SyncProducer) PublishSubscription(parent context.Context, sub *Subscription) error {
 	sub.RuntimeID = p.runtimeID
 
 	value, err := json.Marshal(sub)
@@ -60,7 +60,8 @@ func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription)
 
 	key := syncKey(sub.Topic, sub.CallbackURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Keeps the caller's trace, not its cancellation, so the record is still written.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 
 	if err := p.driver.Publish(ctx, p.syncTopic, &connectors.Message{
@@ -77,9 +78,9 @@ func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription)
 }
 
 // PublishTombstone publishes a tombstone (deletion) for a subscription synchronously.
-func (p *SyncProducer) PublishTombstone(_ context.Context, topic, callbackURL string) error {
+func (p *SyncProducer) PublishTombstone(parent context.Context, topic, callbackURL string) error {
 	key := syncKey(topic, callbackURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 
 	if err := p.driver.Publish(ctx, p.syncTopic, &connectors.Message{

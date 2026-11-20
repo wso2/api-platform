@@ -403,7 +403,8 @@ type fakeReceiver struct {
 	deadLetterErr error
 	renewErr      error
 
-	deadLetterReason string
+	deadLetterReason      string
+	deadLetterDescription string
 }
 
 func (f *fakeReceiver) ReceiveMessages(context.Context, int, *azservicebus.ReceiveMessagesOptions) (
@@ -432,6 +433,9 @@ func (f *fakeReceiver) DeadLetterMessage(_ context.Context, _ *azservicebus.Rece
 	f.deadLettered++
 	if options != nil && options.Reason != nil {
 		f.deadLetterReason = *options.Reason
+	}
+	if options != nil && options.ErrorDescription != nil {
+		f.deadLetterDescription = *options.ErrorDescription
 	}
 	return nil
 }

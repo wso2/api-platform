@@ -511,6 +511,29 @@ metrics_port = 9003
 	}
 }
 
+func TestValidateTracingConfig_RejectsASamplingRateThatExportsNothing(t *testing.T) {
+	cases := map[string]struct {
+		cfg     TracingConfig
+		wantErr bool
+	}{
+		"disabled with a zero rate is fine":   {TracingConfig{Enabled: false, SamplingRate: 0}, false},
+		"enabled with a zero rate is refused": {TracingConfig{Enabled: true, SamplingRate: 0}, true},
+		"enabled with a negative rate":        {TracingConfig{Enabled: true, SamplingRate: -0.5}, true},
+		"enabled above one":                   {TracingConfig{Enabled: true, SamplingRate: 1.5}, true},
+		"enabled at one":                      {TracingConfig{Enabled: true, SamplingRate: 1}, false},
+		"enabled at a fraction":               {TracingConfig{Enabled: true, SamplingRate: 0.1}, false},
+	}
+	for name, tc := range cases {
+		err := validateTracingConfig(tc.cfg)
+		if tc.wantErr && err == nil {
+			t.Errorf("%s: expected an error, got nil", name)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}
+
 func TestLoadAppliesASBNamespacePoolEnvironmentOverrides(t *testing.T) {
 	t.Setenv("APIP_EGW_ASB_NAMESPACE", "example.servicebus.windows.net")
 	t.Setenv("APIP_EGW_ASB_SUBSCRIPTION_ID", "00000000-1111-2222-3333-444444444444")
