@@ -57,6 +57,7 @@ var cleanupCreationMethods = map[string]struct{}{
 	"createResourceFromTemplate": {},
 	"deployAPIThroughMCP":        {},
 	"trackMCPToolResource":       {},
+	"trackMCPIDResource":         {},
 }
 
 func main() {

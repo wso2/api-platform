@@ -792,6 +792,7 @@ blocks:
         db:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
+      - name: a2a-trip-planner
     runners:
       - name: gateway-controller-mcp
         tags: "gateway-version>1.2.1"

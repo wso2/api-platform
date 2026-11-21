@@ -1672,6 +1672,7 @@ var resourceKinds = map[string]struct{ declared, collection string }{
 	"Model":                 {"Model", collModels},
 	"model endpoint":        {"ModelEndpoint", collEndpoints},
 	"Budget":                {"Budget", collBudgets},
+	"Secret":                {"Secret", collSecrets},
 }
 
 // kindFromDefinition returns the top-level kind a definition declares.
@@ -3157,6 +3158,7 @@ const (
 	collModels       = "/models"
 	collEndpoints    = "/model-endpoints"
 	collBudgets      = "/budgets"
+	collSecrets      = "/secrets"
 )
 
 // mutateResource creates, replaces or removes a controller resource and waits for the change
@@ -3349,6 +3351,8 @@ func cleanupKindForCollection(collection string) (cleanup.Kind, bool) {
 		return cleanup.KindModelEndpoint, true
 	case collBudgets:
 		return cleanup.KindBudget, true
+	case collSecrets:
+		return cleanup.KindSecret, true
 	default:
 		return cleanup.Kind{}, false
 	}
