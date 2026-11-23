@@ -118,6 +118,12 @@
         });
     }
 
+    // Each artifact family has its own key routes (/apis does not match MCP servers or
+    // agents); anything unexpected falls back to /apis.
+    function keysResourceBase(value) {
+        return value === '/mcp-servers/' || value === '/agents/' ? value : '/apis/';
+    }
+
     /* ── Submit associate ──────────────────────────────────────── */
 
     if (submitBtn) {
@@ -127,7 +133,9 @@
             submitBtn.disabled = true;
             try {
                 const selectedApiId = apiSelect ? apiSelect.value : '';
-                const response = await fetch(apiPortalApi.root('/apis/' + encodeURIComponent(selectedApiId) + '/api-keys/associate'), {
+                const selected = keysByApi.find(function (a) { return a.apiId === selectedApiId; });
+                const base = keysResourceBase(selected && selected.resourceBase);
+                const response = await fetch(apiPortalApi.root(base + encodeURIComponent(selectedApiId) + '/api-keys/associate'), {
                     method: 'POST', credentials: 'same-origin',
                     headers: jsonMutationHeaders(), body: JSON.stringify({ keyId: keySelect.value, appId: appId }),
                 });
@@ -156,7 +164,8 @@
             if (!keyId || !keyApiId) return;
             btn.disabled = true;
             try {
-                const response = await fetch(apiPortalApi.root('/apis/' + encodeURIComponent(keyApiId) + '/api-keys/dissociate'), {
+                const base = keysResourceBase(btn.getAttribute('data-resource-base'));
+                const response = await fetch(apiPortalApi.root(base + encodeURIComponent(keyApiId) + '/api-keys/dissociate'), {
                     method: 'POST', credentials: 'same-origin',
                     headers: jsonMutationHeaders(), body: JSON.stringify({ keyId: keyId }),
                 });

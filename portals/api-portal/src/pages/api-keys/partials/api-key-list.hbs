@@ -24,9 +24,11 @@
   {{else}}
   <h2 class="dp-empty-title">No API keys yet</h2>
   <p class="dp-empty-desc">Generate a key to authenticate requests to this API. You can revoke or regenerate it at any time.</p>
+  {{#unless @root.noNewKeys}}
   <button type="button" class="dp-btn dp-btn--primary dp-btn--lg" id="btn-open-generate-api-key-empty" style="margin-top:1.5rem;">
     <i class="bi bi-plus"></i> Generate API key
   </button>
+  {{/unless}}
   {{/if}}
 </div>
 
