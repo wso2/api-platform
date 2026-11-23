@@ -512,7 +512,6 @@ function handleError(res, error) {
             status: 'error',
             code: 'COMMON_VALIDATION_ERROR',
             message: 'Bad Request',
-            // A validator that collects every problem (agents) lists them all in `details`.
             errors: error.errors || (Array.isArray(error.details) && error.details.length
                 ? error.details.map((message) => ({ message }))
                 : [{ message: error.message }]),
@@ -1227,6 +1226,8 @@ function validateScripts(strContent) {
             // AI agent data island, MCP variant (pages/mcp-landing/page.hbs) — same island
             // plus the resourcePath that points the prompt at /mcp/{handle}.md.
             "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"mcp\"}</script>",
+            // AI agent data island, agent variant (pages/agent-landing/page.hbs).
+            "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"agent\"}</script>",
             // Home discover data island (pages/home/page.hbs)
             "<script type=\"application/json\" id=\"homeDiscoverData\">{\"baseUrl\":\"{{baseUrl}}\"}</script>",
             // Existing-subs bootstrap (api-landing/partials/api-subscription-plans.hbs)
@@ -1527,7 +1528,7 @@ function filterAllowedAPIs(searchResults, allowedAPIs) {
  */
 const resolveApiIdInView = async (orgId, apiHandle, viewName) => {
     const apiDao = require('../dao/apiDao');
-    // Agents are served only by their own pages (/agent/{handle}), never as an API or MCP server.
+    // Agents are served only by their own /agent/{handle} pages.
     const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
     if (!apiId) {
         const err = new Error('API not found in this view');
@@ -1559,10 +1560,8 @@ const requireArtifactType = (type) => (req, res, next) => {
 };
 
 /**
- * Admin REST counterpart of requireArtifactType: refuses every call to a resource
- * family whose artifact type is not in [api_portal.artifacts] enabled_types, so a
- * push into a portal that doesn't serve the type fails loudly instead of storing
- * something no page shows. Answers 404 in the shared error shape.
+ * REST counterpart of requireArtifactType: 404 for a resource family whose artifact type
+ * is not enabled, so a push into a portal that doesn't serve it fails loudly.
  */
 const requireArtifactTypeForApi = (type) => (req, res, next) => {
     if (type && artifactTypeEnabled(type)) {
