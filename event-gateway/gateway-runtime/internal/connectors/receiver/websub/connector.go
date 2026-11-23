@@ -29,6 +29,7 @@ import (
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/subscription"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // Options holds WebSub-specific configuration passed at registration time.
@@ -91,6 +92,11 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create deliverer: %w", err)
+	}
+	deliverer.apiAttrs = tracing.APIAttributes(cfg.Channel.Name, cfg.Channel.Version, cfg.Channel.Context, cfg.Channel.Mode)
+	deliverer.topicChannels = make(map[string]string, len(cfg.Channel.Channels))
+	for channel, topic := range cfg.Channel.Channels {
+		deliverer.topicChannels[topic] = channel
 	}
 
 	// Create consumer manager for per-callback consumers.
@@ -193,8 +199,9 @@ func (e *WebSubReceiver) Start(ctx context.Context) error {
 
 	basePath := binding.WebSubApiBasePath(e.channel.Context, e.channel.Version)
 	if e.mux != nil {
-		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", e.hubHandler))
-		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", e.webhookHandler))
+		apiAttrs := tracing.APIAttributes(e.channel.Name, e.channel.Version, e.channel.Context, e.channel.Mode)
+		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", apiAttrs, e.hubHandler))
+		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", apiAttrs, e.webhookHandler))
 	}
 
 	slog.Info("WebSub receiver started",

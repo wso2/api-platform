@@ -39,6 +39,8 @@ const tracerName = "github.com/wso2/api-platform/event-gateway/gateway-runtime/i
 const (
 	attrHubMode       = "websub.hub.mode"
 	attrChannel       = "websub.channel"
+	attrCallback      = "websub.callback.url"
+	attrLeaseSeconds  = "websub.lease_seconds"
 	attrAttempts      = "websub.delivery.attempts"
 	attrRetryDelayMs  = "websub.delivery.retry_delay_ms"
 	eventRetryWaiting = "retry scheduled"
@@ -50,16 +52,16 @@ func tracer() trace.Tracer {
 
 // traceRequests opens a server span for each request, continuing the caller's
 // trace when it sent a traceparent header.
-func traceRequests(route string, next http.Handler) http.Handler {
+func traceRequests(route string, apiAttrs []attribute.KeyValue, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 		ctx, span := tracer().Start(ctx, r.Method+" "+route,
 			trace.WithSpanKind(trace.SpanKindServer),
-			trace.WithAttributes(
+			trace.WithAttributes(append([]attribute.KeyValue{
 				semconv.HTTPRequestMethodKey.String(r.Method),
 				semconv.HTTPRoute(route),
 				semconv.URLPath(r.URL.Path),
-			))
+			}, apiAttrs...)...))
 		defer span.End()
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -84,8 +86,12 @@ func (r *statusRecorder) WriteHeader(status int) {
 
 // startDeliverySpan covers one message's delivery to one subscriber, across
 // every attempt and the waits between them.
-func startDeliverySpan(ctx context.Context, callbackURL, topic string) (context.Context, trace.Span) {
+func (d *Deliverer) startDeliverySpan(ctx context.Context, callbackURL, topic string) (context.Context, trace.Span) {
 	attrs := append(callbackAttributes(callbackURL), semconv.MessagingDestinationName(topic))
+	attrs = append(attrs, d.apiAttrs...)
+	if channel := d.topicChannels[topic]; channel != "" {
+		attrs = append(attrs, attribute.String(attrChannel, channel))
+	}
 	name := "deliver → " + callbackHost(callbackURL)
 	if label := tracing.Label(ctx); label != "" {
 		name = "deliver " + label + " → " + callbackHost(callbackURL)
@@ -177,6 +183,16 @@ func (h *HubHandler) syncContext(ctx context.Context) context.Context {
 		return ctx
 	}
 	return tracing.WithLabel(ctx, "subscription-sync "+h.apiPath)
+}
+
+// safeCallback is the callback without its query or credentials, or "" when it
+// does not parse.
+func safeCallback(callbackURL string) string {
+	u, err := url.Parse(callbackURL)
+	if err != nil || callbackURL == "" {
+		return ""
+	}
+	return tracing.SafeURL(u)
 }
 
 func callbackAttributes(callbackURL string) []attribute.KeyValue {

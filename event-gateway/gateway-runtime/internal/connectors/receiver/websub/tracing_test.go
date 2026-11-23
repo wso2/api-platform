@@ -64,7 +64,12 @@ func TestDeliver_TracesEveryAttemptAndSendsItsTraceparent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	d := &Deliverer{config: DeliveryConfig{MaxRetries: 3, InitialDelayMs: 1, MaxDelayMs: 2}, client: srv.Client()}
+	d := &Deliverer{
+		config:        DeliveryConfig{MaxRetries: 3, InitialDelayMs: 1, MaxDelayMs: 2},
+		client:        srv.Client(),
+		apiAttrs:      tracing.APIAttributes("orders", "v1", "/orders", "websub"),
+		topicChannels: map[string]string{"trace-deliver": "created"},
+	}
 	stale := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	msg := &connectors.Message{Value: []byte("x"), Topic: "trace-deliver", Headers: map[string][]string{"Traceparent": {stale}}}
 	ctx := tracing.WithLabel(context.Background(), "orders/v1/created")
@@ -81,6 +86,12 @@ func TestDeliver_TracesEveryAttemptAndSendsItsTraceparent(t *testing.T) {
 	}
 	if got := attrs(deliver)["url.full"].AsString(); strings.Contains(got, "token") {
 		t.Errorf("url.full = %q leaks the callback's query", got)
+	}
+	if got := attrs(deliver)[attrChannel].AsString(); got != "created" {
+		t.Errorf("channel = %q, want the readable channel created", got)
+	}
+	if got := attrs(deliver)["api_name"].AsString(); got != "orders" {
+		t.Errorf("api_name = %q, want orders", got)
 	}
 
 	var tries []sdktrace.ReadOnlySpan
@@ -113,7 +124,8 @@ func TestDeliver_TracesEveryAttemptAndSendsItsTraceparent(t *testing.T) {
 func TestTraceRequests_ContinuesTheCallersTrace(t *testing.T) {
 	const callerTrace, callerSpan = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
 	route := "/trace-api/v1.0/webhook-receiver"
-	h := traceRequests(route, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	apiAttrs := tracing.APIAttributes("trace-api", "v1.0", "/trace-api", "websub")
+	h := traceRequests(route, apiAttrs, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 
@@ -131,6 +143,51 @@ func TestTraceRequests_ContinuesTheCallersTrace(t *testing.T) {
 	}
 	if got := attrs(s)["http.response.status_code"].AsInt64(); got != http.StatusAccepted {
 		t.Errorf("status = %d, want 202", got)
+	}
+	if got := attrs(s)["api_type"].AsString(); got != "WebSubApi" {
+		t.Errorf("api_type = %q, want WebSubApi", got)
+	}
+}
+
+func TestHubSpan_RecordsTheCallbackWithoutItsQueryAndTheLease(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+
+	for _, tc := range []struct {
+		name, lease string
+		want        int64
+	}{
+		{"sent", "120", 120},
+		{"default", "", 3600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := subscription.NewInMemoryStore("rt-trace")
+			h := &HubHandler{
+				topics:       registryWith("loginSuccess"),
+				store:        store,
+				processor:    passThroughProcessor{},
+				brokerDriver: stubDriver{exists: true},
+				channels:     map[string]string{"loginSuccess": "topic-hash"},
+				defaultLease: 3600,
+				verifier:     &Verifier{store: store, timeout: time.Second, client: &http.Client{}},
+			}
+			route := "/lease-" + tc.name + "/v1/hub"
+			form := "hub.mode=subscribe&hub.topic=loginSuccess&hub.callback=" + srv.URL + "/hook%3Ftoken%3DSECRET123"
+			if tc.lease != "" {
+				form += "&hub.lease_seconds=" + tc.lease
+			}
+			req := httptest.NewRequest(http.MethodPost, route, strings.NewReader(form))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			traceRequests(route, nil, h).ServeHTTP(httptest.NewRecorder(), req)
+
+			s := endedSpan(t, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == "POST "+route })
+			if got := attrs(s)[attrCallback].AsString(); got != srv.URL+"/hook" {
+				t.Errorf("callback = %q, want %q without the query", got, srv.URL+"/hook")
+			}
+			if got := attrs(s)[attrLeaseSeconds].AsInt64(); got != tc.want {
+				t.Errorf("lease = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

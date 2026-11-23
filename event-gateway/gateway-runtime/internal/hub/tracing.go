@@ -27,16 +27,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 const tracerName = "github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/hub"
 
-// Attribute names match the API gateway's policy engine, so both products'
-// policy spans read the same way.
 const (
-	attrAPIName        = "api_name"
-	attrAPIVersion     = "api_version"
-	attrAPIContext     = "api_context"
 	attrPolicyChainKey = "policy_chain_key"
 	attrShortCircuit   = "policy.short_circuit"
 )
@@ -77,12 +73,9 @@ func (h *Hub) traceChain(ctx context.Context, phase, bindingName string, msg *co
 
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "policy_chain."+phase,
 		trace.WithSpanKind(trace.SpanKindInternal),
-		trace.WithAttributes(
-			attribute.String(attrAPIName, bindingName),
-			attribute.String(attrAPIVersion, b.Version),
-			attribute.String(attrAPIContext, b.Context),
+		trace.WithAttributes(append(tracing.APIAttributes(bindingName, b.Version, b.Context, b.Mode),
 			attribute.String(attrPolicyChainKey, chainKeyFor(b, phase)),
-		))
+		)...))
 	defer span.End()
 
 	out, shortCircuited, err := run(ctx, bindingName, msg)

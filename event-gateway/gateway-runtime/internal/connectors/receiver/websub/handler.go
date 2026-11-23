@@ -98,10 +98,14 @@ func (h *HubHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mode := r.FormValue("hub.mode")
-	trace.SpanFromContext(r.Context()).SetAttributes(
+	attrs := []attribute.KeyValue{
 		attribute.String(attrHubMode, mode),
 		attribute.String(attrChannel, r.FormValue("hub.topic")),
-	)
+	}
+	if callback := safeCallback(r.FormValue("hub.callback")); callback != "" {
+		attrs = append(attrs, attribute.String(attrCallback, callback))
+	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attrs...)
 	switch mode {
 	case "subscribe":
 		h.handleSubscribe(w, r)
@@ -177,6 +181,7 @@ func (h *HubHandler) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 		}
 		leaseSeconds = parsed
 	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.Int(attrLeaseSeconds, leaseSeconds))
 
 	sub := &subscription.Subscription{
 		Topic:        topic,

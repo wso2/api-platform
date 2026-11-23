@@ -181,6 +181,27 @@ func Label(ctx context.Context) string {
 	return label
 }
 
+// APIAttributes identify the API on a top-level span. The names match the API
+// gateway's policy engine, so both products' spans read the same way.
+func APIAttributes(name, version, context, mode string) []attribute.KeyValue {
+	return []attribute.KeyValue{
+		attribute.String("api_name", name),
+		attribute.String("api_version", version),
+		attribute.String("api_context", context),
+		attribute.String("api_type", apiType(mode)),
+	}
+}
+
+func apiType(mode string) string {
+	switch mode {
+	case "websub":
+		return "WebSubApi"
+	case "protocol-mediation":
+		return "WebBrokerApi"
+	}
+	return mode
+}
+
 // SafeURL drops the query and credentials, which may carry a subscriber's tokens.
 func SafeURL(u *url.URL) string {
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()

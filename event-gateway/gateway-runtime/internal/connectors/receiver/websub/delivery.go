@@ -55,6 +55,9 @@ type DeliveryConfig struct {
 type Deliverer struct {
 	config DeliveryConfig
 	client *http.Client
+
+	apiAttrs      []attribute.KeyValue
+	topicChannels map[string]string
 }
 
 // NewDeliverer creates a new Deliverer. The delivery HTTP client is built
@@ -90,7 +93,7 @@ func (d *Deliverer) Deliver(ctx context.Context, callbackURL, secret string, msg
 }
 
 func (d *Deliverer) deliverWithRetry(ctx context.Context, callbackURL, secret string, msg *connectors.Message) (err error) {
-	ctx, span := startDeliverySpan(ctx, callbackURL, msg.Topic)
+	ctx, span := d.startDeliverySpan(ctx, callbackURL, msg.Topic)
 	attempts := 0
 	defer func() { endDeliverySpan(span, attempts, err) }()
 

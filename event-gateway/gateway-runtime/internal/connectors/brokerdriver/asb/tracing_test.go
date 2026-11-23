@@ -1,9 +1,11 @@
 package asb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -158,7 +160,7 @@ func TestHandleMessage_ReceiveSpanRecordsRedeliveryAndDisposition(t *testing.T) 
 	}
 }
 
-func TestHandleMessage_KeepsCallbackSecretsOutOfSpanAndDeadLetter(t *testing.T) {
+func TestHandleMessage_KeepsCallbackSecretsOutOfSpanDeadLetterAndLog(t *testing.T) {
 	deliveryErr := fmt.Errorf("delivery request failed: %w", &url.Error{
 		Op: "Post", URL: "http://wh-listener:8090/hook?token=SECRET123", Err: errors.New("connection refused"),
 	})
@@ -170,9 +172,14 @@ func TestHandleMessage_KeepsCallbackSecretsOutOfSpanAndDeadLetter(t *testing.T) 
 		mode:     settleOnHandlerResult,
 		handler:  func(context.Context, *connectors.Message) error { return deliveryErr },
 	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	c.handleMessage(context.Background(), receivedMessage(1))
 
-	texts := []string{receiver.deadLetterDescription}
+	texts := []string{receiver.deadLetterDescription, logs.String()}
 	for _, s := range spanRecorder.Ended() {
 		if s.Name() != "receive trace-secret-deadletter" && s.Name() != "dead_letter trace-secret-deadletter" {
 			continue
@@ -187,7 +194,10 @@ func TestHandleMessage_KeepsCallbackSecretsOutOfSpanAndDeadLetter(t *testing.T) 
 			}
 		}
 	}
-	if len(texts) < 3 {
+	if !strings.Contains(logs.String(), "Dead-lettered ASB message") {
+		t.Fatalf("dead-letter log line not captured: %q", logs.String())
+	}
+	if len(texts) < 4 {
 		t.Fatalf("expected the dead-letter description and the receive span's error, got %q", texts)
 	}
 	for _, text := range texts {
@@ -197,6 +207,30 @@ func TestHandleMessage_KeepsCallbackSecretsOutOfSpanAndDeadLetter(t *testing.T) 
 	}
 	if !strings.Contains(receiver.deadLetterDescription, `"http://wh-listener:8090/hook"`) {
 		t.Errorf("dead-letter description lost the failing host and path: %q", receiver.deadLetterDescription)
+	}
+}
+
+func TestHandleMessage_KeepsCallbackSecretsOutOfTheHandlerErrorLog(t *testing.T) {
+	handlerErr := &url.Error{Op: "Post", URL: "http://wh-listener:8090/hook?token=SECRET123", Err: errors.New("connection refused")}
+	c := &Consumer{
+		topic:    "trace-secret-autocomplete",
+		receiver: &fakeReceiver{},
+		mode:     settleAutoComplete,
+		handler:  func(context.Context, *connectors.Message) error { return handlerErr },
+	}
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	c.handleMessage(context.Background(), receivedMessage(1))
+
+	if !strings.Contains(logs.String(), "Message handler error") {
+		t.Fatalf("handler error log line not captured: %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "SECRET123") {
+		t.Errorf("callback token leaked into the log: %q", logs.String())
 	}
 }
 

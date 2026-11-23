@@ -56,7 +56,7 @@ func TestProcessInbound_PolicySpansNestUnderTheChainSpan(t *testing.T) {
 	eng.RegisterChain("orders-inbound", chain)
 
 	h := NewHub(eng)
-	h.RegisterBinding(ChannelBinding{Name: "orders", Context: "/orders", Version: "v1", InboundChainKey: "orders-inbound"})
+	h.RegisterBinding(ChannelBinding{Name: "orders", Mode: "websub", Context: "/orders", Version: "v1", InboundChainKey: "orders-inbound"})
 	msg := &connectors.Message{Value: []byte("x"), Headers: map[string][]string{}}
 	if _, _, err := h.ProcessInbound(context.Background(), "orders", msg); err != nil {
 		t.Fatalf("ProcessInbound: %v", err)
@@ -81,6 +81,15 @@ func TestProcessInbound_PolicySpansNestUnderTheChainSpan(t *testing.T) {
 		if kv.Key == attrPolicyChainKey && kv.Value.AsString() != "orders-inbound" {
 			t.Errorf("policy_chain_key = %q, want orders-inbound", kv.Value.AsString())
 		}
+	}
+	gotType := ""
+	for _, kv := range chainSpan.Attributes() {
+		if kv.Key == "api_type" {
+			gotType = kv.Value.AsString()
+		}
+	}
+	if gotType != "WebSubApi" {
+		t.Errorf("api_type = %q, want WebSubApi", gotType)
 	}
 }
 

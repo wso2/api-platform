@@ -296,7 +296,7 @@ func (c *Consumer) handleMessageWithBudget(ctx context.Context, rm *azservicebus
 			"sequence_number", rm.SequenceNumber,
 			"delivery_count", rm.DeliveryCount,
 			"reason", reason,
-			"error", handlerErr,
+			"error", desc,
 		)
 		return
 	}
@@ -305,7 +305,7 @@ func (c *Consumer) handleMessageWithBudget(ctx context.Context, rm *azservicebus
 		slog.Error("Message handler error",
 			"topic", c.topic,
 			"sequence_number", rm.SequenceNumber,
-			"error", handlerErr,
+			"error", tracing.SafeError(handlerErr),
 		)
 	}
 
