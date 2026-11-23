@@ -1,0 +1,33 @@
+{{!--
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+--}}
+<div class="aov-endpoint-card">
+  <div class="aov-endpoint-label-row">
+    <span class="aov-endpoint-dot aov-endpoint-dot--{{dot}}"></span>
+    <span class="aov-endpoint-label">{{label}}</span>
+    {{#if detail}}<span class="dp-badge dp-badge--protocol agent-endpoint-detail">{{detail}}</span>{{/if}}
+  </div>
+  <div class="aov-endpoint-url-row">
+    <i class="bi bi-link-45deg agent-endpoint-icon" aria-hidden="true"></i>
+    <pre id="{{idPrefix}}-{{idSuffix}}" class="aov-endpoint-url agent-endpoint-url">{{url}}</pre>
+    <button type="button" class="copy-btn" data-copy-target="{{idPrefix}}-{{idSuffix}}" title="Copy URL" aria-label="Copy {{label}} URL">
+      <span class="copy-btn-icon"><i class="bi bi-copy"></i></span>
+      <span class="copy-btn-check"><i class="bi bi-check"></i> Copied</span>
+    </button>
+  </div>
+</div>
