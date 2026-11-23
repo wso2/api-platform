@@ -6,12 +6,12 @@ This Helm chart deploys the API Platform Gateway Operator, a Kubernetes operator
 
 The Gateway Operator is responsible for:
 - Managing `APIGateway` custom resources (gateway instances)
-- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Budget, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Subscription, SubscriptionPlan)
+- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Budget, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Subscription, SubscriptionPlan), and gateway-wide `Backend` resources (`gateway.choreolabs.com/v1`)
 - Automatically deploying and configuring gateway instances (via the gateway Helm chart)
 - Reconciling gateway state with desired configuration
 - Optionally reconciling Kubernetes Gateway API resources (Gateway, HTTPRoute) for managed gateway classes
 
-The operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`), except `Agent`, which is served at `v1` only. `Budget` is in the group **`gateway.choreolabs.com`**, served at `v1`. `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
+The operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`), except `Agent`, which is served at `v1` only. `Backend` and `Budget` are in the group **`gateway.choreolabs.com`**, served at `v1`. `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
 
 ## Prerequisites
 
@@ -150,7 +150,7 @@ The chart does not create Routes for API traffic. The hostnames a gateway serves
 
 ## Custom Resource Definitions (CRDs)
 
-The chart ships all operator CRDs in the Helm-native `crds/` directory: those of the group `gateway.api-platform.wso2.com` (served at `v1alpha1` and `v1`, with `v1` as the storage version; `APIGateway` is also served at `v2alpha1`) and `Budget`, of the group `gateway.choreolabs.com` (served at `v1`). Helm installs everything under `crds/` automatically on `helm install`.
+The chart ships all operator CRDs in the Helm-native `crds/` directory: those of the group `gateway.api-platform.wso2.com` (served at `v1alpha1` and `v1`, with `v1` as the storage version; `APIGateway` is also served at `v2alpha1`) and `Backend` and `Budget`, of the group `gateway.choreolabs.com` (served at `v1`). Helm installs everything under `crds/` automatically on `helm install`.
 
 > **Important — CRDs are install-only.** Helm applies `crds/` only when a CRD does not already exist, and **never updates or deletes** CRDs on `helm upgrade`, `helm uninstall`, or a re-`helm install` on a cluster where they already exist. This operator **requires the `v1` version to be served**, so:
 > - **Fresh clusters** (no pre-existing `gateway.api-platform.wso2.com` CRDs) get the correct v1+v1alpha1 CRDs and work out of the box.

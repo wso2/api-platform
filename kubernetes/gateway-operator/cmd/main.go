@@ -295,6 +295,7 @@ func main() {
 		{"Budget", controller.NewBudgetReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
 		{"ManagedSecret", controller.NewManagedSecretReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
 		{"Certificate", controller.NewCertificateReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
+		{"Backend", controller.NewBackendReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
 		{"ApiKey", controller.NewApiKeyReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
 		{"SubscriptionPlan", controller.NewSubscriptionPlanReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
 		{"Subscription", controller.NewSubscriptionReconciler(mgr.GetClient(), cfg, appLog, resourceTracker).SetupWithManager},
