@@ -857,6 +857,15 @@
   white-space: nowrap;
 }
 
+/* Key manager form: the "Supports AI agents" switch sits in its own card. */
+.cfg-agents-card {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border, #dfe3ea);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+}
+
 /* The settled-fact field in edit mode: readable, clearly not editable. */
 .cfg-form-input:disabled {
   background: var(--surface-sunken);
@@ -1204,7 +1213,7 @@
   -webkit-backdrop-filter: blur(6px);
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 1050; /* above the fixed navbar (1030) */
 }
 
 .cfg-modal {
@@ -3058,7 +3067,6 @@
 .cfg-spec-chip .cfg-action-btn[hidden] { display: none; }
 
 /* ── Settings → Agents ── */
-/* Step 2: one selectable card per interface; its fields open inside the card. */
 .ag-iface {
   margin-bottom: 12px;
   border: 1px solid var(--border, #dfe3ea);
@@ -3107,7 +3115,6 @@
 .ag-errors-title { margin: 0 0 4px; font-weight: 600; }
 .ag-errors ul { margin: 0; padding-left: 18px; }
 
-/* Agent wizard: definition files use the compact drop zone + chip of the API wizard. */
 .ag-file .ag-file-zone { padding: 14px 16px; justify-content: flex-start; }
 .ag-file-icon { color: var(--primary); font-size: 1rem; flex: none; }
 .ag-file-label { font-size: .844rem; font-weight: 600; color: var(--text-strong); }
@@ -3116,8 +3123,7 @@
 .ag-file .cfg-spec-chip { margin-top: 10px; padding: 10px 12px; }
 .ag-file .cfg-spec-onfile { margin-top: 10px; }
 
-/* Agent wizard, Details step: the optional sections fold. A folded section is a form card
-   whose head is the summary, with a chevron and an "Optional" tag. */
+/* Details step: optional sections as <details> form cards. */
 .ag-fold { padding: 0; }
 .ag-fold-head { display: flex; align-items: center; gap: 12px; padding: 16px 22px; cursor: pointer; list-style: none;
   border-radius: 12px; }
@@ -3132,28 +3138,19 @@
 .ag-fold[open] > .ag-fold-head .ag-fold-chevron { transform: rotate(180deg); }
 .ag-fold[open] > .ag-fold-head { border-bottom: 1px solid var(--border); border-radius: 12px 12px 0 0; }
 .ag-fold-body { padding: 18px 22px 22px; }
-.ag-fold-body--flush { padding: 0; }
 .ag-fold-body > .cfg-form-group + .cfg-form-group { margin-top: 14px; }
-/* Skills and identity step: open sections (not folds), each with an add button. */
 .ag-title-row { display: flex; align-items: center; gap: 8px; }
 .ag-gap-top { margin-top: 18px; }
 .ag-empty-hint { margin: 0 0 12px; padding: 14px 16px; border: 1px dashed var(--border-strong); border-radius: 8px;
   font-size: .8125rem; color: var(--text-subtle); text-align: center; }
 .ag-add-btn { margin-top: 4px; }
 .ag-sec-flush .ag-card-skills-list { border: 1px solid var(--border); border-radius: 8px; }
-/* Model rows: provider, model name, remove, under small column heads. */
 .ag-model-head { display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px; margin-bottom: 4px;
   font-size: .75rem; font-weight: 600; color: var(--text-muted); }
 @media (max-width: 640px) { .ag-model-head { display: none; } }
 .ag-model-remove { width: 32px; justify-content: center; }
 .ag-model { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
 @media (max-width: 640px) { .ag-model { grid-template-columns: 1fr auto; } .ag-model-name { grid-column: 1; } }
-/* What the Agent Card filled in. */
-.ag-card-note { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; font-size: .8125rem; color: var(--text-muted);
-  background: var(--primary-surface); display: flex; gap: 8px; align-items: center; }
-.ag-card-note .bi { color: var(--primary); }
-.ag-from-card { margin-left: 6px; font-size: .6875rem; font-weight: 500; color: var(--primary); background: var(--primary-surface);
-  border-radius: 999px; padding: 1px 8px; }
 .ag-card-skills-count:empty { display: none; }
 .ag-card-skills-count { font-size: .719rem; font-weight: 600; color: var(--primary); background: var(--surface, #fff);
   border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 999px; padding: 1px 8px; }
@@ -3166,8 +3163,7 @@
 .ag-card-skill-tag { font-size: .719rem; color: var(--text-muted); background: var(--surface-sunken); border-radius: 999px; padding: 2px 8px; }
 .ag-card-skills-empty { font-size: .8125rem; color: var(--text-subtle); }
 
-/* Settings → Agents list: one type badge per kind, in the API type badge's shape. */
-/* One line, a little smaller than the API badge, so a row with every kind stays one line high. */
+/* List: one type badge per kind, kept on one line. */
 td.ag-kinds { white-space: nowrap; }
 .ag-kind-badges { display: flex; flex-wrap: nowrap; gap: 4px; }
 .ag-kind-badges .ag-type-badge { padding: 2px 6px; line-height: 1.4; }
