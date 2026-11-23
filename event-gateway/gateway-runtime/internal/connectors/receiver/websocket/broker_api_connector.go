@@ -20,6 +20,7 @@ package websocket
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,8 +28,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/binding"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // BrokerApiOptions holds configuration for WebBrokerApi receiver.
@@ -52,6 +58,13 @@ type WebBrokerApiReceiver struct {
 	mu           sync.Mutex
 	connections  map[string]*brokerApiConnection // connID → connection
 	ctx          context.Context
+	apiAttrs     []attribute.KeyValue
+}
+
+// outboundMsg carries the broker's trace context across the Go channel.
+type outboundMsg struct {
+	sc  trace.SpanContext
+	msg *connectors.Message
 }
 
 // brokerApiConnection represents a single WebSocket connection with bidirectional channels.
@@ -59,7 +72,8 @@ type brokerApiConnection struct {
 	connID          string
 	ws              *websocket.Conn
 	inbound         chan *connectors.Message // client → broker
-	outbound        chan *connectors.Message // broker → client
+	outbound        chan outboundMsg         // broker → client
+	connectSC       trace.SpanContext        // the handshake's span, linked from each message span
 	kafkaConsumer   connectors.Receiver
 	cancel          context.CancelFunc
 	closed          bool
@@ -79,6 +93,7 @@ func NewBrokerApiReceiver(cfg connectors.ReceiverConfig, opts BrokerApiOptions) 
 		brokerDriver: cfg.BrokerDriver,
 		opts:         opts,
 		connections:  make(map[string]*brokerApiConnection),
+		apiAttrs:     tracing.APIAttributes(cfg.Channel.Name, cfg.Channel.Version, cfg.Channel.Context, cfg.Channel.Mode),
 	}
 
 	// Register upgrade handler on shared mux.
@@ -139,12 +154,18 @@ func (e *WebBrokerApiReceiver) Stop(ctx context.Context) error {
 
 // handleUpgrade handles WebSocket upgrade requests.
 func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Request) {
+	ctx, span := e.startConnectSpan(r)
+	status := http.StatusSwitchingProtocols
+	var connErr error
+	defer func() { endConnectSpan(span, status, connErr) }()
+
 	// Extract channel name from X-channel header.
 	xChannelHeader := r.Header.Get("X-channel")
 	channelName := xChannelHeader
 	if channelName == "" {
 		slog.Error("Missing X-channel header in WebSocket connection", "api", e.channel.Name, "remote", r.RemoteAddr)
-		http.Error(w, "Missing X-channel header", http.StatusBadRequest)
+		status = http.StatusBadRequest
+		http.Error(w, "Missing X-channel header", status)
 		return
 	}
 
@@ -152,14 +173,16 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 	channelNamesIface, ok := e.channel.Metadata["channelNames"]
 	if !ok {
 		slog.Error("Missing channelNames in metadata", "api", e.channel.Name, "remote", r.RemoteAddr)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		status = http.StatusInternalServerError
+		http.Error(w, "Internal server error", status)
 		return
 	}
 
 	channelNames, ok := channelNamesIface.([]string)
 	if !ok {
 		slog.Error("Invalid channelNames metadata type", "api", e.channel.Name, "remote", r.RemoteAddr)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		status = http.StatusInternalServerError
+		http.Error(w, "Internal server error", status)
 		return
 	}
 
@@ -173,9 +196,12 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 
 	if !channelExists {
 		slog.Error("Unknown channel in X-channel header", "api", e.channel.Name, "channel", channelName, "remote", r.RemoteAddr)
-		http.Error(w, fmt.Sprintf("Unknown channel: %s", channelName), http.StatusNotFound)
+		status = http.StatusNotFound
+		http.Error(w, fmt.Sprintf("Unknown channel: %s", channelName), status)
 		return
 	}
+	span.SetName("connect " + e.channelLabel(channelName))
+	span.SetAttributes(attribute.String(attrChannel, channelName))
 
 	slog.Debug("[1] WebSocket connection attempted",
 		"api", e.channel.Name,
@@ -200,10 +226,11 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 		},
 	}
 
-	processed, shortCircuited, err := e.processor.ProcessConnectionInit(r.Context(), e.channel.Name, msg)
+	processed, shortCircuited, err := e.processor.ProcessConnectionInit(ctx, e.channel.Name, msg)
 	if err != nil {
 		slog.Error("[2] on_connection_init policy failed", "channel", e.channel.Name, "error", err)
-		http.Error(w, "connection init failed", http.StatusForbidden)
+		status, connErr = http.StatusForbidden, err
+		http.Error(w, "connection init failed", status)
 		return
 	}
 	if shortCircuited {
@@ -213,6 +240,8 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 		if sc, ok := processed.Metadata["status_code"].(int); ok {
 			statusCode = sc
 		}
+		status = statusCode
+		span.SetAttributes(attribute.Bool(attrShortCircuit, true))
 		for k, vals := range processed.Headers {
 			for _, v := range vals {
 				w.Header().Add(k, v)
@@ -235,6 +264,7 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error("WebSocket upgrade failed", "error", err)
+		status, connErr = 0, err
 		return
 	}
 
@@ -266,14 +296,17 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 				"path":   r.URL.Path,
 			},
 		}
-		_, shortCircuited, err := e.processor.ProcessByChainKey(r.Context(), e.channel.Name, connInitChainKey, channelInitMsg)
+		_, shortCircuited, err := e.processor.ProcessByChainKey(ctx, e.channel.Name, connInitChainKey, channelInitMsg)
 		if err != nil {
 			slog.Error("[3] channel on_connection_init policy failed", "api", e.channel.Name, "channel", channelName, "error", err)
+			connErr = err
 			ws.Close()
 			return
 		}
 		if shortCircuited {
 			slog.Warn("[3] Connection rejected by channel on_connection_init policy", "api", e.channel.Name, "channel", channelName)
+			span.SetAttributes(attribute.Bool(attrShortCircuit, true))
+			connErr = errors.New("connection rejected by channel on_connection_init policy")
 			ws.Close()
 			return
 		}
@@ -316,7 +349,8 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 		connID:          connID,
 		ws:              ws,
 		inbound:         make(chan *connectors.Message, 256),
-		outbound:        make(chan *connectors.Message, 256),
+		outbound:        make(chan outboundMsg, 256),
+		connectSC:       span.SpanContext(),
 		cancel:          cancel,
 		channelName:     channelName,
 		produceChainKey: produceChainKey,
@@ -324,13 +358,14 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 		produceTopic:    produceTopic,
 		consumeTopic:    consumeTopic,
 	}
+	span.SetAttributes(attribute.String(attrConnectionID, connID))
 
 	// Create unique consumer group for this connection.
 	groupID := fmt.Sprintf("%s-ws-%s", e.opts.ConsumerGroupPrefix, connID)
 	consumer, err := e.brokerDriver.Subscribe(groupID, channelTopics, func(ctx context.Context, msg *connectors.Message) error {
 		// Kafka message received → outbound channel.
 		select {
-		case conn.outbound <- msg:
+		case conn.outbound <- outboundMsg{sc: trace.SpanContextFromContext(ctx), msg: msg}:
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
@@ -340,6 +375,7 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 	})
 	if err != nil {
 		slog.Error("Failed to create per-connection consumer", "connID", connID, "error", err)
+		connErr = err
 		ws.Close()
 		cancel()
 		return
@@ -349,6 +385,7 @@ func (e *WebBrokerApiReceiver) handleUpgrade(w http.ResponseWriter, r *http.Requ
 	// Start the consumer.
 	if err := consumer.Start(ctx); err != nil {
 		slog.Error("Failed to start per-connection consumer", "connID", connID, "error", err)
+		connErr = err
 		ws.Close()
 		cancel()
 		return
@@ -420,55 +457,67 @@ func (e *WebBrokerApiReceiver) inboundLoop(ctx context.Context, conn *brokerApiC
 		case <-ctx.Done():
 			return
 		case msg := <-conn.inbound:
-			// Apply channel-specific on_produce policies.
-			slog.Debug("[5] Applying channel onProduce policies",
-				"connID", conn.connID,
-				"api", e.channel.Name,
-				"channel", conn.channelName,
-				"chain_key", conn.produceChainKey,
-				"message_size", len(msg.Value))
-
-			// Set default topic to normalized channel name (can be overridden by policies)
-			if msg.Topic == "" {
-				msg.Topic = binding.NormalizeTopicSegment(conn.channelName)
-			}
-
-			// Use channel-specific policy chain key via ProcessByChainKey
-			processed, shortCircuited, err := e.processor.ProcessByChainKey(ctx, e.channel.Name, conn.produceChainKey, msg)
-			if err != nil {
-				slog.Error("[5] onProduce policy failed", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName, "error", err)
-				continue
-			}
-			if shortCircuited {
-				slog.Info("[5] Message dropped by onProduce policy", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName)
-				continue
-			}
-
-			// Determine target topic from channel config
-			targetTopic := conn.produceTopic
-			if targetTopic == "" {
-				// Final fallback: normalized channel name
-				targetTopic = binding.NormalizeTopicSegment(conn.channelName)
-				slog.Warn("No target topic set in config or by policies, using normalized channel name as default",
-					"connID", conn.connID,
-					"channel", conn.channelName,
-					"topic", targetTopic)
-			}
-
-			// Publish to Kafka.
-			slog.Debug("[6] Publishing message to broker",
-				"connID", conn.connID,
-				"api", e.channel.Name,
-				"channel", conn.channelName,
-				"topic", targetTopic,
-				"message_size", len(processed.Value))
-
-			if err := e.brokerDriver.Publish(ctx, targetTopic, processed); err != nil {
-				slog.Error("[6] Failed to publish to broker", "connID", conn.connID, "topic", targetTopic, "error", err)
-			} else {
-				slog.Debug("[6] Message successfully published to broker", "connID", conn.connID, "topic", targetTopic)
-			}
+			e.produce(ctx, conn, msg)
 		}
+	}
+}
+
+// produce runs one client message through the on_produce policies and publishes it.
+func (e *WebBrokerApiReceiver) produce(ctx context.Context, conn *brokerApiConnection, msg *connectors.Message) {
+	ctx, span := e.startMessageSpan(ctx, "produce", conn)
+	var shortCircuited bool
+	var err error
+	defer func() { endMessageSpan(span, shortCircuited, err) }()
+
+	// Apply channel-specific on_produce policies.
+	slog.Debug("[5] Applying channel onProduce policies",
+		"connID", conn.connID,
+		"api", e.channel.Name,
+		"channel", conn.channelName,
+		"chain_key", conn.produceChainKey,
+		"message_size", len(msg.Value))
+
+	// Set default topic to normalized channel name (can be overridden by policies)
+	if msg.Topic == "" {
+		msg.Topic = binding.NormalizeTopicSegment(conn.channelName)
+	}
+
+	// Use channel-specific policy chain key via ProcessByChainKey
+	var processed *connectors.Message
+	processed, shortCircuited, err = e.processor.ProcessByChainKey(ctx, e.channel.Name, conn.produceChainKey, msg)
+	if err != nil {
+		slog.Error("[5] onProduce policy failed", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName, "error", err)
+		return
+	}
+	if shortCircuited {
+		slog.Info("[5] Message dropped by onProduce policy", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName)
+		return
+	}
+
+	// Determine target topic from channel config
+	targetTopic := conn.produceTopic
+	if targetTopic == "" {
+		// Final fallback: normalized channel name
+		targetTopic = binding.NormalizeTopicSegment(conn.channelName)
+		slog.Warn("No target topic set in config or by policies, using normalized channel name as default",
+			"connID", conn.connID,
+			"channel", conn.channelName,
+			"topic", targetTopic)
+	}
+	span.SetAttributes(semconv.MessagingDestinationName(targetTopic))
+
+	// Publish to Kafka.
+	slog.Debug("[6] Publishing message to broker",
+		"connID", conn.connID,
+		"api", e.channel.Name,
+		"channel", conn.channelName,
+		"topic", targetTopic,
+		"message_size", len(processed.Value))
+
+	if err = e.brokerDriver.Publish(ctx, targetTopic, processed); err != nil {
+		slog.Error("[6] Failed to publish to broker", "connID", conn.connID, "topic", targetTopic, "error", err)
+	} else {
+		slog.Debug("[6] Message successfully published to broker", "connID", conn.connID, "topic", targetTopic)
 	}
 }
 
@@ -478,37 +527,53 @@ func (e *WebBrokerApiReceiver) outboundLoop(ctx context.Context, conn *brokerApi
 		select {
 		case <-ctx.Done():
 			return
-		case msg := <-conn.outbound:
-			slog.Debug("[7] Applying channel onConsume policies",
-				"connID", conn.connID,
-				"api", e.channel.Name,
-				"channel", conn.channelName,
-				"chain_key", conn.consumeChainKey,
-				"message_size", len(msg.Value))
-
-			// Use channel-specific policy chain key via ProcessByChainKey
-			processed, shortCircuited, err := e.processor.ProcessByChainKey(ctx, e.channel.Name, conn.consumeChainKey, msg)
-			if err != nil {
-				slog.Error("[7] onConsume policy failed", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName, "error", err)
-				continue
-			}
-			if shortCircuited {
-				slog.Info("[7] Message dropped by onConsume policy", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName)
-				continue
-			}
-
-			slog.Debug("[8] Sending message to WebSocket client",
-				"connID", conn.connID,
-				"channel", e.channel.Name,
-				"message_size", len(processed.Value))
-
-			// Send to WebSocket client.
-			if err := conn.ws.WriteMessage(websocket.BinaryMessage, processed.Value); err != nil {
-				slog.Error("[8] Failed to write to WebSocket", "connID", conn.connID, "error", err)
+		case m := <-conn.outbound:
+			if err := e.consume(trace.ContextWithSpanContext(ctx, m.sc), conn, m.msg); err != nil {
 				return
 			}
 		}
 	}
+}
+
+// consume runs one broker message through the on_consume policies and writes
+// it to the client. Only a failed write is returned, as it ends the loop.
+func (e *WebBrokerApiReceiver) consume(ctx context.Context, conn *brokerApiConnection, msg *connectors.Message) error {
+	ctx, span := e.startMessageSpan(ctx, "consume", conn)
+	var shortCircuited bool
+	var err error
+	defer func() { endMessageSpan(span, shortCircuited, err) }()
+	span.SetAttributes(semconv.MessagingDestinationName(msg.Topic))
+
+	slog.Debug("[7] Applying channel onConsume policies",
+		"connID", conn.connID,
+		"api", e.channel.Name,
+		"channel", conn.channelName,
+		"chain_key", conn.consumeChainKey,
+		"message_size", len(msg.Value))
+
+	// Use channel-specific policy chain key via ProcessByChainKey
+	var processed *connectors.Message
+	processed, shortCircuited, err = e.processor.ProcessByChainKey(ctx, e.channel.Name, conn.consumeChainKey, msg)
+	if err != nil {
+		slog.Error("[7] onConsume policy failed", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName, "error", err)
+		return nil
+	}
+	if shortCircuited {
+		slog.Info("[7] Message dropped by onConsume policy", "connID", conn.connID, "api", e.channel.Name, "channel", conn.channelName)
+		return nil
+	}
+
+	slog.Debug("[8] Sending message to WebSocket client",
+		"connID", conn.connID,
+		"channel", e.channel.Name,
+		"message_size", len(processed.Value))
+
+	// Send to WebSocket client.
+	if err = conn.ws.WriteMessage(websocket.BinaryMessage, processed.Value); err != nil {
+		slog.Error("[8] Failed to write to WebSocket", "connID", conn.connID, "error", err)
+		return err
+	}
+	return nil
 }
 
 // closeConnection closes a connection and cleans up resources.
