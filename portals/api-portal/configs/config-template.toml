@@ -48,7 +48,7 @@
 [api_portal.server]
 # The portal's public URL. Stripe, API workflows and the ARD identifiers use it; while it
 # is a localhost address, ARD identifiers fall back to the request's host.
-base_url ='{{ env "APIP_AP_SERVER_BASE_URL" "https://localhost:9543" }}'
+base_url = '{{ env "APIP_AP_SERVER_BASE_URL" "https://localhost:9543" }}'
 port = 9543
 
 [api_portal.server.https]
@@ -527,11 +527,10 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 # portal with nothing to browse.
 #
 # Valid entries: "apis", "mcp-servers", "api-workflows", "agents".
-# "agents" is opt-in: it is not in the default list, so existing portals keep
-# serving exactly what they did until an operator adds it. While it is off, the
-# /agents admin API answers 404.
+# "agents" is served only when listed; while it is off, the /agents admin API
+# answers 404.
 # An unrecognised entry aborts startup, so a typo can't silently drop a type.
-# Omit the whole section to serve all of them.
+# Omit the whole section to serve all of them except "agents".
 [api_portal.artifacts]
 enabled_types = ["apis", "mcp-servers", "api-workflows"]
 # With "agents" enabled, the ARD manifest (/.well-known/ard.json) identifies each
@@ -639,7 +638,7 @@ max_total_bytes = 52428800  # 50 MiB — total extracted per archive
 max_zip_entries = 500
 max_depth = 10
 # Largest accepted agent definition file (A2A Agent Card, OpenAPI or AsyncAPI
-# document), measured on the raw bytes before parsing. Larger files get a generic 413.
+# document), in bytes. Larger files get a 413.
 max_agent_definition_bytes = 1048576  # 1 MiB
 
 # =============================================================================
@@ -741,6 +740,20 @@ max_response_bytes = 5242880   # 5 MiB
 # # Permits plain http:// for this key manager. Default true — an identity server
 # # commonly sits behind a TLS-terminating ingress. Set false to require https.
 # allow_http_endpoints    = true
+# # Optional: the settings an administrator sets for a key manager added in
+# # Settings → Key Managers, with the same checks. Unknown keys, and a value the
+# # driver can't honour, fail the boot.
+# #   supported_grant_types        which of the driver's grant types developers may
+# #                                pick (default: all of them)
+# #   supports_agents              "Supports AI agents": developers also get AI agent
+# #                                keys here (Keys → Agent Keys). Only for a driver
+# #                                that can make them (thunderid); needs the endpoint.
+# #   agent_registration_endpoint  where AI agents are registered; only with
+# #                                supports_agents = true.
+#   [api_portal.key_manager.settings]
+#   supported_grant_types       = ["client_credentials", "authorization_code"]
+#   supports_agents             = true
+#   agent_registration_endpoint = "https://thunder.example.com/agents"
 #
 # # Keycloak is NOT available in this build: its driver ships in the tree but is
 # # not registered (see src/keymanagers/drivers/index.js), so `type = "keycloak"`

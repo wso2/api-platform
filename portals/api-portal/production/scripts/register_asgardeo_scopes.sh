@@ -170,6 +170,27 @@ SCOPES=(
   "dp:mcp_server_key:revoke"
   "dp:mcp_server_key:manage"
 
+  # agents
+  "dp:agent:create"
+  "dp:agent:read"
+  "dp:agent:update"
+  "dp:agent:delete"
+  "dp:agent:manage"
+
+  # agent content
+  "dp:agent_content:create"
+  "dp:agent_content:read"
+  "dp:agent_content:update"
+  "dp:agent_content:delete"
+  "dp:agent_content:manage"
+
+  # agent keys
+  "dp:agent_key:create"
+  "dp:agent_key:read"
+  "dp:agent_key:update"
+  "dp:agent_key:revoke"
+  "dp:agent_key:manage"
+
   # applications
   "dp:application:create"
   "dp:application:read"

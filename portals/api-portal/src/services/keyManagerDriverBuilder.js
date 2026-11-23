@@ -126,6 +126,7 @@ async function forKeyManager(orgId, km) {
                 // is stamped with it, so an omission here does not fail loudly —
                 // it silently records sandbox keys as production.
                 keyType: km.key_type,
+                supportsAgents: Number(km.supports_agents) === 1,
             },
             (url, opts = {}) => client.request({ url, ...opts })
         );
@@ -155,6 +156,8 @@ async function forKeyManager(orgId, km) {
         // has no `description` field yet.
         description: cfg.description || '',
         registrationEndpoint: cfg.registrationEndpoint,
+        agentRegistrationEndpoint: cfg.agentRegistrationEndpoint || '',
+        supportsAgents: Number(km.supports_agents) === 1,
         tokenEndpoint: km.token_endpoint,
         authorizeEndpoint: cfg.authorizeEndpoint,
         // Lives on `key_managers`, not on the configuration row, because a

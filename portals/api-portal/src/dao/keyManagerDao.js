@@ -35,15 +35,16 @@ const create = async (orgId, kmData, createdBy) => {
     // Mirrors the previous conditional spread: an omitted `enabled` falls back to
     // the column's own default (1) rather than being written explicitly.
     const enabled = kmData.enabled !== undefined ? (kmData.enabled ? 1 : 0) : 1;
+    const supportsAgents = kmData.supportsAgents === true ? 1 : 0;
 
     try {
         await db.execute(
-            `INSERT INTO ${TABLE} (uuid, org_uuid, portal_id, handle, display_name, enabled, token_endpoint, key_type, created_by, created_at, updated_by, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO ${TABLE} (uuid, org_uuid, portal_id, handle, display_name, enabled, token_endpoint, key_type, supports_agents, created_by, created_at, updated_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             // key_type is validated by the service against constants.KEY_TYPE; the
             // fallback keeps the column's own default for a caller that omits it.
             [uuid, orgId, getPortalId(), kmData.handle, kmData.displayName, enabled, kmData.tokenEndpoint,
-                kmData.keyType || constants.KEY_TYPE.PRODUCTION, createdBy, now, createdBy, now]
+                kmData.keyType || constants.KEY_TYPE.PRODUCTION, supportsAgents, createdBy, now, createdBy, now]
         );
     } catch (error) {
         // Let the raw driver error (pg 23505 / sqlite UNIQUE / mssql 2601-2627) propagate
@@ -63,6 +64,7 @@ const create = async (orgId, kmData, createdBy) => {
         enabled,
         token_endpoint: kmData.tokenEndpoint,
         key_type: kmData.keyType || constants.KEY_TYPE.PRODUCTION,
+        supports_agents: supportsAgents,
         created_by: createdBy,
         created_at: now,
         updated_by: createdBy,
@@ -81,6 +83,9 @@ const update = async (orgId, kmId, kmData, updatedBy) => {
     if (kmData.displayName) { setClauses.push('display_name = ?'); params.push(kmData.displayName); }
     if (kmData.enabled !== undefined) { setClauses.push('enabled = ?'); params.push(kmData.enabled ? 1 : 0); }
     if (kmData.tokenEndpoint) { setClauses.push('token_endpoint = ?'); params.push(kmData.tokenEndpoint); }
+    if (typeof kmData.supportsAgents === 'boolean') {
+        setClauses.push('supports_agents = ?'); params.push(kmData.supportsAgents ? 1 : 0);
+    }
     // key_type is absent on purpose. It is fixed at creation — keys already issued
     // were created as one kind, and relabelling the key manager cannot change what
     // they are — so the service answers 409 rather than this silently applying it.

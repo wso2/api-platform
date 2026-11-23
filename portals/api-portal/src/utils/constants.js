@@ -104,11 +104,8 @@ module.exports = {
         GRAPHQL: "GRAPHQL",
         AGENT: "Agent",
     },
-    // Types with their own REST family (/mcp-servers, /agents). The /apis family never
-    // lists, resolves or accepts them. Values are API_TYPE.MCP and API_TYPE.AGENT.
+    // Types with their own REST family (/mcp-servers, /agents); /apis never reaches them.
     DEDICATED_FAMILY_TYPES: ["Mcp", "Agent"],
-    // kind: Agent documents. spec.types says how an agent is used; each interface
-    // says how it is called. Compare against these, never against string literals.
     AGENT_USE_TYPES: {
         API: "API",
         EVENT: "EVENT",
@@ -119,10 +116,8 @@ module.exports = {
         REST: "REST",
         EVENT: "EVENT",
     },
-    // kind: Agent document format version.
     AGENT_API_VERSION: "api-portal.api-platform.wso2.com/v1alpha1",
-    // Display labels for well-known REST agent protocols, matched case-insensitively.
-    // Presentation only: an unknown protocol is accepted and shown as written.
+    // Display labels for well-known REST agent protocols; an unknown one is shown as written.
     AGENT_PROTOCOL_LABELS: {
         OPENAI_CHAT_COMPLETIONS: "OpenAI Chat Completions",
         OPENAI_CHAT: "OpenAI Chat Completions",
@@ -130,7 +125,6 @@ module.exports = {
         AGENT_PROTOCOL: "Agent Protocol",
         AG_UI: "AG-UI",
     },
-    // Length limits for kind: Agent fields (columns or display). Never echoed in errors.
     AGENT_FIELD_LIMITS: {
         handle: 255,
         skillId: 128,
@@ -139,12 +133,10 @@ module.exports = {
         description: 1023,
         url: 255,
         protocol: 64,
-        protocolVersion: 32,
         modelField: 128,
         referenceId: 255,
         agentId: 255,
-        // Upper bound on the nodes walked in one document (aliases count each time they
-        // are reached), so a small YAML with nested aliases can't expand into a huge walk.
+        // Nodes walked in one document; YAML aliases count each time they are reached.
         documentNodes: 20000,
     },
     DOC_TYPES: {
@@ -153,11 +145,8 @@ module.exports = {
         API_LANDING: 'MARKETING',
         API_DEFINITION: 'API_DEFINITION',
         SCHEMA_DEFINITION: 'SCHEMA_DEFINITION',
-        // A2A Agent Card of an agent interface (stored as uploaded).
         AGENT_CARD: 'AGENT_CARD',
-        // AsyncAPI document of an agent's EVENT interface (stored as uploaded).
         AGENT_EVENT_DEFINITION: 'AGENT_EVENT_DEFINITION',
-        // Markdown that says how to run a LOCAL agent yourself (upload field localDefinition).
         AGENT_LOCAL_DEFINITION: 'AGENT_LOCAL_DEFINITION',
         IMAGES: 'IMAGE',
         DOCUMENT: 'DOCUMENT',
@@ -272,6 +261,8 @@ module.exports = {
             '**/api-keys?**',
             '**/oauth2-keys',
             '**/oauth2-keys?**',
+            '**/agent-keys',
+            '**/agent-keys?**',
             '**/subscriptions',
             '**/usage',
             '**/billing',
@@ -288,6 +279,8 @@ module.exports = {
             '**/api-keys?**',
             '**/oauth2-keys',
             '**/oauth2-keys?**',
+            '**/agent-keys',
+            '**/agent-keys?**',
             '**/subscriptions',
             '**/usage',
             '**/billing',
@@ -434,6 +427,7 @@ module.exports = {
         OAUTH2_KEY_ALREADY_ASSOCIATED: "A key is already associated with this application. Remove it to associate another.",
         APPLICATION_NOT_FOUND: "Application not found",
         OAUTH2_KEY_OPERATION_UNSUPPORTED: "The key manager does not support this operation",
+        AGENT_KEYS_TURNED_OFF: "This key manager no longer makes AI agent keys. Ask an administrator to turn on Supports AI agents for it.",
         OAUTH2_KEY_TOKEN_ERROR: "Error while generating the access token",
         WEBHOOK_SUBSCRIBER_CREATE_ERROR: "Error while creating webhook subscriber",
         WEBHOOK_SUBSCRIBER_UPDATE_ERROR: "Error while updating webhook subscriber",

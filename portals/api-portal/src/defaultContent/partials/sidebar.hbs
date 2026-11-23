@@ -64,6 +64,13 @@
         <i class="bi bi-file-text submenu-icon"></i>
         <span class="nav-text">Documentation</span>
       </a>
+      {{#if showApiKeysNav}}
+      <a {{#unless (designMode)}}href="#"{{else}}aria-disabled="true" tabindex="-1" title="Not available in design mode"{{/unless}}
+        class="nav-link submenu-link fw-light{{#if (designMode)}} design-disabled{{/if}}" id="agent-api-keys-nav">
+        <i class="bi bi-key submenu-icon"></i>
+        <span class="nav-text">API Keys</span>
+      </a>
+      {{/if}}
     </div>
     {{/if}}
     {{!-- API Workflows, Subscriptions and API Keys have no route in design mode; render
@@ -110,10 +117,8 @@
     {{/if}}
     {{/unless}}
     {{/if}}
-    {{!-- Keys: every credential a developer can hold for calling an API, whichever
-          side issued it — API keys the portal mints itself, and OAuth2 keys created
-          on an external identity server. The parent navigates to its first child;
-          the submenu opens on arrival, as the APIs and MCP Servers sections do. --}}
+    {{!-- Keys: API keys the portal mints, and OAuth2 and agent keys from an identity server.
+          The parent navigates to its first child. --}}
     <a {{#unless (designMode)}}href="{{baseUrl}}/api-keys"{{else}}aria-disabled="true" tabindex="-1" title="Not available in design mode"{{/unless}}
       class="nav-link{{#if (designMode)}} design-disabled{{/if}}" id="keys">
       <i class="bi bi-shield-lock sidebar-icon"></i>
@@ -130,6 +135,11 @@
         class="nav-link submenu-link fw-light{{#if (designMode)}} design-disabled{{/if}}" id="oauth2-keys-nav">
         <i class="bi bi-shield-lock submenu-icon"></i>
         <span class="nav-text">OAuth2 Keys</span>
+      </a>
+      <a {{#unless (designMode)}}href="{{baseUrl}}/agent-keys"{{else}}aria-disabled="true" tabindex="-1" title="Not available in design mode"{{/unless}}
+        class="nav-link submenu-link fw-light{{#if (designMode)}} design-disabled{{/if}}" id="agent-keys-nav">
+        <i class="bi bi-robot submenu-icon"></i>
+        <span class="nav-text">Agent Keys</span>
       </a>
     </div>
   </nav>

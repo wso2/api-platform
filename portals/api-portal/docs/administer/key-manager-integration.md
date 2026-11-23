@@ -86,6 +86,77 @@ curl -k -X DELETE https://localhost:9543/api-portal/api/v0.9/key-managers/{kmId}
 
 > **Warning:** Deleting a key manager that has applications linked to it will prevent those applications from generating new tokens through it. Existing tokens issued by the key manager remain valid until they expire.
 
+## Keys for AI Agents
+
+A key manager shows on **Keys → Agent Keys** only when an administrator marks it **Supports AI agents** (a switch in
+Settings → Key Managers, in both modes). What developers then do there depends on the key manager:
+
+- **Applications managed in the portal (ThunderID):** developers get keys for the **AI agents** they build. Turning the
+  switch on asks for the **Agent registration endpoint**, ThunderID's agent API. The token endpoint and the portal's
+  credential are shared; only where the client is registered differs. The switch is offered only for a type that can
+  make agent keys.
+- **Applications managed in the identity server (Provision):** developers **link** agents that already exist (made in
+  ThunderID or Agent Manager), as existing applications are imported. The portal records the client ID and checks
+  nothing; it never changes a linked agent in the identity server.
+
+Through the API the switch is the top-level `supportsAgents`; the endpoint is `agentRegistrationEndpoint` in the
+provisioning block:
+
+```yaml
+supportsAgents: true
+provisioning:
+  type: thunderid
+  registrationEndpoint: https://thunder.example.com/oauth2/dcr/register
+  agentRegistrationEndpoint: https://thunder.example.com/agents
+  auth: { method: client_credentials, clientId: <provisioner>, clientSecret: <secret>, scopes: [system] }
+```
+
+A key manager declared in `config.toml` sets both in an optional settings table, which takes the same settings, with
+the same checks, as Settings → Key Managers:
+
+```toml
+[[api_portal.key_manager]]
+id   = "thunder"
+type = "thunderid"
+# ... endpoints and [api_portal.key_manager.auth] as usual ...
+
+  [api_portal.key_manager.settings]
+  supports_agents             = true
+  agent_registration_endpoint = "https://thunder.example.com/agents"
+  supported_grant_types       = ["client_credentials", "authorization_code"]   # optional
+```
+
+On a key manager that registers clients, the switch and the endpoint go together: the switch without the endpoint, or
+the endpoint without the switch, is refused (`400`, or a failed boot for `config.toml`), and so is the switch on a type
+that can't make agent keys. The endpoint goes through the same address checks as the other endpoints. The switch can't
+be turned off while developers hold agent keys on that key manager (`409`); delete those keys first.
+
+`supported_grant_types` (or `supportedGrantTypes` through the API) also limits agent keys, but only among the grants
+it can name: an agent's own client credentials grant is always kept, and token exchange is not restricted by it.
+
+The same key manager still appears on the OAuth2 Keys page for application keys.
+
+**Generate agent key** creates a ThunderID **agent** through ThunderID's `/agents` API:
+
+- the agent is named with the key name, as DCR names an application, and is created as DCR creates applications: in
+  ThunderID's system organization unit, owned by the provisioning client. Agent names are unique in ThunderID, so a taken
+  name is refused (`409`) as a taken application name is;
+- its client always has the `client_credentials` grant (the agent's own identity). The developer may add grants that let
+  the agent act **on behalf of users**: authorization code (with callback URLs; PKCE required) and token exchange.
+  Tokens the agent gets for a user name the user as `sub` and the agent as `act.sub`;
+- the developer sees the consumer key, the secret (once) and the **agent ID**. The agent's own tokens carry the agent ID as
+  `sub` and `sub_type: agent`, so gateways and logs can tell its calls apart;
+- **Update** changes the agent's grants and callback URLs in ThunderID, keeping its ID, client and secret;
+- **Rotate secret** asks ThunderID to regenerate the agent's secret: the new one is shown once, and the old one and
+  the tokens it issued stop working;
+- deleting the key deletes the agent in ThunderID first. If ThunderID can't be reached, the key stays, so no working
+  credential is left behind that the portal can't see;
+- an agent deployed to ThunderID by a control plane can only be changed there: updating, rotating or deleting it is
+  refused.
+
+This needs a ThunderID release after 1.1.0 whose agent API has `POST /agents/{id}/client-secret/regenerate`. The provisioning client needs the `system`
+scope.
+
 ## How Developers Use Key Managers
 
 1. The developer creates an OAuth application directly in the key manager's own console (outside the portal) and obtains a client ID.

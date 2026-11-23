@@ -89,6 +89,7 @@ async function _configEntries() {
         // `key_type`. Defaulted rather than left unset: every key created here is
         // stamped with it, so "unset" would have to be invented downstream anyway.
         key_type: km.keyType || constants.KEY_TYPE.PRODUCTION,
+        supports_agents: km.supportsAgents === true,
         // uuid/org_uuid/created_by/created_at have no meaning for a file-declared
         // entry. Left absent so the DTO omits them rather than inventing values.
     }));

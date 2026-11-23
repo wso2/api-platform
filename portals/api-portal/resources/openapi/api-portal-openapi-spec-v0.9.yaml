@@ -2481,6 +2481,7 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
+            - dp:agent_content:create
             - dp:agent_content:manage
     put:
       tags:
@@ -2508,6 +2509,7 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
+            - dp:agent_content:update
             - dp:agent_content:manage
     get:
       tags:
@@ -2562,11 +2564,12 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
-          $ref: "#/components/responses/TextMessageResponse"
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
+            - dp:agent_content:delete
             - dp:agent_content:manage
   /mcp-servers/{mcpServerId}/api-keys/generate:
     parameters:
@@ -2778,7 +2781,9 @@ paths:
       operationId: generateAgentApiKey
       summary: Generate an agent API key
       description: >-
-        Generates an API key for an agent. Agents with subscription plans only; any other agent answers 404. Mirrors `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/generate`.
+        Generates an API key for an agent. Agents with subscription plans only; an agent without plans answers
+        409 (its existing keys can still be listed, regenerated and revoked). Mirrors
+        `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/generate`.
       requestBody:
         $ref: "#/components/requestBodies/ApiKeyBody"
       responses:
@@ -2800,6 +2805,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
       security:
@@ -3404,6 +3411,16 @@ paths:
         manager configured.
       operationId: getKeyManagerMetadata
       parameters:
+        - name: subjectType
+          in: query
+          required: false
+          description: >-
+            `AGENT`: only the key managers marked "Supports AI agents", which the Agent Keys page uses: those that
+            make AI agent keys (they carry `agentKeys`) and those that record existing clients (`keyCreation:
+            provide`), where existing agents are linked. Omitted or `APPLICATION`: every key manager.
+          schema:
+            type: string
+            enum: [APPLICATION, AGENT]
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
@@ -3618,6 +3635,14 @@ paths:
       operationId: listOAuth2Keys
       parameters:
         - $ref: "#/components/parameters/keyManagerIdQueryOptional"
+        - name: subjectType
+          in: query
+          required: false
+          description: >-
+            Only keys for applications (`APPLICATION`) or only keys for AI agents (`AGENT`). Omitted, both.
+          schema:
+            type: string
+            enum: [APPLICATION, AGENT]
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
@@ -3673,6 +3698,11 @@ paths:
 
         `keyManagerId` is immutable and is not accepted here; to move a key to another key manager, delete it and
         generate a new one.
+
+
+        An AI agent key (`subjectType: AGENT`) takes `grant_types` and `redirect_uris` under the same rules as
+        create; `client_name` is the agent's name and can't change (`400`). The agent ID, consumer key and secret
+        stay. A linked agent, or a key manager whose `agentKeys.update` is not `true`, is answered with `409`.
       operationId: updateOAuth2Key
       requestBody:
         $ref: "#/components/requestBodies/OAuth2KeyUpdateBody"
@@ -3713,6 +3743,33 @@ paths:
       security:
         - OAuth2Security:
             - dp:oauth2_key:delete
+            - dp:oauth2_key:manage
+  /oauth2-keys/{keyId}/rotate-secret:
+    parameters:
+      - $ref: "#/components/parameters/keyId"
+    post:
+      tags:
+        - OAuth2 Keys
+      summary: Rotate an AI agent key's secret
+      description: >-
+        AI agent keys only (`subjectType: AGENT`). Sets a new client secret on the agent in the identity server and
+        returns it once, in `consumerSecret`; the old secret stops working at once. Any other key, a linked agent,
+        or a key manager whose `agentKeys.rotate` is not `true` is answered with `409`.
+      operationId: rotateOAuth2KeySecret
+      responses:
+        "200":
+          $ref: "#/components/responses/OAuth2KeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:oauth2_key:update
             - dp:oauth2_key:manage
   /oauth2-keys/{keyId}/generate-token:
     parameters:
@@ -4133,6 +4190,10 @@ components:
             dp:agent:update: Update agent metadata.
             dp:agent:delete: Delete agent metadata.
             dp:agent:manage: Manage agent metadata.
+            dp:agent_content:read: Read agent content.
+            dp:agent_content:create: Create agent content.
+            dp:agent_content:update: Update agent content.
+            dp:agent_content:delete: Delete agent content.
             dp:agent_content:manage: Manage agent content (definitions, documents, images).
             dp:mcp_server_key:read: Read MCP server API keys.
             dp:mcp_server_key:create: Generate MCP server API keys.
@@ -5068,6 +5129,16 @@ components:
               docsToRemove:
                 type: string
                 description: On update, a JSON list of document file names to remove, e.g. `["overview.md"]`.
+              thumbnail:
+                type: string
+                format: binary
+                description: >-
+                  The agent's thumbnail, PNG or JPEG, as for MCP servers: stored as `api-icon.png` or `api-icon.jpg`
+                  and replacing the current one. At most one part. Cannot be sent with `removeThumbnail: true`.
+              removeThumbnail:
+                type: string
+                enum: ["true", "false"]
+                description: On update, `true` deletes the thumbnail.
     McpServerMultipartBody:
       required: true
       description: >-
@@ -7532,6 +7603,17 @@ components:
             key manager. On its own it is all the portal needs to proxy token requests for an OAuth application
             created out of band; `provisioning` is what additionally lets the portal create those applications.
           example: https://api.asgardeo.io/t/myorg/oauth2/token
+        supportsAgents:
+          type: boolean
+          default: false
+          description: >-
+            "Supports AI agents": developers see this key manager on Keys → Agent Keys (`subjectType=AGENT` on
+            `GET /key-managers/metadata`). On a key manager whose applications are created in the identity server
+            (no `provisioning`), developers link existing agents there. On one that registers clients, the type must
+            be able to make AI agent keys (ThunderID) and `provisioning.agentRegistrationEndpoint` is required with
+            it, and accepted only with it; otherwise `400`. Turning it off while developers hold agent keys here is
+            `409`.
+          example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningRequest"
       additionalProperties: false
@@ -7563,6 +7645,11 @@ components:
           type: string
           format: uri
           example: https://api.asgardeo.io/t/myorg/oauth2/token
+        supportsAgents:
+          type: boolean
+          description: >-
+            "Supports AI agents"; omitted keeps the stored value. See `supportsAgents` on `KeyManagerRequest`.
+          example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningRequest"
       additionalProperties: false
@@ -7622,6 +7709,12 @@ components:
             key manager is usable for token requests against an application created elsewhere, but the portal
             cannot create one for you. Equivalent to `type` being anything other than `provision`; retained
             because it states the consequence directly.
+          example: true
+        supportsAgents:
+          type: boolean
+          description: >-
+            "Supports AI agents": developers see this key manager on Keys → Agent Keys, to get agent keys made here
+            or, where applications are created in the identity server, to link existing agents.
           example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningResponse"
@@ -9014,6 +9107,42 @@ components:
             - register
             - provide
           example: register
+        supportsAgents:
+          type: boolean
+          description: >-
+            Present (`true`) when an administrator marked this key manager "Supports AI agents": developers get agent
+            keys made here (`agentKeys`) or, with `keyCreation: provide`, link existing agents.
+          example: true
+        agentKeys:
+          type: object
+          description: >-
+            Present when this key manager makes AI agent keys ("Supports AI agents", with its agent registration
+            endpoint): what an AI agent key here may be (`subjectType: AGENT` on `POST /oauth2-keys`).
+          properties:
+            grantTypes:
+              type: array
+              description: >-
+                The grants an agent key here may hold (`client_credentials` always). `forUsers` marks a grant that
+                lets the agent act on behalf of a user.
+              items:
+                type: object
+                required: [value, label, forUsers]
+                properties:
+                  value: { type: string, example: authorization_code }
+                  label: { type: string, example: Authorization code }
+                  forUsers: { type: boolean, example: true }
+            rotate:
+              type: boolean
+              description: The key manager can give an existing agent key a new secret (`rotate-secret`).
+            update:
+              type: boolean
+              description: The key manager can change an existing agent key's grants and callback URLs (`PUT`).
+          example:
+            rotate: true
+            update: true
+            grantTypes:
+              - { value: client_credentials, label: Client credentials, forUsers: false }
+              - { value: urn:ietf:params:oauth:grant-type:token-exchange, label: Token exchange, forUsers: true }
         description:
           type: string
           description: One-line explanation shown under the display name.
@@ -9170,6 +9299,16 @@ components:
             `POST`/`PUT /oauth2-keys`, since a dropdown narrowed in the browser would not restrain a request sent by
             hand. A value the driver does not declare is rejected with `400`, listing the ones it does.
           example: ["client_credentials"]
+        agentRegistrationEndpoint:
+          type: string
+          format: uri
+          maxLength: 255
+          description: >-
+            Where AI agents are registered (ThunderID: its `/agents` URL), for agent keys made here (Keys → Agent
+            Keys; `subjectType: AGENT` on `POST /oauth2-keys`), sharing the token endpoint and credential. Required
+            with the top-level `supportsAgents` and accepted only with it (`400` otherwise); accepted only for a type
+            that can make agent keys.
+          example: https://thunder.example.com/agents
         auth:
           $ref: "#/components/schemas/KeyManagerProvisioningAuth"
       additionalProperties: false
@@ -9283,6 +9422,11 @@ components:
             The configured restriction, when one is set. Omitted entirely when there is none — an empty array would
             read as "no grant type is permitted".
           example: ["client_credentials"]
+        agentRegistrationEndpoint:
+          type: string
+          format: uri
+          description: Where AI agents are registered. Present only when this key manager makes AI agent keys.
+          example: https://thunder.example.com/agents
         authMethod:
           type: string
           enum:
@@ -9476,6 +9620,8 @@ components:
               - password
               - urn:ietf:params:oauth:grant-type:jwt-bearer
               - urn:ietf:params:oauth:grant-type:device_code
+              # RFC 8693 token exchange: offered for AI agent keys that act on behalf of users.
+              - urn:ietf:params:oauth:grant-type:token-exchange
           uniqueItems: true
           example:
             - authorization_code
@@ -9591,6 +9737,35 @@ components:
           example: asgardeo-prod
         properties:
           $ref: "#/components/schemas/OAuth2KeyProperties"
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          default: APPLICATION
+          description: >-
+            `AGENT` generates a key for an AI agent: the portal creates an agent in the identity server (on a
+            key manager marked "Supports AI agents" that carries `agentKeys`) instead of registering an application, named with the
+            key name (as DCR names a client). `properties` then takes `client_name` (letters, digits, `.`, `_`,
+            `-`; up to 63), `grant_types` (from `agentKeys.grantTypes`; `client_credentials` is always included)
+            and, with `authorization_code`, `redirect_uris` (required then, refused otherwise; absolute http(s)
+            URLs, up to 10). A grant marked `forUsers` lets the agent act on behalf of users. The response
+            carries the secret once and the `agentId`.
+          example: APPLICATION
+        link:
+          type: object
+          description: >-
+            `subjectType: AGENT` only: link an agent that already exists in the identity server instead of creating
+            one, exactly as an existing application is imported: on a key manager that records existing clients
+            (`keyCreation: provide`) and is marked "Supports AI agents" (`400` otherwise), the agent's client ID is
+            recorded and nothing is checked or created upstream.
+            `properties` then takes only `client_name`, any name of up to 255 characters (a portal label, as for an
+            imported application). Get token asks for the secret, as for an imported
+            application. A client the portal created an agent for, or one the caller already linked, is `409`.
+            Deleting the key later only unlinks it, and its secret can't be rotated here. A linked key has no
+            `agentId`.
+          required: [clientId]
+          properties:
+            clientId: { type: string, maxLength: 255 }
+          additionalProperties: false
       additionalProperties: false
     OAuth2KeyUpdateRequest:
       type: object
@@ -9678,6 +9853,33 @@ components:
             Empty together with `token_endpoint_auth_method: none` means the key is a public client and never had a
             secret. Empty with any other auth method means a secret exists but cannot be read back.
           example: ""
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          description: >-
+            Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
+            created on a key manager marked "Supports AI agents". Its secret is rotated with
+            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+          example: APPLICATION
+        agentId:
+          type: string
+          description: >-
+            For an AI agent key the portal created, the agent's ID in the identity server (the `sub` of its tokens).
+            Omitted for a linked agent, which is managed elsewhere.
+          example: 01a1ab1a-ad1e-7ddc-85c6-589d488b3754
+        actsForUsers:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key whose agent may act on behalf of users (it holds a grant marked
+            `forUsers`; which ones are in `properties.grant_types`). Omitted otherwise.
+          example: true
+        linked:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key that links an agent managed elsewhere (it lives on a key manager that
+            records existing clients): deleting it only unlinks it, and its secret can't be rotated here. Omitted
+            for an agent the portal created.
+          example: true
         application:
           allOf:
             - $ref: "#/components/schemas/OAuth2KeyApplication"
@@ -9742,6 +9944,30 @@ components:
             Always an empty string on list items. See `OAuth2KeyResponseSchema.consumerSecret` for how to tell a
             public client from a secret that cannot be read back.
           example: ""
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          description: >-
+            Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
+            created on a key manager marked "Supports AI agents". Its secret is rotated with
+            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+          example: APPLICATION
+        agentId:
+          type: string
+          description: >-
+            For an AI agent key the portal created, the agent's ID in the identity server (the `sub` of its tokens).
+            Omitted for a linked agent, which is managed elsewhere.
+          example: 01a1ab1a-ad1e-7ddc-85c6-589d488b3754
+        actsForUsers:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key whose agent may act on behalf of users (it holds a grant marked
+            `forUsers`). Omitted otherwise.
+          example: true
+        linked:
+          type: boolean
+          description: Present (true) on an AI agent key that links an agent managed elsewhere.
+          example: true
         application:
           allOf:
             - $ref: "#/components/schemas/OAuth2KeyApplication"

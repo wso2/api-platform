@@ -551,7 +551,7 @@
               without a second trip to the server. jsonAttr escapes it for an
               attribute; the script parses it back. --}}
         {{#each keyManagerTypes}}
-        <option value="{{value}}" data-grants="{{jsonAttr grantTypes}}">{{label}}</option>
+        <option value="{{value}}" data-grants="{{jsonAttr grantTypes}}"{{#if agentKeys}} data-agent-keys="true"{{/if}}>{{label}}</option>
         {{/each}}
       </select>
     </div>
@@ -707,6 +707,23 @@
       </div>
     </div>
 
+    {{!-- Moved by settings-keymanagers.js to its place in the managed or import form. --}}
+    <div class="cfg-form-group cfg-agents-card" id="km-agents-field" hidden>
+      <div class="d-flex align-items-start justify-content-between gap-3">
+        <div>
+          <label for="km-supports-agents" class="mb-0">Supports AI agents</label>
+          <p class="cfg-form-hint mb-0" id="km-agents-hint-register">Developers can get keys for AI agents here. Each one becomes an agent in the identity server.</p>
+          <p class="cfg-form-hint mb-0" id="km-agents-hint-import" hidden>Developers can link agents created in the identity server.</p>
+        </div>
+        <div class="form-check form-switch mb-0 flex-shrink-0">
+          <input class="form-check-input" type="checkbox" role="switch" id="km-supports-agents" style="width:2.5rem;height:1.4rem;">
+        </div>
+      </div>
+      <div class="cfg-form-group" id="km-agent-endpoint-field" style="margin:12px 0 0;" hidden>
+        <label for="km-agent-registration-endpoint">Agent registration endpoint <span class="required">*</span></label>
+        <input type="text" id="km-agent-registration-endpoint" class="cfg-form-input cfg-form-input--mono" placeholder="https://idp.example.com/agents" />
+      </div>
+    </div>
 
     <div class="cfg-modal-actions">
       {{!-- Enabling is not edited here. It is one flag, changed often and on its

@@ -127,6 +127,7 @@ roles:
       - dp:mcp_server:read
       - dp:mcp_server_content:read
       - dp:agent:read
+      - dp:agent_content:read
       - dp:api_workflow:read
       - dp:subscription_plan:read
       - dp:organization:read

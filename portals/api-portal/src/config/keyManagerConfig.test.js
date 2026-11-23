@@ -366,3 +366,59 @@ test('optional text fields normalise to empty rather than undefined', () => {
     assert.equal(km.description, '');
     assert.equal(km.authorizeEndpoint, '');
 });
+
+// ---------------------------------------------------------------------------
+// [api_portal.key_manager.settings]: the same settings, and checks, as the REST API
+// ---------------------------------------------------------------------------
+
+test('settings is optional: no grant restriction and no agent keys', () => {
+    const [km] = validateKeyManagerConfig(cfg(entry()));
+    assert.deepStrictEqual(km.supportedGrantTypes, []);
+    assert.strictEqual(km.agentRegistrationEndpoint, '');
+});
+
+test('settings turns AI agents on with an agent registration endpoint and restricts grants', () => {
+    const [km] = validateKeyManagerConfig(cfg(entry({
+        settings: {
+            supportsAgents: true,
+            agentRegistrationEndpoint: 'https://idp.example.com/agents',
+            supportedGrantTypes: ['client_credentials'],
+        },
+    })));
+    assert.strictEqual(km.supportsAgents, true);
+    assert.strictEqual(km.agentRegistrationEndpoint, 'https://idp.example.com/agents');
+    assert.deepStrictEqual(km.supportedGrantTypes, ['client_credentials']);
+    const [plain] = validateKeyManagerConfig(cfg(entry({})));
+    assert.strictEqual(plain.supportsAgents, false);
+});
+
+test('settings is a closed set, named as the file spells it', () => {
+    assert.throws(
+        () => validateKeyManagerConfig(cfg(entry({ settings: { agentKeys: true } }))),
+        /key_manager "thunder-local": unknown setting\(s\) settings\.agent_keys; allowed: settings\.supported_grant_types, settings\.agent_registration_endpoint, settings\.supports_agents/
+    );
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: ['x'] }))), /must be a table/);
+});
+
+test('settings: supports_agents and the agent registration endpoint go together', () => {
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: { supportsAgents: true } }))),
+        /settings\.agent_registration_endpoint is required when settings\.supports_agents is on/);
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({
+        settings: { agentRegistrationEndpoint: 'https://idp.example.com/agents' },
+    }))), /settings\.agent_registration_endpoint is used only when settings\.supports_agents is on/);
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: { supportsAgents: 'yes' } }))),
+        /settings\.supports_agents must be true or false/);
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ type: 'custom', settings: { supportsAgents: true } }))),
+        /settings\.supports_agents is not available for this key manager type/);
+});
+
+test('settings refuses what the REST API refuses', () => {
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: { agentRegistrationEndpoint: 42 } }))),
+        /settings\.agent_registration_endpoint must be a URL/);
+    // A driver that can't make agent keys.
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({
+        type: 'custom', settings: { supportsAgents: true, agentRegistrationEndpoint: 'https://idp.example.com/agents' },
+    }))), /settings\.agent_registration_endpoint is not available for this key manager type/);
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: { supportedGrantTypes: ['password'] } }))),
+        /settings\.supported_grant_types contains grant type\(s\) this key manager does not offer: password/);
+});

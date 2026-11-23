@@ -297,6 +297,8 @@ CREATE TABLE IF NOT EXISTS key_managers (
     -- Not a CHECK constraint (R4-NO-ENUM-CHECK) — validated in the service layer
     -- against constants.KEY_TYPE.
     key_type VARCHAR(20) NOT NULL DEFAULT 'PRODUCTION',
+    -- 1: "Supports AI agents" (developers also get AI agent keys here). 0: application keys only.
+    supports_agents SMALLINT NOT NULL DEFAULT 0,
     created_by VARCHAR(255) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
@@ -305,6 +307,9 @@ CREATE TABLE IF NOT EXISTS key_managers (
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_key_manager_org_handle ON key_managers(org_uuid, handle, portal_id);
+-- Upgrade path for already-provisioned databases (CREATE TABLE IF NOT EXISTS above
+-- is a no-op against them): add the column if this table pre-dates it.
+ALTER TABLE key_managers ADD COLUMN IF NOT EXISTS supports_agents SMALLINT NOT NULL DEFAULT 0;
 
 -- Applications table (portal-scoped developer-created consumer apps)
 CREATE TABLE IF NOT EXISTS applications (
@@ -542,6 +547,23 @@ CREATE TABLE IF NOT EXISTS oauth2_consumer_key_app_mappings (
 -- listing (GET /applications/{id}/oauth2-keys) needs its own index.
 CREATE INDEX IF NOT EXISTS idx_oauth2_key_app_mapping_app ON oauth2_consumer_key_app_mappings(app_uuid);
 
+-- Marks an oauth2_consumer_keys row as an AI agent key; the agent's client id is the
+-- key's consumer_key. No org_uuid: it comes through the key. agent_id has no FK: it
+-- lives in the identity server.
+CREATE TABLE IF NOT EXISTS oauth2_consumer_key_agent_mappings (
+    key_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    -- The agent's ID in the identity server, for an agent the portal created (rotate and
+    -- delete use it). NULL for a linked agent.
+    agent_id VARCHAR(255),
+    -- 1: the agent may act on behalf of users.
+    acts_for_users SMALLINT NOT NULL DEFAULT 0,
+    created_by VARCHAR(255) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (portal_id, key_uuid),
+    FOREIGN KEY (portal_id, key_uuid) REFERENCES oauth2_consumer_keys(portal_id, uuid) ON DELETE CASCADE
+);
+
 
 -- The driver configuration that makes a `key_managers` row usable for Dynamic
 -- Client Registration. Separate from `key_managers` because that table has
@@ -600,6 +622,9 @@ CREATE TABLE IF NOT EXISTS key_manager_configurations (
     --     types a portal user may pick. Absent/empty means "whatever the driver
     --     offers", which is the backwards-compatible default. An admin restriction,
     --     not a capability statement: the key manager may well support more.
+    --   agentRegistrationEndpoint — string (URL). Where AI agents are registered
+    --     (ThunderID: its /agents URL). Present only while key_managers.supports_agents
+    --     is 1, on a driver that can make agent keys.
     --
     -- VARCHAR(1023), not TEXT (R3-NO-TEXT) and not JSONB (R3-JSONB) — no repository
     -- query reads inside it; it is fetched whole with the row and parsed in JS.
