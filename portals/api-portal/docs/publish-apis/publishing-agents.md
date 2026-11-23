@@ -219,6 +219,17 @@ tools. `HIDDEN` agents appear on the portal's pages but in none of these:
 `rest-openapi` (REST with its OpenAPI, deprecated), `event` (AsyncAPI), `multi` (A2A, REST, EVENT and LOCAL together)
 and `other` (run-it-yourself only). `scripts/seed-samples.sh` uploads them.
 
+## Limitations
+
+- **Plans at the gateway.** The gateway applies subscriptions, plan limits and usage metering to REST APIs only, so
+  they don't apply to agent calls yet. Flat-rate plans can be offered; usage-based plans count nothing for agents.
+- **Publishing.** Agents are added through `/agents` or Settings → Agents; they can't be published from the AI
+  Workspace yet.
+- **AI agent keys** need a ThunderID key manager marked **Supports AI agents**, with an agent registration endpoint.
+  A linked agent is managed in ThunderID: the portal doesn't rotate its secret, and deleting the key only unlinks it.
+- **ARD.** The manifest lists the agents of the portal's configured organization only. ARD v0.91 is a proposal, so
+  identifiers may change with a later ARD version.
+
 ## Related
 
 - [API Content and Docs](api-content-and-docs.md) — the content ZIP, landing page and documentation pages

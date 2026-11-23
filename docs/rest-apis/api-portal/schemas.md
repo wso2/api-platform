@@ -1,5 +1,155 @@
 # Schemas
 
+## AgentListItem
+
+<a id="schemaagentlistitem"></a>
+<a id="schema_AgentListItem"></a>
+<a id="tocSagentlistitem"></a>
+<a id="tocsagentlistitem"></a>
+
+```json
+{
+  "id": "string",
+  "displayName": "string",
+  "version": "string",
+  "description": "string",
+  "types": [
+    "API"
+  ],
+  "interfaceTypes": [
+    "A2A"
+  ],
+  "protocols": [
+    "string"
+  ],
+  "status": "string",
+  "tags": [
+    "string"
+  ],
+  "agentVisibility": "string"
+}
+
+```
+
+The lightweight agent shape used in listings. Never carries definition content.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|The agent's handle.|
+|displayName|string|false|none|none|
+|version|string|false|none|none|
+|description|string¦null|false|none|none|
+|types|[string]|false|none|How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).|
+|interfaceTypes|[string]|false|none|The kinds of interface the agent offers, in document order.|
+|protocols|[string]|false|none|The REST interfaces' protocol labels (free text).|
+|status|string|false|none|none|
+|tags|[string]|false|none|none|
+|agentVisibility|string|false|none|none|
+
+## AgentMetadata
+
+<a id="schemaagentmetadata"></a>
+<a id="schema_AgentMetadata"></a>
+<a id="tocSagentmetadata"></a>
+<a id="tocsagentmetadata"></a>
+
+```json
+{
+  "id": "string",
+  "displayName": "string",
+  "version": "string",
+  "description": "string",
+  "types": [
+    "API"
+  ],
+  "interfaceTypes": [
+    "A2A"
+  ],
+  "protocols": [
+    "string"
+  ],
+  "status": "string",
+  "tags": [
+    "string"
+  ],
+  "agentVisibility": "string",
+  "labels": [
+    "string"
+  ],
+  "subscriptionPlans": [
+    "string"
+  ],
+  "referenceId": "string",
+  "agentId": "string",
+  "annotations": {
+    "property1": "string",
+    "property2": "string"
+  },
+  "provider": {},
+  "models": [
+    {}
+  ],
+  "skills": [
+    {}
+  ],
+  "skillIds": {
+    "property1": "string",
+    "property2": "string"
+  },
+  "interfaces": [
+    {
+      "type": "A2A",
+      "hasDefinition": true
+    }
+  ],
+  "businessInformation": {},
+  "document": {}
+}
+
+```
+
+An agent's metadata and document, without definition file content.
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[AgentListItem](#schemaagentlistitem)|false|none|The lightweight agent shape used in listings. Never carries definition content.|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» labels|[string]|false|none|none|
+|» subscriptionPlans|[string]|false|none|none|
+|» referenceId|string|false|none|The publishing system's ID (`spec.referenceId`); absent for agents added in the portal.|
+|» agentId|string|false|none|The agent's own ID in its identity provider (`spec.agentId`). Shown only.|
+|» annotations|object|false|none|none|
+|»» **additionalProperties**|string|false|none|none|
+|» provider|object|false|none|none|
+|» models|[object]|false|none|none|
+|» skills|[object]|false|none|none|
+|» skillIds|object|false|none|A stable portal UUID per skill id, kept across updates.|
+|»» **additionalProperties**|string|false|none|none|
+|» interfaces|[object]|false|none|`spec.interfaces`, at most one per type. Every interface needs its definition file (A2A its Agent Card, REST its OpenAPI, EVENT its AsyncAPI). Each A2A and REST interface carries `hasDefinition`: whether that file is stored (read it with `GET /agents/{agentId}/assets?type=AGENT_CARD` or `API_DEFINITION`).|
+|»» type|string|false|none|none|
+|»» hasDefinition|boolean|false|none|none|
+|» businessInformation|object|false|none|none|
+|» document|object|false|none|The `kind: Agent` document as written (apiVersion, kind, metadata, spec), for GET -> edit -> PUT. Listing fields filled from the Agent Card are left out.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|type|A2A|
+|type|REST|
+|type|EVENT|
+
 ## Pagination
 
 <a id="schemapagination"></a>
