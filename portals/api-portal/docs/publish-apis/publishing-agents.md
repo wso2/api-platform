@@ -114,13 +114,17 @@ secret environment variables as secret and don't put real values in the file.
 ### Credentials
 
 Credentials work as for APIs and MCP servers. With `subscriptionPlans`, developers subscribe to a plan and get keys.
-Plans are allowed only when `spec.types` includes `API`. Without plans, the portal offers no subscriptions or keys; say
-in the description or a document where credentials come from, if any are needed.
+Plans are allowed only when `spec.types` includes `API`. Without plans, the portal offers no subscriptions or new keys;
+say in the description or a document where credentials come from, if any are needed. Keys made before the plans were
+removed can still be listed, regenerated and revoked.
 
 ### Icon
 
-The icon is uploaded with the agent's content, as for APIs and MCP servers: an image named `api-icon` in the ZIP's `web/` folder, or
-the `/agents/{agentId}/assets` upload with `imageMetadata` `{"api-icon": "<file name>"}`.
+As for APIs and MCP servers, the icon (thumbnail) is set in Settings → Agents (Details → General), sent as a `thumbnail`
+part (PNG or JPEG) with `POST /agents` or `PUT /agents/{agentId}` (`removeThumbnail=true` on `PUT` deletes it), or
+uploaded with the
+agent's content: an image named `api-icon` in the ZIP's `web/` folder, or the `/agents/{agentId}/assets` upload with
+`imageMetadata` `{"api-icon": "<file name>"}`.
 
 ## Uploading
 
@@ -170,12 +174,14 @@ agent added in the portal without one has none.
 
 Admins manage agents under **Settings → Agents** (shown when `agents` is enabled):
 
-- **Add Agent** and **Edit** open the same three-step form:
+- **Add Agent** and **Edit** open the same four-step form:
   - **Interfaces:** A2A, REST, Events and Run it yourself, at most one of each, each with its URLs and its definition
     file. An Agent Card fills the name, version and description in the next step (change them to use your own).
-  - **Details:** General (always open), then optional sections that start folded: Model and identity (the models and
-    agent ID shown in the agent page's About box), Skills (only without A2A), Labels and tags, Ownership and
-    Subscription plans (with A2A or REST).
+  - **Details:** General (thumbnail, name, version, description, handle, visibility; the handle is made from the name
+    and version, as for APIs), then optional sections that start folded: Labels and tags, Ownership and Subscription
+    plans (with A2A or REST).
+  - **Skills and identity:** the skills (written here without A2A; read-only from the Agent Card with A2A), then the
+    models and agent ID shown on the agent page.
   - **Assets:** documents, or a content ZIP instead (a `web/api-content.md` landing page, Markdown only, and `docs/`), uploaded when you save.
 
   Fields the form doesn't show, such as `provider`, annotations or `referenceId`, are kept from the stored document when

@@ -148,13 +148,13 @@
     createPaginator(getItems, GRID_PAGE_SIZE, mount, grid).apply();
   }
 
-  // Settings tables — items are the API/MCP rows (the empty-state row has no id).
-  function paginateTable(tbodyId) {
+  // Settings tables — items are the API/MCP/agent rows (the empty-state row has no id).
+  function paginateTable(tbodyId, rowPrefix) {
     var tbody = document.getElementById(tbodyId);
     if (!tbody) return;
     var wrap = tbody.closest('.cfg-table-wrap') || tbody.parentNode;
     var getItems = function () {
-      return Array.prototype.slice.call(tbody.querySelectorAll('tr[id^="cfg-api-row-"]'));
+      return Array.prototype.slice.call(tbody.querySelectorAll('tr[id^="' + (rowPrefix || 'cfg-api-row-') + '"]'));
     };
     var mount = el('div', 'dp-pagination');
     wrap.parentNode.insertBefore(mount, wrap.nextSibling);
@@ -170,5 +170,6 @@
     paginateGrid();
     paginateTable('cfg-apis-tbody');
     paginateTable('cfg-mcps-tbody');
+    paginateTable('cfg-agents-tbody', 'cfg-agent-row-');
   });
 })();
