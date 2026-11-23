@@ -236,7 +236,8 @@ config:
   # --- Artifacts: which types this portal serves (allowlist) ---
   # A type left out gets no nav entry, no landing-page section, and 404s on its
   # routes. An unrecognised entry aborts startup, so a typo can't silently drop
-  # a type. Valid entries: apis | mcp-servers | api-workflows.
+  # a type. Valid entries: apis | mcp-servers | api-workflows | agents.
+  # Agents are served only when listed.
   artifacts:
     enabledTypes:
       - apis
