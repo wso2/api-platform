@@ -27,6 +27,8 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,7 +151,36 @@ func newAdminClient(cfg ConnectionConfig, opts *admin.ClientOptions) (*admin.Cli
 		}
 		return admin.NewClient(cfg.Namespace, cred, opts)
 	}
+	if usesEmulator(cfg.ConnectionString) {
+		o := admin.ClientOptions{}
+		if opts != nil {
+			o = *opts
+		}
+		o.Transport = emulatorTransport{}
+		opts = &o
+	}
 	return admin.NewClientFromConnectionString(cfg.ConnectionString, opts)
+}
+
+// emulatorTransport sends admin calls over plain HTTP to port 5300, where the
+// emulator serves them; the SDK always builds https URLs.
+type emulatorTransport struct{}
+
+func (emulatorTransport) Do(req *http.Request) (*http.Response, error) {
+	req.URL.Scheme = "http"
+	req.URL.Host = req.URL.Hostname() + ":5300"
+	return http.DefaultClient.Do(req)
+}
+
+func usesEmulator(connStr string) bool {
+	for _, part := range strings.Split(connStr, ";") {
+		key, value, _ := strings.Cut(part, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "UseDevelopmentEmulator") {
+			on, _ := strconv.ParseBool(strings.TrimSpace(value))
+			return on
+		}
+	}
+	return false
 }
 
 // NewBrokerDriver creates an ASB broker-driver.

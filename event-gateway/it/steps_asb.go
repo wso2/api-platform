@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,7 +84,33 @@ func asbAdmin() (*admin.Client, error) {
 	if connectionString == "" {
 		return nil, fmt.Errorf("APIP_EGW_ASB_CONNECTION_STRING is not set")
 	}
-	return admin.NewClientFromConnectionString(connectionString, nil)
+	var opts *admin.ClientOptions
+	if usesEmulator(connectionString) {
+		opts = &admin.ClientOptions{}
+		opts.Transport = emulatorTransport{}
+	}
+	return admin.NewClientFromConnectionString(connectionString, opts)
+}
+
+// emulatorTransport mirrors the driver's: the emulator serves admin calls over
+// plain HTTP on port 5300, while the SDK always builds https URLs.
+type emulatorTransport struct{}
+
+func (emulatorTransport) Do(req *http.Request) (*http.Response, error) {
+	req.URL.Scheme = "http"
+	req.URL.Host = req.URL.Hostname() + ":5300"
+	return http.DefaultClient.Do(req)
+}
+
+func usesEmulator(connStr string) bool {
+	for _, part := range strings.Split(connStr, ";") {
+		key, value, _ := strings.Cut(part, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "UseDevelopmentEmulator") {
+			on, _ := strconv.ParseBool(strings.TrimSpace(value))
+			return on
+		}
+	}
+	return false
 }
 
 // subscriptionExists reports whether a subscription is present on a topic,

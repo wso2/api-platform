@@ -29,7 +29,7 @@ help: ## Show available targets
 	@echo '  make test                  Run the full integration test suite (SQLite)'
 	@echo '  make test-postgres         Run the full integration test suite with PostgreSQL'
 	@echo '  make test-sqlserver        Run the full integration test suite with SQL Server'
-	@echo '  make test-asb              Run the Azure Service Bus feature (needs a namespace)'
+	@echo '  make test-asb              Run the Azure Service Bus feature against the emulator'
 	@echo '  make test-health           Run only health-check scenarios'
 	@echo '  make test-websub           Run only WebSub management scenarios'
 	@echo '  make test-e2e              Run only end-to-end WebSub flow scenarios'
@@ -50,19 +50,17 @@ test-postgres: ## Run integration tests with PostgreSQL backend
 test-sqlserver: ## Run integration tests with SQL Server backend
 	IT_COMPOSE_FILE=../docker-compose.test.sqlserver.yaml go test -v -timeout 10m ./...
 
-# Unlike every other target this one needs a reachable Azure Service Bus
-# namespace: Service Bus has no container image, so it cannot be started as
-# part of the stack. Requires APIP_EGW_ASB_CONNECTION_STRING, on a policy with
-# Manage rights. The timeout is longer than the Kafka equivalents because every
-# entity operation is a cloud round trip.
+# Runs against the Service Bus emulator in the compose stack, so no Azure
+# account is needed; the test process reaches it on localhost.
 #
 # -count=1 defeats Go's test cache. Everything this suite actually exercises —
-# the gateway image, the containers, the namespace — is invisible to that cache,
+# the gateway image, the containers, the emulator — is invisible to that cache,
 # so a rebuilt image or a changed driver would otherwise replay a stale pass.
+ASB_EMULATOR_CONNECTION_STRING := Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+
 .PHONY: test-asb
-test-asb: ## Run Azure Service Bus end-to-end feature (needs APIP_EGW_ASB_CONNECTION_STRING)
-	@test -n "$$APIP_EGW_ASB_CONNECTION_STRING" || \
-		{ echo "APIP_EGW_ASB_CONNECTION_STRING is not set — see docker-compose.test.asb.yaml"; exit 1; }
+test-asb: ## Run Azure Service Bus end-to-end feature against the emulator
+	APIP_EGW_ASB_CONNECTION_STRING='$(ASB_EMULATOR_CONNECTION_STRING)' \
 	IT_COMPOSE_FILE=../docker-compose.test.asb.yaml \
 	IT_FEATURE_PATHS=asb-e2e.feature \
 	go test -v -count=1 -timeout 15m ./...

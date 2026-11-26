@@ -16,17 +16,16 @@
 # under the License.
 # --------------------------------------------------------------------
 
-# Integration test stack for the Azure Service Bus broker driver.
+# Integration test stack for the Azure Service Bus broker driver, run against
+# Microsoft's Service Bus emulator, so no Azure account is needed.
 #
-# Unlike every other stack in this directory this one is NOT self-contained:
-# Service Bus is a hosted service with no container image, so the run needs a
-# reachable namespace and APIP_EGW_ASB_CONNECTION_STRING in the environment.
-#
-#   export APIP_EGW_ASB_CONNECTION_STRING='Endpoint=sb://...;SharedAccessKey=...'
 #   make -C it test-asb
 #
-# The shared access policy needs Manage rights, not just Send and Listen — the
-# tests create and delete topics and subscriptions.
+# On Apple Silicon, mssql/server (amd64-only) fails under emulation; run with
+# ASB_EMULATOR_SQL_IMAGE=mcr.microsoft.com/azure-sql-edge:latest instead.
+#
+# The emulator's connection string is a fixed, published test value
+# (SAS_KEY_VALUE), not a secret. Its data does not survive a restart.
 #
 # No Kafka broker, cert init or UI runs here. One Kafka setting survives as an
 # unresolvable placeholder — see the note on APIP_EGW_KAFKA_BROKERS below.
@@ -72,9 +71,9 @@ services:
     environment:
       - APIP_EGW_KAFKA_BROKERS=unused.invalid:9092
 
-      - APIP_EGW_ASB_CONNECTION_STRING=${APIP_EGW_ASB_CONNECTION_STRING:?set APIP_EGW_ASB_CONNECTION_STRING before running the ASB stack}
+      - APIP_EGW_ASB_CONNECTION_STRING=Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
       - APIP_EGW_ASB_SUBSCRIPTION_IDLE_TIMEOUT_SECONDS=300
-      - APIP_EGW_ASB_MAX_DELIVERY_COUNT=30
+      - APIP_EGW_ASB_MAX_DELIVERY_COUNT=10  
 
       - APIP_EGW_RUNTIME_ID=${APIP_EGW_RUNTIME_ID:-egw-it-asb}
 
@@ -97,6 +96,42 @@ services:
     depends_on:
       gateway-controller:
         condition: service_started
+      servicebus-ready:
+        condition: service_completed_successfully
+    networks:
+      - egw-network
+
+  servicebus-emulator:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    ports:
+      - "5672:5672"   # AMQP: send, receive, sessions
+      - "5300:5300"   # Admin API and /health, plain HTTP
+    environment:
+      - ACCEPT_EULA=Y
+      - SQL_SERVER=sqlserver
+      - MSSQL_SA_PASSWORD=${MSSQL_SA_PASSWORD:-EGW_Strong!Pass123}
+      - EMULATOR_HTTP_PORT=5300
+    depends_on:
+      - sqlserver
+    networks:
+      - egw-network
+
+  sqlserver:
+    image: ${ASB_EMULATOR_SQL_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=${MSSQL_SA_PASSWORD:-EGW_Strong!Pass123}
+      - MSSQL_PID=Developer
+    networks:
+      - egw-network
+
+  # The emulator image has no shell to run a healthcheck in, so this waits for
+  # its /health endpoint and exits; the gateway starts only after it succeeds.
+  servicebus-ready:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["sh", "-c", "until curl -sf http://servicebus-emulator:5300/health; do sleep 2; done"]
+    depends_on:
+      - servicebus-emulator
     networks:
       - egw-network
 

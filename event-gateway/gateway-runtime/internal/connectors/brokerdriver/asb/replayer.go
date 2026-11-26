@@ -132,6 +132,12 @@ func (e *ASBBrokerDriver) EnsureCompactedTopic(ctx context.Context, topic string
 		return fmt.Errorf("failed to create snapshot queue %s: %w", snapshotQueue, err)
 	}
 
+	// The emulator caps this window at five minutes.
+	window := "P1D"
+	if usesEmulator(e.cfg.ConnectionString) {
+		window = "PT5M"
+	}
+
 	// LockDuration left unset: ASB's 1-minute default already clears
 	// compactionLockRenewBefore, and the field wants an ATOM-XML duration.
 	if _, err := home.admin.CreateQueue(ctx, lockQueue, &admin.CreateQueueOptions{
@@ -140,7 +146,7 @@ func (e *ASBBrokerDriver) EnsureCompactedTopic(ctx context.Context, topic string
 			RequiresDuplicateDetection: to.Ptr(true),
 			// The window defaults to ten minutes, which lets a restarting
 			// instance's anchor through as a new message every time it rolls.
-			DuplicateDetectionHistoryTimeWindow: to.Ptr("P1D"),
+			DuplicateDetectionHistoryTimeWindow: to.Ptr(window),
 		},
 	}); err != nil && !isConflictErr(err) {
 		return fmt.Errorf("failed to create leader-lock queue %s: %w", lockQueue, err)
