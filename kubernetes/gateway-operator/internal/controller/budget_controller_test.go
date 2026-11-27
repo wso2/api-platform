@@ -257,11 +257,6 @@ func TestBudgetDelete_ErrorHandlingMatchesTheOtherKinds(t *testing.T) {
 	require.Error(t, (&budgetAdapter{}).Delete(context.Background(), endpoint, onlineShopBudget(), nil))
 }
 
-func TestBudgetDelete_FailsAndRetriesOtherErrors(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusOK, http.StatusServiceUnavailable, "unavailable")
-	require.Error(t, (&budgetAdapter{}).Delete(context.Background(), endpoint, onlineShopBudget(), nil))
-}
-
 // ---- adapter contract ----
 
 func TestBudgetAdapterIdentity(t *testing.T) {

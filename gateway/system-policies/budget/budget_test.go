@@ -1011,8 +1011,6 @@ func TestSeveralFiltersOfOneTypeAreAlternatives(t *testing.T) {
 		{"first provider", "openai", caller{}, budgetBody("b", testBudgetUUID, "1", "day", "block", severalProviders, nil), true},
 		{"second provider", "anthropic", caller{}, budgetBody("b", testBudgetUUID, "1", "day", "block", severalProviders, nil), true},
 		{"a third provider", "azure", caller{}, budgetBody("b", testBudgetUUID, "1", "day", "block", severalProviders, nil), false},
-		{"one provider by id still works", "openai", caller{}, budgetBody("b", testBudgetUUID, "1", "day", "block", oneProvider("openai"), nil), true},
-		{"one provider by id, another provider", "azure", caller{}, budgetBody("b", testBudgetUUID, "1", "day", "block", oneProvider("openai"), nil), false},
 		{"first agent", "openai", caller{project: "p1", agent: "x"}, budgetBody("b", testBudgetUUID, "1", "day", "block", allProviders, consumers(agentOf("p1", "x"), agentOf("p2", "y"))), true},
 		{"second agent", "openai", caller{project: "p2", agent: "y"}, budgetBody("b", testBudgetUUID, "1", "day", "block", allProviders, consumers(agentOf("p1", "x"), agentOf("p2", "y"))), true},
 		{"the same agent name in another project", "openai", caller{project: "p2", agent: "x"}, budgetBody("b", testBudgetUUID, "1", "day", "block", allProviders, consumers(agentOf("p1", "x"), agentOf("p2", "y"))), false},

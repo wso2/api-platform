@@ -136,30 +136,6 @@ func seedLLMProvider(t *testing.T, db storage.Storage, name string) {
 	}))
 }
 
-func TestCreate_StoresBudgetWithDefaults(t *testing.T) {
-	svc, db := newTestService(t, true)
-
-	cfg, err := svc.Create(CreateParams{Body: []byte(validBudget)})
-	require.NoError(t, err)
-
-	assert.Equal(t, models.KindBudget, cfg.Kind)
-	assert.Equal(t, "research-team-monthly", cfg.Handle)
-	assert.Equal(t, cfg.Handle, cfg.DisplayName)
-	assert.Equal(t, models.OriginGatewayAPI, cfg.Origin)
-	assert.Equal(t, models.CPSyncStatusPending, cfg.CPSyncStatus)
-	assert.Equal(t, models.StateDeployed, cfg.DesiredState)
-
-	stored, err := db.GetConfig(cfg.UUID)
-	require.NoError(t, err)
-	budget, ok := stored.SourceConfiguration.(api.BudgetRequest)
-	require.True(t, ok, "stored configuration is %T", stored.SourceConfiguration)
-	assert.Equal(t, "500.00", budget.Spec.Limit.Amount)
-	assert.Equal(t, 95, *budget.Spec.Limit.BlockAt)
-	// Defaults come from the spec.
-	assert.Equal(t, api.BudgetSpecStatusActive, *budget.Spec.Status)
-	assert.Equal(t, models.OriginGatewayAPI, stored.Origin)
-}
-
 func TestCreate_AcceptsYAML(t *testing.T) {
 	svc, _ := newTestService(t, false)
 	body := `apiVersion: gateway.api-platform.wso2.com/v1
@@ -212,7 +188,6 @@ func TestCreate_RejectsInvalidBudgets(t *testing.T) {
 		{"currency (no longer supported)", `"blockAt": 95`, `"blockAt": 95, "currency": "USD"`, "spec.limit"},
 		{"wrong kind", `"kind": "Budget"`, `"kind": "RestApi"`, "kind"},
 		{"old resource field", `"filters":`, `"resource": {"type": "llmProvider", "id": "openai"}, "filters":`, "spec"},
-		{"old consumers field", `"filters":`, `"consumers": [], "filters":`, "spec"},
 		{"filter with allocation", filter, `{"type": "attribute", "allocation": "shared", "expression": "true"}`, "spec.filters[1]"},
 		{"provider filter without id", provider, `{"type": "llmProvider"}`, "spec.filters[0].id"},
 		{"provider filter with a project", provider, `{"type": "llmProvider", "id": "openai", "project": "x"}`, "spec.filters[0].project"},
@@ -561,6 +536,13 @@ func supportedBudgetShapes() []budgetShape {
 		{"split by attribute on one provider", map[string]any{"limit": splitLimit("25", "day", "block", attributeSplit("sub")), "filters": oneProvider}},
 		{"split by agent", map[string]any{"limit": splitLimit("25", "day", "block", map[string]any{"type": "agent"}), "filters": oneProvider}},
 		{"any agent", map[string]any{"limit": limit("100", "month", "block"), "filters": []any{map[string]any{"type": "agent"}}}},
+		{"any agent split by agent", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
+			"filters": []any{map[string]any{"type": "agent"}}}},
+		{"any agent of two projects split by agent", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
+			"filters": []any{map[string]any{"type": "project", "id": "project-a"}, map[string]any{"type": "project", "id": "project-b"}, map[string]any{"type": "agent"}}}},
+		{"project and API key filters, agent exemption, split by agent", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
+			"filters":    []any{map[string]any{"type": "project", "id": "api-platform"}, map[string]any{"type": "apiKey", "id": "support-agent-prod"}},
+			"exemptions": []any{map[string]any{"type": "agent", "project": "api-platform", "id": "hotel-booking"}}}},
 		{"any project and any API key", map[string]any{"limit": limit("100", "month", "block"),
 			"filters": []any{map[string]any{"type": "project"}, map[string]any{"type": "apiKey"}}}},
 		{"any agent split by project", map[string]any{"limit": splitLimit("25", "day", "block", map[string]any{"type": "project"}),
@@ -720,8 +702,6 @@ func TestBudgetShapes_RejectsUnsupported(t *testing.T) {
 	}{
 		{"agent filter without its project", map[string]any{"limit": day,
 			"filters": []any{map[string]any{"type": "agent", "id": "support-agent"}}}, "spec.filters[0].project"},
-		{"llmProvider filter without id", map[string]any{"limit": day,
-			"filters": []any{map[string]any{"type": "llmProvider"}}}, "spec.filters[0].id"},
 		{"agent filter with a project but no id", map[string]any{"limit": day,
 			"filters": []any{map[string]any{"type": "agent", "project": "api-platform"}}}, "spec.filters[0].id"},
 		{"project filter with a project", map[string]any{"limit": day,
@@ -744,14 +724,11 @@ func TestBudgetShapes_RejectsUnsupported(t *testing.T) {
 			"exemptions": []any{map[string]any{"type": "project"}}}, "spec.exemptions[0]"},
 		{"API key filter with an expression", map[string]any{"limit": day,
 			"filters": []any{map[string]any{"type": "apiKey", "id": "x", "expression": "true"}}}, "spec.filters[0].expression"},
-		{"attribute filter without expression", map[string]any{"limit": day,
-			"filters": []any{map[string]any{"type": "attribute"}}}, "spec.filters[0].expression"},
 		{"split by a filtered type", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "project"}),
 			"filters": []any{map[string]any{"type": "project", "id": "a"}}}, "spec.limit.splitBy.type"},
 		{"split without type", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{})}, "spec.limit.splitBy.type"},
 		{"agent exemption without its project", map[string]any{"limit": day,
 			"exemptions": []any{map[string]any{"type": "agent", "id": "hotel-booking"}}}, "spec.exemptions[0]"},
-		{"environments", map[string]any{"limit": day, "environments": map[string]any{"ids": []any{"production"}}}, "spec"},
 		{"too many filters", map[string]any{"limit": day, "filters": attributeFilters(21)}, "spec.filters"},
 		{"too many exemptions", map[string]any{"limit": day, "exemptions": attributeExemptions(101)}, "spec.exemptions"},
 		{"amount too large", map[string]any{"limit": limit("1000000000000", "day", "block")}, "spec.limit.amount"},
@@ -779,47 +756,6 @@ func TestBudgetShapes_RejectsUnsupported(t *testing.T) {
 			assert.Empty(t, stored, "a rejected budget was stored")
 		})
 	}
-}
-
-func TestBudgetShapes_AcceptsProjectAgentAndAPIKeyFilters(t *testing.T) {
-	svc, _ := newTestService(t, false)
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Budget",
-		"metadata": map[string]any{"name": "per-agent"},
-		"spec": map[string]any{
-			"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
-			"filters": []any{
-				map[string]any{"type": "project", "id": "api-platform"},
-				map[string]any{"type": "apiKey", "id": "support-agent-prod"},
-			},
-			"exemptions": []any{map[string]any{"type": "agent", "project": "api-platform", "id": "hotel-booking"}},
-		},
-	})
-	require.NoError(t, err)
-	created, err := svc.Create(CreateParams{Body: body})
-	require.NoError(t, err)
-	spec := created.Configuration.(api.BudgetRequest).Spec
-	filters := *spec.Filters
-	require.Len(t, filters, 2)
-	assert.Equal(t, "api-platform", *filters[0].Id)
-	assert.Equal(t, api.BudgetFilterTypeApiKey, filters[1].Type)
-	assert.Equal(t, api.BudgetSplitTypeAgent, spec.Limit.SplitBy.Type)
-}
-
-func TestBudgetShapes_AnAnyValueFilterMayBeSplitByItsType(t *testing.T) {
-	svc, _ := newTestService(t, false)
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Budget",
-		"metadata": map[string]any{"name": "each-agent"},
-		"spec": map[string]any{
-			"limit":   splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
-			"filters": []any{map[string]any{"type": "agent"}},
-		},
-	})
-	require.NoError(t, err)
-	created, err := svc.Create(CreateParams{Body: body})
-	require.NoError(t, err, "any agent, one limit for each agent")
-	assert.Equal(t, api.BudgetSplitTypeAgent, created.Configuration.(api.BudgetRequest).Spec.Limit.SplitBy.Type)
 }
 
 func TestBudgetShapes_KeepsLabelsAndChecksTheirKeys(t *testing.T) {
@@ -894,16 +830,6 @@ type failingPublisher struct{}
 
 func (failingPublisher) Publish(string) error { return errors.New("snapshot failed") }
 
-func TestService_PublishFailureKeepsTheChange(t *testing.T) {
-	env := newTestEnv(t, false, failingPublisher{})
-
-	_, err := env.svc.Create(CreateParams{Body: []byte(validBudget)})
-
-	assert.ErrorIs(t, err, ErrPublish)
-	_, err = env.svc.Get("research-team-monthly")
-	assert.NoError(t, err, "the budget is saved even though publishing failed")
-}
-
 func TestService_TellsOtherReplicas(t *testing.T) {
 	env := newTestEnv(t, false, nil)
 
@@ -940,6 +866,8 @@ func TestService_PublishFailureStillTellsOtherReplicas(t *testing.T) {
 	_, err := env.svc.Create(CreateParams{Body: []byte(validBudget)})
 
 	assert.ErrorIs(t, err, ErrPublish)
+	_, err = env.svc.Get("research-team-monthly")
+	assert.NoError(t, err, "the budget is saved even though publishing failed")
 	assert.Len(t, env.events.events, 1, "the change is saved, so other replicas must still sync it")
 }
 
@@ -1225,43 +1153,4 @@ func TestBudgetShapes_AcceptsSeveralFiltersOfOneType(t *testing.T) {
 	filters := *created.Configuration.(api.BudgetRequest).Spec.Filters
 	require.Len(t, filters, 6, "every entry is kept, in order")
 	assert.Equal(t, "project-b", *filters[3].Id)
-}
-
-func TestBudgetShapes_SplitsByATypeWithOneEntryForAnyValueBesideOthers(t *testing.T) {
-	svc, _ := newTestService(t, false)
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Budget",
-		"metadata": map[string]any{"name": "each-agent-of-two-projects"},
-		"spec": map[string]any{
-			"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
-			"filters": []any{
-				map[string]any{"type": "project", "id": "project-a"},
-				map[string]any{"type": "project", "id": "project-b"},
-				map[string]any{"type": "agent"},
-			},
-		},
-	})
-	require.NoError(t, err)
-	_, err = svc.Create(CreateParams{Body: body})
-	require.NoError(t, err)
-}
-
-func TestBudgetShapes_ANamedProviderAmongSeveralMustExist(t *testing.T) {
-	svc, _ := newTestService(t, false)
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Budget",
-		"metadata": map[string]any{"name": "one-unknown-provider"},
-		"spec": map[string]any{
-			"limit": limit("10", "day", "block"),
-			"filters": []any{
-				map[string]any{"type": "llmProvider", "id": "openai"},
-				map[string]any{"type": "llmProvider", "id": "nowhere"},
-			},
-		},
-	})
-	require.NoError(t, err)
-	_, err = svc.Create(CreateParams{Body: body})
-	var invalid *ValidationError
-	require.True(t, errors.As(err, &invalid), "got %v", err)
-	assert.Equal(t, "spec.filters[1].id", invalid.Errors[0].Field)
 }

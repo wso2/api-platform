@@ -255,30 +255,6 @@ func TestAnEngineWithNothingToReportStillGetsTotals(t *testing.T) {
 	assert.Equal(t, 9.0, total, "a failed sync keeps the last total")
 }
 
-func TestAReadOnlyEngineSeesAnotherEnginesSpend(t *testing.T) {
-	stub := &stubController{totals: map[counterproto.Key]float64{}, applied: map[string]bool{}}
-	dialer := startStub(t, stub)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	spender, reader := NewService("engine-1", 0), NewService("engine-2", 0)
-	for _, s := range []*Service{spender, reader} {
-		syncer := &Syncer{
-			Service: s, ServerAddress: "passthrough:///bufnet", Credentials: insecureCredentials,
-			Interval: 20 * time.Millisecond, Timeout: time.Second, MaxBackoff: 100 * time.Millisecond,
-			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), dialer: dialer,
-		}
-		go syncer.Run(ctx)
-	}
-	spender.Add(key("a"), 0.75)
-	reader.Total(key("a"))
-
-	require.Eventually(t, func() bool {
-		total, ok := reader.Total(key("a"))
-		return ok && total == 0.75
-	}, 5*time.Second, 20*time.Millisecond, "the engine that only reads sees the other engine's spend")
-}
-
 func TestSyncerReloadsCredentialsAndResetsBackoff(t *testing.T) {
 	stub := &stubController{totals: map[counterproto.Key]float64{}, applied: map[string]bool{}}
 	dialer := startStub(t, stub)

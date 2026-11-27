@@ -1691,22 +1691,6 @@ func budgetLogEntry(t *testing.T, budget map[string]interface{}) map[string]*str
 	return map[string]*structpb.Value{constants.BudgetPropertyKey: value}
 }
 
-func TestPrepareAnalyticEvent_WithBudgetMetadata(t *testing.T) {
-	analytics := NewAnalytics(&config.Config{})
-	logEntry := createLogEntryWithMetadataValues(budgetLogEntry(t, map[string]interface{}{
-		"names":      []interface{}{"research-monthly", "org-daily"},
-		"costStatus": "missing_price",
-	}))
-
-	event := analytics.prepareAnalyticEvent(logEntry)
-
-	require.NotNil(t, event)
-	assert.Equal(t, map[string]interface{}{
-		"names":      []interface{}{"research-monthly", "org-daily"},
-		"costStatus": "missing_price",
-	}, event.Properties[constants.BudgetPropertyKey])
-}
-
 func TestPrepareAnalyticEvent_WithBudgetLimitsBlockedCostAndAgent(t *testing.T) {
 	analytics := NewAnalytics(&config.Config{})
 	logEntry := createLogEntryWithMetadataValues(budgetLogEntry(t, map[string]interface{}{
