@@ -50,10 +50,10 @@ const (
 	usageNamespaceCostUsageUnavailable = budgetspend.NamespaceCostUsageUnavailable
 )
 
-// Kinds of usage entries.
 // usageMessageType is the type of the usage message, as the control plane takes it.
 const usageMessageType = "budget.usage"
 
+// Kinds of usage entries.
 const (
 	usageKindUsage = "usage"
 	usageKindCost  = "cost"

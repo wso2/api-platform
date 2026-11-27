@@ -30,7 +30,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
@@ -169,7 +168,7 @@ func TestPushResources_ServerErrorLeavesStatus(t *testing.T) {
 	assert.Equal(t, models.CPSyncStatusPending, a.CPSyncStatus, "pushed again on the next connect")
 }
 
-func TestPushResources_RetriesPerPushRetryConfig(t *testing.T) {
+func TestPushResources_RetriesLikeAnArtifactPush(t *testing.T) {
 	var hits int32
 	client := newManifestTLSServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		if atomic.AddInt32(&hits, 1) == 1 {
@@ -180,7 +179,8 @@ func TestPushResources_RetriesPerPushRetryConfig(t *testing.T) {
 			"budget-a": {ID: "cp-a", Status: "synced"},
 		}})
 	})
-	client.config.Retry = config.PushRetryConfig{MaxAttempts: 2, InitialDuration: time.Millisecond, ProgressionFactor: 1}
+	client.pushMaxAttempts = 2
+	client.pushRetryBaseWait = time.Millisecond
 	setGatewayID(client, testGatewayID)
 	seedBudget(t, client, "budget-a", "team-a", models.OriginGatewayAPI)
 
@@ -219,7 +219,7 @@ func TestPushResources_NotFoundMeansTheControlPlaneDoesNotTakeThem(t *testing.T)
 		atomic.AddInt32(&hits, 1)
 		w.WriteHeader(http.StatusNotFound)
 	})
-	client.config.Retry = config.PushRetryConfig{MaxAttempts: 5, InitialDuration: time.Millisecond, ProgressionFactor: 1}
+	client.pushRetryBaseWait = time.Millisecond
 	setGatewayID(client, testGatewayID)
 	seedBudget(t, client, "budget-a", "team-a", models.OriginGatewayAPI)
 

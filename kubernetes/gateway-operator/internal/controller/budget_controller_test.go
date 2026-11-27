@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -38,7 +37,7 @@ import (
 )
 
 // onlineShopBudget builds the sample Budget: each Online Shop agent gets $25 a day on one
-// provider, with an exempt agent, labels, and the control plane's own fields set.
+// provider, with an exempt agent and labels.
 func onlineShopBudget() *apiv1.Budget {
 	return &apiv1.Budget{
 		ObjectMeta: metav1.ObjectMeta{
@@ -55,9 +54,6 @@ func onlineShopBudget() *apiv1.Budget {
 			Exemptions: []apiv1.BudgetExemption{
 				{Type: "agent", Project: ptr("online-shop"), Id: ptr("returns-bot")},
 			},
-			DisplayName: ptr("Online Shop agent budget"),
-			Description: ptr("Each agent gets a daily usage"),
-			Warnings:    &apiv1.BudgetWarnings{Thresholds: []int32{80, 100}, Channels: []string{"finance-webhook"}},
 		},
 	}
 }
@@ -153,19 +149,6 @@ func TestBudgetDeploy_SendsTheLimitFiltersAndExemptions(t *testing.T) {
 	require.Equal(t, []interface{}{map[string]interface{}{"type": "agent", "project": "online-shop", "id": "returns-bot"}}, spec["exemptions"])
 }
 
-// The CRD accepts a control plane manifest's displayName, description and warnings, but the
-// operator does not send them: the control plane does not either, when it syncs a budget.
-func TestBudgetDeploy_LeavesOutTheControlPlaneOnlyFields(t *testing.T) {
-	endpoint, seen := fakeManagementAPI(t, false)
-	_, err := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-	require.NoError(t, err)
-
-	spec := budgetEnvelope(t, seen()[1])["spec"].(map[string]interface{})
-	for _, field := range []string{"displayName", "description", "warnings"} {
-		require.NotContains(t, spec, field)
-	}
-}
-
 func TestBudgetDeploy_OmitsWhatTheCRLeavesOut(t *testing.T) {
 	cr := onlineShopBudget()
 	cr.Spec = apiv1.BudgetConfigData{Limit: apiv1.BudgetLimit{Amount: "0.50", Period: "month", Action: "allow"}}
@@ -215,51 +198,6 @@ func TestBudgetDeploy_DoesNotMutateTheCR(t *testing.T) {
 
 // ---- what the gateway can refuse with ----
 
-// budgetsDisabledBody is what the gateway-controller answers on every /budgets path when
-// ai_cost_management.budgets.enabled is off (budgetsAvailable in its budget handler).
-const budgetsDisabledBody = `{"status":"error","message":"Budgets are not enabled on this gateway. Set ai_cost_management.budgets.enabled to use them."}`
-
-// With budgets off, the existence probe answers 404 too, so the operator tries to create
-// and the create answers 404: not retryable, and worded for the person who owns the CR.
-func TestBudgetDeploy_ExplainsAGatewayWithBudgetsOff(t *testing.T) {
-	endpoint, seen := gatewayAnswering(t, http.StatusNotFound, http.StatusNotFound, budgetsDisabledBody)
-
-	_, err := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-
-	var nr *gatewayclient.NonRetryableError
-	require.ErrorAs(t, err, &nr, "turning budgets on is not something a retry fixes")
-	require.Equal(t, http.StatusNotFound, nr.StatusCode)
-	require.Equal(t, "budgets are not enabled on the gateway: set ai_cost_management.budgets.enabled to true (APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED)", nr.Error())
-	require.Len(t, seen(), 2)
-}
-
-// A 404 without that message is something else (for example a gateway without budget
-// support): it keeps the gateway's own words.
-func TestBudgetDeploy_KeepsAnyOther404AsTheGatewayWordsIt(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusNotFound, "404 page not found")
-
-	_, err := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-
-	var nr *gatewayclient.NonRetryableError
-	require.ErrorAs(t, err, &nr)
-	require.Contains(t, nr.Error(), "404 page not found")
-}
-
-// An immutable-mode gateway refuses POST, PUT and DELETE with 405 and loads budgets from
-// artifact files only.
-func TestBudgetDeploy_ExplainsAnImmutableGateway(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusMethodNotAllowed,
-		`{"status":"error","message":"Gateway is in immutable mode. Mutating operations are not allowed."}`)
-
-	_, err := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-
-	var nr *gatewayclient.NonRetryableError
-	require.ErrorAs(t, err, &nr)
-	require.Equal(t, http.StatusMethodNotAllowed, nr.StatusCode)
-	require.Contains(t, nr.Error(), "immutable mode")
-	require.Contains(t, nr.Error(), "artifact files")
-}
-
 // 409: a name held by a budget the control plane owns, or another conflict.
 func TestBudgetDeploy_KeepsTheGatewaysWordsOnAConflict(t *testing.T) {
 	const conflict = `{"status":"error","message":"budget 'online-shop-agent-daily' is owned by the control plane and cannot be changed here"}`
@@ -297,14 +235,6 @@ func TestBudgetDeploy_RetriesAGatewayThatIsUnavailable(t *testing.T) {
 	require.ErrorAs(t, err, &re)
 }
 
-func TestRewriteBudgetGatewayErrors_LeavesOtherErrorsAlone(t *testing.T) {
-	plain := errors.New("connection refused")
-	require.Same(t, plain, rewriteBudgetGatewayErrors(plain))
-
-	retryable := &gatewayclient.RetryableError{Err: errors.New("x"), StatusCode: http.StatusServiceUnavailable}
-	require.Same(t, retryable, rewriteBudgetGatewayErrors(retryable))
-}
-
 // ---- delete ----
 
 func TestBudgetDelete_TargetsTheBudgetsPath(t *testing.T) {
@@ -317,19 +247,14 @@ func TestBudgetDelete_TargetsTheBudgetsPath(t *testing.T) {
 	require.Equal(t, gatewayclient.BudgetsPath()+"/online-shop-agent-daily", requests[0].Path)
 }
 
-// With budgets off the gateway answers 404 on DELETE as well: nothing was ever deployed, so
-// the CR can go.
-func TestBudgetDelete_IsDoneWhenTheGatewayHasNoSuchBudget(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusNotFound, budgetsDisabledBody)
+// Delete behaves as for the other kinds: a 404 means already gone, any refusal (405 on an
+// immutable gateway included) surfaces as the gateway words it.
+func TestBudgetDelete_ErrorHandlingMatchesTheOtherKinds(t *testing.T) {
+	endpoint, _ := gatewayAnswering(t, http.StatusOK, http.StatusNotFound, "not found")
 	require.NoError(t, (&budgetAdapter{}).Delete(context.Background(), endpoint, onlineShopBudget(), nil))
-}
 
-// An immutable gateway refuses DELETE (405), but it never took the budget from the operator
-// either; failing here would leave the CR stuck deleting behind its finalizer.
-func TestBudgetDelete_IsDoneOnAnImmutableGateway(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusMethodNotAllowed,
-		`{"status":"error","message":"Gateway is in immutable mode. Mutating operations are not allowed."}`)
-	require.NoError(t, (&budgetAdapter{}).Delete(context.Background(), endpoint, onlineShopBudget(), nil))
+	endpoint, _ = gatewayAnswering(t, http.StatusOK, http.StatusMethodNotAllowed, "immutable")
+	require.Error(t, (&budgetAdapter{}).Delete(context.Background(), endpoint, onlineShopBudget(), nil))
 }
 
 func TestBudgetDelete_FailsAndRetriesOtherErrors(t *testing.T) {
@@ -385,29 +310,6 @@ func budgetFailureCondition(t *testing.T, deployErr error) *metav1.Condition {
 	var latest apiv1.Budget
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name}, &latest))
 	return meta.FindStatusCondition(latest.Status.Conditions, apiv1.ConditionProgrammed)
-}
-
-func TestBudgetCondition_SaysBudgetsAreOffOnTheGateway(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusNotFound, budgetsDisabledBody)
-	_, deployErr := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-
-	cond := budgetFailureCondition(t, deployErr)
-
-	require.NotNil(t, cond)
-	require.Equal(t, metav1.ConditionFalse, cond.Status)
-	require.Equal(t, apiv1.ReasonDeploymentFailed, cond.Reason)
-	require.Equal(t, "Deployment failed: budgets are not enabled on the gateway: set ai_cost_management.budgets.enabled to true (APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED)", cond.Message)
-	require.EqualValues(t, 1, cond.ObservedGeneration)
-}
-
-func TestBudgetCondition_SaysTheGatewayIsImmutable(t *testing.T) {
-	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusMethodNotAllowed, `{"status":"error"}`)
-	_, deployErr := (&budgetAdapter{}).Deploy(context.Background(), nil, endpoint, onlineShopBudget(), nil)
-
-	cond := budgetFailureCondition(t, deployErr)
-
-	require.Equal(t, apiv1.ReasonDeploymentFailed, cond.Reason)
-	require.Contains(t, cond.Message, "immutable mode")
 }
 
 func TestBudgetCondition_ValidationErrorsAreInvalid(t *testing.T) {

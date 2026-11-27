@@ -2253,9 +2253,9 @@ func TestBuildRecordBudget(t *testing.T) {
 	event := restEvent()
 	event.API.APIType = "LlmProvider"
 	event.Properties[constants.BudgetPropertyKey] = map[string]interface{}{
-		"names":      []string{"research-monthly", "org-daily"},
-		"limits":     []string{"research-monthly ($100.00/month)", "org-daily ($15.00/day)"},
-		"blocked":    []string{"org-daily"},
+		"names":      []interface{}{"research-monthly", "org-daily"},
+		"limits":     []interface{}{"research-monthly ($100.00/month)", "org-daily ($15.00/day)"},
+		"blocked":    []interface{}{"org-daily"},
 		"costStatus": "usage_unavailable",
 		"costUsd":    0.0325,
 		"agent":      "online-shop/checkout-assistant",

@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -610,9 +609,9 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		event.Properties[constants.GuardrailNameMetadataKey] = guardrailName
 	}
 
-	// Forward the budget system policy's properties: the budgets the request counted
+	// Forward the budget system policy's finished property: the budgets the request counted
 	// against (handles only, never usage values) and how it was priced.
-	if budget := budgetProperty(typedValuePairsFromMetadata); budget != nil {
+	if budget, ok := typedValuePairsFromMetadata[constants.BudgetPropertyKey].(map[string]interface{}); ok && len(budget) > 0 {
 		event.Properties[constants.BudgetPropertyKey] = budget
 	}
 
@@ -1204,64 +1203,4 @@ func (c *Analytics) getAnonymousApp() *dto.Application {
 	application.KeyType = anonymousValue
 	application.ApplicationOwner = anonymousValue
 	return application
-}
-
-// budgetProperty builds the event's "budget" property from the budget system policy's
-// analytics metadata, each only when set: names (the budgets the request counted
-// against), limits ("name ($50.00/month)" per budget), blocked (the budgets that refused
-// it), costUsd (the cost charged, a number), agent ("project/agent") and costStatus. It
-// returns nil when the policy left none of them.
-func budgetProperty(values map[string]interface{}) map[string]interface{} {
-	budget := map[string]interface{}{}
-	for key, prop := range map[string]string{
-		constants.BudgetNamesMetadataKey:   "names",
-		constants.BudgetLimitsMetadataKey:  "limits",
-		constants.BudgetBlockedMetadataKey: "blocked",
-	} {
-		if list := stringList(values[key]); len(list) > 0 {
-			budget[prop] = list
-		}
-	}
-	for key, prop := range map[string]string{
-		constants.BudgetCostStatusMetadataKey: "costStatus",
-		constants.BudgetAgentMetadataKey:      "agent",
-	} {
-		if v, ok := values[key].(string); ok && v != "" {
-			budget[prop] = v
-		}
-	}
-	// Rounded to a millionth of a dollar, so dashboards sum readable amounts.
-	switch cost := values[constants.BudgetCostUSDMetadataKey].(type) {
-	case float64:
-		budget["costUsd"] = math.Round(cost*1e6) / 1e6
-	case string:
-		if parsed, err := strconv.ParseFloat(cost, 64); err == nil {
-			budget["costUsd"] = math.Round(parsed*1e6) / 1e6
-		}
-	}
-	if len(budget) == 0 {
-		return nil
-	}
-	return budget
-}
-
-// stringList reads a list of strings the policy wrote: a list, or a comma-joined string.
-func stringList(v interface{}) []string {
-	switch items := v.(type) {
-	case []interface{}:
-		list := make([]string, 0, len(items))
-		for _, item := range items {
-			if s, ok := item.(string); ok && s != "" {
-				list = append(list, s)
-			}
-		}
-		return list
-	case []string:
-		return items
-	case string:
-		if items != "" {
-			return strings.Split(items, ",")
-		}
-	}
-	return nil
 }

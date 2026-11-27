@@ -88,7 +88,7 @@ func readPricingFile(path string) ([]byte, error) {
 // pushPricingOnConnect posts the catalog to the control plane right after a connect.
 // A missing or unreadable file, and a refusal by the control plane, are logged once at
 // warn and are never an error for the gateway; a lost connection or a 5xx is retried as
-// the other pushes are (controller.controlplane.retry_config).
+// the artifact push is (retryPush).
 func (c *Client) pushPricingOnConnect(gatewayID string) {
 	if c.IsOnPrem() || !c.pricingEnabled() {
 		return

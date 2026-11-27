@@ -194,15 +194,9 @@ func budgetPlacement(cfg *models.StoredConfig) (map[string]interface{}, bool) {
 	return nil, false
 }
 
-// withBudgetEnforcement places the budget system policy where budgetPlacement says, the way
-// llm-cost-based-ratelimit sits: after the route's authentication, so its request-header
-// phase sees the caller, and just before the policy that prices the response, so in the
-// reverse-order response phase it reads the cost that policy published. A route that does
-// not price its responses (llm-cost or azure-llm-cost) gets llm-cost appended after it; a
-// gateway build without llm-cost gets the budget policy alone, which then charges $0.
 // withBudgets places the budget system policy on an LLM route when budgets or AI cost
-// stats are on ([ai_cost_management.budgets] / [ai_cost_management.tracking] enabled); with both off, every chain is left
-// as it is.
+// stats are on ([ai_cost_management.budgets] / [ai_cost_management.tracking] enabled); with
+// both off, every chain is left as it is.
 func (t *RestAPITransformer) withBudgets(cfg *models.StoredConfig, chain []policyenginev1.PolicyInstance) []policyenginev1.PolicyInstance {
 	if t.systemConfig == nil || (!t.systemConfig.AICostManagement.Budgets.Enabled && !t.systemConfig.AICostManagement.Tracking.Enabled) {
 		return chain
@@ -210,6 +204,12 @@ func (t *RestAPITransformer) withBudgets(cfg *models.StoredConfig, chain []polic
 	return withBudgetEnforcement(cfg, chain, t.policyDefinitions, t.latestVersions, t.systemConfig.AICostManagement.Tracking.Enabled)
 }
 
+// withBudgetEnforcement places the budget system policy where budgetPlacement says, the way
+// llm-cost-based-ratelimit sits: after the route's authentication, so its request-header
+// phase sees the caller, and just before the policy that prices the response, so in the
+// reverse-order response phase it reads the cost that policy published. A route that does
+// not price its responses (llm-cost or azure-llm-cost) gets llm-cost appended after it; a
+// gateway build without llm-cost gets the budget policy alone, which then charges $0.
 func withBudgetEnforcement(
 	cfg *models.StoredConfig,
 	chain []policyenginev1.PolicyInstance,

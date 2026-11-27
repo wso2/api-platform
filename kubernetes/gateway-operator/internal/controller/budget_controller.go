@@ -18,10 +18,7 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"log/slog"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -36,11 +33,6 @@ import (
 )
 
 const budgetFinalizer = "gateway.api-platform.wso2.com/budget-finalizer"
-
-// controlPlaneOnlyBudgetFields are the spec fields a control plane Budget carries that the
-// gateway has no use for. The CRD accepts them so such a manifest applies unchanged; the
-// operator does not send them, as the control plane does not when it syncs a budget.
-var controlPlaneOnlyBudgetFields = []string{"displayName", "description", "warnings"}
 
 // BudgetReconciler reconciles Budget CRs against the gateway-controller management API
 // at /budgets.
@@ -101,18 +93,15 @@ func (a *budgetAdapter) GatewaySelectionKey(obj client.Object) (string, map[stri
 	return cr.Namespace, cr.Labels
 }
 
-// buildBudgetPayload builds the Budget kind sent to the gateway: the CR's spec without the
-// control-plane-only fields, and spec.labels as the kind's metadata.labels (a list; the
-// CR's own metadata.labels are a map and only select the gateway).
+// buildBudgetPayload builds the Budget kind sent to the gateway: the CR's spec, and
+// spec.labels as the kind's metadata.labels (a list; the CR's own metadata.labels are a
+// map and only select the gateway).
 func buildBudgetPayload(cr *apiv1.Budget) ([]byte, error) {
 	spec, err := specToJSONMap(cr.Spec)
 	if err != nil {
 		return nil, err
 	}
 	delete(spec, "labels")
-	for _, f := range controlPlaneOnlyBudgetFields {
-		delete(spec, f)
-	}
 	labels := make([]string, 0, len(cr.Spec.Labels))
 	for _, l := range cr.Spec.Labels {
 		labels = append(labels, string(l))
@@ -128,49 +117,12 @@ func (a *budgetAdapter) Deploy(ctx context.Context, _ client.Client, gatewayEndp
 		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("build payload: %w", err)}
 	}
 	if err := deployEnvelopeResource(ctx, gatewayEndpoint, gatewayclient.BudgetsPath(), cr.Name, body, authFn); err != nil {
-		return DeployResult{}, rewriteBudgetGatewayErrors(err)
+		return DeployResult{}, err
 	}
 	return DeployResult{}, nil
 }
 
-// Delete removes the budget from the gateway. A gateway in immutable mode refuses the
-// DELETE (405), but it never took the budget from the operator either, so the CR can go.
 func (a *budgetAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {
 	cr := obj.(*apiv1.Budget)
-	err := gatewayclient.DeleteResource(ctx, gatewayEndpoint, gatewayclient.BudgetsPath(), cr.Name, authFn)
-	var nr *gatewayclient.NonRetryableError
-	if errors.As(err, &nr) && nr.StatusCode == http.StatusMethodNotAllowed {
-		return nil
-	}
-	return err
-}
-
-// rewriteBudgetGatewayErrors words what the gateway refuses with so the CR's Programmed
-// condition says what to do. Every case stays non-retryable: none fixes itself.
-//   - 404 "Budgets are not enabled": the gateway runs with ai_cost_management.budgets.enabled
-//     off, and answers 404 on every /budgets path.
-//   - 405: the gateway is in immutable mode and refuses POST, PUT and DELETE.
-//
-// Other statuses keep the gateway's message: 400 (validation, which sets the Invalid
-// reason) and 409 (a name held by a budget the control plane owns, or another conflict).
-func rewriteBudgetGatewayErrors(err error) error {
-	var nr *gatewayclient.NonRetryableError
-	if !errors.As(err, &nr) {
-		return err
-	}
-	switch nr.StatusCode {
-	case http.StatusNotFound:
-		if strings.Contains(nr.Err.Error(), "Budgets are not enabled") {
-			return &gatewayclient.NonRetryableError{
-				Err:        errors.New("budgets are not enabled on the gateway: set ai_cost_management.budgets.enabled to true (APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED)"),
-				StatusCode: nr.StatusCode,
-			}
-		}
-	case http.StatusMethodNotAllowed:
-		return &gatewayclient.NonRetryableError{
-			Err:        errors.New("the gateway is in immutable mode and does not accept budgets from the operator: provide them as artifact files"),
-			StatusCode: nr.StatusCode,
-		}
-	}
-	return err
+	return gatewayclient.DeleteResource(ctx, gatewayEndpoint, gatewayclient.BudgetsPath(), cr.Name, authFn)
 }

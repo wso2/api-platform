@@ -932,7 +932,14 @@ func (o *OTel) appendAIAttributes(event *dto.Event, attrs *otelAttrs, route stri
 	if budget, ok := event.Properties[constants.BudgetPropertyKey].(map[string]interface{}); ok {
 		// The same budget fields as Moesif's metadata.budget.*.
 		for _, key := range []string{"names", "limits", "blocked"} {
-			if values, ok := budget[key].([]string); ok {
+			// The policy's lists arrive as []interface{} (they went through structpb).
+			if items, ok := budget[key].([]interface{}); ok {
+				values := make([]string, 0, len(items))
+				for _, item := range items {
+					if s, ok := item.(string); ok {
+						values = append(values, s)
+					}
+				}
 				attrs.strs(ns("budget."+key), values)
 			}
 		}

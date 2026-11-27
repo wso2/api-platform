@@ -84,13 +84,13 @@ func TestCostStatsCountEveryRequestWithoutABudget(t *testing.T) {
 		t.Fatalf("labels %v, want %v", got, labels)
 	}
 	// No budget covered it: analytics still gets the cost and the agent, for spend per agent.
-	if analytics[analyticsBudgetAgent] != "api-platform/support-agent" || analytics[analyticsBudgetCostStatus] != costStatusPriced {
+	if budgetProp(analytics)["agent"] != "api-platform/support-agent" || budgetProp(analytics)["costStatus"] != costStatusPriced {
 		t.Fatalf("analytics %v, want the agent and priced", analytics)
 	}
-	if _, ok := analytics[analyticsBudgetCostUSD].(float64); !ok {
+	if _, ok := budgetProp(analytics)["costUsd"].(float64); !ok {
 		t.Fatalf("analytics %v, want costUsd as a number", analytics)
 	}
-	if _, ok := analytics[analyticsBudgetNames]; ok {
+	if _, ok := budgetProp(analytics)["names"]; ok {
 		t.Fatalf("analytics %v names a budget, but none covered it", analytics)
 	}
 }
@@ -142,7 +142,7 @@ func TestABudgetAndTheCostStatsAreBothCharged(t *testing.T) {
 	if total, _ := mem.Total(costKey(namespaceCost, map[string]string{costLabelLLMProvider: "openai", costLabelModel: "gpt-4o"})); total != 3 {
 		t.Fatalf("cost %v, want 3", total)
 	}
-	if analytics[analyticsBudgetCostStatus] != costStatusPriced {
+	if budgetProp(analytics)["costStatus"] != costStatusPriced {
 		t.Fatalf("analytics %v", analytics)
 	}
 	usages, _ := p.catalog.current()[0].matches("openai", caller{}, nil)

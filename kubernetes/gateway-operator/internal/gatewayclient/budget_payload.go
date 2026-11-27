@@ -18,11 +18,8 @@
 package gatewayclient
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
-
-	yaml "gopkg.in/yaml.v2"
 )
 
 // BudgetPayloadMetadata is the metadata of a Budget sent to the gateway-controller.
@@ -43,24 +40,5 @@ func BuildBudgetYAML(apiVersion string, metadata BudgetPayloadMetadata, spec int
 		return nil, fmt.Errorf("missing budget name")
 	}
 
-	jsonBytes, err := json.Marshal(struct {
-		APIVersion string                `json:"apiVersion"`
-		Kind       string                `json:"kind"`
-		Metadata   BudgetPayloadMetadata `json:"metadata"`
-		Spec       interface{}           `json:"spec"`
-	}{APIVersion: apiVersion, Kind: "Budget", Metadata: metadata, Spec: spec})
-	if err != nil {
-		return nil, fmt.Errorf("marshal budget to JSON: %w", err)
-	}
-
-	var generic map[string]interface{}
-	if err := json.Unmarshal(jsonBytes, &generic); err != nil {
-		return nil, fmt.Errorf("unmarshal JSON to map: %w", err)
-	}
-
-	out, err := yaml.Marshal(generic)
-	if err != nil {
-		return nil, fmt.Errorf("marshal budget to YAML: %w", err)
-	}
-	return out, nil
+	return marshalEnvelopeYAML(apiVersion, "Budget", metadata, spec)
 }

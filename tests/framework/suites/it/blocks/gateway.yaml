@@ -150,6 +150,12 @@ blocks:
       - name: cel-conditions
         features:
           - features/gateway/core/cel_conditions.feature
+      # Fault policies on the default configuration (handle_upstream_faults off). Released
+      # gateways up to 1.2.0 have no fault flow.
+      - name: fault-policies
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/core/fault_policies.feature
       - name: certificates
         tags: "gateway-version>1.2.0;~@certificate-refusal-1.2.0"
         features:

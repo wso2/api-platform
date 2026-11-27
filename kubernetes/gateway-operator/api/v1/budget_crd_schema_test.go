@@ -70,35 +70,15 @@ spec:
       expression: request.Auth.Claims["email"] == "alice@example.com"
 `
 
-// budgetControlPlaneExample is a control plane Budget manifest: it carries displayName,
-// description and warnings, which the CRD must accept so the manifest applies unchanged.
-const budgetControlPlaneExample = `
-apiVersion: gateway.api-platform.wso2.com/v1
-kind: Budget
-metadata:
-  name: org-daily-ceiling
-spec:
-  displayName: Organization daily ceiling
-  description: All LLM spend
-  limit:
-    amount: "15.00"
-    period: day
-    action: allow
-  warnings:
-    thresholds: [80, 100]
-    channels: [finance-webhook]
-`
-
 // TestBudgetCRDAcceptsExamples asserts the generated Budget CRD schema accepts a worked
-// example, a minimal budget and a control plane manifest.
+// example and a minimal budget.
 //
 // The CRD type and the gateway-controller management-API schema are separately
 // maintained representations of one resource with no compile-time link, so this is the
 // guard that a marker added on one side does not reject a budget the other side accepts.
 func TestBudgetCRDAcceptsExamples(t *testing.T) {
 	cases := map[string]string{
-		"worked example":     budgetWorkedExample,
-		"control plane kind": budgetControlPlaneExample,
+		"worked example": budgetWorkedExample,
 		"minimal": `
 apiVersion: gateway.api-platform.wso2.com/v1
 kind: Budget

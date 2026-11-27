@@ -32,7 +32,7 @@ func loopbackEvent(apiType string, props map[string]interface{}) *dto.Event {
 }
 
 func TestLoopbackCarryover(t *testing.T) {
-	budget := map[string]interface{}{"names": []string{"research-monthly"}, "costStatus": "priced"}
+	budget := map[string]interface{}{"names": []interface{}{"research-monthly"}, "costStatus": "priced"}
 	providerHop := func() *dto.Event {
 		return loopbackEvent("LlmProvider", map[string]interface{}{
 			constants.BudgetPropertyKey: budget,
@@ -54,7 +54,7 @@ func TestLoopbackCarryover(t *testing.T) {
 	t.Run("the proxy's own values win", func(t *testing.T) {
 		l := newLoopbackCarryover()
 		l.keep("req-1", providerHop())
-		own := map[string]interface{}{"names": []string{"proxy-budget"}}
+		own := map[string]interface{}{"names": []interface{}{"proxy-budget"}}
 		proxy := loopbackEvent("LlmProxy", map[string]interface{}{
 			constants.BudgetPropertyKey: own,
 			"aiMetadata":                dto.AIMetadata{LLMCost: 0.5},

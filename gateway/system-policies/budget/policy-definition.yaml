@@ -38,6 +38,9 @@ parameters:
     admittedToken:
       type: string
       description: The controller's secret a proxy route stamps a request with and a provider route checks.
+    costStats:
+      type: boolean
+      description: When true, the policy also counts every request's cost on this route for the control plane's cost stats, with or without a budget.
 
 systemParameters:
   type: object

@@ -20,7 +20,6 @@ package budget
 
 import (
 	"fmt"
-	"github.com/wso2/api-platform/common/budgetspend"
 	"log/slog"
 	"net/url"
 	"reflect"
@@ -33,6 +32,7 @@ import (
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"github.com/google/uuid"
+	"github.com/wso2/api-platform/common/budgetspend"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 

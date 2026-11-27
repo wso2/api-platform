@@ -1682,46 +1682,47 @@ func TestPrepareAnalyticEvent_DestinationDropsQueryString(t *testing.T) {
 	}
 }
 
+// budgetLogEntry builds a log entry whose analytics metadata carries a budget property
+// as the budget system policy writes it, through structpb.
+func budgetLogEntry(t *testing.T, budget map[string]interface{}) map[string]*structpb.Value {
+	t.Helper()
+	value, err := structpb.NewValue(budget)
+	require.NoError(t, err)
+	return map[string]*structpb.Value{constants.BudgetPropertyKey: value}
+}
+
 func TestPrepareAnalyticEvent_WithBudgetMetadata(t *testing.T) {
 	analytics := NewAnalytics(&config.Config{})
-	names, err := structpb.NewList([]interface{}{"research-monthly", "org-daily"})
-	require.NoError(t, err)
-
-	logEntry := createLogEntryWithMetadataValues(map[string]*structpb.Value{
-		constants.BudgetNamesMetadataKey:      structpb.NewListValue(names),
-		constants.BudgetCostStatusMetadataKey: structpb.NewStringValue("missing_price"),
-	})
+	logEntry := createLogEntryWithMetadataValues(budgetLogEntry(t, map[string]interface{}{
+		"names":      []interface{}{"research-monthly", "org-daily"},
+		"costStatus": "missing_price",
+	}))
 
 	event := analytics.prepareAnalyticEvent(logEntry)
 
 	require.NotNil(t, event)
 	assert.Equal(t, map[string]interface{}{
-		"names":      []string{"research-monthly", "org-daily"},
+		"names":      []interface{}{"research-monthly", "org-daily"},
 		"costStatus": "missing_price",
 	}, event.Properties[constants.BudgetPropertyKey])
 }
 
 func TestPrepareAnalyticEvent_WithBudgetLimitsBlockedCostAndAgent(t *testing.T) {
 	analytics := NewAnalytics(&config.Config{})
-	limits, err := structpb.NewList([]interface{}{"online-shop-agents ($50.00/month)"})
-	require.NoError(t, err)
-	blocked, err := structpb.NewList([]interface{}{"online-shop-agents"})
-	require.NoError(t, err)
-
-	logEntry := createLogEntryWithMetadataValues(map[string]*structpb.Value{
-		constants.BudgetLimitsMetadataKey:     structpb.NewListValue(limits),
-		constants.BudgetBlockedMetadataKey:    structpb.NewListValue(blocked),
-		constants.BudgetCostUSDMetadataKey:    structpb.NewNumberValue(0.03250000000000001),
-		constants.BudgetAgentMetadataKey:      structpb.NewStringValue("online-shop/returns-bot"),
-		constants.BudgetCostStatusMetadataKey: structpb.NewStringValue("priced"),
-	})
+	logEntry := createLogEntryWithMetadataValues(budgetLogEntry(t, map[string]interface{}{
+		"limits":     []interface{}{"online-shop-agents ($50.00/month)"},
+		"blocked":    []interface{}{"online-shop-agents"},
+		"costUsd":    0.0325,
+		"agent":      "online-shop/returns-bot",
+		"costStatus": "priced",
+	}))
 
 	event := analytics.prepareAnalyticEvent(logEntry)
 
 	require.NotNil(t, event)
 	assert.Equal(t, map[string]interface{}{
-		"limits":     []string{"online-shop-agents ($50.00/month)"},
-		"blocked":    []string{"online-shop-agents"},
+		"limits":     []interface{}{"online-shop-agents ($50.00/month)"},
+		"blocked":    []interface{}{"online-shop-agents"},
 		"costUsd":    0.0325,
 		"agent":      "online-shop/returns-bot",
 		"costStatus": "priced",

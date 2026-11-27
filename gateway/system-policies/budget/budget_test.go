@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/wso2/api-platform/common/budgetspend"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -471,6 +472,50 @@ func TestPeriods(t *testing.T) {
 	}
 }
 
+// budgetProp is the budget property inside a policy's analytics metadata (nil when absent).
+func budgetProp(analytics map[string]any) map[string]any {
+	prop, _ := analytics[analyticsBudget].(map[string]any)
+	return prop
+}
+
+// TestAnalyticsPropertyAcrossPhases follows one request through both phases the way the
+// engine does, where a phase's top-level key replaces the earlier phase's, and checks the
+// final budget property has every field, with lists as []any (what the engine's metadata accepts).
+func TestAnalyticsPropertyAcrossPhases(t *testing.T) {
+	p, _, _ := testPolicy(t,
+		budgetBody("b-openai", testBudgetUUID, "1", "day", "block", oneProvider("openai"), nil),
+		budgetBody("a-all", otherUUID, "100", "day", "allow", allProviders, nil),
+	)
+	req := call{provider: "openai"}.context()
+	mods := p.OnRequestHeaders(context.Background(), req, nil).(policy.UpstreamRequestHeaderModifications)
+	engine := map[string]any{}
+	maps.Copy(engine, mods.AnalyticsMetadata)
+	req.Metadata[metadataLLMCost] = "0.12345678"
+	req.Metadata[metadataLLMCostStatus] = costStatusCalculated
+	resp := p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil).(policy.DownstreamResponseModifications)
+	maps.Copy(engine, resp.AnalyticsMetadata)
+
+	want := map[string]any{
+		"names":      []any{"a-all", "b-openai"},
+		"limits":     []any{"a-all ($100/day)", "b-openai ($1/day)"},
+		"costStatus": costStatusPriced,
+		"costUsd":    0.123457,
+	}
+	got := budgetProp(engine)
+	if len(got) != len(want) {
+		t.Fatalf("budget property %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if list, isList := v.([]any); isList {
+			if !equalAny(got[k], list) {
+				t.Errorf("%s = %v, want %v", k, got[k], v)
+			}
+		} else if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
 func TestAnalyticsNameMatchedBudgetsAndCostStatus(t *testing.T) {
 	p, _, _ := testPolicy(t,
 		budgetBody("b-openai", testBudgetUUID, "1", "day", "block", oneProvider("openai"), nil),
@@ -483,22 +528,22 @@ func TestAnalyticsNameMatchedBudgetsAndCostStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("admitted request was not forwarded")
 	}
-	if got := mods.AnalyticsMetadata[analyticsBudgetNames]; !equalAny(got, []any{"a-all", "b-openai"}) {
+	if got := budgetProp(mods.AnalyticsMetadata)["names"]; !equalAny(got, []any{"a-all", "b-openai"}) {
 		t.Fatalf("names %v", got)
 	}
-	if got := mods.AnalyticsMetadata[analyticsBudgetLimits]; !equalAny(got, []any{"a-all ($100/day)", "b-openai ($1/day)"}) {
+	if got := budgetProp(mods.AnalyticsMetadata)["limits"]; !equalAny(got, []any{"a-all ($100/day)", "b-openai ($1/day)"}) {
 		t.Fatalf("limits %v", got)
 	}
-	if _, ok := mods.AnalyticsMetadata[analyticsBudgetBlocked]; ok {
+	if _, ok := budgetProp(mods.AnalyticsMetadata)["blocked"]; ok {
 		t.Fatal("an admitted request names blocking budgets")
 	}
 	req.Metadata[metadataLLMCost] = "1"
 	req.Metadata[metadataLLMCostStatus] = costStatusCalculated
 	chunk := p.OnResponseBodyChunk(context.Background(), &policy.ResponseStreamContext{SharedContext: req.SharedContext}, &policy.StreamBody{EndOfStream: true}, nil).(policy.ForwardResponseChunk)
-	if got := chunk.AnalyticsMetadata[analyticsBudgetCostStatus]; got != costStatusPriced {
+	if got := budgetProp(chunk.AnalyticsMetadata)["costStatus"]; got != costStatusPriced {
 		t.Fatalf("cost status %v", got)
 	}
-	if got := chunk.AnalyticsMetadata[analyticsBudgetCostUSD]; got != 1.0 {
+	if got := budgetProp(chunk.AnalyticsMetadata)["costUsd"]; got != 1.0 {
 		t.Fatalf("cost %v, want 1 as a number", got)
 	}
 
@@ -507,17 +552,17 @@ func TestAnalyticsNameMatchedBudgetsAndCostStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("not refused")
 	}
-	if got := refused.AnalyticsMetadata[analyticsBudgetNames]; !equalAny(got, []any{"a-all", "b-openai"}) {
+	if got := budgetProp(refused.AnalyticsMetadata)["names"]; !equalAny(got, []any{"a-all", "b-openai"}) {
 		t.Fatalf("refusal names %v", got)
 	}
 	// Only the Block budget that was used up refused it; the Allow budget did not.
-	if got := refused.AnalyticsMetadata[analyticsBudgetBlocked]; !equalAny(got, []any{"b-openai"}) {
+	if got := budgetProp(refused.AnalyticsMetadata)["blocked"]; !equalAny(got, []any{"b-openai"}) {
 		t.Fatalf("blocked %v", got)
 	}
 
 	// Another provider: only the budget that covers it.
 	mods, _ = p.OnRequestHeaders(context.Background(), call{provider: "anthropic"}.context(), nil).(policy.UpstreamRequestHeaderModifications)
-	if got := mods.AnalyticsMetadata[analyticsBudgetNames]; !equalAny(got, []any{"a-all"}) {
+	if got := budgetProp(mods.AnalyticsMetadata)["names"]; !equalAny(got, []any{"a-all"}) {
 		t.Fatalf("anthropic names %v", got)
 	}
 	// Not covered: nothing is added.
@@ -552,7 +597,7 @@ func TestUnpricedReasons(t *testing.T) {
 				req.Metadata[metadataUsageStatus] = tc.usageStatus
 			}
 			resp := p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil).(policy.DownstreamResponseModifications)
-			if got := resp.AnalyticsMetadata[analyticsBudgetCostStatus]; got != tc.want {
+			if got := budgetProp(resp.AnalyticsMetadata)["costStatus"]; got != tc.want {
 				t.Fatalf("cost status %v, want %s", got, tc.want)
 			}
 		})
@@ -623,7 +668,7 @@ func TestProjectAgentAndAPIKeyConsumers(t *testing.T) {
 		req := c.context()
 		action := p.OnRequestHeaders(context.Background(), req, c.params)
 		mods, _ := action.(policy.UpstreamRequestHeaderModifications)
-		names, _ := mods.AnalyticsMetadata[analyticsBudgetNames].([]any)
+		names, _ := budgetProp(mods.AnalyticsMetadata)["names"].([]any)
 		return names
 	}
 
@@ -659,7 +704,7 @@ func TestConsumersWithoutAnIDMatchAnyValueOfTheirType(t *testing.T) {
 	matched := func(c call) []any {
 		action := p.OnRequestHeaders(context.Background(), c.context(), c.params)
 		mods, _ := action.(policy.UpstreamRequestHeaderModifications)
-		names, _ := mods.AnalyticsMetadata[analyticsBudgetNames].([]any)
+		names, _ := budgetProp(mods.AnalyticsMetadata)["names"].([]any)
 		return names
 	}
 

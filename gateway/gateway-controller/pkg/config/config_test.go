@@ -79,7 +79,6 @@ func validConfig() *Config {
 				ReconnectMax:     30 * time.Second,
 				PollingInterval:  5 * time.Second,
 				SyncBatchSize:    50,
-				Retry:            PushRetryConfig{MaxAttempts: 5, InitialDuration: time.Second, ProgressionFactor: 2, MaxDuration: 30 * time.Second},
 			},
 			Metrics: MetricsConfig{
 				Enabled: false,
@@ -1297,41 +1296,6 @@ func TestConfig_ValidateControlPlaneConfig(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
-		})
-	}
-}
-
-func TestConfig_ValidatePushRetry(t *testing.T) {
-	cfg := validConfig()
-	cfg.Controller.ControlPlane.Host = "localhost"
-	require.NoError(t, cfg.Validate(), "the defaults are valid")
-	assert.Equal(t, PushRetryConfig{MaxAttempts: 5, InitialDuration: time.Second, ProgressionFactor: 2, MaxDuration: 30 * time.Second},
-		defaultConfig().Controller.ControlPlane.Retry)
-
-	tests := []struct {
-		name        string
-		mutate      func(*PushRetryConfig)
-		errContains string
-	}{
-		{"no retry", func(r *PushRetryConfig) { r.MaxAttempts = 1 }, ""},
-		{"constant wait", func(r *PushRetryConfig) { r.ProgressionFactor = 1 }, ""},
-		{"zero attempts", func(r *PushRetryConfig) { r.MaxAttempts = 0 }, "controlplane.retry_config.max_attempts must be at least 1"},
-		{"zero initial duration", func(r *PushRetryConfig) { r.InitialDuration = 0 }, "controlplane.retry_config.initial_duration must be positive"},
-		{"shrinking wait", func(r *PushRetryConfig) { r.ProgressionFactor = 0.5 }, "controlplane.retry_config.progression_factor must be at least 1"},
-		{"longest wait below the first", func(r *PushRetryConfig) { r.MaxDuration = time.Millisecond }, "controlplane.retry_config.max_duration must be at least initial_duration"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := validConfig()
-			cfg.Controller.ControlPlane.Host = "localhost"
-			tt.mutate(&cfg.Controller.ControlPlane.Retry)
-			err := cfg.Validate()
-			if tt.errContains == "" {
-				assert.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.errContains)
 		})
 	}
 }

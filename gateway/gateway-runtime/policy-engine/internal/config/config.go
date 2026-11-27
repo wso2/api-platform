@@ -1029,7 +1029,6 @@ type ConfigModeConfig struct {
 	Mode string `koanf:"mode"`
 }
 
-// XDSConfig holds xDS client configuration
 // CountersConfig is the shared [counters] section, as the policy engine reads it: the
 // shared counters any policy can use (sdk/core/counters), synced with the
 // gateway-controller once one is used. Budgets keep their spend in them.
@@ -1040,6 +1039,7 @@ type CountersConfig struct {
 	IdleTimeout time.Duration `koanf:"idle_timeout"`
 }
 
+// XDSConfig holds xDS client configuration
 type XDSConfig struct {
 	// ConnectTimeout is the timeout for establishing initial connection
 	ConnectTimeout time.Duration `koanf:"connect_timeout"`

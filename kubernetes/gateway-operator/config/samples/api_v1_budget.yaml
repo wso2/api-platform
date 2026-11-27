@@ -38,6 +38,3 @@ spec:
     - type: agent
       project: online-shop
       id: returns-bot
-  # displayName, description and warnings belong to the control plane's Budget. They are
-  # accepted here so a control plane manifest applies unchanged; the operator does not
-  # send them and the gateway would ignore them.

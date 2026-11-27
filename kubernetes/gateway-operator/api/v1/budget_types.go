@@ -131,17 +131,6 @@ type BudgetExemption struct {
 	Expression *string `json:"expression,omitempty"`
 }
 
-// BudgetWarnings is the control plane's warning settings. The gateway ignores it.
-type BudgetWarnings struct {
-	// Thresholds are the percentages of the limit at which the control plane warns.
-	// +optional
-	Thresholds []int32 `json:"thresholds,omitempty"`
-
-	// Channels are the notification channels the control plane warns.
-	// +optional
-	Channels []string `json:"channels,omitempty"`
-}
-
 // BudgetConfigData mirrors the management-API BudgetSpec, plus the budget's labels
 // (metadata.labels of the management-API kind, which are a list of words; the
 // Kubernetes metadata.labels stay a map and select the gateway).
@@ -174,21 +163,6 @@ type BudgetConfigData struct {
 	// +optional
 	// +kubebuilder:validation:MaxItems=100
 	Exemptions []BudgetExemption `json:"exemptions,omitempty"`
-
-	// DisplayName is accepted so a control plane Budget manifest applies unchanged. It is
-	// control-plane only: the operator does not send it, and the gateway ignores it.
-	// +optional
-	DisplayName *string `json:"displayName,omitempty"`
-
-	// Description is accepted so a control plane Budget manifest applies unchanged. It is
-	// control-plane only: the operator does not send it, and the gateway ignores it.
-	// +optional
-	Description *string `json:"description,omitempty"`
-
-	// Warnings is accepted so a control plane Budget manifest applies unchanged. It is
-	// control-plane only: the operator does not send it, and the gateway ignores it.
-	// +optional
-	Warnings *BudgetWarnings `json:"warnings,omitempty"`
 }
 
 // BudgetLabel is one budget label.

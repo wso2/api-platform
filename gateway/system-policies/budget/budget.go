@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -91,21 +92,25 @@ const (
 	usageStatusExtracted = "extracted"
 )
 
-// Analytics properties added to the request's analytics event: the budgets it counted
-// against, never usage values, and how it was priced.
+// analyticsBudget is the analytics property the policy adds to the request's event: one
+// nested map, each field only when it has a value. Shared code forwards it verbatim, so
+// the key must equal constants.BudgetPropertyKey in the policy engine.
+//   - names: the budgets the request counted against, never usage values.
+//   - limits: each matched budget with its limit and period, "online-shop-agents
+//     ($50.00/month)", so analytics can show spend beside the limit by grouping on one
+//     string (no list of objects to pair up).
+//   - blocked: the budgets that refused the request.
+//   - costStatus: how the request was priced.
+//   - costUsd: the cost charged, rounded to a millionth of a dollar (0 when unpriced).
+//   - agent: the calling agent, "project/agent", on an agent's proxy route.
+//
+// The lists are []any: analytics metadata goes through structpb, which rejects []string.
 const (
-	analyticsBudgetNames      = "budgetNames"
-	analyticsBudgetCostStatus = "budgetCostStatus"
-	// analyticsBudgetLimits labels each matched budget with its limit and period,
-	// "online-shop-agents ($50.00/month)", so analytics can show spend beside the limit
-	// by grouping on one string (no list of objects to pair up).
-	analyticsBudgetLimits = "budgetLimits"
-	// analyticsBudgetBlocked names the budgets that refused the request.
-	analyticsBudgetBlocked = "budgetBlocked"
-	// analyticsBudgetCostUSD is the cost charged, as a number (0 when unpriced).
-	analyticsBudgetCostUSD = "budgetCostUsd"
-	// analyticsBudgetAgent is the calling agent, "project/agent", on an agent's proxy route.
-	analyticsBudgetAgent = "budgetAgent"
+	analyticsBudget = "budget"
+
+	// metadataAnalytics carries what the request phase put in the property to the response
+	// phase, which replaces the whole property, so it repeats names, limits and agent.
+	metadataAnalytics = "x-wso2-budget-analytics"
 
 	costStatusPriced           = "priced"
 	costStatusMissingPrice     = "missing_price"
@@ -316,25 +321,26 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 	if len(names) == 0 {
 		return pass
 	}
-	analytics := map[string]any{analyticsBudgetNames: names, analyticsBudgetLimits: limits}
+	budgetProp := map[string]any{"names": names, "limits": limits}
 	if agent := who.value(valueTypeAgent); agent != "" {
-		analytics[analyticsBudgetAgent] = agent
+		budgetProp["agent"] = agent
 	}
 	if len(exhausted) > 0 {
 		blocked := make([]any, 0, len(exhausted))
 		for _, b := range exhausted {
 			blocked = append(blocked, b.name)
 		}
-		analytics[analyticsBudgetBlocked] = blocked
+		budgetProp["blocked"] = blocked
 		refused := refusal(exhausted, now)
-		refused.AnalyticsMetadata = analytics
+		refused.AnalyticsMetadata = map[string]any{analyticsBudget: budgetProp}
 		return refused
 	}
 	if reqCtx.Metadata == nil {
 		reqCtx.Metadata = map[string]any{}
 	}
 	reqCtx.Metadata[metadataUsages] = keys
-	pass.AnalyticsMetadata = analytics
+	reqCtx.Metadata[metadataAnalytics] = budgetProp
+	pass.AnalyticsMetadata = map[string]any{analyticsBudget: budgetProp}
 	return pass
 }
 
@@ -372,7 +378,9 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 	if len(keys) == 0 && !counted {
 		return nil
 	}
+	requestProp, _ := shared.Metadata[metadataAnalytics].(map[string]any)
 	delete(shared.Metadata, metadataUsages)
+	delete(shared.Metadata, metadataAnalytics)
 	delete(shared.Metadata, metadataCostCaller)
 
 	status, _ := shared.Metadata[metadataLLMCostStatus].(string)
@@ -389,11 +397,11 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 	if len(keys) == 0 {
 		// Counted in the cost stats only: no budget covered it. Analytics still gets the
 		// cost and the agent, so spend per agent covers every request.
-		out := map[string]any{analyticsBudgetCostUSD: cost, analyticsBudgetCostStatus: costStatus}
+		out := map[string]any{"costUsd": roundCost(cost), "costStatus": costStatus}
 		if caller.project != "" && caller.agent != "" {
-			out[analyticsBudgetAgent] = caller.project + "/" + caller.agent
+			out["agent"] = caller.project + "/" + caller.agent
 		}
-		return out
+		return map[string]any{analyticsBudget: out}
 	}
 	// A budget deleted while the request ran is not charged: its spend was cleared, and a
 	// late charge would bring it back for a budget made again under the name.
@@ -403,8 +411,15 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 	} else {
 		p.tracker.charge(keys, cost)
 	}
-	return map[string]any{analyticsBudgetCostStatus: costStatus, analyticsBudgetCostUSD: cost}
+	// The response phase's value replaces the request phase's, so it starts from it.
+	out := make(map[string]any, len(requestProp)+2)
+	maps.Copy(out, requestProp)
+	out["costStatus"], out["costUsd"] = costStatus, roundCost(cost)
+	return map[string]any{analyticsBudget: out}
 }
+
+// roundCost rounds a cost to a millionth of a dollar, so dashboards sum readable amounts.
+func roundCost(cost float64) float64 { return math.Round(cost*1e6) / 1e6 }
 
 // limitLabel is a budget's name with its limit and period, as analytics groups by it:
 // "online-shop-agents ($50.00/month)". Budgets are in USD.

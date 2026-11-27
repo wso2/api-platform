@@ -1098,7 +1098,7 @@ func TestPublish_LlmProviderWithBudget(t *testing.T) {
 	event := createBaseEvent()
 	event.API.APIType = "LlmProvider"
 	event.Properties[constants.BudgetPropertyKey] = map[string]interface{}{
-		"names":      []string{"research-monthly"},
+		"names":      []interface{}{"research-monthly"},
 		"costStatus": "priced",
 	}
 
@@ -1107,7 +1107,7 @@ func TestPublish_LlmProviderWithBudget(t *testing.T) {
 	require.Len(t, moesif.events, 1)
 	metadata := getMetadata(moesif.events[0])
 	assert.Equal(t, map[string]interface{}{
-		"names":      []string{"research-monthly"},
+		"names":      []interface{}{"research-monthly"},
 		"costStatus": "priced",
 	}, metadata["budget"])
 }

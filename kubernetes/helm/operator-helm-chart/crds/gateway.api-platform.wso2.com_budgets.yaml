@@ -41,22 +41,12 @@ spec:
           spec:
             description: Spec is the Budget configuration.
             properties:
-              description:
-                description: |-
-                  Description is accepted so a control plane Budget manifest applies unchanged. It is
-                  control-plane only: the operator does not send it, and the gateway ignores it.
-                type: string
-              displayName:
-                description: |-
-                  DisplayName is accepted so a control plane Budget manifest applies unchanged. It is
-                  control-plane only: the operator does not send it, and the gateway ignores it.
-                type: string
               exemptions:
                 description: Exemptions are matching traffic left out of this budget.
                 items:
                   description: |-
-                    BudgetExemption is traffic left out of the budget: an attribute condition, a project
-                    or an agent.
+                    BudgetExemption is traffic left out of the budget: an attribute condition, a project,
+                    an agent, an LLM provider or an API key.
                   properties:
                     expression:
                       description: Expression is a CEL condition over the request.
@@ -65,7 +55,8 @@ spec:
                       minLength: 1
                       type: string
                     id:
-                      description: Id is the project, agent, LLM provider or API key name.
+                      description: Id is the project, agent, LLM provider or API key
+                        name.
                       minLength: 1
                       type: string
                     project:
@@ -212,25 +203,6 @@ spec:
                 - active
                 - inactive
                 type: string
-              warnings:
-                description: |-
-                  Warnings is accepted so a control plane Budget manifest applies unchanged. It is
-                  control-plane only: the operator does not send it, and the gateway ignores it.
-                properties:
-                  channels:
-                    description: Channels are the notification channels the control
-                      plane warns.
-                    items:
-                      type: string
-                    type: array
-                  thresholds:
-                    description: Thresholds are the percentages of the limit at which
-                      the control plane warns.
-                    items:
-                      format: int32
-                      type: integer
-                    type: array
-                type: object
             required:
             - limit
             type: object

@@ -484,7 +484,7 @@ func (s *Service) publish(action, name, correlationID string, log *slog.Logger) 
 			slog.String("action", action), slog.String("handle", name), slog.Any("error", err))
 	}
 	if err := s.publisher.Publish(correlationID); err != nil {
-		return fmt.Errorf("%w: %v", ErrPublish, err)
+		return fmt.Errorf("%w: %w", ErrPublish, err)
 	}
 	return nil
 }

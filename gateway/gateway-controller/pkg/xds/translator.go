@@ -3056,8 +3056,6 @@ func (t *Translator) stripClientCertificateHeaders(r *route.Route) {
 	}
 }
 
-// chainAttachesMTLSAuth reports whether a route's policy chain contains
-// mtls-auth. A nil chain does not.
 // chainCountsBudgetsAsProvider reports whether a route's chain holds the budget system
 // policy in its provider role: the route an LLM provider is called from.
 func chainCountsBudgetsAsProvider(chain *models.PolicyChain) bool {
@@ -3072,6 +3070,8 @@ func chainCountsBudgetsAsProvider(chain *models.PolicyChain) bool {
 	return false
 }
 
+// chainAttachesMTLSAuth reports whether a route's policy chain contains
+// mtls-auth. A nil chain does not.
 func chainAttachesMTLSAuth(chain *models.PolicyChain) bool {
 	if chain == nil {
 		return false
