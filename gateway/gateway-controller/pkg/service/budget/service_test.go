@@ -426,6 +426,25 @@ func TestUpdate_RejectsFixedFieldChanges(t *testing.T) {
 	}
 }
 
+// An omitted filters list and an empty one both mean all LLM usage, so switching between
+// them is not a change to the filters.
+func TestUpdate_OmittedAndEmptyFiltersAreTheSame(t *testing.T) {
+	const noFilters = `{"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Budget", "metadata": {"name": "org-wide"},
+  "spec": {"limit": {"amount": "500.00", "period": "month", "action": "block"}%s}}`
+	for _, tc := range []struct{ name, created, updated string }{
+		{"stored without, updated with an empty list", "", `, "filters": []`},
+		{"stored with an empty list, updated without", `, "filters": []`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _ := newTestService(t, false)
+			_, err := svc.Create(CreateParams{Body: []byte(fmt.Sprintf(noFilters, tc.created))})
+			require.NoError(t, err)
+			_, err = svc.Update(UpdateParams{Name: "org-wide", Body: []byte(fmt.Sprintf(noFilters, tc.updated))})
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUpdate_NameMustMatchAndBudgetMustExist(t *testing.T) {
 	svc, _ := newTestService(t, false)
 	_, err := svc.Create(CreateParams{Body: []byte(validBudget)})

@@ -542,10 +542,18 @@ func fixedFieldChanges(stored, updated api.BudgetRequest) []config.ValidationErr
 	if !reflect.DeepEqual(stored.Spec.Limit.SplitBy, updated.Spec.Limit.SplitBy) {
 		errs = append(errs, config.ValidationError{Field: "spec.limit.splitBy", Message: message})
 	}
-	if !reflect.DeepEqual(stored.Spec.Filters, updated.Spec.Filters) {
+	if !reflect.DeepEqual(filtersOf(stored), filtersOf(updated)) {
 		errs = append(errs, config.ValidationError{Field: "spec.filters", Message: message})
 	}
 	return errs
+}
+
+// filtersOf returns a request's filters; none and an empty list both mean all LLM usage.
+func filtersOf(r api.BudgetRequest) []api.BudgetFilter {
+	if r.Spec.Filters == nil || len(*r.Spec.Filters) == 0 {
+		return nil
+	}
+	return *r.Spec.Filters
 }
 
 // checkProviderExists rejects a budget whose llmProvider filter names an LLM provider
