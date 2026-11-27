@@ -11265,3 +11265,121 @@ func TestSendUntilHeaderRemovalWaitsForASuccessfulAnswer(t *testing.T) {
 	require.GreaterOrEqual(t, calls.Load(), int32(3), "a 404 without the header does not end the wait")
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
 }
+
+func TestSendOnceWithHeadersSendsEveryHeader(t *testing.T) {
+	var got http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	local.Set("origin", "https://app.example.com")
+	table := valuesTable(t, []string{"Origin", "${CTX:origin}"}, []string{"Access-Control-Request-Method", "POST"})
+	require.NoError(t, steps.sendOnceWithHeaders(ctx, http.MethodOptions, server.URL, table))
+	require.Equal(t, "https://app.example.com", got.Get("Origin"))
+	require.Equal(t, "POST", got.Get("Access-Control-Request-Method"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNoContent))
+
+	require.Error(t, steps.sendOnceWithHeaders(ctx, http.MethodOptions, server.URL, valuesTable(t, []string{"Origin", "${CTX:missing}"})))
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
+}
+
+func TestSendGraphQLOncePublishesAnyStatus(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		require.Equal(t, http.MethodPost, r.Method)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	local.Set(keyGatewayEndpoint, server.URL)
+	local.Set(keyGraphQLAPIID, "syn-graphql-1")
+	require.NoError(t, storeDefinition(ctx, graphQLAPI, map[string]any{"context": "/syn-graphql-1/v1"}))
+	require.NoError(t, steps.sendGraphQLOnce(ctx, "{ hello }"))
+	require.Equal(t, int32(1), calls.Load(), "a single send does not retry")
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusTooManyRequests))
+
+	require.NoError(t, storeDefinition(ctx, graphQLAPI, map[string]any{}))
+	require.ErrorContains(t, steps.sendGraphQLOnce(ctx, "{ hello }"), "has no context")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
+}
+
+func TestTokenIssuerClaimReadsTheIssuer(t *testing.T) {
+	encode := func(payload string) string { return base64.RawURLEncoding.EncodeToString([]byte(payload)) }
+	issuer, err := tokenIssuerClaim("h." + encode(`{"iss":"http://mock-jwks/token","sub":"x"}`) + ".s")
+	require.NoError(t, err)
+	require.Equal(t, "http://mock-jwks/token", issuer)
+	for name, token := range map[string]string{
+		"not a JWT":     "abc",
+		"bad encoding":  "h.!!!.s",
+		"not JSON":      "h." + encode("nope") + ".s",
+		"no issuer":     "h." + encode(`{"sub":"x"}`) + ".s",
+		"too many dots": "a.b.c.d",
+	} {
+		_, err := tokenIssuerClaim(token)
+		require.Error(t, err, name)
+	}
+}
+
+func TestTrustTokenIssuerSavesAKeyManagerForTheTokensIssuer(t *testing.T) {
+	encode := func(payload string) string { return base64.RawURLEncoding.EncodeToString([]byte(payload)) }
+	issuerServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/token", r.URL.Path)
+		_, _ = w.Write([]byte("h." + encode(`{"iss":"http://mock-jwks/token"}`) + ".s"))
+	}))
+	defer issuerServer.Close()
+	t.Setenv(tokenIssuerEnv, issuerServer.URL)
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	var saved map[string]any
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPut, r.Method)
+		require.Equal(t, "/managed-gateways/sg-1/configuration", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&saved))
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": map[string]any{"phase": "applying"}})
+	})
+	steps.client = httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	local.Set(keyGatewayID, "development-default")
+	require.ErrorContains(t, steps.trustTokenIssuer(ctx, "testbench-issuer"), "select a synthetic managed gateway",
+		"without a selected synthetic gateway nothing is written, least of all to the shared one")
+	require.Nil(t, saved)
+	local.Set(keyConfigTarget, "sg-1")
+	require.NoError(t, steps.trustTokenIssuer(ctx, "testbench-issuer"))
+	require.Equal(t, []any{map[string]any{
+		"name": "testbench-issuer", "issuer": "http://mock-jwks/token", "jwksUri": issuerServer.URL + "/.well-known/jwks.json",
+	}}, saved["keyManagers"])
+
+	require.NoError(t, steps.obtainIssuerToken(ctx))
+	token, err := requiredValue(ctx, keyIssuerToken)
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(token, "."))
+}
+
+func TestUseSyntheticGatewayMakesItTheActiveGateway(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{
+			{"id": "development-default", "isActive": true, "isDefault": true, "endpoints": []string{"https://default.example.com"}},
+			{"id": "development-sg-1", "isActive": true, "host": "sg.example.com", "endpoints": []string{"https://sg.example.com"}},
+		}})
+	})
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	local.Set(keyGatewayID, "development-default")
+	local.Set(keyGatewayHost, "default.example.com")
+	require.NoError(t, recordSyntheticGateway(ctx, "development-sg-1", "development"))
+	require.NoError(t, steps.useSyntheticGateway(ctx, 1))
+	for key, want := range map[string]string{
+		keyGatewayID: "development-sg-1", keyGatewayEnv: "development",
+		keyGatewayEndpoint: "https://sg.example.com", keyGatewayHost: "sg.example.com",
+	} {
+		got, err := requiredValue(ctx, key)
+		require.NoError(t, err, key)
+		require.Equal(t, want, got, key)
+	}
+	require.ErrorContains(t, steps.useSyntheticGateway(ctx, 2), "does not exist")
+}

@@ -81,6 +81,7 @@ func (s *Steps) registerGraphQLSteps(sc stepRegistrar) {
 	sc.Step(`^I submit a synthetic GraphQL API creation request with:$`, s.submitGraphQLAPI)
 	sc.Step(`^I update the synthetic GraphQL API with:$`, s.updateGraphQLAPI)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+)$`, s.sendGraphQLRequest)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API$`, s.sendGraphQLOnce)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API with header "([^"]*)" set to the (API key|other API key) until status (\d+)$`,
 		s.sendGraphQLRequestWithAPIKey)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until the (GraphQL backend|echo backend) answers$`,
@@ -316,6 +317,17 @@ func (s *Steps) sendGraphQL(ctx context.Context, request string, headers map[str
 		return err
 	}
 	return s.sendRequestUntilStatus(ctx, call, want)
+}
+
+// sendGraphQLOnce posts a GraphQL request to the synthetic GraphQL API once and publishes the answer,
+// whatever its status, so a scenario can count requests against a limit.
+func (s *Steps) sendGraphQLOnce(ctx context.Context, request string) error {
+	httpx.ClearPublished(ctx)
+	call, err := s.graphQLCall(ctx, request, nil)
+	if err != nil {
+		return err
+	}
+	return s.sendDataPlaneOnce(ctx, call)
 }
 
 // sendGraphQLUntilAnsweredBy posts a GraphQL request to the synthetic GraphQL API until the named

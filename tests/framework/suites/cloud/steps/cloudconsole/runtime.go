@@ -25,6 +25,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cucumber/godog"
+
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
@@ -40,6 +42,7 @@ var generatedRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)"$`, s.sendOnce)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the header "([^"]*)" set to "([^"]*)"$`, s.sendOnceWithHeader)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the headers:$`, s.sendOnceWithHeaders)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with a JSON body of (\d+) bytes$`, s.sendOnceWithJSONBody)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after (\d+) seconds with status (\d+)$`, s.sendUntilTimedOut)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response header "([^"]*)" is "([^"]*)"$`, s.sendUntilHeader)
@@ -67,6 +70,22 @@ func (s *Steps) sendOnceWithHeader(ctx context.Context, method, target, name, va
 		return fmt.Errorf("sending %s request: a header name is required", method)
 	}
 	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: map[string]string{name: resolved}})
+}
+
+// sendOnceWithHeaders sends one data-plane request with the headers of a name and value table.
+func (s *Steps) sendOnceWithHeaders(ctx context.Context, method, target string, table *godog.Table) error {
+	httpx.ClearPublished(ctx)
+	values, err := tableValues(table)
+	if err != nil {
+		return err
+	}
+	headers := make(map[string]string, len(values))
+	for name, value := range values {
+		if headers[name], err = expandCloudValue(ctx, value); err != nil {
+			return err
+		}
+	}
+	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: headers})
 }
 
 // sendOnceWithJSONBody sends a JSON document of exactly size bytes: a string field padded to fill it.

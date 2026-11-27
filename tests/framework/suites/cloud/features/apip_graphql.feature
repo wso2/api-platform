@@ -190,3 +190,100 @@ Feature: APIP cloud GraphQL API lifecycle
       | schemaSource | introspection              |
       | upstreamUrl  | ${CTX:cloudEchoBackendURL} |
     Then the GraphQL schema should be reported as not resolved
+
+  # The cloud counterpart of on-premises "A GraphQL API exposes exactly one POST route - other methods
+  # to the same context are not routed".
+  @ID_APIP_GRAPHQL_011 @type:negative
+  Scenario: A GraphQL API serves only POST on its context
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    When I create a synthetic GraphQL API in the APIP test project
+    And I deploy the synthetic GraphQL API to the active gateway
+    Then the synthetic GraphQL API deployment should become DEPLOYED
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200
+    When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudGraphQLAPIID}/v1"
+    Then the cloud API response status code should be 404
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises "A GraphQL API with set-headers correctly mutates the proxied
+  # response".
+  @ID_APIP_GRAPHQL_012
+  Scenario: A set-headers policy on a GraphQL API adds its header to the answer
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    When I create a synthetic GraphQL API in the APIP test project with:
+      | policies | [{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-GraphQL-Test-Marker","value":"graphql-policy-works"}]}}}] |
+    And I deploy the synthetic GraphQL API to the active gateway
+    Then the synthetic GraphQL API deployment should become DEPLOYED
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    Then the cloud API response status code should be 200
+    And the response header "X-GraphQL-Test-Marker" should be "graphql-policy-works"
+
+  # The cloud counterpart of on-premises "A GraphQL API with cors answers a preflight request", which
+  # accepts any successful status; the gateway answers a preflight with 204.
+  @ID_APIP_GRAPHQL_013
+  Scenario: A GraphQL API with a CORS policy answers a preflight request from its allowed origin
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    When I create a synthetic GraphQL API in the APIP test project with:
+      | policies | [{"name":"cors","version":"v1","params":{"allowedOrigins":["https://app.example.com"],"allowedMethods":["POST"],"allowedHeaders":["Content-Type"]}}] |
+    And I deploy the synthetic GraphQL API to the active gateway
+    Then the synthetic GraphQL API deployment should become DEPLOYED
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200
+    When I send a "OPTIONS" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudGraphQLAPIID}/v1" with the headers:
+      | Origin                        | https://app.example.com |
+      | Access-Control-Request-Method | POST                    |
+    Then the cloud API response status code should be 204
+    And the response header "Access-Control-Allow-Origin" should be "https://app.example.com"
+
+  # The cloud counterpart of on-premises "A GraphQL API with basic-ratelimit enforces its configured
+  # limit". The request that finds the route ready is the first of the three the limit allows.
+  @ID_APIP_GRAPHQL_014 @type:negative
+  Scenario: A basic rate limit on a GraphQL API refuses the request past its limit
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    When I create a synthetic GraphQL API in the APIP test project with:
+      | policies | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}] |
+    And I deploy the synthetic GraphQL API to the active gateway
+    Then the synthetic GraphQL API deployment should become DEPLOYED
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    Then the cloud API response status code should be 200
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    Then the cloud API response status code should be 200
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    Then the cloud API response status code should be 429
+
+  # The cloud counterpart of on-premises "A GraphQL API with jwt-auth rejects requests without a token
+  # and accepts a valid one". The issuer jwt-auth trusts is a key manager in the gateway's own
+  # configuration, so the scenario sets it on a synthetic managed gateway of its runner, never on the
+  # shared one, and deploys the API there.
+  @ID_APIP_GRAPHQL_015 @type:negative
+  Scenario: A GraphQL API with jwt-auth refuses a request without a token and serves one with a valid token
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I choose a synthetic managed APIP gateway name
+    When I request a synthetic managed APIP gateway that lasts for the runner with:
+      | environment | ${CTX:cloudGatewayEnvironment} |
+      | displayName | ${CTX:cloudManagedGatewayName} |
+      | handle      | ${CTX:cloudManagedGatewayName} |
+    Then the managed gateway request should be accepted
+    And synthetic managed APIP gateway 1 should become active
+    Given I work with the configuration of synthetic managed APIP gateway 1
+    And the configuration of the selected gateway should become readable
+    When I trust the testbench token issuer on the selected gateway as "testbench-issuer"
+    And I use synthetic managed APIP gateway 1 as the active gateway
+    And I create a synthetic GraphQL API in the APIP test project with:
+      | policies | [{"name":"jwt-auth","version":"v1","params":{"issuers":["testbench-issuer"]}}] |
+    And I deploy the synthetic GraphQL API to the active gateway
+    Then the synthetic GraphQL API deployment should become DEPLOYED
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 401
+    When I obtain a token from the testbench token issuer
+    Then I send the GraphQL request "{ hello }" to the synthetic GraphQL API with the header "Authorization" set to "Bearer ${CTX:cloudIssuerToken}" until status 200
