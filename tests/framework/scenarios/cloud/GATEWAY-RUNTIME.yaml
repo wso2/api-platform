@@ -89,7 +89,7 @@ scenarios:
       # The cloud counterpart of on-premises "A request ID sent by the client is returned
       # unchanged".
       status: known-issue
-      issue: "WSO2 Cloud: the cloud's edge in front of the managed gateway replaces a request ID the client sends with a new one, so a client's X-Request-Id is not returned (the gateway itself keeps it: PreserveExternalRequestId in gateway-controller pkg/xds/translator.go). Seen on development on 2026-11-27 for a 200, a 404 and the gateway's own 405. No tracker link yet."
+      issue: "WSO2 Cloud: the cloud's edge in front of the managed gateway replaces a request ID the client sends with a new one, so a client's X-Request-Id is not returned (the gateway itself keeps it: PreserveExternalRequestId in gateway-controller pkg/xds/translator.go). Seen on development on 2026-11-27 for a 200, a 404 and the gateway's own 405. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3707."
       refs:
         - feature: suites/cloud/features/apip_gateway_runtime.feature
           scenario: "A request ID sent by the client is returned unchanged"

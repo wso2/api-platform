@@ -16,7 +16,7 @@
 
 # The managed gateway is reached only through its own host: the cloud's edge answers any other
 # Host header itself, so the on-premises "on any virtual host" scenarios have no cloud counterpart.
-@apip-cloud
+@apip-cloud @GATEWAY-RUNTIME
 Feature: APIP cloud managed gateway runtime
   As an APIP cloud user
   I want the managed gateway to report its health, publish its signing keys and correlate every request
@@ -162,6 +162,9 @@ Feature: APIP cloud managed gateway runtime
     When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1"
     Then the cloud API response status code should be 401
     And the response should carry a request ID the gateway generated
+    When I create an API key for the synthetic REST API
+    And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" with header "X-API-Key" set to the API key until status 200
+    Then the synthetic REST API data-plane response should contain post 1
 
   # The cloud counterpart of on-premises "A request to an unknown route still carries the request ID".
   @ID_APIP_GATEWAY_RUNTIME_009 @type:negative
@@ -169,6 +172,8 @@ Feature: APIP cloud managed gateway runtime
     Given I obtain an APIP cloud console token
     And I find the APIP test project
     And I find an active APIP gateway
+    When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/_gateway-health/ready"
+    Then the cloud API response status code should be 200
     When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${UNIQUE:reqid-missing}/nothing"
     Then the cloud API response status code should be 404
     And the response should carry a request ID the gateway generated
@@ -181,7 +186,10 @@ Feature: APIP cloud managed gateway runtime
     And I find the APIP test project
     And I find an active APIP gateway
     When I create a synthetic REST API in the APIP test project
-    And I request a deployment of the synthetic REST API with:
+    And I deploy the synthetic REST API to the active gateway
+    Then the synthetic REST API deployment should become DEPLOYED
+    And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+    When I request a deployment of the synthetic REST API with:
       | environment | ${CTX:cloudGatewayEnvironment}                              |
       | gatewayId   | ${CTX:cloudGatewayID}                                       |
       | parameters  | {"productionEndpoint":"https://no-such-backend.invalid"} |
@@ -284,6 +292,8 @@ Feature: APIP cloud managed gateway runtime
     And I deploy the synthetic REST API to the active gateway
     Then the synthetic REST API deployment should become DEPLOYED
     And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+    When I send a "POST" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/upload" with a JSON body of 1024 bytes
+    Then the cloud API response status code should be 200
     When I send a "POST" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/upload" with a JSON body of 17825792 bytes
     Then the cloud API response status code should be 413
     And the cloud API response body should contain "Payload Too Large"
