@@ -428,3 +428,27 @@ func TestAnIdleCounterKeepsItsTotalForItsWindow(t *testing.T) {
 	_, synced = s.Total(key("a"))
 	assert.False(t, synced, "forgotten once its window can no longer be current")
 }
+
+// A connection that cannot be opened ends the attempt after ConnectTimeout, so a hung
+// controller is retried, and the first wait after it is InitialBackoff.
+func TestSyncerGivesUpOnAConnectionThatDoesNotOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var attempts atomic.Int32
+	syncer := &Syncer{
+		Service: NewService("engine-1", 0), ServerAddress: "passthrough:///bufnet", Credentials: insecureCredentials,
+		Interval: time.Hour, ConnectTimeout: 50 * time.Millisecond, Timeout: time.Second,
+		InitialBackoff: 10 * time.Millisecond, MaxBackoff: 10 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		dialer: func(ctx context.Context, _ string) (net.Conn, error) {
+			attempts.Add(1)
+			<-ctx.Done() // never connects
+			return nil, ctx.Err()
+		},
+	}
+	syncer.Service.Add(key("a"), 1)
+	go syncer.Run(ctx)
+
+	require.Eventually(t, func() bool { return attempts.Load() >= 3 }, 5*time.Second, 10*time.Millisecond,
+		"each attempt should end after ConnectTimeout and be retried after InitialBackoff, not wait for the hour-long Interval")
+}

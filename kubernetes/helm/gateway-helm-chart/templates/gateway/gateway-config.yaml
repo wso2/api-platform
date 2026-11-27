@@ -883,6 +883,15 @@ data:
     [counters]
     retention = {{ .retention | default "960h" | quote }}
     idle_timeout = {{ .idle_timeout | default "10m" | quote }}
+    {{- with .sync }}
+
+    [counters.sync]
+    interval = {{ .interval | default "1s" | quote }}
+    connect_timeout = {{ .connect_timeout | default "10s" | quote }}
+    request_timeout = {{ .request_timeout | default "5s" | quote }}
+    initial_reconnect_delay = {{ .initial_reconnect_delay | default "1s" | quote }}
+    max_reconnect_delay = {{ .max_reconnect_delay | default "60s" | quote }}
+    {{- end }}
     {{- with .redis }}
 
     [counters.redis]

@@ -35,6 +35,7 @@ import (
 // validConfig returns a valid configuration for testing
 func validConfig() *Config {
 	return &Config{
+		Counters: CountersConfig{Sync: defaultCountersSync()},
 		PolicyEngine: PolicyEngine{
 			Server: ServerConfig{
 				ExtProcPort: 9001,
@@ -2688,6 +2689,74 @@ func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(
 				assert.Empty(t, logs.String())
 			}
 		})
+	}
+}
+
+// [counters.sync] has the options of the xDS connection, with the same defaults, and is
+// validated like it; the reconnect delay is also bounded by what the controller remembers.
+func TestLoad_CountersSyncSection(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0644))
+	defaults, err := Load(empty)
+	require.NoError(t, err)
+	assert.Equal(t, CountersSyncConfig{
+		Interval: time.Second, ConnectTimeout: 10 * time.Second, RequestTimeout: 5 * time.Second,
+		InitialReconnectDelay: time.Second, MaxReconnectDelay: time.Minute,
+	}, defaults.Counters.Sync)
+	assert.Equal(t, defaults.PolicyEngine.XDS.ConnectTimeout, defaults.Counters.Sync.ConnectTimeout)
+	assert.Equal(t, defaults.PolicyEngine.XDS.MaxReconnectDelay, defaults.Counters.Sync.MaxReconnectDelay)
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+[counters.sync]
+interval = "250ms"
+connect_timeout = "3s"
+request_timeout = "2s"
+initial_reconnect_delay = "500ms"
+max_reconnect_delay = "20s"
+`), 0644))
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, CountersSyncConfig{
+		Interval: 250 * time.Millisecond, ConnectTimeout: 3 * time.Second, RequestTimeout: 2 * time.Second,
+		InitialReconnectDelay: 500 * time.Millisecond, MaxReconnectDelay: 20 * time.Second,
+	}, cfg.Counters.Sync)
+	// The xDS connection is not changed by it.
+	assert.Equal(t, defaults.PolicyEngine.XDS.RequestTimeout, cfg.PolicyEngine.XDS.RequestTimeout)
+}
+
+func TestCountersSyncConfigValidate(t *testing.T) {
+	valid := func() CountersSyncConfig { return defaultCountersSync() }
+	cases := map[string]struct {
+		mutate func(*CountersSyncConfig)
+		errMsg string
+	}{
+		"interval":                {func(s *CountersSyncConfig) { s.Interval = 0 }, "counters.sync.interval must be positive"},
+		"connect_timeout":         {func(s *CountersSyncConfig) { s.ConnectTimeout = 0 }, "counters.sync.connect_timeout must be positive"},
+		"request_timeout":         {func(s *CountersSyncConfig) { s.RequestTimeout = 0 }, "counters.sync.request_timeout must be positive"},
+		"initial_reconnect_delay": {func(s *CountersSyncConfig) { s.InitialReconnectDelay = 0 }, "counters.sync.initial_reconnect_delay must be positive"},
+		"max_reconnect_delay":     {func(s *CountersSyncConfig) { s.MaxReconnectDelay = 0 }, "counters.sync.max_reconnect_delay must be positive"},
+		"max_reconnect_delay cap": {func(s *CountersSyncConfig) { s.MaxReconnectDelay = MaxCountersSyncReconnectDelay + time.Second }, "must be at most 5m0s"},
+	}
+	require.NoError(t, valid().validate())
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := valid()
+			tc.mutate(&s)
+			err := s.validate()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.errMsg)
+		})
+	}
+	s := valid()
+	s.MaxReconnectDelay = MaxCountersSyncReconnectDelay
+	assert.NoError(t, s.validate())
+}
+
+func defaultCountersSync() CountersSyncConfig {
+	return CountersSyncConfig{
+		Interval: time.Second, ConnectTimeout: 10 * time.Second, RequestTimeout: 5 * time.Second,
+		InitialReconnectDelay: time.Second, MaxReconnectDelay: time.Minute,
 	}
 }
 

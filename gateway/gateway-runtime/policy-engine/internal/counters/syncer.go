@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/encoding"
 
@@ -44,10 +45,15 @@ type Syncer struct {
 	// files rotated on disk are picked up on reconnect, as the xDS stream does.
 	Credentials func() (credentials.TransportCredentials, error)
 	Interval    time.Duration
+	// ConnectTimeout bounds opening the connection; 0 does not wait for it.
+	ConnectTimeout time.Duration
 	// Timeout bounds one request and its response.
-	Timeout    time.Duration
-	MaxBackoff time.Duration
-	Logger     *slog.Logger
+	Timeout time.Duration
+	// InitialBackoff is the first wait after a failure, doubled after each one up to
+	// MaxBackoff; 0 means Interval.
+	InitialBackoff time.Duration
+	MaxBackoff     time.Duration
+	Logger         *slog.Logger
 	// dialer replaces the network connection in tests.
 	dialer func(context.Context, string) (net.Conn, error)
 }
@@ -61,7 +67,11 @@ func (s *Syncer) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	backoff := s.Interval
+	initial := s.InitialBackoff
+	if initial <= 0 {
+		initial = s.Interval
+	}
+	backoff := initial
 	for ctx.Err() == nil {
 		synced, err := s.stream(ctx)
 		if ctx.Err() != nil {
@@ -70,7 +80,7 @@ func (s *Syncer) Run(ctx context.Context) {
 		if synced {
 			// The stream worked before it broke: reconnect quickly, not after the
 			// backoff earlier failures built up.
-			backoff = s.Interval
+			backoff = initial
 		}
 		s.Logger.Warn("Counter sync with the gateway-controller stopped; retrying",
 			slog.Any("error", err), slog.String("retry_in", backoff.String()))
@@ -105,6 +115,9 @@ func (s *Syncer) stream(ctx context.Context) (synced bool, err error) {
 		return false, err
 	}
 	defer conn.Close()
+	if err := s.connect(ctx, conn); err != nil {
+		return false, err
+	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := conn.NewStream(streamCtx,
@@ -126,6 +139,22 @@ func (s *Syncer) stream(ctx context.Context) (synced bool, err error) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// connect waits until conn is ready, for at most ConnectTimeout.
+func (s *Syncer) connect(ctx context.Context, conn *grpc.ClientConn) error {
+	if s.ConnectTimeout <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.ConnectTimeout)
+	defer cancel()
+	conn.Connect()
+	for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
+		if !conn.WaitForStateChange(ctx, state) {
+			return fmt.Errorf("not connected within %s", s.ConnectTimeout)
+		}
+	}
+	return nil
 }
 
 // syncOnce sends one request and applies its response.

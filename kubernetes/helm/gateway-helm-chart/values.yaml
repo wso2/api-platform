@@ -780,6 +780,16 @@ gateway:
       retention: 960h
       # How long a counter keeps being synced after a policy engine last used it.
       idle_timeout: 10m
+      # The policy engine's stream to the gateway-controller that carries the sync. The
+      # timeouts and reconnect delays mean what they do in policy_engine.xds.
+      sync:
+        # How often spend is reported and totals are read.
+        interval: 1s
+        connect_timeout: 10s
+        request_timeout: 5s
+        initial_reconnect_delay: 1s
+        # At most 5m (the controller remembers an applied report for 10 minutes).
+        max_reconnect_delay: 60s
       # Without Redis the counters live in the gateway-controller's memory: shared only by its
       # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway
       # sharing it sees the same totals. The password comes from

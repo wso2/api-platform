@@ -575,16 +575,19 @@ func startCounterSync(ctx context.Context, cfg *config.Config, serverAddr string
 	}
 	service := counters.NewService(uuid.NewString(), cfg.Counters.IdleTimeout)
 	sdkcounters.Install(service)
+	syncCfg := cfg.Counters.Sync
 	syncer := &counters.Syncer{
 		Service:       service,
 		ServerAddress: serverAddr,
 		Credentials: func() (credentials.TransportCredentials, error) {
 			return xdsclient.TransportCredentials(xdsConfig)
 		},
-		Interval:   time.Second,
-		Timeout:    xdsConfig.RequestTimeout,
-		MaxBackoff: xdsConfig.MaxReconnectDelay,
-		Logger:     slog.Default(),
+		Interval:       syncCfg.Interval,
+		ConnectTimeout: syncCfg.ConnectTimeout,
+		Timeout:        syncCfg.RequestTimeout,
+		InitialBackoff: syncCfg.InitialReconnectDelay,
+		MaxBackoff:     syncCfg.MaxReconnectDelay,
+		Logger:         slog.Default(),
 	}
 	go syncer.Run(ctx)
 	return nil

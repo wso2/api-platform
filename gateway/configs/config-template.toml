@@ -1040,6 +1040,21 @@ retention = "960h"
 # totals fresh across pauses in traffic; shorter means fewer reads (policy engine).
 idle_timeout = "10m"
 
+# The policy engine's stream to the gateway-controller that carries the sync. The timeouts
+# and reconnect delays mean what they do in [policy_engine.xds] above, with the same
+# defaults; the TLS identity is the xDS one. Reconnect attempts go on until the controller
+# is back (policy engine).
+[counters.sync]
+# How often spend is reported and totals are read. Shorter means other gateways see spend
+# sooner, so a budget is overspent less, at the cost of more requests to the controller.
+interval = "1s"
+connect_timeout = "10s"
+request_timeout = "5s"
+initial_reconnect_delay = "1s"
+# At most 5m: the gateway-controller remembers an applied report for 10 minutes so a resend
+# is not counted twice.
+max_reconnect_delay = "60s"
+
 [counters.redis]
 # Without Redis the counters live in the gateway-controller's memory: shared only by its
 # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway sharing

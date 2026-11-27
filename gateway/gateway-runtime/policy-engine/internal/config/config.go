@@ -1037,6 +1037,33 @@ type CountersConfig struct {
 	// it; 0 means the default, 10 minutes. Longer keeps totals fresh across pauses in
 	// traffic; shorter means fewer reads.
 	IdleTimeout time.Duration `koanf:"idle_timeout"`
+
+	// Sync is the connection to the gateway-controller that carries the sync.
+	Sync CountersSyncConfig `koanf:"sync"`
+}
+
+// CountersSyncConfig is [counters.sync]: the stream to the gateway-controller. Its timeouts
+// and reconnect delays mean what they do for the xDS connection ([policy_engine.xds]); the
+// TLS identity is the xDS one. There is no keepalive: a request goes out every Interval,
+// so a dead connection shows as a missed response.
+type CountersSyncConfig struct {
+	// Interval is how often spend is reported and totals are read. Shorter shrinks the lag
+	// before other gateways see spend, so a budget is overspent less, at the cost of more
+	// requests to the controller.
+	Interval time.Duration `koanf:"interval"`
+
+	// ConnectTimeout is the timeout for opening the connection.
+	ConnectTimeout time.Duration `koanf:"connect_timeout"`
+
+	// RequestTimeout is the timeout for one sync request and its response.
+	RequestTimeout time.Duration `koanf:"request_timeout"`
+
+	// InitialReconnectDelay is the first wait before reconnecting; it doubles after each
+	// failed attempt up to MaxReconnectDelay, and attempts go on until the controller is back.
+	InitialReconnectDelay time.Duration `koanf:"initial_reconnect_delay"`
+
+	// MaxReconnectDelay is the longest wait between reconnection attempts.
+	MaxReconnectDelay time.Duration `koanf:"max_reconnect_delay"`
 }
 
 // XDSConfig holds xDS client configuration
@@ -1492,7 +1519,16 @@ func defaultConfig() *Config {
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
 		},
-		Counters: CountersConfig{IdleTimeout: 10 * time.Minute},
+		Counters: CountersConfig{
+			IdleTimeout: 10 * time.Minute,
+			Sync: CountersSyncConfig{
+				Interval:              time.Second,
+				ConnectTimeout:        10 * time.Second,
+				RequestTimeout:        5 * time.Second,
+				InitialReconnectDelay: 1 * time.Second,
+				MaxReconnectDelay:     60 * time.Second,
+			},
+		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1783,6 +1819,29 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// MaxCountersSyncReconnectDelay bounds counters.sync.max_reconnect_delay: the
+// gateway-controller remembers an applied report for 10 minutes so a resent one is not
+// counted twice, and a resend must arrive well within that.
+const MaxCountersSyncReconnectDelay = 5 * time.Minute
+
+func (s CountersSyncConfig) validate() error {
+	switch {
+	case s.Interval <= 0:
+		return fmt.Errorf("counters.sync.interval must be positive")
+	case s.ConnectTimeout <= 0:
+		return fmt.Errorf("counters.sync.connect_timeout must be positive")
+	case s.RequestTimeout <= 0:
+		return fmt.Errorf("counters.sync.request_timeout must be positive")
+	case s.InitialReconnectDelay <= 0:
+		return fmt.Errorf("counters.sync.initial_reconnect_delay must be positive")
+	case s.MaxReconnectDelay <= 0:
+		return fmt.Errorf("counters.sync.max_reconnect_delay must be positive")
+	case s.MaxReconnectDelay > MaxCountersSyncReconnectDelay:
+		return fmt.Errorf("counters.sync.max_reconnect_delay must be at most %s", MaxCountersSyncReconnectDelay)
+	}
+	return nil
+}
+
 // MinXDSKeepaliveTime is gateway-controller's xDS keepalive
 // EnforcementPolicy.MinTime. A client pinging more often than this is sent
 // GOAWAY "too_many_pings" and loses its connection.
@@ -1817,6 +1876,10 @@ func (c *Config) validateXDSConfig() error {
 	// Zero falls back to the default (internal/counters.DefaultIdleTimeout).
 	if c.Counters.IdleTimeout < 0 {
 		return fmt.Errorf("counters.idle_timeout must not be negative")
+	}
+
+	if err := c.Counters.Sync.validate(); err != nil {
+		return err
 	}
 
 	if c.PolicyEngine.XDS.TLS.Enabled {
