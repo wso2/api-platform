@@ -163,7 +163,7 @@ scenarios:
       # The cloud counterpart of on-premises "Escaped slash (%2F) in a resource path segment is kept
       # unchanged and is not treated as a path separator".
       status: known-issue
-      issue: "WSO2 Cloud: the cloud's edge in front of the managed gateway answers a path containing %2F with its own 307 to the unescaped path (no request ID, so not the gateway, whose default is KEEP_UNCHANGED), so the gateway never sees the escaped slash. Seen on development on 2026-11-27. No tracker link yet."
+      issue: "WSO2 Cloud: the cloud's edge in front of the managed gateway answers a path containing %2F with its own 307 to the unescaped path (no request ID, so not the gateway, whose default is KEEP_UNCHANGED), so the gateway never sees the escaped slash. Seen on development on 2026-11-27. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3707."
       refs:
         - feature: suites/cloud/features/apip_routes.feature
           scenario: "An escaped slash in a path segment is kept and is not a path separator"
@@ -204,7 +204,7 @@ scenarios:
       # The cloud counterpart of on-premises "RestApi backend timeout uses the gateway global
       # default".
       status: known-issue
-      issue: "WSO2 Cloud: on development an upstream that never accepts a connection (192.0.2.1:8080) gets the cloud edge's 504 \"upstream request timeout\" after 15 s, with no request ID, instead of the gateway's 503 after its 5 s default connect timeout. Seen on 2026-11-27. No tracker link yet."
+      issue: "WSO2 Cloud: on development an upstream that never accepts a connection (192.0.2.1:8080) gets the cloud edge's 504 \"upstream request timeout\" after 15 s, with no request ID, instead of the gateway's 503 after its 5 s default connect timeout. Seen on 2026-11-27. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3707."
       refs:
         - feature: suites/cloud/features/apip_routes.feature
           scenario: "An upstream that cannot be connected to times out after the gateway default and answers 503"

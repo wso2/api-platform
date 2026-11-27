@@ -18,7 +18,7 @@
 # and invokes it through the gateway's own host. The testbench backend reports the path and method it
 # received; it sits behind another gateway that also merges duplicate slashes, so a normalization
 # case shows the managed gateway's own handling by matching the exact route at all.
-@apip-cloud
+@apip-cloud @ROUTES
 Feature: APIP cloud route and path matching
   As an APIP cloud user
   I want the managed gateway to route each request to the operation it names, and only that one
@@ -354,6 +354,9 @@ Feature: APIP cloud route and path matching
     And I find the APIP test project
     And I find an active APIP gateway
     And an echo backend is available for deployment overrides
+    When I create a synthetic REST API in the APIP test project with:
+      | upstream | {"main":{"url":"${CTX:cloudEchoBackendURL}"},"sandbox":{"url":"${CTX:cloudEchoBackendURL}"}} |
+    Then the cloud API response status code should be 201
     When I submit a synthetic REST API creation request with:
       | upstream | {"main":{"url":"${CTX:cloudEchoBackendURL}"},"sandbox":{"url":"ftp://sandbox.example.com/sandbox"}} |
     Then the cloud API response status code should be 400
