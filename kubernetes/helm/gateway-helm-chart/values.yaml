@@ -792,7 +792,8 @@ gateway:
         max_reconnect_delay: 60s
       # Without Redis the counters live in the gateway-controller's memory: shared only by its
       # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway
-      # sharing it sees the same totals. The password comes from
+      # sharing it sees the same totals. Gateways of different organizations must not share a
+      # Redis with the same key_prefix: give each organization its own. The password comes from
       # gateway.controller.redis.passwordSecretRef, never from here.
       redis:
         enabled: false

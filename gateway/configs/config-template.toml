@@ -1059,6 +1059,9 @@ max_reconnect_delay = "60s"
 # Without Redis the counters live in the gateway-controller's memory: shared only by its
 # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway sharing
 # it sees the same totals. Only gateway-controllers connect to it.
+# Counters are keyed by budget name under key_prefix. Gateways of one organization share a
+# prefix; gateways of different organizations must not share a Redis with the same prefix
+# (the same budget name would add up across them), so give each organization its own.
 enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
 address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
 username = '{{ env "APIP_GW_COUNTERS_REDIS_USERNAME" "" }}'
