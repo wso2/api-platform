@@ -187,7 +187,7 @@ scenarios:
       # The cloud counterpart of on-premises "Deploying an API resolves a version placeholder in its
       # context".
       status: known-issue
-      issue: "api-platform: the platform refuses a REST API context containing $version (\"Invalid API context format\": isValidContext in platform-api internal/service/api.go allows no \"$\"), although other platform code expects the placeholder and replaces it (internal/service/api.go, graphql_invoke_target.go). Same on main. Seen on development on 2026-11-27. No tracker link yet."
+      issue: "api-platform: the platform refuses a REST API context containing $version (\"Invalid API context format\": isValidContext in platform-api internal/service/api.go allows no \"$\"), although other platform code expects the placeholder and replaces it (internal/service/api.go, graphql_invoke_target.go). Same on main. Seen on development on 2026-11-27. Tracked in https://github.com/wso2/api-platform/issues/4489."
       refs:
         - feature: suites/cloud/features/apip_policies.feature
           scenario: "A version placeholder in an API context resolves to the API version"

@@ -17,7 +17,7 @@
 # Every scenario deploys a synthetic REST API with the policies under test to the managed gateway
 # and invokes it through the gateway's own host. The testbench backend reports the request headers it
 # received, which is how a request-side policy's effect is seen.
-@apip-cloud
+@apip-cloud @POLICIES
 Feature: APIP cloud policies and conditions
   As an APIP cloud user
   I want the policies I attach to an API or an operation to take effect, and only when their conditions hold
