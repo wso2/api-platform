@@ -652,7 +652,7 @@ func main() {
 	serverOpts = append(serverOpts, policyxds.WithCounterStore(counterStore))
 	// Budget spend and AI cost stats are reported to the control plane only when on.
 	var budgetUsage *controlplane.BudgetUsageReporter
-	if cfg.AICostManagement.Budgets.Enabled || cfg.AICostManagement.Tracking.Enabled {
+	if cfg.AICostManagement.AnyEnabled() {
 		budgetUsage = controlplane.NewBudgetUsageReporter(log)
 		serverOpts = append(serverOpts, policyxds.WithCounterObserver(budgetUsage))
 	}

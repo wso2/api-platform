@@ -329,8 +329,8 @@ func (f *Failover) reconnect() {
 }
 
 // recover connects if needed and, once Redis answers, adds what was counted meanwhile;
-// on success Redis is used again. It checks Redis before taking the lock, so reports keep
-// being counted in memory, without waiting, while Redis is still away.
+// on success Redis is used again. It does not hold the lock during Redis calls, so reports keep
+// being counted in memory, without waiting, while Redis is still away or slow.
 func (f *Failover) recover() error {
 	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
 	defer cancel()
@@ -350,41 +350,67 @@ func (f *Failover) recover() error {
 	}
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.closed {
 		if f.redis == nil {
 			_ = r.Close()
 		}
+		f.mu.Unlock()
 		return nil
 	}
 	f.redis = r
-	// Clears made meanwhile go first, so what was counted after them is kept.
-	for len(f.deletes) > 0 {
-		d := f.deletes[0]
-		if err := f.redis.Delete(ctx, d.namespace, d.idPrefix); err != nil {
+	f.mu.Unlock()
+
+	// Each step takes the lock only to pick and to finish it, not across the Redis call, so
+	// reports keep being counted in memory meanwhile and are added by a later step. Sync and
+	// Delete only append while Redis is marked down, so the first item stays the same one.
+	for {
+		f.mu.Lock()
+		var (
+			del      *prefixDelete
+			report   queuedReport
+			isReport bool
+		)
+		if len(f.deletes) > 0 {
+			// Clears made meanwhile go first, so what was counted after them is kept.
+			d := f.deletes[0]
+			del = &d
+		} else {
+			// What was summed in memory becomes one report, kept under one ID until Redis takes it.
+			if len(f.held) > 0 {
+				adds := make([]counterproto.Add, 0, len(f.held))
+				for key, delta := range f.held {
+					adds = append(adds, counterproto.Add{Key: key, Delta: delta})
+				}
+				f.queued = append(f.queued, queuedReport{source: failoverSource, reportID: uuid.NewString(), adds: adds})
+				f.held = map[counterproto.Key]float64{}
+			}
+			if len(f.queued) == 0 {
+				f.down = false
+				f.reconnecting = false
+				f.mu.Unlock()
+				return nil
+			}
+			report, isReport = f.queued[0], true
+		}
+		f.mu.Unlock()
+
+		var err error
+		if isReport {
+			_, err = r.Sync(ctx, report.source, report.reportID, report.adds, nil)
+		} else {
+			err = r.Delete(ctx, del.namespace, del.idPrefix)
+		}
+		if err != nil {
 			return err
 		}
-		f.deletes = f.deletes[1:]
-	}
-	// What was summed in memory becomes one report, kept under one ID until Redis takes it.
-	if len(f.held) > 0 {
-		adds := make([]counterproto.Add, 0, len(f.held))
-		for key, delta := range f.held {
-			adds = append(adds, counterproto.Add{Key: key, Delta: delta})
+		f.mu.Lock()
+		if isReport {
+			f.queued = f.queued[1:]
+		} else {
+			f.deletes = f.deletes[1:]
 		}
-		f.queued = append(f.queued, queuedReport{source: failoverSource, reportID: uuid.NewString(), adds: adds})
-		f.held = map[counterproto.Key]float64{}
+		f.mu.Unlock()
 	}
-	for len(f.queued) > 0 {
-		q := f.queued[0]
-		if _, err := f.redis.Sync(ctx, q.source, q.reportID, q.adds, nil); err != nil {
-			return err
-		}
-		f.queued = f.queued[1:]
-	}
-	f.down = false
-	f.reconnecting = false
-	return nil
 }
 
 // sweepLocked forgets old report markers and idle totals, at most once a minute.

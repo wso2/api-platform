@@ -122,12 +122,9 @@ func (s *Service) clearSpend(name string, log *slog.Logger) {
 func (s *Service) deleteSpend(name string, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), spendTimeout)
 	defer cancel()
-	prefix := budgetspend.CounterIDPrefix(name)
-	for _, namespace := range []string{budgetspend.NamespaceSpend, budgetspend.NamespaceUnpriced} {
-		if err := s.counters.Delete(ctx, namespace, prefix); err != nil {
-			log.Error("Failed to clear the deleted budget's spend", slog.String("handle", name), slog.Any("error", err))
-			return
-		}
+	if err := budgetspend.DeleteSpend(ctx, s.counters, name); err != nil {
+		log.Error("Failed to clear the deleted budget's spend", slog.String("handle", name), slog.Any("error", err))
+		return
 	}
 	log.Info("Budget spend cleared", slog.String("handle", name))
 }

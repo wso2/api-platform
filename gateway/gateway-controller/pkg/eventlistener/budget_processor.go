@@ -71,12 +71,9 @@ func (l *EventListener) processBudgetEvent(event eventhub.Event) {
 func (l *EventListener) clearLocalSpend(name string, log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	prefix := budgetspend.CounterIDPrefix(name)
-	for _, namespace := range []string{budgetspend.NamespaceSpend, budgetspend.NamespaceUnpriced} {
-		if err := l.localSpend.Delete(ctx, namespace, prefix); err != nil {
-			log.Error("Failed to clear the deleted budget's spend on this replica", slog.Any("error", err))
-			return
-		}
+	if err := budgetspend.DeleteSpend(ctx, l.localSpend, name); err != nil {
+		log.Error("Failed to clear the deleted budget's spend on this replica", slog.Any("error", err))
+		return
 	}
 	log.Info("Deleted budget's spend cleared on this replica")
 }

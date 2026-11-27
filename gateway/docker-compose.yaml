@@ -40,7 +40,7 @@ services:
     volumes:
       - controller-data:/app/data
       - ./configs/config.toml:/etc/gateway-controller/config.toml:ro
-      # The same price file the runtime reads: posted to the control plane after each connect when cost tracking or budgets are on
+      # Model prices, as the runtime reads them; sent to the control plane when cost tracking or budgets is on
       - ./configs/llm-pricing/model_prices.json:/etc/policy-engine/llm-pricing/model_prices.json:ro
       - ./gateway-controller/certificates:/app/certificates  # Read-write for dynamic certificate management
       - ./gateway-controller/listener-certs:/app/listener-certs:ro  # Read-only for HTTPS listener certificates

@@ -198,7 +198,7 @@ func budgetPlacement(cfg *models.StoredConfig) (map[string]interface{}, bool) {
 // stats are on ([ai_cost_management.budgets] / [ai_cost_management.tracking] enabled); with
 // both off, every chain is left as it is.
 func (t *RestAPITransformer) withBudgets(cfg *models.StoredConfig, chain []policyenginev1.PolicyInstance) []policyenginev1.PolicyInstance {
-	if t.systemConfig == nil || (!t.systemConfig.AICostManagement.Budgets.Enabled && !t.systemConfig.AICostManagement.Tracking.Enabled) {
+	if t.systemConfig == nil || !t.systemConfig.AICostManagement.AnyEnabled() {
 		return chain
 	}
 	return withBudgetEnforcement(cfg, chain, t.policyDefinitions, t.latestVersions, t.systemConfig.AICostManagement.Tracking.Enabled)

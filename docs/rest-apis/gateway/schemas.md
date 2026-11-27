@@ -3255,7 +3255,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
     ]
   },
   "status": {
-    "id": "team-daily",
+    "id": "research-team-monthly",
     "createdAt": "2026-04-24T07:21:13Z",
     "updatedAt": "2026-04-24T07:21:13Z",
     "currentPeriod": {

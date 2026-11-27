@@ -264,6 +264,7 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 	}
 	provider, _ := reqCtx.Metadata[metadataProviderName].(string)
 	if provider == "" {
+		slog.Debug("Budget not evaluated: the request has no provider name", slog.String("role", rp.role))
 		if rp.role == roleProxy {
 			// Not evaluated here, so not stamped: the provider route it forwards to counts it.
 			return policy.UpstreamRequestHeaderModifications{}

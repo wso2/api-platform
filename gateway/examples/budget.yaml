@@ -11,14 +11,12 @@
 # --------------------------------------------------------------------
 # Budget: a spend limit on LLM traffic
 #
-# Needs [ai_cost_management.budgets] enabled = true in config.toml (see
-# configs/config-template.toml). Several gateways share one total only when
-# they share [counters.redis] and carry a budget of the same name.
+# Needs [ai_cost_management.budgets] enabled = true in config.toml.
 #
 # Each API key of openai-provider (openai-provider.yaml) may spend $50 a
-# day; requests from a key are refused (429, throttling fault 900806) once it has
-# spent $45 (blockAt: 90). Requests with the header x-team: admin are
-# not counted. Spend resets at 00:00 UTC.
+# day; requests from a key are refused (429) once it has spent $45
+# (blockAt: 90). Requests with the header x-team: admin are not counted.
+# See docs/rest-apis/gateway/ai-cost-management.md for the full API.
 #
 # Other shapes:
 #   limit.splitBy: {type: llmProvider}   each provider its own limit

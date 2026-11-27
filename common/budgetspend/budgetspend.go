@@ -21,6 +21,7 @@
 package budgetspend
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"strings"
@@ -64,6 +65,23 @@ func CounterID(spendID uuid.UUID, usage string) string {
 // CounterIDPrefix is the prefix of every counter ID of the budget named name.
 func CounterIDPrefix(name string) string {
 	return SpendID(name).String() + "/"
+}
+
+// CounterDeleter deletes the counters of a namespace whose ID starts with a prefix.
+type CounterDeleter interface {
+	Delete(ctx context.Context, namespace, idPrefix string) error
+}
+
+// DeleteSpend deletes every counter of the budget named name: its spend and its unpriced
+// requests. It stops at the first error.
+func DeleteSpend(ctx context.Context, counters CounterDeleter, name string) error {
+	prefix := CounterIDPrefix(name)
+	for _, namespace := range []string{NamespaceSpend, NamespaceUnpriced} {
+		if err := counters.Delete(ctx, namespace, prefix); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Usage returns the usage UUID of a counter ID; the ID itself when it has none.

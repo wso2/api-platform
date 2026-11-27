@@ -221,3 +221,72 @@ func TestFailoverDeleteWhileRedisIsAway(t *testing.T) {
 	require.Eventually(t, func() bool { return !h.isDown() }, time.Second, time.Millisecond)
 	assert.Equal(t, 2.0, h.redisTotal(t), "Redis was cleared, then given what came after")
 }
+
+// slowRedis makes the first sync (the one that adds what was counted meanwhile) wait until
+// released, like a slow Redis.
+type slowRedis struct {
+	*mockRedis
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *slowRedis) sync(ctx context.Context, keys []string, args []any) ([]string, error) {
+	s.once.Do(func() {
+		close(s.entered)
+		<-s.release
+	})
+	return s.mockRedis.sync(ctx, keys, args)
+}
+
+// While the controller adds what it counted to a slow Redis, reports keep being counted
+// in memory without waiting for it.
+func TestFailoverKeepsCountingWhileFlushingToASlowRedis(t *testing.T) {
+	var reachable atomic.Bool
+	mock := newMockRedis()
+	slow := &slowRedis{mockRedis: mock, entered: make(chan struct{}), release: make(chan struct{})}
+	connect := func(context.Context) (*Redis, error) {
+		if !reachable.Load() {
+			return nil, errors.New("connection refused")
+		}
+		return newRedisWithBackend(slow, "test:", time.Hour), nil
+	}
+	f := newFailover(connect, testRetry, time.Hour, nil)
+	next := make(chan bool)
+	f.sleep = func(_ time.Duration, stop <-chan struct{}) bool {
+		select {
+		case v := <-next:
+			return v
+		case <-stop:
+			return false
+		}
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	f.start()
+	sync := func(id string, delta float64) float64 {
+		totals, err := f.Sync(context.Background(), "engine-1", id, []counterproto.Add{{Key: spendKey, Delta: delta}}, []counterproto.Key{spendKey})
+		require.NoError(t, err)
+		return totals[0].Total
+	}
+	require.Equal(t, 10.0, sync("r1", 10))
+
+	reachable.Store(true)
+	next <- true
+	<-slow.entered // flushing, Redis is slow
+
+	done := make(chan float64)
+	go func() { done <- sync("r2", 5) }()
+	select {
+	case total := <-done:
+		assert.Equal(t, 15.0, total)
+	case <-time.After(time.Second):
+		t.Error("counting waited for the flush to the slow Redis")
+	}
+	close(slow.release)
+	require.Eventually(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.down }, 2*time.Second, time.Millisecond)
+
+	r := newRedisWithBackend(mock, "test:", time.Hour)
+	totals, err := r.Sync(context.Background(), "reader", "", nil, []counterproto.Key{spendKey})
+	require.NoError(t, err)
+	assert.Equal(t, 15.0, totals[0].Total, "what was counted during the flush is added too")
+}

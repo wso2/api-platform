@@ -54,21 +54,11 @@ func (s *APIServer) CreateBudget(w http.ResponseWriter, r *http.Request) {
 
 	stored, err := s.budgetService.Create(budget.CreateParams{Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Logger: log})
 	if err != nil {
-		var invalid *budget.ValidationError
-		switch {
-		case errors.As(err, &invalid):
-			httputil.WriteJSON(w, http.StatusBadRequest, budgetValidationResponse(invalid))
-		case isBudgetRequestError(err):
-			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
-		case storage.IsConflictError(err):
+		if storage.IsConflictError(err) {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
-		case errors.Is(err, budget.ErrPublish):
-			log.Error("Failed to publish budgets", slog.Any("error", err))
-			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: budget.ErrPublish.Error()})
-		default:
-			log.Error("Failed to create budget", slog.Any("error", err))
-			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: "Failed to create budget"})
+			return
 		}
+		writeBudgetError(w, log, "create", err)
 		return
 	}
 

@@ -1,6 +1,6 @@
 module github.com/wso2/api-platform/gateway/system-policies/budget
 
-go 1.26.10
+go 1.26.11
 
 // Pinned to the versions the policy engine itself requires, never ahead of it: the
 // gateway builder compiles this module into the engine's plugin registry, so a higher

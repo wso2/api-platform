@@ -86,6 +86,12 @@ type AICostManagementConfig struct {
 	Budgets  BudgetsConfig        `koanf:"budgets"`
 }
 
+// AnyEnabled reports whether cost tracking or budgets is on: either one places the budget
+// system policy and llm-cost on LLM routes and needs model prices.
+func (c AICostManagementConfig) AnyEnabled() bool {
+	return c.Budgets.Enabled || c.Tracking.Enabled
+}
+
 // AICostTrackingConfig is the [ai_cost_management.tracking] section. Enabled counts what
 // every LLM request costs, per month and per project, agent, API key, user, provider and
 // model, and reports it to the control plane, independently of budget enforcement. Off by
