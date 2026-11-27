@@ -384,6 +384,7 @@ Feature: APIP cloud REST API lifecycle
     When I create a synthetic REST API in the APIP test project with:
       | paddingBytes | 9437184 |
     Then the cloud API response status code should be 201
+    And I read the synthetic REST API
     When I submit a synthetic REST API creation request with:
       | paddingBytes | 11534336 |
     Then the cloud API response status code should be 400
