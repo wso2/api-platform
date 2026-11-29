@@ -1036,3 +1036,26 @@ func TestModelEndpointProvisioning_KeepsAnUndeployedEndpointUndeployed(t *testin
 	assert.Equal(t, "/llm/v1", *cfg.SourceConfiguration.(api.ModelEndpointConfiguration).Spec.Context)
 	assert.Equal(t, models.StateUndeployed, cfg.DesiredState)
 }
+
+// An endpoint the control plane deploys is stored under the control plane's id;
+// one already on the gateway under another id is not taken over.
+func TestModelEndpointService_ControlPlaneIDIsKept(t *testing.T) {
+	f := newModelServiceFixture(t)
+	const cpID = "7d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f60"
+
+	params := f.params(endpointBody("partners", "/partners/v1"))
+	params.ID = cpID
+	params.Origin = models.OriginControlPlane
+	result, err := f.svc.DeployModelEndpointConfiguration(params)
+	require.NoError(t, err)
+	assert.Equal(t, cpID, result.StoredConfig.UUID)
+
+	_, err = f.svc.CreateModelEndpoint(f.params(endpointBody("local", "/local/v1")))
+	require.NoError(t, err)
+	params = f.params(endpointBody("local", "/local/v1"))
+	params.ID = "8e4f5a6b-7c8d-4e9f-0a1b-2c3d4e5f6071"
+	params.Origin = models.OriginControlPlane
+	_, err = f.svc.DeployModelEndpointConfiguration(params)
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "got %v", err)
+}
