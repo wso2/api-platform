@@ -914,6 +914,7 @@ func TestModelService_RefusedWhenAProviderLeavesAPlaceholderEmpty(t *testing.T) 
 	_, err = f.svc.CreateModel(f.params(body))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelValidation))
+	assert.False(t, errors.Is(err, ErrModelRouteAccessDenied), "a binding refusal other than access control")
 	assert.Contains(t, err.Error(), "spec.endpoints[0]: endpoint 'versioned', provider 'claude-prod'")
 	assert.Contains(t, err.Error(), "must set spec.upstream.apiVersion")
 
@@ -957,6 +958,7 @@ func TestModelService_RefusedWhereARoutedProviderRefusesThePath(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(modelBody("gpt", "gpt-4o", target)))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelValidation))
+	assert.True(t, errors.Is(err, ErrModelRouteAccessDenied), "the refusal says it is the route's access control")
 	assert.Contains(t, err.Error(), "spec.endpoints[0]: provider 'locked' does not allow POST /chat/completions")
 	assert.Contains(t, err.Error(), "on endpoint 'openai'")
 }

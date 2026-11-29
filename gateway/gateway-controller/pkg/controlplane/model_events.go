@@ -48,6 +48,16 @@ type modelLane struct {
 	createFromYAML func(c *Client, yamlData []byte, id, deploymentID string, deployedAt *time.Time,
 		correlationID string) (*utils.APIDeploymentResult, error)
 	delete func(c *Client, handle, correlationID string) (*models.StoredConfig, error)
+	// classify maps a createFromYAML failure to the ack's error code; nil reports
+	// every failure as a gateway processing error.
+	classify func(err error) string
+}
+
+func (l modelLane) failureCode(err error) string {
+	if l.classify == nil {
+		return ackCodeGatewayProcessingError
+	}
+	return l.classify(err)
 }
 
 var modelEventLane = modelLane{
@@ -67,6 +77,7 @@ var modelEventLane = modelLane{
 	delete: func(c *Client, handle, correlationID string) (*models.StoredConfig, error) {
 		return c.llmDeploymentService.DeleteModel(handle, correlationID, c.logger)
 	},
+	classify: modelAckFailureCode,
 }
 
 var modelEndpointEventLane = modelLane{
@@ -212,10 +223,10 @@ func (c *Client) deployModelKind(lane modelLane, id, deploymentID string, perfor
 		slog.String("correlation_id", correlationID),
 	)
 
-	fail := func() {
-		c.sendDeploymentAck(deploymentID, id, lane.ackType, "deploy", "failed", performedAt,
-			ackCodeGatewayProcessingError)
+	failWith := func(code string) {
+		c.sendDeploymentAck(deploymentID, id, lane.ackType, "deploy", "failed", performedAt, code)
 	}
+	fail := func() { failWith(ackCodeGatewayProcessingError) }
 
 	if c.llmDeploymentService == nil || c.apiUtilsService == nil {
 		c.logger.Error("LLM deployment service not available",
@@ -270,7 +281,7 @@ func (c *Client) deployModelKind(lane modelLane, id, deploymentID string, perfor
 			slog.String(lane.idAttr, id),
 			slog.Any("error", err),
 		)
-		fail()
+		failWith(lane.failureCode(err))
 		return
 	}
 

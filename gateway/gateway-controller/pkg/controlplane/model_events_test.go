@@ -25,6 +25,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -392,7 +393,7 @@ func TestHandleModelDeployedEvent_MissingEndpointAcksFailed(t *testing.T) {
 	ack := h.deployModel(t, "partners", "dep-1", time.Now().UTC())
 
 	assert.Equal(t, "failed", ack.Status)
-	assert.Equal(t, ackCodeGatewayProcessingError, ack.ErrorCode)
+	assert.Equal(t, ackCodeModelValidationFailed, ack.ErrorCode, "a refused definition is not a gateway fault")
 	_, err := h.db.GetConfig(modelEvtModelID)
 	assert.True(t, storage.IsNotFoundError(err))
 }
@@ -633,4 +634,25 @@ func TestProcessSyncDeletions_DeletesModelsBeforeEndpoints(t *testing.T) {
 func TestSyncEventType_ModelKinds(t *testing.T) {
 	assert.Equal(t, eventhub.EventTypeModel, syncEventType(models.KindModel))
 	assert.Equal(t, eventhub.EventTypeModelEndpoint, syncEventType(models.KindModelEndpoint))
+}
+
+// modelAckFailureCode tells an access-control refusal from the gateway's other
+// refusals and from its own faults.
+func TestModelAckFailureCode(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"none", nil, ""},
+		{"route access denied", fmt.Errorf("%w: %w", utils.ErrModelRouteAccessDenied,
+			fmt.Errorf("%w: 1 error(s)", utils.ErrModelValidation)), ackCodeModelRouteAccessDenied},
+		{"other validation", fmt.Errorf("%w: 1 error(s)", utils.ErrModelValidation), ackCodeModelValidationFailed},
+		{"gateway fault", errors.New("database is down"), ackCodeGatewayProcessingError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, modelAckFailureCode(tc.err))
+		})
+	}
 }

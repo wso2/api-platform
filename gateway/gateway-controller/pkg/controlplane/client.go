@@ -3423,7 +3423,9 @@ const (
 	// ackCodeUpstreamURLNotAllowed reports an artifact whose upstream or policy URL
 	// controller.server.network_security.access_control refuses — a definition the
 	// gateway rejects by configuration, not a gateway fault.
-	ackCodeUpstreamURLNotAllowed = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeUpstreamURLNotAllowed  = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeModelRouteAccessDenied = "MODEL_ROUTE_ACCESS_DENIED"
+	ackCodeModelValidationFailed  = "MODEL_VALIDATION_FAILED"
 )
 
 // deployFailureCode classifies a deploy failure for the deployment ack: a URL
@@ -3434,6 +3436,24 @@ func deployFailureCode(err error) string {
 		return ackCodeUpstreamURLNotAllowed
 	}
 	return ackCodeGatewayProcessingError
+}
+
+// modelAckFailureCode classifies a Model apply failure into the code the
+// deployment ack reports: a path a target's provider route refuses through its
+// accessControl, any other reason the gateway refuses the definition, or what
+// deployFailureCode reports for any other failure. The control plane shows the
+// code as the deployment's reason.
+func modelAckFailureCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, utils.ErrModelRouteAccessDenied):
+		return ackCodeModelRouteAccessDenied
+	case errors.Is(err, utils.ErrModelValidation):
+		return ackCodeModelValidationFailed
+	default:
+		return deployFailureCode(err)
+	}
 }
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
