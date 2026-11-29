@@ -1071,6 +1071,8 @@ var apiKeyBulkSyncKinds = []string{
 	models.KindLlmProxy,
 	models.KindAgent,
 	models.KindGraphQLApi,
+	// A Model's keys; a model endpoint's own keys are not bulk-synced.
+	models.KindModel,
 }
 
 // isAPIKeyBulkSyncKind reports whether kind is in apiKeyBulkSyncKinds.
@@ -1483,6 +1485,18 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "model.deployed":
+		c.handleModelDeployedEvent(event)
+	case "model.undeployed":
+		c.handleModelUndeployedEvent(event)
+	case "model.deleted":
+		c.handleModelDeletedEvent(event)
+	case "modelendpoint.deployed":
+		c.handleModelEndpointDeployedEvent(event)
+	case "modelendpoint.undeployed":
+		c.handleModelEndpointUndeployedEvent(event)
+	case "modelendpoint.deleted":
+		c.handleModelEndpointDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":

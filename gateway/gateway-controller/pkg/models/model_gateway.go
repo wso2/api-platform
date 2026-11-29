@@ -93,7 +93,9 @@ var modelEndpointNamespace = uuid.MustParse("6f2b5c7e-0d1a-5b8e-9c43-2a7d1e4f9b6
 // ModelEndpointUUID is the gateway-local UUID of the model endpoint with the
 // given handle. Every endpoint's UUID is derived, not only the provisioned one's:
 // the UUID is the endpoint's API id on the data plane, which keys its chains and
-// its API keys, so replicas must agree on it without coordinating.
+// its API keys, so replicas must agree on it without coordinating. An endpoint
+// deployed by the control plane is the exception: it is stored under the
+// control plane's id, which every replica receives with the event.
 func ModelEndpointUUID(handle string) string {
 	return uuid.NewSHA1(modelEndpointNamespace, []byte(KindModelEndpoint+"/"+handle)).String()
 }
