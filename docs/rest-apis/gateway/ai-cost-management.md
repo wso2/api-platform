@@ -222,7 +222,7 @@ Status Code **200**
 |»»» metadata|[BudgetMetadata](schemas.md#schemabudgetmetadata)|true|none|none|
 |»»»» name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |»»»» labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget and pushed to the control plane with it. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|»»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.wso2.com/project-id names the project that owns the budget in the control plane; without it, the organization owns it. A project budget counts only that project: when its filters have no project filter, {type: project, id} is added as the last filter. It exempts only that project's agents and cannot be split by project.|
+|»»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
 |»»»»» **additionalProperties**|string|false|none|none|
 |»»» spec|[BudgetSpec](schemas.md#schemabudgetspec)|true|none|none|
 |»»»» status|string|false|none|An inactive budget is kept but matches no traffic.|

@@ -31,7 +31,6 @@ import (
 	"cel.dev/cel-go/common/types"
 	"github.com/getkin/kin-openapi/openapi3"
 
-	commonconstants "github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
@@ -113,11 +112,7 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 	if errs := selectionShapes(budget.Spec); len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}
 	}
-	addProjectFilter(&budget)
 	if errs := expressionErrors(budget.Spec); len(errs) > 0 {
-		return nil, &ValidationError{Errors: errs}
-	}
-	if errs := projectOwner(budget); len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}
 	}
 	return &budget, nil
@@ -144,94 +139,6 @@ func hasLimitField(value any, name string) bool {
 	limit, _ := spec["limit"].(map[string]any)
 	_, ok := limit[name]
 	return ok
-}
-
-// maxFilters is the schema's limit on spec.filters.
-const maxFilters = 20
-
-// addProjectFilter adds the owning project as the last filter when a budget with the
-// project-id annotation has no project filter, as the control plane does: a project budget
-// counts only its project's usage. The stored document, the response and the push to the
-// control plane list it.
-func addProjectFilter(budget *api.BudgetRequest) {
-	if budget.Metadata.Annotations == nil {
-		return
-	}
-	project := strings.TrimSpace((*budget.Metadata.Annotations)[commonconstants.AnnotationProjectID])
-	if project == "" {
-		return
-	}
-	var filters []api.BudgetFilter
-	if budget.Spec.Filters != nil {
-		filters = *budget.Spec.Filters
-	}
-	if len(filters) >= maxFilters {
-		return // projectOwner says to list it
-	}
-	for _, f := range filters {
-		if f.Type == api.BudgetFilterTypeProject {
-			return
-		}
-	}
-	filters = append(filters, api.BudgetFilter{Type: api.BudgetFilterTypeProject, Id: &project})
-	budget.Spec.Filters = &filters
-}
-
-// projectOwner checks a budget owned by a project (the project-id annotation) is that
-// project's own, as the control plane checks it: its project filter is that project, so
-// the kind means the same wherever it is applied; it is not split by project; and it
-// exempts only that project's agents. The annotation itself scopes nothing;
-// addProjectFilter adds the filter when it is left out.
-func projectOwner(budget api.BudgetRequest) []config.ValidationError {
-	if budget.Metadata.Annotations == nil {
-		return nil
-	}
-	project, ok := (*budget.Metadata.Annotations)[commonconstants.AnnotationProjectID]
-	if !ok {
-		return nil
-	}
-	project = strings.TrimSpace(project)
-	if project == "" {
-		return []config.ValidationError{{Field: "metadata.annotations", Message: commonconstants.AnnotationProjectID + " must name a project"}}
-	}
-	var errs []config.ValidationError
-	listed := false
-	if budget.Spec.Filters != nil {
-		for i, f := range *budget.Spec.Filters {
-			if f.Type != api.BudgetFilterTypeProject {
-				continue
-			}
-			if f.Id == nil || *f.Id != project {
-				errs = append(errs, config.ValidationError{
-					Field:   fmt.Sprintf("spec.filters[%d].id", i),
-					Message: fmt.Sprintf("a budget of project %s counts only that project: its project filter is that project", project),
-				})
-				continue
-			}
-			listed = true
-		}
-	}
-	if !listed && len(errs) == 0 {
-		errs = append(errs, config.ValidationError{
-			Field:   "spec.filters",
-			Message: fmt.Sprintf("a budget of project %s must filter on that project: {type: project, id: %s}", project, project),
-		})
-	}
-	if split := budget.Spec.Limit.SplitBy; split != nil && split.Type == api.BudgetSplitTypeProject {
-		errs = append(errs, config.ValidationError{Field: "spec.limit.splitBy.type", Message: fmt.Sprintf("a budget of project %s cannot be split by project", project)})
-	}
-	if budget.Spec.Exemptions != nil {
-		for i, e := range *budget.Spec.Exemptions {
-			field := fmt.Sprintf("spec.exemptions[%d]", i)
-			switch {
-			case e.Type == api.BudgetExemptionTypeProject:
-				errs = append(errs, config.ValidationError{Field: field + ".type", Message: fmt.Sprintf("a budget of project %s cannot exempt a project", project)})
-			case e.Type == api.BudgetExemptionTypeAgent && (e.Project == nil || *e.Project != project):
-				errs = append(errs, config.ValidationError{Field: field + ".project", Message: fmt.Sprintf("a budget of project %s can exempt only its agents", project)})
-			}
-		}
-	}
-	return errs
 }
 
 // selectionShapes checks what the schema cannot say about each filter, the split and each

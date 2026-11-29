@@ -3437,7 +3437,7 @@ One usage's spend this period
 |---|---|---|---|---|
 |name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget and pushed to the control plane with it. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.wso2.com/project-id names the project that owns the budget in the control plane; without it, the organization owns it. A project budget counts only that project: when its filters have no project filter, {type: project, id} is added as the last filter. It exempts only that project's agents and cannot be split by project.|
+|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
 |» **additionalProperties**|string|false|none|none|
 
 ## BudgetSpec
@@ -3603,7 +3603,7 @@ Gives each value of the type its own limit: each LLM provider, project, agent or
 
 ```
 
-One condition on the LLM usage the budget counts. Filters of different types combine with AND; several filters of the same type (not attribute) are alternatives, combined with OR: two project filters count the usage of either project. List a type either once without an id (any value), or once per value it is limited to, never both and never the same value twice; a type with named values cannot be the split. Each attribute filter is its own condition, and all of them must hold (write OR inside the expression). llmProvider is the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy (its gateway.api-platform.wso2.com/project-id and agent-id annotations); apiKey is the name of the API key the request authenticated with; attribute is a CEL condition over the request (token claims). A project, agent or apiKey filter without an id matches any one: requests that carry that value at all (an agent filter without an id leaves out requests sent straight to a provider).
+One condition on the LLM usage the budget counts. Filters of different types combine with AND; several filters of the same type (not attribute) are alternatives, combined with OR: two project filters count the usage of either project. List a type either once without an id (any value), or once per value it is limited to, never both and never the same value twice; a type with named values cannot be the split. Each attribute filter is its own condition, and all of them must hold (write OR inside the expression). llmProvider is the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy (its project-id and agent-id annotations); apiKey is the name of the API key the request authenticated with; attribute is a CEL condition over the request (token claims). A project, agent or apiKey filter without an id matches any one: requests that carry that value at all (an agent filter without an id leaves out requests sent straight to a provider).
 
 #### Properties
 

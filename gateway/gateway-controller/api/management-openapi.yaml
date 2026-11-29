@@ -6659,10 +6659,7 @@ components:
           description: >-
             Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id
             sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one.
-            gateway.api-platform.wso2.com/project-id names the project that owns the budget in the
-            control plane; without it, the organization owns it. A project budget counts only that project:
-            when its filters have no project filter, {type: project, id} is added as the last filter.
-            It exempts only that project's agents and cannot be split by project.
+            Other annotations are ignored.
           additionalProperties:
             type: string
 
@@ -6787,7 +6784,7 @@ components:
         value twice; a type with named values cannot be the split. Each attribute filter is its
         own condition, and all of them must hold (write OR inside the expression). llmProvider is
         the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy
-        (its gateway.api-platform.wso2.com/project-id and agent-id annotations); apiKey is the
+        (its project-id and agent-id annotations); apiKey is the
         name of the API key the request authenticated with; attribute is a CEL condition over the
         request (token claims). A project, agent or apiKey filter without an id matches any one:
         requests that carry that value at all (an agent filter without an id leaves out requests

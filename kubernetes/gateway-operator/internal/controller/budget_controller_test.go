@@ -212,7 +212,7 @@ func TestBudgetDeploy_KeepsTheGatewaysWordsOnAConflict(t *testing.T) {
 }
 
 // 400: the gateway's validation, which the CRD's structural schema cannot do (CEL that does
-// not compile, a project filter on a project budget, ...).
+// not compile, ...).
 func TestBudgetDeploy_KeepsTheGatewaysWordsOnValidationErrors(t *testing.T) {
 	const invalid = `{"status":"error","message":"Budget validation failed","errors":[{"field":"spec.filters[0].expression","message":"does not compile"}]}`
 	endpoint, _ := gatewayAnswering(t, http.StatusNotFound, http.StatusBadRequest, invalid)

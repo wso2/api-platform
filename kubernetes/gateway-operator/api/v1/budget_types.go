@@ -28,7 +28,7 @@ import (
 //
 // Only structural constraints from the management-API schema are expressed here. The
 // semantic rules (which filter types may repeat, an agent filter's project, CEL
-// expressions that compile, a split by project on a project budget, ...) are enforced by
+// expressions that compile, ...) are enforced by
 // the gateway-controller at deploy time and surface on this CR's Programmed condition.
 
 // BudgetSplit gives each value of a type its own limit.
