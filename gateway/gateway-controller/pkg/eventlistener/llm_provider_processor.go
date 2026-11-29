@@ -87,6 +87,12 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
+		return
+	}
+
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
@@ -172,6 +178,12 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 		l.logger.Error("Failed to hydrate LLM proxy configuration from source",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
+		return
+	}
+
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
 		return
 	}
 

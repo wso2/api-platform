@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 )
@@ -239,3 +240,21 @@ func TestRenderSpec_NilResolverNoSecrets(t *testing.T) {
 
 // Verify the SecretResolver interface is satisfied by the mock.
 var _ funcs.SecretResolver = (*mockResolver)(nil)
+
+func TestRenderSpec_UndeployedArtifactDoesNotReadSecrets(t *testing.T) {
+	apiKey := `{{ secret "kv://bao/retired" }}`
+	newCfg := func(state models.DesiredState) *models.StoredConfig {
+		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{APIKey: &apiKey}}}
+		return &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c, DesiredState: state}
+	}
+	resolver := &mockResolver{secrets: map[string]string{}}
+
+	require.Error(t, RenderSpec(newCfg(models.StateDeployed), resolver, slog.Default()),
+		"positive control: a deployed artifact needs the secret")
+
+	cfg := newCfg(models.StateUndeployed)
+	require.NoError(t, RenderSpec(cfg, resolver, slog.Default()), "undeploying must not depend on the secret")
+	rendered := cfg.Configuration.(testConfig)
+	assert.Equal(t, UndeployedSecretPlaceholder, *rendered.Spec.Upstream.APIKey)
+}

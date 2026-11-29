@@ -446,12 +446,31 @@ conn_max_idle_time = "5m"
 # gateway only reads: give its identity "read" on <mount>/data/<assigned paths>.
 # Works with OpenBao and HashiCorp Vault.
 #
+# Values are read when an artifact is rendered (deploy, update, replica sync
+# and startup), not refreshed continuously. A running route keeps the value it
+# was rendered with until the artifact is rendered again, so an unpinned
+# reference picks up a new version only on the next deploy, update or restart.
+#
+# The gateway does not follow redirects. With OpenBao HA, standby nodes can
+# answer 307 to send clients to the active node, so point address at an
+# endpoint that always reaches the active node (for example a load balancer
+# that health-checks for it), or enable request forwarding on the standbys.
+#
 # If a resolver is unreachable or returns a server error, the gateway does not
 # serve the artifact unresolved and does not stop. At startup the artifact is
 # left out and the rest load. A change that arrives during the outage is held
 # back. Either way the gateway retries, backing off up to one minute, and
-# applies the latest stored revision once the secret can be read. A missing
-# entry or a denied read is an error in the artifact and is not retried.
+# applies the latest stored revision once the secret can be read. A control
+# plane deployment hit by an outage is retried for about four minutes before
+# this gateway reports it as failed. A management API request hit by an outage
+# gets 503 with Retry-After. A missing entry or a denied read is an error in
+# the artifact and is not retried. Undeploying never reads secrets, so an
+# artifact can always be taken offline, even when its secret is gone or the
+# store is down.
+#
+# Helm: the chart's structured values do not set this section. Supply the full
+# controller config through gateway.config_toml and mount the token or CA
+# files into the controller with the chart's volume settings.
 #
 # Supported path: deploy artifacts that use kv:// references to the gateway
 # directly, through its management API. The Platform API does not understand

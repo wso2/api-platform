@@ -349,6 +349,8 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	// Populate existing with the incoming config so RenderSpec can operate on it.
 	existing.Configuration = apiConfig
 	existing.SourceConfiguration = apiConfig
+	// Set before rendering: an undeploy request must not read secrets.
+	existing.DesiredState = desiredState
 
 	// Render template expressions before validation so the validator sees resolved values
 	// (e.g. {{ env "BACKEND_URL" }} → actual URL).

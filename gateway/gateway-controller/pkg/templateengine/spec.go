@@ -91,6 +91,13 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		return nil
 	}
 
+	// An artifact being taken offline gets no route, so it needs no secret
+	// values. Reading them anyway would make undeploying depend on the secret
+	// store being reachable and the secret still existing.
+	if cfg.DesiredState == models.StateUndeployed {
+		secretResolver = undeployedSecretResolver{}
+	}
+
 	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
 	if err != nil {
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
@@ -217,4 +224,14 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 		// Numbers, booleans, nil — return as-is.
 		return val, nil
 	}
+}
+
+// UndeployedSecretPlaceholder stands in for every {{ secret }} value while an
+// artifact is rendered in the undeployed state.
+const UndeployedSecretPlaceholder = "undeployed-secret-not-resolved"
+
+type undeployedSecretResolver struct{}
+
+func (undeployedSecretResolver) Resolve(string) (string, error) {
+	return UndeployedSecretPlaceholder, nil
 }

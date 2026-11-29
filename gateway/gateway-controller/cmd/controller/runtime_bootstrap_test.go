@@ -495,3 +495,29 @@ func TestLoadStartupRuntimeConfigs_DefersArtifactsWhenSecretStoreIsUnavailable(t
 	_, ok = runtimeStore.Get(storage.Key(models.KindLlmProvider, "provider-a"))
 	assert.True(t, ok, "unrelated artifacts keep loading")
 }
+
+func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	secretResolver := &fakeSecretResolver{errors: map[string]error{
+		"kv://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
+	}}
+	configs := []*models.StoredConfig{
+		{
+			UUID: "rest-off", Kind: models.KindRestApi, Handle: "disabled", DisplayName: "Disabled", Version: "v1",
+			DesiredState:  models.StateUndeployed,
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/retired" }}`}},
+		},
+		{UUID: "rest-on", Kind: models.KindRestApi, Handle: "healthy", DisplayName: "Healthy", Version: "v1",
+			DesiredState: models.StateDeployed},
+	}
+
+	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, secretResolver, &fakeRuntimeTransformer{},
+		&config.RouterConfig{}, false, false, nil, newDiscardLogger())
+
+	require.NoError(t, err, "a disabled API with a retired secret must not block startup")
+	assert.Empty(t, deferred)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "healthy"))
+	assert.True(t, ok)
+	_, ok = runtimeStore.Get(storage.Key(models.KindRestApi, "disabled"))
+	assert.False(t, ok)
+}

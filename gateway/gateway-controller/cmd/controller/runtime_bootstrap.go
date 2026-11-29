@@ -188,6 +188,12 @@ func loadRuntimeConfigs(
 		if apiConfig == nil || !supportsRuntimeBootstrapKind(apiConfig.Kind) {
 			continue
 		}
+		// An undeployed artifact gets no route or policy chain, so it is not
+		// rendered: a retired or unreadable secret it still references must
+		// not block startup.
+		if apiConfig.DesiredState == models.StateUndeployed {
+			continue
+		}
 
 		if secretResolver != nil {
 			if err := templateengine.RenderSpec(apiConfig, secretResolver, log); err != nil {

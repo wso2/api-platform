@@ -360,7 +360,7 @@ func (s *MCPDeploymentService) parseValidateAndTransform(params MCPDeploymentPar
 	// BEFORE validation so the validator sees resolved values, not raw template syntax.
 	// We render in a temp StoredConfig then cast back. The original mcpConfig (unrendered)
 	// is what callers persist as SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: mcpConfig}
+	renderHolder := &models.StoredConfig{Configuration: mcpConfig, DesiredState: params.DesiredState}
 	if err := templateengine.RenderSpec(renderHolder, s.secretResolver, params.Logger); err != nil {
 		return nil, nil, err
 	}

@@ -1673,6 +1673,20 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -1946,6 +1960,20 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -2471,6 +2499,20 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateLLMProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &llmProxyPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -2584,6 +2626,20 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.String("provider_id", providerID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, deployProviderID, deployedEvent.Payload.DeploymentID, &llmProviderPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -3119,6 +3175,20 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateMCPProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &mcpPerformedAt, deployedEvent.CorrelationID, c.mcpDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -3497,6 +3567,21 @@ func (c *Client) handleAgentDeployedEvent(event map[string]any) {
 			slog.String("agent_id", agentID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err,
+			func() (bool, error) {
+				r, err := c.agentService.CreateFromYAML(yamlData, deployAgentID,
+					deployedEvent.Payload.DeploymentID, &agentPerformedAt, deployedEvent.CorrelationID, c.logger)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, agentID, ackResourceTypeAgent, "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			agentAckFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, agentID, ackResourceTypeAgent, "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, agentAckFailureCode(err))
 		return

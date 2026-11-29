@@ -23,6 +23,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
@@ -67,6 +68,12 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 		l.logger.Error("Failed to hydrate MCP proxy configuration from source",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
+		return
+	}
+
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
 		return
 	}
 

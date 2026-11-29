@@ -168,7 +168,7 @@ func New(cfg Config, logger *slog.Logger) (*KV, error) {
 		if strings.TrimSpace(k.JWTFile) == "" {
 			k.JWTFile = DefaultKubernetesJWTFile
 		}
-		kv.auth = &kubernetesAuth{cfg: k, kv: kv, now: time.Now}
+		kv.auth = newKubernetesAuth(k, kv)
 	default:
 		return nil, errors.New("openbao auth requires token_file or kubernetes.role")
 	}
