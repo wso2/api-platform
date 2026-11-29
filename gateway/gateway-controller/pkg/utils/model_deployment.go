@@ -38,6 +38,11 @@ import (
 var (
 	// ErrModelValidation is returned when a Model fails parsing or validation.
 	ErrModelValidation = errors.New("model configuration invalid")
+
+	// ErrModelRouteAccessDenied is returned, alongside ErrModelValidation, when a
+	// routed target's provider refuses through its accessControl a path the target
+	// is called on, so a deploy ack can say why the Model was refused.
+	ErrModelRouteAccessDenied = errors.New("a provider route's accessControl refuses a path the Model needs")
 )
 
 // SetModelsConfig sets the [controller.models] configuration the Model and model
@@ -130,12 +135,16 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	// A deployed Model must be servable on every endpoint it names. An undeployed
 	// one is a draft: it is checked when it is next saved as deployed.
 	if desiredState == models.StateDeployed {
-		bindErrs, err := s.modelEndpointBindingErrors(resolved, rendered.Spec)
+		bindErrs, accessDenied, err := s.modelEndpointBindingErrors(resolved, rendered.Spec)
 		if err != nil {
 			return nil, err
 		}
 		if len(bindErrs) > 0 {
-			return nil, s.modelValidationError(params.Logger, rendered.Metadata.Name, bindErrs)
+			verr := s.modelValidationError(params.Logger, rendered.Metadata.Name, bindErrs)
+			if accessDenied {
+				verr = fmt.Errorf("%w: %w", ErrModelRouteAccessDenied, verr)
+			}
+			return nil, verr
 		}
 	}
 
@@ -248,40 +257,43 @@ func ModelEndpointTemplateParams(tmpl *models.StoredLLMProviderTemplate, dispatc
 // entry's params or upstreamPaths that the provider does not fill, or a path a
 // routed target's provider refuses through its accessControl. Without this the
 // Model would be saved, and left out of that endpoint with only a log line.
+// accessDenied reports whether any of them is an accessControl refusal.
 func (s *LLMDeploymentService) modelEndpointBindingErrors(m *modelgateway.Model,
-	spec api.ModelConfigData) ([]config.ValidationError, error) {
-	var errs []config.ValidationError
+	spec api.ModelConfigData) (errs []config.ValidationError, accessDenied bool, err error) {
 	for i, handle := range spec.Endpoints {
 		field := fmt.Sprintf("spec.endpoints[%d]", i)
-		cfg, err := s.db.GetConfigByKindAndHandle(models.KindModelEndpoint, handle)
-		if err != nil {
-			return nil, fmt.Errorf("failed to look up model endpoint '%s': %w", handle, err)
+		cfg, lookupErr := s.db.GetConfigByKindAndHandle(models.KindModelEndpoint, handle)
+		if lookupErr != nil {
+			return nil, false, fmt.Errorf("failed to look up model endpoint '%s': %w", handle, lookupErr)
 		}
 		endpoint, ok := cfg.SourceConfiguration.(api.ModelEndpointConfiguration)
 		if !ok {
-			return nil, fmt.Errorf("stored model endpoint '%s' has unexpected configuration %T", handle,
+			return nil, false, fmt.Errorf("stored model endpoint '%s' has unexpected configuration %T", handle,
 				cfg.SourceConfiguration)
 		}
-		view, err := s.endpointBindingView(handle, endpoint.Spec)
-		if err != nil {
+		view, viewErr := s.endpointBindingView(handle, endpoint.Spec)
+		if viewErr != nil {
 			errs = append(errs, config.ValidationError{Field: field,
-				Message: fmt.Sprintf("model endpoint '%s' cannot serve Models: %s", handle, err.Error())})
+				Message: fmt.Sprintf("model endpoint '%s' cannot serve Models: %s", handle, viewErr.Error())})
 			continue
 		}
-		_, err = modelgateway.Bind(m, view)
-		if err == nil {
+		_, bindErr := modelgateway.Bind(m, view)
+		if bindErr == nil {
 			continue
 		}
 		var bindErrs modelgateway.Errors
-		if !errors.As(err, &bindErrs) {
-			return nil, fmt.Errorf("failed to bind Model to model endpoint '%s': %w", handle, err)
+		if !errors.As(bindErr, &bindErrs) {
+			return nil, false, fmt.Errorf("failed to bind Model to model endpoint '%s': %w", handle, bindErr)
 		}
 		// Every message names the endpoint; the field says which entry of the Model's.
 		for _, be := range bindErrs {
+			if modelgateway.IsRouteAccessDenial(be) {
+				accessDenied = true
+			}
 			errs = append(errs, config.ValidationError{Field: field, Message: be.Message})
 		}
 	}
-	return errs, nil
+	return errs, accessDenied, nil
 }
 
 // unknownModelEndpoints returns an error for every handle in spec.endpoints that

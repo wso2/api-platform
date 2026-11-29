@@ -3339,7 +3339,26 @@ const (
 	ackCodeAgentValidationFailed    = "AGENT_VALIDATION_FAILED"
 	ackCodeAgentRenderFailed        = "AGENT_CONFIG_RENDER_FAILED"
 	ackCodeAgentConflict            = "AGENT_CONFLICT"
+	ackCodeModelRouteAccessDenied   = "MODEL_ROUTE_ACCESS_DENIED"
+	ackCodeModelValidationFailed    = "MODEL_VALIDATION_FAILED"
 )
+
+// modelAckFailureCode classifies a Model apply failure into the code the
+// deployment ack reports: a path a target's provider route refuses through its
+// accessControl, any other reason the gateway refuses the definition, or a
+// gateway fault. The control plane shows the code as the deployment's reason.
+func modelAckFailureCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, utils.ErrModelRouteAccessDenied):
+		return ackCodeModelRouteAccessDenied
+	case errors.Is(err, utils.ErrModelValidation):
+		return ackCodeModelValidationFailed
+	default:
+		return ackCodeGatewayProcessingError
+	}
+}
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
 // deployment ack reports, so a definition the gateway rejects is distinguishable
