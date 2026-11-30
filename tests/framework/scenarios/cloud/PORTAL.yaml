@@ -731,3 +731,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The portal administrator manages webhook subscribers, and only enabled ones are sent events"
+  - id: ID_APIP_PORTAL_082
+    title: "A webhook subscriber without a target URL or display name, with a target that is not a URL, with an unknown field or with an existing handle is refused and stores nothing, and only the portal administrator can list or register subscribers."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-050's second scenario; the publisher's checks
+      # have no counterpart, since a managed portal maps only the administrator and subscriber roles.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid webhook subscribers are refused, and only the portal administrator can see or register one"

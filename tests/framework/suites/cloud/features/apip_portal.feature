@@ -1204,6 +1204,94 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response should report:
       | list | [] |
 
+  # The cloud counterpart of on-premises APIP-050's second scenario ("Invalid subscribers are refused,
+  # and only an administrator can see or register one"). A managed portal has no publisher role, so
+  # the access checks are the consumer's and an anonymous visitor's.
+  @ID_APIP_PORTAL_082 @layer:inherited @type:negative
+  Scenario: Invalid webhook subscribers are refused, and only the portal administrator can see or register one
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # A subscriber without a target URL is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber |
+      | events      | ["meter.*"]        |
+      | secret      | not-a-real-secret  |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber without a display name is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | targetUrl | https://example.invalid/webhook |
+      | events    | ["meter.*"]                     |
+      | secret    | not-a-real-secret               |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber whose target is not a URL is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber |
+      | targetUrl   | not a url          |
+      | events      | ["meter.*"]        |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber with a field the portal lacks is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber              |
+      | targetUrl   | https://example.invalid/webhook |
+      | colour      | red                             |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A second subscriber with an existing handle is refused
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Original Subscriber             |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id          | ${CTX:subscriberId}             |
+      | displayName | Duplicate Subscriber            |
+      | targetUrl   | https://example.invalid/webhook |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Original Subscriber |
+    # Only the portal administrator can see or register webhook subscribers
+    When the portal administrator sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When I request "/api-portal/api/v0.9/webhook-subscribers" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When I generate a portal handle stored as "deniedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:deniedSubscriberId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id          | ${CTX:deniedSubscriberId}       |
+      | displayName | Consumer Subscriber             |
+      | targetUrl   | https://example.invalid/webhook |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:deniedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
