@@ -10418,6 +10418,12 @@ func TestCreateServiceAccountKeepsTheCredentialsAndRegistersTheAccount(t *testin
 	require.NotContains(t, err.Error(), "apsa_leak")
 	require.Contains(t, pendingOf(registry, kindServiceAccount), optionalValue(ctx, keyServiceAccountID))
 
+	// An unexpected success status with credentials never repeats the answer either.
+	platform.createStatus, platform.createBody = http.StatusOK, `{"serviceAccount":{"id":"x"},"clientId":"sa_client","clientSecret":"apsa_leak"}`
+	err = steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "body withheld")
+	require.NotContains(t, err.Error(), "apsa_leak")
+
 	require.Error(t, steps.createServiceAccount(ctx, " "), "a role is required")
 }
 
@@ -10474,7 +10480,10 @@ func TestExchangeServiceAccountCredentialsSendsTheFormAndRedactsTheToken(t *test
 
 func TestAssertCredentialsExchangeNeverReportsTheToken(t *testing.T) {
 	steps, ctx, _, platform := serviceAccountSteps(t)
+	publishedResponse(t, steps, ctx, http.StatusUnauthorized, `{"code":"UNAUTHORIZED"}`)
 	require.ErrorContains(t, steps.assertCredentialsExchange(ctx, "", "ap:project:read"), keyServiceAccountClientID)
+	_, stale := httpx.Published(ctx)
+	require.Error(t, stale, "a control that fails before its exchange leaves no earlier answer to assert")
 	local, ok := tcontext.LocalOf(ctx)
 	require.True(t, ok)
 	local.Set(keyServiceAccountClientID, "sa_client")
@@ -10521,6 +10530,9 @@ func TestRedactAccessToken(t *testing.T) {
 		"an answer that is not JSON but names the field is dropped")
 	require.Equal(t, redactedValue, string(redactAccessToken(&httpx.Response{Body: []byte(`access_token=secret-token&expires_in=900`)}).Body),
 		"a form-encoded answer is dropped too")
+	require.Equal(t, redactedValue, string(redactAccessToken(&httpx.Response{Body: []byte(`[{"access\u005ftoken":"secret-token"}]`)}).Body),
+		"an answer that is not a JSON object is dropped, whatever spelling it uses")
+	require.Equal(t, redactedValue, string(redactAccessToken(&httpx.Response{Body: []byte(`upstream unavailable`)}).Body))
 	escaped := redactAccessToken(&httpx.Response{Body: []byte(`{"acc\u0065ss_token":"secret-token","expires_in":900}`)})
 	require.NotContains(t, string(escaped.Body), "secret-token", "an escaped spelling of the key is the same key")
 	require.JSONEq(t, `{"access_token":"[redacted]","expires_in":900}`, string(escaped.Body))

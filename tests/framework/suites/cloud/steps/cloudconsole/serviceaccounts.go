@@ -17,7 +17,6 @@
 package cloudconsole
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -98,7 +97,11 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 		if refusedCreate(resp) {
 			deregister(ctx, kindServiceAccount, name)
 		}
-		return responseError(resp)
+		if resp.StatusCode >= http.StatusBadRequest {
+			return responseError(resp) // an error answer holds no credentials
+		}
+		return fmt.Errorf("creating service account %q: %s %s -> %d, want %d (body withheld: it may hold credentials)",
+			name, resp.Method, resp.URL, resp.StatusCode, http.StatusCreated)
 	}
 	// The answer is ServiceAccountCredentials: the account, with its id, next to the credentials.
 	var answer struct {
@@ -197,6 +200,7 @@ func (s *Steps) exchangeServiceAccountCredentials(ctx context.Context, basic, cl
 // token is issued: the control for the refusals. The answer is published with its token redacted,
 // so the token is never published or reported.
 func (s *Steps) assertCredentialsExchange(ctx context.Context, basic, scope string) error {
+	httpx.ClearPublished(ctx)
 	id, err := requiredValue(ctx, keyServiceAccountClientID)
 	if err != nil {
 		return err
@@ -214,7 +218,6 @@ func (s *Steps) assertCredentialsExchange(ctx context.Context, basic, scope stri
 		form.Del("client_secret")
 		authorization = basicClientCredentials(id, secret)
 	}
-	httpx.ClearPublished(ctx)
 	resp, err := s.sendTokenRequest(ctx, form, authorization)
 	if err != nil {
 		return err
@@ -322,13 +325,10 @@ func redactAccessToken(resp *httpx.Response) *httpx.Response {
 	copied := *resp
 	var answer map[string]any
 	if json.Unmarshal(resp.Body, &answer) != nil {
-		// Not a JSON object. A form-encoded or malformed answer can still carry the token, so
-		// one that names the field loses its whole body rather than risk it.
-		if bytes.Contains(resp.Body, []byte(accessTokenField)) {
-			copied.Body = []byte(redactedValue)
-			return &copied
-		}
-		return resp
+		// Not a JSON object. A form-encoded, malformed or array answer can still carry the token,
+		// under a spelling no byte search finds, so it loses its whole body rather than risk it.
+		copied.Body = []byte(redactedValue)
+		return &copied
 	}
 	// The decoded key, so an escaped spelling of it (acc\u0065ss_token) is found too.
 	if _, present := answer[accessTokenField]; !present {
