@@ -81,28 +81,28 @@ func TestLoadActivePlans(t *testing.T) {
 	svc := newPublicationPlanService(publicationTestPlans(), nil)
 
 	t.Run("returns active plans keyed by handle", func(t *testing.T) {
-		plans, err := svc.loadActivePlans([]string{"gold", "silver"}, "org")
+		plans, err := svc.loadActivePlans([]string{"gold", "silver"}, "org", nil)
 		if err != nil || len(plans) != 2 || plans["gold"].UUID != "uuid-gold" {
 			t.Fatalf("got %v, %v", plans, err)
 		}
 	})
 
 	t.Run("rejects an unknown handle", func(t *testing.T) {
-		_, err := svc.loadActivePlans([]string{"gold", "missing"}, "org")
+		_, err := svc.loadActivePlans([]string{"gold", "missing"}, "org", nil)
 		if !apperror.APIPublicationValidationFailed.Is(err) || !strings.Contains(err.Error(), "missing") {
 			t.Fatalf("want a validation error naming the handle, got %v", err)
 		}
 	})
 
 	t.Run("rejects an inactive plan", func(t *testing.T) {
-		_, err := svc.loadActivePlans([]string{"gold", "bronze"}, "org")
+		_, err := svc.loadActivePlans([]string{"gold", "bronze"}, "org", nil)
 		if !apperror.APIPublicationValidationFailed.Is(err) || !strings.Contains(err.Error(), "bronze") || !strings.Contains(err.Error(), "not active") {
 			t.Fatalf("want a validation error naming the inactive plan, got %v", err)
 		}
 	})
 
 	t.Run("unknown handle is reported before an inactive one", func(t *testing.T) {
-		_, err := svc.loadActivePlans([]string{"bronze", "missing"}, "org")
+		_, err := svc.loadActivePlans([]string{"bronze", "missing"}, "org", nil)
 		if !apperror.APIPublicationValidationFailed.Is(err) || !strings.Contains(err.Error(), "not found") {
 			t.Fatalf("want the not found error, got %v", err)
 		}
@@ -111,7 +111,7 @@ func TestLoadActivePlans(t *testing.T) {
 	t.Run("repository failure is not a validation error", func(t *testing.T) {
 		repo := publicationTestPlans()
 		repo.err = errors.New("db down")
-		_, err := newPublicationPlanService(repo, nil).loadActivePlans([]string{"gold"}, "org")
+		_, err := newPublicationPlanService(repo, nil).loadActivePlans([]string{"gold"}, "org", nil)
 		if err == nil || apperror.APIPublicationValidationFailed.Is(err) || !errors.Is(err, repo.err) {
 			t.Fatalf("want the wrapped repository error, got %v", err)
 		}
@@ -121,17 +121,17 @@ func TestLoadActivePlans(t *testing.T) {
 func TestResolvePlanSelections(t *testing.T) {
 	svc := newPublicationPlanService(publicationTestPlans(), nil)
 
-	if got, err := svc.resolvePlanSelections(nil, "org"); err != nil || got != nil {
+	if got, err := svc.resolvePlanSelections(nil, "org", nil); err != nil || got != nil {
 		t.Fatalf("no handles: got %v, %v", got, err)
 	}
-	got, err := svc.resolvePlanSelections([]string{"silver", "gold"}, "org")
+	got, err := svc.resolvePlanSelections([]string{"silver", "gold"}, "org", nil)
 	if err != nil || len(got) != 2 || got[0].UUID != "uuid-silver" || got[0].Handle != "silver" || got[1].UUID != "uuid-gold" || got[1].Handle != "gold" {
 		t.Fatalf("want selections in handle order, got %v, %v", got, err)
 	}
 	if got[0].DisplayName != "Silver" || got[1].DisplayName != "Gold" {
 		t.Fatalf("want each selection to carry the plan's name, got %v", got)
 	}
-	if _, err := svc.resolvePlanSelections([]string{"bronze"}, "org"); !apperror.APIPublicationValidationFailed.Is(err) {
+	if _, err := svc.resolvePlanSelections([]string{"bronze"}, "org", nil); !apperror.APIPublicationValidationFailed.Is(err) {
 		t.Fatalf("want a validation error for an inactive plan, got %v", err)
 	}
 }
@@ -140,21 +140,21 @@ func TestActivePlansInOrder(t *testing.T) {
 	svc := newPublicationPlanService(publicationTestPlans(), nil)
 
 	t.Run("no handles loads nothing", func(t *testing.T) {
-		plans, err := svc.activePlansInOrder(nil, "org")
+		plans, err := svc.activePlansInOrder(nil, "org", nil)
 		if err != nil || plans != nil {
 			t.Fatalf("got %v, %v", plans, err)
 		}
 	})
 
 	t.Run("returns the selected plans in order", func(t *testing.T) {
-		plans, err := svc.activePlansInOrder([]string{"silver", "gold"}, "org")
+		plans, err := svc.activePlansInOrder([]string{"silver", "gold"}, "org", nil)
 		if err != nil || len(plans) != 2 || plans[0].Handle != "silver" || plans[1].Handle != "gold" {
 			t.Fatalf("got %v, %v", plans, err)
 		}
 	})
 
 	t.Run("rejects an inactive plan", func(t *testing.T) {
-		if _, err := svc.activePlansInOrder([]string{"bronze"}, "org"); !apperror.APIPublicationValidationFailed.Is(err) {
+		if _, err := svc.activePlansInOrder([]string{"bronze"}, "org", nil); !apperror.APIPublicationValidationFailed.Is(err) {
 			t.Fatalf("want a validation error, got %v", err)
 		}
 	})

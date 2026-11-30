@@ -52,6 +52,9 @@ var vhostLabelRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0
 
 // DeploymentService handles business logic for API deployment operations
 type DeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	apiRepo              repository.APIRepository
 	artifactRepo         repository.ArtifactRepository
 	deploymentRepo       repository.DeploymentRepository
@@ -66,6 +69,11 @@ type DeploymentService struct {
 	builds  *BuildService
 	cfg     *config.Server
 	slogger *slog.Logger
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *DeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 // NewDeploymentService creates a new deployment service
@@ -470,6 +478,10 @@ func (s *DeploymentService) DeployAPI(apiUUID string, req *api.DeployRequest, or
 		// associated) gateway so keys created before this association are recognized
 		// immediately, rather than only after the controller's next reconnect sync.
 		s.backfillAPIKeysToGateway(apiUUID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiUUID, orgUUID, gatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(
@@ -562,6 +574,10 @@ func (s *DeploymentService) RestoreDeployment(apiUUID, deploymentID, gatewayID, 
 		// Push existing active API keys for this artifact to the gateway so a restored
 		// deployment recognizes pre-existing keys immediately (see backfillAPIKeysToGateway).
 		s.backfillAPIKeysToGateway(apiUUID, targetDeployment.GatewayID, actor)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiUUID, orgUUID, targetDeployment.GatewayID)
+		}
 	}
 
 	if s.auditRepo != nil {

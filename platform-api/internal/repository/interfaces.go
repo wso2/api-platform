@@ -240,6 +240,18 @@ type SubscriptionPlanRepository interface {
 	// kept. The publication rows that offer it are kept too, with their own copy of the plan. Its
 	// limits and pricing go with it. It returns false when the plan does not exist.
 	DeleteWithReferences(planUUID, handle, orgUUID string) (bool, error)
+	// Deprecate marks the plan deprecated: kept for its subscriptions, closed to changes, new
+	// attachments, publications and subscriptions. It returns false when the plan doesn't exist or is
+	// already deprecated. sourceChangedAt is set for a deprecation an API Portal sent.
+	Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error)
+	// GatewaysWithActiveSubscriptions returns the gateways associated with an artifact that has ACTIVE
+	// subscriptions on the plan.
+	GatewaysWithActiveSubscriptions(planUUID, orgUUID string) ([]string, error)
+	// ExistsByNameAndOrg reports whether another plan of the organization (deprecated included) has the name.
+	ExistsByNameAndOrg(name, orgUUID, exceptUUID string) (bool, error)
+	// SubscribedPlanUUIDsForGateway returns the plans that subscriptions (any status) to the gateway's
+	// artifacts are on.
+	SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error)
 }
 
 // PublicationRepository defines the interface for api_publications and its

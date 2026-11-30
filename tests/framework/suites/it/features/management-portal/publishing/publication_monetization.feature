@@ -154,12 +154,14 @@ Feature: Publishing priced plans to an API Portal
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}" until the JSON field "displayName" is "Portal-renamed ${CTX:planId}"
     Then the JSON response field "pricing.prices[0].unitAmount" should be "0.03"
 
-    # Deleting the plan in the portal deletes it in the control plane.
+    # Deleting the plan in the portal deprecates it in the control plane: it keeps its price for its
+    # subscribers, so the meter still counts it.
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
-    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}" until the JSON field "planCount" is "0"
-    And I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 404
+    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}" until the JSON field "deprecated" is "true"
+    Then the JSON response field "pricing.prices[0].unitAmount" should be "0.03"
+    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}"
+    Then the JSON response field "planCount" should be 1
 
   Scenario: Conflicting prices and meters block the publish, and control-plane plan changes follow their rules
     # A plan the API Portal already sells at another price blocks the publish
@@ -241,7 +243,7 @@ Feature: Publishing priced plans to an API Portal
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 404
 
-    # A plan in use cannot be renamed, re-limited or deleted in the control plane, and the API Portal keeps its copy
+    # A published plan cannot be renamed or re-limited in the control plane; deleting it deprecates it, and the API Portal keeps its copy
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
     And I generate a unique resource name from "publish-project" and store it as "projectHandle"
@@ -278,10 +280,10 @@ Feature: Publishing priced plans to an API Portal
     Then the response status code should be 409
     And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planHandle}"
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
+    Then the response status code should be 204
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planHandle}"
     Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
     And the JSON response field "displayName" should be "${CTX:planHandle}"
     And the JSON response field "limits[0].limitCount" should be 10000
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planHandle}" as "admin"

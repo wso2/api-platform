@@ -82,6 +82,35 @@ type SubscriptionPlan struct {
 	UpdatedBy           string                 `json:"updatedBy,omitempty" db:"updated_by"`
 	CreatedAt           time.Time              `json:"createdAt" db:"created_at"`
 	UpdatedAt           time.Time              `json:"updatedAt" db:"updated_at"`
+	// Origin is where the plan was made: SubscriptionPlanOriginControlPlane, or
+	// SubscriptionPlanOriginAPIPortal for a plan an API Portal sent by webhook. A plan stored before
+	// the column existed reads as made here.
+	Origin string `json:"origin,omitempty" db:"origin"`
+	// SourceChangedAt is when the plan last changed at the API Portal that sent it, by the portal's
+	// clock: a webhook event that happened earlier is out of date and changes nothing. Nil for a plan
+	// made here.
+	SourceChangedAt *time.Time `json:"-" db:"source_changed_at"`
+	// DeprecatedAt is when the plan was deprecated; nil while it is current. Plans are deprecated,
+	// never deleted, so the subscriptions on them keep working.
+	DeprecatedAt *time.Time `json:"deprecatedAt,omitempty" db:"deprecated_at"`
+}
+
+// Where a plan was made (SubscriptionPlan.Origin).
+const (
+	SubscriptionPlanOriginControlPlane = "control-plane"
+	SubscriptionPlanOriginAPIPortal    = "api-portal"
+)
+
+// Deprecated reports whether the plan is deprecated: kept, read only, for the subscriptions on it,
+// but closed to changes, new attachments, publications and subscriptions.
+func (p *SubscriptionPlan) Deprecated() bool { return p.DeprecatedAt != nil }
+
+// OriginOrDefault is the plan's origin, with a plan stored before origins read as made here.
+func (p *SubscriptionPlan) OriginOrDefault() string {
+	if p.Origin == "" {
+		return SubscriptionPlanOriginControlPlane
+	}
+	return p.Origin
 }
 
 // SubscriptionPlanUsage counts what offers or uses a subscription plan here:
@@ -104,4 +133,17 @@ type SubscriptionPlanUsage struct {
 // InUse reports whether anything offers or uses the plan.
 func (u *SubscriptionPlanUsage) InUse() bool {
 	return u.RESTAPIs > 0 || u.MCPProxies > 0 || u.Drafts > 0 || u.Publications > 0 || u.Subscriptions > 0
+}
+
+// NameLocked reports whether the plan's name can't change: an API Portal publication draft or
+// publication offers it, or it has subscriptions. Attaching it to an API doesn't lock it: the API
+// shows the plan's current name.
+func (u *SubscriptionPlanUsage) NameLocked() bool {
+	return u.Drafts > 0 || u.Publications > 0 || u.Subscriptions > 0
+}
+
+// ConditionsLocked reports whether the plan's conditions and expiry can't change: a publication
+// offers it, or it has subscriptions. A draft doesn't lock them: it isn't on a portal yet.
+func (u *SubscriptionPlanUsage) ConditionsLocked() bool {
+	return u.Publications > 0 || u.Subscriptions > 0
 }

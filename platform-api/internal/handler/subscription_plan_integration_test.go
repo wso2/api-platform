@@ -311,8 +311,8 @@ func TestPlanHandler_UpdateLocksNameAndConditionsWhileInUse(t *testing.T) {
 
 	// A single plan's read says whether it is in use, and by what.
 	usage := decodePlan(t, planRequest(t, h, http.MethodGet, planITPath+"/gold", ""))["usage"]
-	if want := map[string]any{"inUse": false, "restApis": float64(0), "mcpProxies": float64(0), "drafts": float64(0), "publications": float64(0),
-		"subscriptions": float64(0)}; !reflect.DeepEqual(usage, want) {
+	if want := map[string]any{"inUse": false, "nameLocked": false, "conditionsLocked": false, "restApis": float64(0),
+		"mcpProxies": float64(0), "drafts": float64(0), "publications": float64(0), "subscriptions": float64(0)}; !reflect.DeepEqual(usage, want) {
 		t.Fatalf("unused plan usage = %v, want %v", usage, want)
 	}
 
@@ -326,20 +326,23 @@ func TestPlanHandler_UpdateLocksNameAndConditionsWhileInUse(t *testing.T) {
 	}
 
 	usage = decodePlan(t, planRequest(t, h, http.MethodGet, planITPath+"/gold", ""))["usage"]
-	if used, _ := usage.(map[string]any); used["inUse"] != true || used["subscriptions"] != float64(1) {
-		t.Fatalf("used plan usage = %v, want in use by 1 subscription", usage)
+	if used, _ := usage.(map[string]any); used["inUse"] != true || used["subscriptions"] != float64(1) ||
+		used["nameLocked"] != true || used["conditionsLocked"] != true {
+		t.Fatalf("used plan usage = %v, want in use by 1 subscription, name and conditions locked", usage)
 	}
 
 	const current = `"limits":[{"limitType":"REQUEST_COUNT","limitCount":500,"timeUnit":"MINUTE","timeAmount":1}]`
-	refused := []struct{ name, body string }{
-		{"rename", `{"id":"gold","displayName":"Gold Plus",` + current + `}`},
-		{"new limit", `{"id":"gold","displayName":"Gold",` + limits + `}`},
-		{"limit removed", `{"id":"gold","displayName":"Gold","limits":[]}`},
+	refused := []struct{ name, body, message string }{
+		{"rename", `{"id":"gold","displayName":"Gold Plus",` + current + `}`, "To change its name, create a new plan."},
+		{"new limit", `{"id":"gold","displayName":"Gold",` + limits + `}`, "To change its conditions or expiry, create a new plan."},
+		{"limit removed", `{"id":"gold","displayName":"Gold","limits":[]}`, "To change its conditions or expiry, create a new plan."},
+		{"expiry set", `{"id":"gold","displayName":"Gold","expiryTime":"2031-01-01T00:00:00Z",` + current + `}`,
+			"To change its conditions or expiry, create a new plan."},
 	}
 	for _, tc := range refused {
 		rec := planRequest(t, h, http.MethodPut, planITPath+"/gold", tc.body)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SUBSCRIPTION_PLAN_IN_USE") ||
-			!strings.Contains(rec.Body.String(), "To change its name or conditions, create a new plan.") {
+			!strings.Contains(rec.Body.String(), tc.message) {
 			t.Errorf("%s: status %d, body %s", tc.name, rec.Code, rec.Body.String())
 		}
 	}

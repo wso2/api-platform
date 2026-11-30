@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -39,27 +41,88 @@ func newPlanTestService() (*SubscriptionPlanService, *webhookPlanRepo) {
 	return NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil), repo
 }
 
-// A plan is deleted through the REST API only while nothing here offers or uses it.
-func TestDeletePlan_IsRefusedWhileInUse(t *testing.T) {
+// Deleting a plan through the REST API deprecates it, whatever offers or uses it: it stays, for its
+// subscriptions, and a deprecated plan can't change. Deprecating it again changes nothing.
+func TestDeletePlan_DeprecatesEvenWhileInUse(t *testing.T) {
 	svc, repo := newPlanTestService()
-	repo.usage = model.SubscriptionPlanUsage{RESTAPIs: 1, Subscriptions: 2}
+	repo.usage = model.SubscriptionPlanUsage{RESTAPIs: 1, Publications: 1, Subscriptions: 2}
 
-	err := svc.DeletePlan("gold", "org-1", "actor")
+	if err := svc.DeletePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 {
+		t.Fatalf("deprecate: err = %v, deprecations = %d", err, repo.deprecations)
+	}
+	if p := repo.plans["gold"]; p == nil || !p.Deprecated() {
+		t.Fatalf("plan = %+v, want it kept and deprecated", p)
+	}
+	if err := svc.DeletePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 {
+		t.Fatalf("deprecating again: err = %v, deprecations = %d", err, repo.deprecations)
+	}
+	description := "Still here"
+	_, err := svc.UpdatePlan("gold", "org-1", "actor", &model.SubscriptionPlanUpdate{Description: &description})
 	var appErr *apperror.Error
-	if !apperror.SubscriptionPlanInUse.Is(err) || !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusConflict ||
-		appErr.Message != "The plan Gold is in use and can't be deleted." {
-		t.Fatalf("want 409 SUBSCRIPTION_PLAN_IN_USE, got %v", err)
+	if !apperror.SubscriptionPlanDeprecated.Is(err) || !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusConflict {
+		t.Fatalf("updating a deprecated plan: want 409 SUBSCRIPTION_PLAN_DEPRECATED, got %v", err)
 	}
-	if repo.deletes != 0 {
-		t.Fatalf("nothing may be deleted, deletes = %d", repo.deletes)
-	}
+}
 
-	repo.usage = model.SubscriptionPlanUsage{}
-	if err := svc.DeletePlan("gold", "org-1", "actor"); err != nil || repo.deletes != 1 {
-		t.Fatalf("unused plan: err = %v, deletes = %d", err, repo.deletes)
+// What offers or uses a plan locks parts of it: the name while a draft or publication offers it or it
+// has subscriptions; the conditions and expiry while a publication offers it or it has subscriptions.
+// Attaching it to an API locks nothing, and the description can always change.
+func TestUpdatePlan_LocksByUsage(t *testing.T) {
+	expiry := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	changes := map[string]func() *model.SubscriptionPlanUpdate{
+		"name": func() *model.SubscriptionPlanUpdate {
+			name := "Gold Plus"
+			return &model.SubscriptionPlanUpdate{Name: &name}
+		},
+		"conditions": func() *model.SubscriptionPlanUpdate {
+			return &model.SubscriptionPlanUpdate{RequestLimit: requestLimit(5, "DAY")}
+		},
+		"expiry": func() *model.SubscriptionPlanUpdate {
+			return &model.SubscriptionPlanUpdate{ExpiryTime: &expiry}
+		},
+		"description": func() *model.SubscriptionPlanUpdate {
+			description := "100 requests a minute"
+			return &model.SubscriptionPlanUpdate{Description: &description}
+		},
 	}
-	if err := svc.DeletePlan("gold", "org-1", "actor"); !apperror.SubscriptionPlanNotFound.Is(err) {
-		t.Fatalf("a deleted plan is not found, got %v", err)
+	tests := []struct {
+		usage   model.SubscriptionPlanUsage
+		refused []string
+	}{
+		{model.SubscriptionPlanUsage{}, nil},
+		{model.SubscriptionPlanUsage{RESTAPIs: 2, MCPProxies: 1}, nil},
+		{model.SubscriptionPlanUsage{Drafts: 1}, []string{"name"}},
+		{model.SubscriptionPlanUsage{Publications: 1}, []string{"name", "conditions", "expiry"}},
+		{model.SubscriptionPlanUsage{Subscriptions: 1}, []string{"name", "conditions", "expiry"}},
+	}
+	for _, tc := range tests {
+		for change, update := range changes {
+			svc, repo := newPlanTestService()
+			repo.usage = tc.usage
+			_, err := svc.UpdatePlan("gold", "org-1", "actor", update())
+			refused := slices.Contains(tc.refused, change)
+			switch {
+			case refused && !apperror.SubscriptionPlanInUse.Is(err):
+				t.Errorf("usage %+v, change %s: want 409 SUBSCRIPTION_PLAN_IN_USE, got %v", tc.usage, change, err)
+			case !refused && err != nil:
+				t.Errorf("usage %+v, change %s: want it saved, got %v", tc.usage, change, err)
+			}
+		}
+	}
+}
+
+// Sending the stored expiry back, or the same name and conditions, isn't a change, so a locked plan can
+// still be saved with them.
+func TestUpdatePlan_UnchangedValuesPassTheLocks(t *testing.T) {
+	svc, repo := newPlanTestService()
+	stored := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	repo.plans["gold"].ExpiryTime = &stored
+	repo.usage = model.SubscriptionPlanUsage{Subscriptions: 1}
+	same := stored.Add(300 * time.Millisecond)
+	name := "Gold"
+	if _, err := svc.UpdatePlan("gold", "org-1", "actor", &model.SubscriptionPlanUpdate{
+		Name: &name, ExpiryTime: &same, RequestLimit: requestLimit(100, "MINUTE")}); err != nil {
+		t.Fatalf("unchanged values: %v", err)
 	}
 }
 
@@ -242,5 +305,31 @@ func TestCreatePlan_PricingIsCheckedBeforeThePlanIsCreated(t *testing.T) {
 		if repo.creates != 0 {
 			t.Errorf("%s: no plan may be created with invalid pricing", c.body)
 		}
+	}
+}
+
+// A plan can't be created or renamed to the name of another plan of the organization, deprecated ones
+// included: gateways keep plans by name. A plan the API Portal sends with such a name is still taken.
+func TestPlanNames_AreUniqueInTheOrganization(t *testing.T) {
+	svc, repo := newPlanTestService()
+	deprecatedAt := time.Now()
+	repo.plans["old"] = &model.SubscriptionPlan{UUID: "u-old", Handle: "old", Name: "Legacy", DeprecatedAt: &deprecatedAt}
+
+	if _, err := svc.CreatePlan("org-1", "actor", &model.SubscriptionPlan{Handle: "gold-2", Name: "Gold"}, nil); !apperror.SubscriptionPlanNameExists.Is(err) {
+		t.Fatalf("creating a second Gold: err = %v, want SUBSCRIPTION_PLAN_NAME_EXISTS", err)
+	}
+	if _, err := svc.CreatePlan("org-1", "actor", &model.SubscriptionPlan{Handle: "legacy-2", Name: "Legacy"}, nil); !apperror.SubscriptionPlanNameExists.Is(err) {
+		t.Fatalf("reusing a deprecated plan's name: err = %v, want SUBSCRIPTION_PLAN_NAME_EXISTS", err)
+	}
+	legacy := "Legacy"
+	if _, err := svc.UpdatePlan("gold", "org-1", "actor", &model.SubscriptionPlanUpdate{Name: &legacy}); !apperror.SubscriptionPlanNameExists.Is(err) {
+		t.Fatalf("renaming to a taken name: err = %v, want SUBSCRIPTION_PLAN_NAME_EXISTS", err)
+	}
+	gold := "Gold"
+	if _, err := svc.UpdatePlan("gold", "org-1", "actor", &model.SubscriptionPlanUpdate{Name: &gold}); err != nil {
+		t.Fatalf("saving a plan with its own name: %v", err)
+	}
+	if _, err := svc.UpsertPlanFromWebhook("org-1", "portal-gold", "Gold", "", nil, nil, nil, time.Now()); err != nil {
+		t.Fatalf("a portal plan named like another plan is still taken: %v", err)
 	}
 }

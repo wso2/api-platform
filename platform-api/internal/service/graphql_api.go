@@ -289,7 +289,7 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 	}
 
 	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
-	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID); err != nil {
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, nil); err != nil {
 		return nil, err
 	}
 	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())
@@ -802,7 +802,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	}
 
 	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
-	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID); err != nil {
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, existing.Configuration.SubscriptionPlans.Handles()); err != nil {
 		return nil, err
 	}
 	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())

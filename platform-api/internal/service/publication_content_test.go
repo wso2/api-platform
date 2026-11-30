@@ -214,6 +214,11 @@ func (r publishFlowDocsPublicationRepo) GetDraft(_, _, _ string) (*model.Publica
 	return &model.Publication{UUID: "draft-uuid"}, testSelections(r.planUUIDs), testSelections(r.docUUIDs), nil
 }
 
+// GetPublication reports the API as not yet published: no live listing keeps a plan.
+func (r publishFlowDocsPublicationRepo) GetPublication(_, _, _ string) (*model.Publication, []model.PublicationSelection, []model.PublicationSelection, error) {
+	return nil, nil, nil, nil
+}
+
 // testSelections turns "uuid-<handle>" pointers into selections.
 func testSelections(uuids []string) []model.PublicationSelection {
 	var selections []model.PublicationSelection

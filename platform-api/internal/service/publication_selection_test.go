@@ -88,7 +88,9 @@ func TestPublicationSelections_SurviveDeletionOfTheSource(t *testing.T) {
 	}
 }
 
-func TestPublicationSelections_SurviveThePortalDeletingThePlan(t *testing.T) {
+// The API Portal's deletion of a plan deprecates it here, so the listing and its draft keep offering it,
+// by its name, until it is unticked.
+func TestPublicationSelections_KeepThePlanThePortalDeleted(t *testing.T) {
 	tdb := openSchemaDB(t)
 	g := seedOrgGraph(t, tdb)
 	svc := newPublicationTestServiceWith(tdb, &deprecateRecorder{})
@@ -109,9 +111,13 @@ func TestPublicationSelections_SurviveThePortalDeletingThePlan(t *testing.T) {
 	}
 	for name, pub := range map[string]*model.Publication{"live": live, "draft": draft} {
 		plan := selectionByID(pub.SubscriptionPlans, planHandleFor(g))
-		if plan == nil || !plan.Deleted || plan.DisplayName == "" {
-			t.Errorf("%s: want the plan kept with its stored name and marked deleted, got %+v", name, pub.SubscriptionPlans)
+		if plan == nil || plan.Deleted || !plan.Deprecated || plan.DisplayName == "" {
+			t.Errorf("%s: want the plan kept by its name and marked deprecated, got %+v", name, pub.SubscriptionPlans)
 		}
+	}
+	stored, err := repository.NewSubscriptionPlanRepo(tdb.db).GetByHandleAndOrg(planHandleFor(g), g.org)
+	if err != nil || stored == nil || !stored.Deprecated() {
+		t.Fatalf("plan = %+v, %v: want it kept and deprecated", stored, err)
 	}
 }
 

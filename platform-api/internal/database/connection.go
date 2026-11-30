@@ -306,6 +306,9 @@ func (db *DB) InitSchema(dbSchemaPath string, slogger *slog.Logger) error {
 // ADD COLUMN IF NOT EXISTS, so they are added here; the other schema files use guarded ALTERs.
 var sqliteAddedColumns = []struct{ table, column, definition string }{
 	{"subscription_plans", "description", "VARCHAR(1023)"},
+	{"subscription_plans", "origin", "VARCHAR(20)"},
+	{"subscription_plans", "source_changed_at", "DATETIME"},
+	{"subscription_plans", "deprecated_at", "DATETIME"},
 }
 
 // addMissingSQLiteColumns adds the sqliteAddedColumns the database lacks.

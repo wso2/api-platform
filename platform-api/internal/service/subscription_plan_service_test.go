@@ -31,7 +31,9 @@ import (
 // interface panics on any other call, which would flag an unexpected dependency.
 type fakePlanRepo struct {
 	repository.SubscriptionPlanRepository
-	plan        *model.SubscriptionPlan
+	plan *model.SubscriptionPlan
+	// nameTaken makes ExistsByNameAndOrg report the name as taken.
+	nameTaken   bool
 	updated     *model.SubscriptionPlan
 	listOpts    repository.ListOptions
 	listStatus  string
@@ -212,7 +214,7 @@ func TestUpdatePlan_InUseMessage(t *testing.T) {
 	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
 
 	_, err := svc.UpdatePlan("gold", "org-1", "actor", &model.SubscriptionPlanUpdate{Name: &name})
-	want := "The plan Gold is in use. To change its name or conditions, create a new plan."
+	want := "The plan Gold is offered on an API Portal or has subscriptions. To change its name, create a new plan."
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("UpdatePlan error = %v, want message %q", err, want)
 	}
@@ -235,4 +237,9 @@ func TestUpsertPlanFromWebhook_IgnoresTheLock(t *testing.T) {
 	if repo.usageCalls != 0 {
 		t.Fatalf("GetUsage called %d times for a portal change", repo.usageCalls)
 	}
+}
+
+// ExistsByNameAndOrg reports the stored plan's name as taken by another plan when nameTaken is set.
+func (f *fakePlanRepo) ExistsByNameAndOrg(string, string, string) (bool, error) {
+	return f.nameTaken, nil
 }

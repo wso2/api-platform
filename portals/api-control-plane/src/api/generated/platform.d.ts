@@ -3334,7 +3334,7 @@ export interface paths {
         put?: never;
         /**
          * Create subscription plan
-         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter.
+         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter. A plan's name must differ from every other plan of the organization, deprecated ones included, since gateways keep plans by name: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         post: operations["CreateSubscriptionPlan"];
         delete?: never;
@@ -3354,13 +3354,17 @@ export interface paths {
         get: operations["GetSubscriptionPlan"];
         /**
          * Update subscription plan
-         * @description Updates the plan's name, description, conditions, status and expiry. The name and the conditions can change only while nothing uses the plan: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use. To change its name or conditions, create a new plan." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it. Description, status and expiry can always change. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
+         * @description Updates the plan's name, description, conditions, status and expiry. What a plan is offered on locks parts of it, as its `usage` (GET /subscription-plans/{subscriptionPlanId}) reports: - the name can't change while an API Portal publication draft or publication offers the plan, or it has
+         *       subscriptions (`usage.nameLocked`);
+         *     - the conditions and the expiry can't change while a publication offers the plan, or it has subscriptions
+         *       (`usage.conditionsLocked`).
+         *     A change to a locked field gets `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is published or has subscriptions. To change its conditions or expiry, create a new plan." Attaching a plan to an API locks nothing. The description and status can always change. A deprecated plan can't change: `409` SUBSCRIPTION_PLAN_DEPRECATED. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. Changing a plan isn't sent to gateways, except to the gateways that serve an API with active subscriptions on the plan. A new name must differ from every other plan of the organization, deprecated ones included: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         put: operations["UpdateSubscriptionPlan"];
         post?: never;
         /**
-         * Delete subscription plan
-         * @description Deletes the plan with its pricing, only while nothing uses it: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use and can't be deleted." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it.
+         * Deprecate subscription plan
+         * @description Deprecates the plan: plans are never deleted, so the subscriptions on a plan keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Deprecating a deprecated plan changes nothing.
          */
         delete: operations["DeleteSubscriptionPlan"];
         options?: never;
@@ -5989,13 +5993,29 @@ export interface components {
             updatedAt?: string;
             /** @description The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. */
             readonly pricing?: components["schemas"]["SubscriptionPlanPricing"];
-            /** @description What offers or uses the plan. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. A plan in use cannot be deleted, and its name and conditions cannot be updated. */
+            /**
+             * @description Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.
+             * @example control-plane
+             */
+            readonly origin?: string;
+            /** @description Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
+            readonly deprecated?: boolean;
+            /**
+             * Format: date-time
+             * @description When the plan was deprecated. Absent while it is current.
+             */
+            readonly deprecatedAt?: string;
+            /** @description What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. */
             readonly usage?: components["schemas"]["SubscriptionPlanUsage"];
         };
         /** @description Counts of what offers or uses a plan. Only counts are given: a plan may be offered by more APIs than a response or message can list. */
         SubscriptionPlanUsage: {
             /** @description Whether anything counted below offers or uses the plan. */
             inUse: boolean;
+            /** @description Whether the plan's name can't change: a publication draft or a publication offers it, or it has subscriptions. */
+            nameLocked?: boolean;
+            /** @description Whether the plan's conditions and expiry can't change: a publication offers it, or it has subscriptions. */
+            conditionsLocked?: boolean;
             /** @description How many REST APIs list the plan in their configuration. */
             restApis: number;
             /** @description How many MCP proxies list the plan in their configuration. */
@@ -8271,10 +8291,12 @@ export interface components {
              * @description How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
              *     - UNCHANGED: It has not changed since.
              *     - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+             *     - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+             *       and it can't be offered anew.
              *     - DELETED: It no longer exists. The publication keeps the selection until the next publish.
              * @enum {string}
              */
-            sourceStatus: "UNCHANGED" | "UPDATED" | "DELETED";
+            sourceStatus: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
         };
         /**
          * @description A subscription plan attached to an API, as a publication selection reports it: the plan's
@@ -8296,10 +8318,12 @@ export interface components {
              * @description How the plan compares with the copy stored when it was attached (the API was last saved):
              *     - UNCHANGED: It has not changed since.
              *     - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
-             *     - DELETED: It no longer exists.
+             *     - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+             *       once removed.
+             *     - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
              * @enum {string}
              */
-            readonly sourceStatus?: "UNCHANGED" | "UPDATED" | "DELETED";
+            readonly sourceStatus?: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
         };
         PublicationDraftDetailsInput: components["schemas"]["PublicationDetailsCore"] & {
             subscriptionPlanIds?: components["schemas"]["SubscriptionPlanIdList"];
@@ -15824,7 +15848,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Subscription plan deleted (no content) */
+            /** @description Subscription plan deprecated (no content) */
             204: {
                 headers: {
                     [name: string]: unknown;

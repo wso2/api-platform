@@ -409,6 +409,13 @@ var (
 	// SubscriptionPlanInUse refuses deleting a plan, or changing its name or conditions, while
 	// something here offers or uses it. %s is the message, which names the plan and counts what uses it.
 	SubscriptionPlanInUse = def(CodeSubscriptionPlanInUse, http.StatusConflict, "%s")
+	// SubscriptionPlanDeprecated refuses changing a deprecated plan, attaching or offering it anew, or
+	// subscribing to it. %s is the message, which names the plan.
+	SubscriptionPlanDeprecated = def(CodeSubscriptionPlanDeprecated, http.StatusConflict, "%s")
+	// SubscriptionPlanNameExists refuses creating or renaming a plan to the name of another plan of the
+	// organization, deprecated ones included: gateways keep plans by name, and a deprecated plan stays on
+	// them for its subscribers. %s is the message, which names the plan.
+	SubscriptionPlanNameExists = def(CodeSubscriptionPlanNameExists, http.StatusConflict, "%s")
 	// SubscriptionPlanConditionsUnsupported refuses what the database can't store until the upgrade for
 	// plan conditions has run: conditions other than a request limit, or a description. %s is the message.
 	SubscriptionPlanConditionsUnsupported = def(CodeSubscriptionPlanConditionsUnsupported, http.StatusConflict, "%s")

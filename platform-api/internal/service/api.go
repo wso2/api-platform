@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -931,36 +932,39 @@ func (s *APIService) validateCreateAPIRequest(req *api.CreateRESTAPIRequest, org
 	}
 
 	// Validate subscription plans if provided
-	if err := s.validateSubscriptionPlans(req.SubscriptionPlans, orgUUID); err != nil {
+	if err := s.validateSubscriptionPlans(req.SubscriptionPlans, orgUUID, nil); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-// validateSubscriptionPlans ensures each plan a request attaches exists in the organization and is
-// ACTIVE, and keeps only the plans' (trimmed) handles: displayName and sourceStatus are read-only.
-func (s *APIService) validateSubscriptionPlans(refs *[]api.SubscriptionPlanRef, orgUUID string) error {
-	return validateSubscriptionPlanRefs(s.subscriptionPlanRepo, refs, orgUUID)
+// validateSubscriptionPlans ensures each plan a request attaches anew exists in the organization, is
+// ACTIVE and isn't deprecated (kept: the plans the API already offers, which stay as they are), and
+// keeps only the plans' (trimmed) handles: displayName and sourceStatus are read-only.
+func (s *APIService) validateSubscriptionPlans(refs *[]api.SubscriptionPlanRef, orgUUID string, kept []string) error {
+	return validateSubscriptionPlanRefs(s.subscriptionPlanRepo, refs, orgUUID, kept)
 }
 
 // validateSubscriptionPlanRefs is validateSubscriptionPlans for any API kind whose request attaches
 // plans as references (REST and GraphQL APIs).
-func validateSubscriptionPlanRefs(planRepo repository.SubscriptionPlanRepository, refs *[]api.SubscriptionPlanRef, orgUUID string) error {
+func validateSubscriptionPlanRefs(planRepo repository.SubscriptionPlanRepository, refs *[]api.SubscriptionPlanRef, orgUUID string, kept []string) error {
 	if refs == nil {
 		return nil
 	}
 	handles := utils.PlanRefHandles(refs)
-	if err := validateSubscriptionPlanHandles(planRepo, &handles, orgUUID); err != nil {
+	if err := validateSubscriptionPlanHandles(planRepo, &handles, orgUUID, kept); err != nil {
 		return err
 	}
 	*refs = planRefsWithHandles(handles)
 	return nil
 }
 
-// validateSubscriptionPlanHandles ensures each plan handle exists in the organization and is
-// ACTIVE. It is shared by every artifact kind that carries subscriptionPlans.
-func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanRepository, planHandles *[]string, orgUUID string) error {
+// validateSubscriptionPlanHandles ensures each plan handle exists in the organization, is ACTIVE and
+// isn't deprecated. A handle in kept (a plan the artifact already offers) isn't checked again, so an
+// artifact that offers a plan since deactivated or deprecated can still be saved; it can only be
+// removed. It is shared by every artifact kind that carries subscriptionPlans.
+func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanRepository, planHandles *[]string, orgUUID string, kept []string) error {
 	if planHandles == nil || len(*planHandles) == 0 {
 		return nil
 	}
@@ -980,6 +984,9 @@ func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanReposit
 	}
 	*planHandles = handles
 	for _, handle := range handles {
+		if slices.Contains(kept, handle) {
+			continue
+		}
 		plan, err := planRepo.GetByHandleAndOrg(handle, orgUUID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -991,6 +998,9 @@ func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanReposit
 		if plan == nil || plan.Status != model.SubscriptionPlanStatusActive {
 			return apperror.ValidationFailed.New(fmt.Sprintf(
 				"Subscription plan %q was not found or is not active.", handle))
+		}
+		if plan.Deprecated() {
+			return apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(plan.Name))
 		}
 	}
 	return nil
@@ -1137,7 +1147,7 @@ func (s *APIService) validateUpdateAPIRequest(existingAPIModel *model.API, req *
 	}
 
 	// Validate subscription plans if provided
-	if err := s.validateSubscriptionPlans(req.SubscriptionPlans, orgUUID); err != nil {
+	if err := s.validateSubscriptionPlans(req.SubscriptionPlans, orgUUID, existingAPIModel.Configuration.SubscriptionPlans.Handles()); err != nil {
 		return err
 	}
 

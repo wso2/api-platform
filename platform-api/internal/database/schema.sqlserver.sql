@@ -120,12 +120,24 @@ CREATE TABLE dbo.subscription_plans (
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(200),
     updated_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
+    -- Where the plan was made: control-plane, or api-portal for a plan an API Portal sent; NULL reads as control-plane.
+    origin VARCHAR(20),
+    -- When the plan last changed at the API Portal that sent it, by the portal's clock; an older event changes nothing.
+    source_changed_at DATETIME2(7),
+    -- When the plan was deprecated; NULL while it is current. Plans are deprecated, never deleted.
+    deprecated_at DATETIME2(7),
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
     UNIQUE(organization_uuid, handle)
 );
 -- Adds the column to databases created by earlier releases.
 IF COL_LENGTH(N'dbo.subscription_plans', N'description') IS NULL
 ALTER TABLE dbo.subscription_plans ADD description VARCHAR(1023);
+IF COL_LENGTH(N'dbo.subscription_plans', N'origin') IS NULL
+ALTER TABLE dbo.subscription_plans ADD origin VARCHAR(20);
+IF COL_LENGTH(N'dbo.subscription_plans', N'source_changed_at') IS NULL
+ALTER TABLE dbo.subscription_plans ADD source_changed_at DATETIME2(7);
+IF COL_LENGTH(N'dbo.subscription_plans', N'deprecated_at') IS NULL
+ALTER TABLE dbo.subscription_plans ADD deprecated_at DATETIME2(7);
 
 -- Subscription plan conditions (one row per condition, in sort_order). condition_type is
 -- request-count, tool-call-count, token-count or custom. params is JSON, for example

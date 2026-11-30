@@ -322,6 +322,11 @@ const (
 	// CodeSubscriptionPlanInUse: a plan to delete, or whose name or conditions would change, is still
 	// offered or used here.
 	CodeSubscriptionPlanInUse = "SUBSCRIPTION_PLAN_IN_USE"
+	// CodeSubscriptionPlanDeprecated: a deprecated plan can't be changed, newly attached, offered or
+	// subscribed to.
+	CodeSubscriptionPlanDeprecated = "SUBSCRIPTION_PLAN_DEPRECATED"
+	// CodeSubscriptionPlanNameExists: another plan of the organization, deprecated ones included, has the name.
+	CodeSubscriptionPlanNameExists = "SUBSCRIPTION_PLAN_NAME_EXISTS"
 	// CodeSubscriptionPlanConditionsUnsupported: the database isn't upgraded for plan conditions yet.
 	CodeSubscriptionPlanConditionsUnsupported = "SUBSCRIPTION_PLAN_CONDITIONS_UNSUPPORTED"
 )

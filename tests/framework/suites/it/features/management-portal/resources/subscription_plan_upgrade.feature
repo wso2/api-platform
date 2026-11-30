@@ -136,7 +136,7 @@ Feature: Plans stored before plan conditions keep their limits after an upgrade
     When I generate a unique resource name from "upg-enf-app" and store it as "appHandle"
     And I create an application "${CTX:appHandle}" via the control plane in project "${CTX:projectHandle}"
     And I create a subscription for REST API "${CTX:apiHandle}" application "${CTX:appHandle}" plan "${CTX:planHandle}" via the control plane and store the subscription token as "subscriptionToken"
-    And I generate a unique value from "upg-enf-key" and store it as "apiKeyValue"
+    And I generate a unique value from "upg-enf-key-api-key-0123456789" and store it as "apiKeyValue"
     And I issue an API key "${CTX:apiKeyValue}" for REST API "${CTX:apiHandle}" via the control plane
 
     # The earlier limit, 3 a minute, reaches the gateway: the 4th request in a minute is throttled

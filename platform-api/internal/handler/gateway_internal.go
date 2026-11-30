@@ -529,12 +529,12 @@ func (h *GatewayInternalAPIHandler) GetSubscriptions(w http.ResponseWriter, r *h
 
 // GetSubscriptionPlans handles GET /api/internal/v1/subscription-plans
 func (h *GatewayInternalAPIHandler) GetSubscriptionPlans(w http.ResponseWriter, r *http.Request) {
-	orgID, _, ok := h.authenticateRequest(w, r)
+	orgID, gatewayID, ok := h.authenticateRequest(w, r)
 	if !ok {
 		return
 	}
 
-	plans, err := h.gatewayInternalService.ListSubscriptionPlansForOrg(orgID)
+	plans, err := h.gatewayInternalService.ListSubscriptionPlansForOrg(orgID, gatewayID)
 	if err != nil {
 		h.slogger.Error("Failed to list subscription plans",
 			"organizationId", orgID,

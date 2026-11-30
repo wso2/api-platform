@@ -151,10 +151,18 @@ func (r *PublicationRepo) contentFlags(exec sqlExecutor, publicationUUID, orgUUI
 // copy columns existed. Deleted is true when the source plan no longer exists;
 // Edited is true when it was updated after the mapping row was stored.
 func (r *PublicationRepo) planSelections(exec sqlExecutor, publicationUUID, orgUUID string) ([]model.PublicationSelection, error) {
+	// Deprecated reads 0 on a database whose upgrade script hasn't added subscription_plans.deprecated_at.
+	deprecated := "0"
+	if has, err := r.db.HasColumn("subscription_plans", "deprecated_at"); err != nil {
+		return nil, err
+	} else if has {
+		deprecated = "CASE WHEN p.deprecated_at IS NOT NULL THEN 1 ELSE 0 END"
+	}
 	query := `
 		SELECT m.subscription_plan_uuid, COALESCE(m.plan_handle, p.handle, ''), COALESCE(m.display_name, p.display_name, ''),
 			CASE WHEN p.uuid IS NULL THEN 1 ELSE 0 END,
-			CASE WHEN p.updated_at > m.created_at THEN 1 ELSE 0 END
+			CASE WHEN p.updated_at > m.created_at THEN 1 ELSE 0 END,
+			` + deprecated + `
 		FROM api_publication_plan_mappings m
 		LEFT JOIN subscription_plans p ON p.uuid = m.subscription_plan_uuid AND p.organization_uuid = m.organization_uuid
 		WHERE m.publication_uuid = ? AND m.organization_uuid = ?
@@ -168,7 +176,8 @@ func (r *PublicationRepo) docSelections(exec sqlExecutor, publicationUUID, orgUU
 	query := `
 		SELECT m.doc_uuid, COALESCE(m.doc_handle, d.handle, ''), COALESCE(m.display_name, d.display_name, ''),
 			CASE WHEN d.uuid IS NULL THEN 1 ELSE 0 END,
-			CASE WHEN d.updated_at > m.created_at THEN 1 ELSE 0 END
+			CASE WHEN d.updated_at > m.created_at THEN 1 ELSE 0 END,
+			0
 		FROM api_publication_doc_mappings m
 		LEFT JOIN api_documents d ON d.uuid = m.doc_uuid AND d.organization_uuid = m.organization_uuid
 		WHERE m.publication_uuid = ? AND m.organization_uuid = ?
@@ -186,12 +195,13 @@ func (r *PublicationRepo) scanSelections(exec sqlExecutor, query, table, publica
 	var selections []model.PublicationSelection
 	for rows.Next() {
 		var sel model.PublicationSelection
-		var deleted, edited int
-		if err := rows.Scan(&sel.UUID, &sel.Handle, &sel.DisplayName, &deleted, &edited); err != nil {
+		var deleted, edited, deprecated int
+		if err := rows.Scan(&sel.UUID, &sel.Handle, &sel.DisplayName, &deleted, &edited, &deprecated); err != nil {
 			return nil, fmt.Errorf("failed to scan %s: %w", table, err)
 		}
 		sel.Deleted = deleted != 0
 		sel.Edited = edited != 0
+		sel.Deprecated = deprecated != 0
 		selections = append(selections, sel)
 	}
 	return selections, rows.Err()

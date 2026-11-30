@@ -427,8 +427,8 @@ func newPlanTestDB(t *testing.T) *database.DB {
 
 // asLegacyDatabase turns the test database into one created by a release before conditions: it has
 // subscription_plan_limits, as those releases created it. withConditions false also takes away what
-// this release adds (subscription_plan_conditions and subscription_plans.description), as on a server
-// database whose upgrade script has not run.
+// this release adds (subscription_plan_conditions and subscription_plans.description, origin,
+// source_changed_at and deprecated_at), as on a server database whose upgrade script has not run.
 func asLegacyDatabase(t *testing.T, db *database.DB, withConditions bool) {
 	t.Helper()
 	stmts := []string{`CREATE TABLE subscription_plan_limits (
@@ -443,7 +443,9 @@ func asLegacyDatabase(t *testing.T, db *database.DB, withConditions bool) {
 		FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
 		UNIQUE(subscription_plan_uuid, limit_type, time_amount, time_unit))`}
 	if !withConditions {
-		stmts = append(stmts, `DROP TABLE subscription_plan_conditions`, `ALTER TABLE subscription_plans DROP COLUMN description`)
+		stmts = append(stmts, `DROP TABLE subscription_plan_conditions`, `ALTER TABLE subscription_plans DROP COLUMN description`,
+			`ALTER TABLE subscription_plans DROP COLUMN origin`, `ALTER TABLE subscription_plans DROP COLUMN source_changed_at`,
+			`ALTER TABLE subscription_plans DROP COLUMN deprecated_at`)
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {

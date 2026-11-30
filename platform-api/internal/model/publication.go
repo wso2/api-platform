@@ -98,6 +98,8 @@ type PublicationSelection struct {
 	DisplayName string `json:"displayName"`
 	Deleted     bool   `json:"deleted"`
 	Edited      bool   `json:"edited"`
+	// Deprecated is true when the selected plan was deprecated: the listing keeps it for its subscribers.
+	Deprecated bool `json:"-"`
 }
 
 // PublicationStatusRow is one api_publications row for one artifact, reduced

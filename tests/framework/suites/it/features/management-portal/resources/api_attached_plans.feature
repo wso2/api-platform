@@ -18,7 +18,7 @@
 
 
 @SUBPLAN @platform-api-attached-plans
-Feature: The subscription plans attached to an API are kept with their details and lock the plans they use
+Feature: The subscription plans attached to an API are kept with their details, and deprecated plans stay until removed
   As an API publisher
   I want the plans I attach to an API to be listed with their names and whether they changed since
   So that I know what subscribers are offered, and an attached plan cannot change under them
@@ -35,7 +35,7 @@ Feature: The subscription plans attached to an API are kept with their details a
     And I create a subscription plan "${CTX:silver}" allowing 10 requests per minute via the control plane
 
   @SUBPLAN-004 @type:smoke
-  Scenario: Plans attached by handle or by reference are returned with their names and status, and count as in use
+  Scenario: Plans attached by handle or by reference are returned with their current names and status, and a deprecated plan stays until removed
     When I send a "POST" request to the control plane at "/rest-apis" with body:
       """
       {"displayName": "${CTX:apiName}", "context": "${CTX:apiContext}", "version": "v1", "projectId": "${CTX:project}", "upstream": {"main": {"url": "http://backend.example.com"}}, "subscriptionPlans": ["${CTX:gold}", {"id": "${CTX:silver}", "displayName": "ignored", "sourceStatus": "DELETED"}]}
@@ -53,32 +53,19 @@ Feature: The subscription plans attached to an API are kept with their details a
     Then the JSON response field "usage.inUse" should be true
     And the JSON response field "usage.restApis" should be 1
 
-    # A plan in use keeps its name and conditions, but its description can change
+    # Attaching a plan locks nothing: its name and conditions can change, and the API shows them
+    And the JSON response field "usage.nameLocked" should be false
+    And the JSON response field "usage.conditionsLocked" should be false
     When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:gold}" with body:
       """
-      {"id": "${CTX:gold}", "displayName": "Renamed ${CTX:gold}", "status": "ACTIVE"}
-      """
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    And the JSON response field "message" should be "The plan ${CTX:gold} is in use. To change its name or conditions, create a new plan."
-    When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:gold}" with body:
-      """
-      {"id": "${CTX:gold}", "displayName": "${CTX:gold}", "status": "ACTIVE", "conditions": [{"type": "request-count", "params": {"limits": [{"count": 5, "timeUnit": "MINUTE"}]}}]}
-      """
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:gold}"
-    Then the response status code should be 409
-    And the JSON response field "message" should be "The plan ${CTX:gold} is in use and can't be deleted."
-    When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:gold}" with body:
-      """
-      {"id": "${CTX:gold}", "displayName": "${CTX:gold}", "status": "ACTIVE", "description": "Now with a description"}
+      {"id": "${CTX:gold}", "displayName": "Renamed ${CTX:gold}", "status": "ACTIVE", "conditions": [{"type": "request-count", "params": {"limits": [{"count": 5, "timeUnit": "MINUTE"}]}}]}
       """
     Then the response status code should be 200
 
-    # The plan changed after it was attached: UPDATED until the API is saved again
+    # The plan changed after it was attached: UPDATED, with its new name, until the API is saved again
     When I send a "GET" request to the control plane at "/rest-apis/${CTX:api}"
     Then the JSON response array "subscriptionPlans" item with "id" equal to "${CTX:gold}" should have "sourceStatus" equal to "UPDATED"
+    And the JSON response array "subscriptionPlans" item with "id" equal to "${CTX:gold}" should have "displayName" equal to "Renamed ${CTX:gold}"
     And the JSON response array "subscriptionPlans" item with "id" equal to "${CTX:silver}" should have "sourceStatus" equal to "UNCHANGED"
     When I send a "PUT" request to the control plane at "/rest-apis/${CTX:api}" with body:
       """
@@ -89,19 +76,46 @@ Feature: The subscription plans attached to an API are kept with their details a
     Then the JSON response array field "subscriptionPlans" should have 1 item
     And the JSON response field "subscriptionPlans[0].sourceStatus" should be "UNCHANGED"
 
-    # A detached plan is free again: it can be renamed
+    # A detached plan is no longer counted
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:silver}"
     Then the JSON response field "usage.inUse" should be false
-    When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:silver}" with body:
+
+    # Deleting a plan deprecates it: the API keeps offering it, marked DEPRECATED, and can still be saved
+    When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:gold}"
+    Then the response status code should be 204
+    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:gold}"
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
+    When I send a "GET" request to the control plane at "/rest-apis/${CTX:api}"
+    Then the JSON response field "subscriptionPlans[0].sourceStatus" should be "DEPRECATED"
+    When I send a "PUT" request to the control plane at "/rest-apis/${CTX:api}" with body:
       """
-      {"id": "${CTX:silver}", "displayName": "Renamed ${CTX:silver}", "status": "ACTIVE"}
+      {"displayName": "${CTX:apiName}", "context": "${CTX:apiContext}", "version": "v1", "projectId": "${CTX:project}", "upstream": {"main": {"url": "http://backend.example.com"}}, "subscriptionPlans": [{"id": "${CTX:gold}"}, {"id": "${CTX:silver}"}]}
       """
     Then the response status code should be 200
+    # A deprecated plan can't change, and once removed it can't be attached again
+    When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:gold}" with body:
+      """
+      {"id": "${CTX:gold}", "displayName": "Renamed ${CTX:gold}", "status": "ACTIVE", "description": "Changed"}
+      """
+    Then the response status code should be 409
+    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_DEPRECATED"
+    When I send a "PUT" request to the control plane at "/rest-apis/${CTX:api}" with body:
+      """
+      {"displayName": "${CTX:apiName}", "context": "${CTX:apiContext}", "version": "v1", "projectId": "${CTX:project}", "upstream": {"main": {"url": "http://backend.example.com"}}, "subscriptionPlans": [{"id": "${CTX:silver}"}]}
+      """
+    Then the response status code should be 200
+    When I send a "PUT" request to the control plane at "/rest-apis/${CTX:api}" with body:
+      """
+      {"displayName": "${CTX:apiName}", "context": "${CTX:apiContext}", "version": "v1", "projectId": "${CTX:project}", "upstream": {"main": {"url": "http://backend.example.com"}}, "subscriptionPlans": [{"id": "${CTX:gold}"}, {"id": "${CTX:silver}"}]}
+      """
+    Then the response status code should be 409
+    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_DEPRECATED"
 
     # Removing the API frees the last plan
     When I send a "DELETE" request to the control plane at "/rest-apis/${CTX:api}"
     Then the response status code should be 204
-    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:gold}"
+    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:silver}"
     Then the JSON response field "usage.inUse" should be false
 
   @SUBPLAN-005 @type:negative

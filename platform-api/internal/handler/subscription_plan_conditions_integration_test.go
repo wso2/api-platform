@@ -238,7 +238,7 @@ func TestPlanHandler_InUsePlanKeepsItsConditions(t *testing.T) {
 		"a request window changed": `{"id":"gold","displayName":"Gold","limits":[{"limitType":"REQUEST_COUNT","limitCount":1,"timeUnit":"MINUTE","timeAmount":1}]}`,
 	} {
 		rec := planRequest(t, h, http.MethodPut, planITPath+"/gold", body)
-		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "To change its name or conditions, create a new plan.") {
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "To change its conditions or expiry, create a new plan.") {
 			t.Errorf("%s: status %d, body %s; want the in-use conflict", name, rec.Code, rec.Body.String())
 		}
 	}

@@ -1038,19 +1038,22 @@ func (e PublicationDraftDetailsInputAgentVisibility) Valid() bool {
 
 // Defines values for PublicationSelectionSourceStatus.
 const (
-	DELETED   PublicationSelectionSourceStatus = "DELETED"
-	UNCHANGED PublicationSelectionSourceStatus = "UNCHANGED"
-	UPDATED   PublicationSelectionSourceStatus = "UPDATED"
+	PublicationSelectionSourceStatusDELETED    PublicationSelectionSourceStatus = "DELETED"
+	PublicationSelectionSourceStatusDEPRECATED PublicationSelectionSourceStatus = "DEPRECATED"
+	PublicationSelectionSourceStatusUNCHANGED  PublicationSelectionSourceStatus = "UNCHANGED"
+	PublicationSelectionSourceStatusUPDATED    PublicationSelectionSourceStatus = "UPDATED"
 )
 
 // Valid indicates whether the value is a known member of the PublicationSelectionSourceStatus enum.
 func (e PublicationSelectionSourceStatus) Valid() bool {
 	switch e {
-	case DELETED:
+	case PublicationSelectionSourceStatusDELETED:
 		return true
-	case UNCHANGED:
+	case PublicationSelectionSourceStatusDEPRECATED:
 		return true
-	case UPDATED:
+	case PublicationSelectionSourceStatusUNCHANGED:
+		return true
+	case PublicationSelectionSourceStatusUPDATED:
 		return true
 	default:
 		return false
@@ -1647,15 +1650,18 @@ func (e SubscriptionPlanPricingRequestPricingType) Valid() bool {
 
 // Defines values for SubscriptionPlanRefSourceStatus.
 const (
-	SubscriptionPlanRefDeleted   SubscriptionPlanRefSourceStatus = "DELETED"
-	SubscriptionPlanRefUnchanged SubscriptionPlanRefSourceStatus = "UNCHANGED"
-	SubscriptionPlanRefUpdated   SubscriptionPlanRefSourceStatus = "UPDATED"
+	SubscriptionPlanRefDeleted    SubscriptionPlanRefSourceStatus = "DELETED"
+	SubscriptionPlanRefDeprecated SubscriptionPlanRefSourceStatus = "DEPRECATED"
+	SubscriptionPlanRefUnchanged  SubscriptionPlanRefSourceStatus = "UNCHANGED"
+	SubscriptionPlanRefUpdated    SubscriptionPlanRefSourceStatus = "UPDATED"
 )
 
 // Valid indicates whether the value is a known member of the SubscriptionPlanRefSourceStatus enum.
 func (e SubscriptionPlanRefSourceStatus) Valid() bool {
 	switch e {
 	case SubscriptionPlanRefDeleted:
+		return true
+	case SubscriptionPlanRefDeprecated:
 		return true
 	case SubscriptionPlanRefUnchanged:
 		return true
@@ -1825,6 +1831,51 @@ func (e ValidateGraphQLSchemaRequestSchemaSource) Valid() bool {
 	case ValidateGraphQLSchemaRequestSchemaSourceIntrospection:
 		return true
 	case ValidateGraphQLSchemaRequestSchemaSourceUrl:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretCreateRequestType.
+const (
+	WebhookSecretCreateRequestTypePORTAL WebhookSecretCreateRequestType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretCreateRequestType enum.
+func (e WebhookSecretCreateRequestType) Valid() bool {
+	switch e {
+	case WebhookSecretCreateRequestTypePORTAL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretInfoType.
+const (
+	WebhookSecretInfoTypePORTAL WebhookSecretInfoType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretInfoType enum.
+func (e WebhookSecretInfoType) Valid() bool {
+	switch e {
+	case WebhookSecretInfoTypePORTAL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretWithValueType.
+const (
+	WebhookSecretWithValueTypePORTAL WebhookSecretWithValueType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretWithValueType enum.
+func (e WebhookSecretWithValueType) Valid() bool {
+	switch e {
+	case WebhookSecretWithValueTypePORTAL:
 		return true
 	default:
 		return false
@@ -5595,14 +5646,18 @@ type PublicationSelection struct {
 	// SourceStatus How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
 	// - UNCHANGED: It has not changed since.
 	// - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+	// - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+	//   and it can't be offered anew.
 	// - DELETED: It no longer exists. The publication keeps the selection until the next publish.
 	SourceStatus PublicationSelectionSourceStatus `json:"sourceStatus" yaml:"sourceStatus"`
 }
 
 // PublicationSelectionSourceStatus How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
-// - UNCHANGED: It has not changed since.
-// - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
-// - DELETED: It no longer exists. The publication keeps the selection until the next publish.
+//   - UNCHANGED: It has not changed since.
+//   - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+//   - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+//     and it can't be offered anew.
+//   - DELETED: It no longer exists. The publication keeps the selection until the next publish.
 type PublicationSelectionSourceStatus string
 
 // PublicationSummaryItem defines model for PublicationSummaryItem.
@@ -6189,6 +6244,12 @@ type SubscriptionPlan struct {
 	// CreatedBy User identifier of the user who created this resource
 	CreatedBy *string `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
 
+	// Deprecated Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.
+	Deprecated *bool `json:"deprecated,omitempty" yaml:"deprecated,omitempty"`
+
+	// DeprecatedAt When the plan was deprecated. Absent while it is current.
+	DeprecatedAt *time.Time `json:"deprecatedAt,omitempty" yaml:"deprecatedAt,omitempty"`
+
 	// Description What the plan offers, in words for developers and subscribers. Optional.
 	Description *string `json:"description,omitempty" yaml:"description,omitempty"`
 
@@ -6208,6 +6269,9 @@ type SubscriptionPlan struct {
 	// OrganizationId Handle (URL-friendly slug) of the organization this plan belongs to
 	OrganizationId *string `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
 
+	// Origin Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.
+	Origin *string `json:"origin,omitempty" yaml:"origin,omitempty"`
+
 	// Pricing The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
 	Pricing   *SubscriptionPlanPricing `json:"pricing,omitempty" yaml:"pricing,omitempty"`
 	Status    *SubscriptionPlanStatus  `json:"status,omitempty" yaml:"status,omitempty"`
@@ -6216,7 +6280,7 @@ type SubscriptionPlan struct {
 	// UpdatedBy User identifier of the user who last updated this resource. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses.
 	UpdatedBy *string `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
 
-	// Usage What offers or uses the plan. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. A plan in use cannot be deleted, and its name and conditions cannot be updated.
+	// Usage What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses.
 	Usage *SubscriptionPlanUsage `json:"usage,omitempty" yaml:"usage,omitempty"`
 }
 
@@ -6379,18 +6443,25 @@ type SubscriptionPlanRef struct {
 	// SourceStatus How the plan compares with the copy stored when it was attached (the API was last saved):
 	// - UNCHANGED: It has not changed since.
 	// - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
-	// - DELETED: It no longer exists.
+	// - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+	//   once removed.
+	// - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
 	SourceStatus *SubscriptionPlanRefSourceStatus `json:"sourceStatus,omitempty" yaml:"sourceStatus,omitempty"`
 }
 
 // SubscriptionPlanRefSourceStatus How the plan compares with the copy stored when it was attached (the API was last saved):
-// - UNCHANGED: It has not changed since.
-// - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
-// - DELETED: It no longer exists.
+//   - UNCHANGED: It has not changed since.
+//   - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
+//   - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+//     once removed.
+//   - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
 type SubscriptionPlanRefSourceStatus string
 
 // SubscriptionPlanUsage Counts of what offers or uses a plan. Only counts are given: a plan may be offered by more APIs than a response or message can list.
 type SubscriptionPlanUsage struct {
+	// ConditionsLocked Whether the plan's conditions and expiry can't change: a publication offers it, or it has subscriptions.
+	ConditionsLocked *bool `json:"conditionsLocked,omitempty" yaml:"conditionsLocked,omitempty"`
+
 	// Drafts How many APIs offer the plan in a publication draft (each API once).
 	Drafts int `json:"drafts" yaml:"drafts"`
 
@@ -6399,6 +6470,9 @@ type SubscriptionPlanUsage struct {
 
 	// McpProxies How many MCP proxies list the plan in their configuration.
 	McpProxies *int `json:"mcpProxies,omitempty" yaml:"mcpProxies,omitempty"`
+
+	// NameLocked Whether the plan's name can't change: a publication draft or a publication offers it, or it has subscriptions.
+	NameLocked *bool `json:"nameLocked,omitempty" yaml:"nameLocked,omitempty"`
 
 	// Publications How many APIs offer the plan in a publication (each API once).
 	Publications int `json:"publications" yaml:"publications"`
@@ -6685,6 +6759,63 @@ type ValidateOpenAPIResponse struct {
 	// IsValid Whether the spec passed validation
 	IsValid bool `json:"isValid" yaml:"isValid"`
 }
+
+// WebhookSecretCreateRequest defines model for WebhookSecretCreateRequest.
+type WebhookSecretCreateRequest struct {
+	Id   string                          `json:"id" yaml:"id"`
+	Name string                          `json:"name" yaml:"name"`
+	Type *WebhookSecretCreateRequestType `json:"type,omitempty" yaml:"type,omitempty"`
+}
+
+// WebhookSecretCreateRequestType defines model for WebhookSecretCreateRequest.Type.
+type WebhookSecretCreateRequestType string
+
+// WebhookSecretInfo Webhook secret metadata with its retained versions.
+type WebhookSecretInfo struct {
+	CreatedAt *time.Time              `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string                 `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+	Id        *string                 `json:"id,omitempty" yaml:"id,omitempty"`
+	Name      *string                 `json:"name,omitempty" yaml:"name,omitempty"`
+	Type      *WebhookSecretInfoType  `json:"type,omitempty" yaml:"type,omitempty"`
+	Versions  *[]WebhookSecretVersion `json:"versions,omitempty" yaml:"versions,omitempty"`
+}
+
+// WebhookSecretInfoType defines model for WebhookSecretInfo.Type.
+type WebhookSecretInfoType string
+
+// WebhookSecretListResponse defines model for WebhookSecretListResponse.
+type WebhookSecretListResponse struct {
+	Count      int                 `json:"count" yaml:"count"`
+	List       []WebhookSecretInfo `json:"list" yaml:"list"`
+	Pagination Pagination          `json:"pagination" yaml:"pagination"`
+}
+
+// WebhookSecretVersion One rotation version. Never includes the plaintext value.
+type WebhookSecretVersion struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+
+	// Hash Identifier of this version: the lowercase hex SHA3-256 of `api-portal-webhook-secret-hash-v1:` followed by the secret. The API Portal sends the same value as `secret_hash` in each delivery, and the receiver uses it with the organization to find the secret.
+	Hash         *string `json:"hash,omitempty" yaml:"hash,omitempty"`
+	MaskedSecret *string `json:"maskedSecret,omitempty" yaml:"maskedSecret,omitempty"`
+	Version      *int    `json:"version,omitempty" yaml:"version,omitempty"`
+}
+
+// WebhookSecretWithValue defines model for WebhookSecretWithValue.
+type WebhookSecretWithValue struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+	Id        *string    `json:"id,omitempty" yaml:"id,omitempty"`
+	Name      *string    `json:"name,omitempty" yaml:"name,omitempty"`
+
+	// Secret Plaintext of the newly issued version. Returned once and never retrievable again.
+	Secret   string                      `json:"secret" yaml:"secret"`
+	Type     *WebhookSecretWithValueType `json:"type,omitempty" yaml:"type,omitempty"`
+	Versions *[]WebhookSecretVersion     `json:"versions,omitempty" yaml:"versions,omitempty"`
+}
+
+// WebhookSecretWithValueType defines model for WebhookSecretWithValue.Type.
+type WebhookSecretWithValueType string
 
 // AgentProxyApiKeyId defines model for agentProxyApiKeyId.
 type AgentProxyApiKeyId = string
@@ -7630,6 +7761,15 @@ type UpdateSubscriptionParams struct {
 	SubscriberId string `form:"subscriberId" json:"subscriberId" yaml:"subscriberId"`
 }
 
+// ListWebhookSecretsParams defines parameters for ListWebhookSecrets.
+type ListWebhookSecretsParams struct {
+	// Limit Maximum number of items to return per page.
+	Limit *LimitQ `form:"limit,omitempty" json:"limit,omitempty" yaml:"limit,omitempty"`
+
+	// Offset Zero-based index of the first item to return.
+	Offset *OffsetQ `form:"offset,omitempty" json:"offset,omitempty" yaml:"offset,omitempty"`
+}
+
 // CreateAgentProxyJSONRequestBody defines body for CreateAgentProxy for application/json ContentType.
 type CreateAgentProxyJSONRequestBody = AgentProxy
 
@@ -7848,6 +7988,9 @@ type CreateSubscriptionJSONRequestBody = CreateSubscriptionRequest
 
 // UpdateSubscriptionJSONRequestBody defines body for UpdateSubscription for application/json ContentType.
 type UpdateSubscriptionJSONRequestBody = Subscription
+
+// CreateWebhookSecretJSONRequestBody defines body for CreateWebhookSecret for application/json ContentType.
+type CreateWebhookSecretJSONRequestBody = WebhookSecretCreateRequest
 
 // AsA2AAgentProxy returns the union data inside the AgentProxy as a A2AAgentProxy
 func (t AgentProxy) AsA2AAgentProxy() (A2AAgentProxy, error) {

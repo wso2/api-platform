@@ -331,10 +331,21 @@ func (s *GatewayInternalAPIService) ListSubscriptionsForAPI(apiID, orgID string)
 	return items, nil
 }
 
-// ListSubscriptionPlansForOrg lists all subscription plans for an organization.
-func (s *GatewayInternalAPIService) ListSubscriptionPlansForOrg(orgID string) ([]dto.GatewaySubscriptionPlanInfo, error) {
+// ListSubscriptionPlansForOrg lists the subscription plans a gateway keeps: those that subscriptions (any
+// status) to the gateway's artifacts are on, deprecated plans included, since their subscribers keep
+// using them. A plan reaches a gateway with its subscriptions, so the gateway, which removes the plans
+// it has that aren't listed, keeps exactly these. An empty gatewayID lists every plan of the
+// organization, as before.
+func (s *GatewayInternalAPIService) ListSubscriptionPlansForOrg(orgID, gatewayID string) ([]dto.GatewaySubscriptionPlanInfo, error) {
 	if orgID == "" {
 		return nil, apperror.ValidationFailed.New("The organization id is required.")
+	}
+	var subscribed map[string]bool
+	if gatewayID != "" {
+		var err error
+		if subscribed, err = s.subscriptionPlanRepo.SubscribedPlanUUIDsForGateway(gatewayID, orgID); err != nil {
+			return nil, fmt.Errorf("failed to list the subscribed plans of gateway %s: %w", gatewayID, err)
+		}
 	}
 	// Internal sync: fetch all plans for the organization via pagination so reconciliation
 	// never performs destructive deletes due to a cutoff.
@@ -351,6 +362,15 @@ func (s *GatewayInternalAPIService) ListSubscriptionPlansForOrg(orgID string) ([
 		}
 	}
 
+	if subscribed != nil {
+		kept := plans[:0]
+		for _, plan := range plans {
+			if subscribed[plan.UUID] {
+				kept = append(kept, plan)
+			}
+		}
+		plans = kept
+	}
 	items := make([]dto.GatewaySubscriptionPlanInfo, len(plans))
 	for i, plan := range plans {
 		items[i] = dto.GatewaySubscriptionPlanInfo{

@@ -362,6 +362,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	deploymentService.SetSubscriptionBackfiller(subscriptionService)
 	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
 	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
 	agentProxyAPIKeyService := service.NewAgentProxyAPIKeyService(agentProxyRepo, apiKeyRepo, identityService)
@@ -392,6 +393,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	mcpDeploymentService.SetSubscriptionBackfiller(subscriptionService)
 	agentDeploymentService := service.NewAgentDeploymentService(
 		agentProxyRepo,
 		deploymentRepo,
@@ -417,6 +419,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	graphqlAPIDeploymentService.SetSubscriptionBackfiller(subscriptionService)
 	// One place that knows which service serves which artifact kind, so plugins and
 	// the per-kind paths reach the same code.
 	deploymentsByKind := service.NewDeploymentsByKind(

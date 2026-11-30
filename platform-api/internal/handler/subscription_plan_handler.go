@@ -371,8 +371,8 @@ func (h *SubscriptionPlanHandler) GetSubscriptionPlan(w http.ResponseWriter, r *
 		return apperror.Internal.Wrap(err).
 			WithLogMessage(fmt.Sprintf("failed to resolve subscription plan identity for plan %s in org %s", planId, orgId))
 	}
-	// What offers or uses the plan, so a client can show a delete, or a change of name or conditions, as
-	// refused before it is tried. Only a single plan's read carries it: working it out reads every
+	// What offers or uses the plan, so a client can show a change of name, or of conditions or expiry,
+	// as refused before it is tried. Only a single plan's read carries it: working it out reads every
 	// REST API and MCP proxy of the organization.
 	usage, err := h.planService.GetUsage(plan)
 	if err != nil {
@@ -380,12 +380,14 @@ func (h *SubscriptionPlanHandler) GetSubscriptionPlan(w http.ResponseWriter, r *
 			WithLogMessage(fmt.Sprintf("failed to read the usage of subscription plan %s in org %s", planId, orgId))
 	}
 	resp["usage"] = map[string]any{
-		"inUse":         usage.InUse(),
-		"restApis":      usage.RESTAPIs,
-		"mcpProxies":    usage.MCPProxies,
-		"drafts":        usage.Drafts,
-		"publications":  usage.Publications,
-		"subscriptions": usage.Subscriptions,
+		"inUse":            usage.InUse(),
+		"nameLocked":       usage.NameLocked(),
+		"conditionsLocked": usage.ConditionsLocked(),
+		"restApis":         usage.RESTAPIs,
+		"mcpProxies":       usage.MCPProxies,
+		"drafts":           usage.Drafts,
+		"publications":     usage.Publications,
+		"subscriptions":    usage.Subscriptions,
 	}
 	httputil.WriteJSON(w, http.StatusOK, resp)
 	return nil
@@ -578,6 +580,11 @@ func (h *SubscriptionPlanHandler) toSubscriptionPlanResponse(plan *model.Subscri
 		resp["updatedBy"] = updatedBy
 	}
 	resp["limits"] = requestLimits(plan)
+	resp["origin"] = plan.OriginOrDefault()
+	resp["deprecated"] = plan.Deprecated()
+	if plan.DeprecatedAt != nil {
+		resp["deprecatedAt"] = plan.DeprecatedAt
+	}
 	if plan.ExpiryTime != nil {
 		resp["expiryTime"] = plan.ExpiryTime
 	}

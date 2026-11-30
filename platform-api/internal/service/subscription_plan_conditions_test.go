@@ -220,7 +220,7 @@ func TestListSubscriptionPlansForOrg_CarriesConditions(t *testing.T) {
 	plan.SetLegacyLimit()
 	svc := &GatewayInternalAPIService{subscriptionPlanRepo: &fakePlanRepo{plan: plan}}
 
-	items, err := svc.ListSubscriptionPlansForOrg("org-1")
+	items, err := svc.ListSubscriptionPlansForOrg("org-1", "")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ListSubscriptionPlansForOrg = %v, %v", items, err)
 	}
@@ -262,46 +262,68 @@ func TestGatewayThrottleUnit(t *testing.T) {
 type planEventHub struct {
 	dpNoopEventHub
 	events []dto.GatewayEventDTO
+	// gateways[i] is the gateway events[i] was sent to.
+	gateways []string
 }
 
-func (h *planEventHub) PublishEvent(_ string, e eventhub.Event) error {
+func (h *planEventHub) PublishEvent(gatewayID string, e eventhub.Event) error {
 	var ev dto.GatewayEventDTO
 	if err := json.Unmarshal([]byte(e.EventData), &ev); err != nil {
 		return err
 	}
 	h.events = append(h.events, ev)
+	h.gateways = append(h.gateways, gatewayID)
 	return nil
 }
 
-// Plan events to gateways carry the conditions and the legacy unit in the gateway's names.
-func TestPlanEvents_SentToGateways(t *testing.T) {
+// A plan reaches gateways with its subscriptions: creating it sends nothing, and a change is sent only
+// to the gateways that serve an API with active subscriptions on it, as subscriptionPlan.created (a
+// gateway stores or replaces it), with the plan's conditions and the legacy request limit.
+func TestPlanEvents_SentOnlyToGatewaysWithSubscriptions(t *testing.T) {
 	hub := &planEventHub{}
 	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{}}
-	svc := NewSubscriptionPlanService(repo, &stubOrgGatewaysRepo{gateways: []*model.Gateway{{ID: "gw-1"}}}, nil,
+	svc := NewSubscriptionPlanService(repo, &stubOrgGatewaysRepo{gateways: []*model.Gateway{{ID: "gw-1"}, {ID: "gw-2"}}}, nil,
 		NewGatewayEventsService(hub, nil, slog.Default()), nil, nil)
 
 	if _, err := svc.CreatePlan("org-1", "", &model.SubscriptionPlan{Handle: "gold", Name: "Gold",
 		Conditions: []model.SubscriptionPlanCondition{*requestLimit(100, "MINUTE")}}, nil); err != nil {
 		t.Fatalf("CreatePlan: %v", err)
 	}
-	name := "Gold"
-	if _, err := svc.UpdatePlan("gold", "org-1", "", &model.SubscriptionPlanUpdate{Name: &name, RequestLimit: requestLimit(5, "DAY")}); err != nil {
+	if len(hub.events) != 0 {
+		t.Fatalf("creating a plan sent %+v, want nothing", hub.events)
+	}
+	description := "No subscriptions yet"
+	if _, err := svc.UpdatePlan("gold", "org-1", "", &model.SubscriptionPlanUpdate{Description: &description}); err != nil {
 		t.Fatalf("UpdatePlan: %v", err)
 	}
-	if len(hub.events) != 2 || hub.events[0].Type != "subscriptionPlan.created" || hub.events[1].Type != "subscriptionPlan.updated" {
-		t.Fatalf("events = %+v", hub.events)
+	if len(hub.events) != 0 {
+		t.Fatalf("a change to a plan without subscriptions sent %+v, want nothing", hub.events)
 	}
-	for i, want := range []string{"Min", "Day"} {
-		payload, _ := json.Marshal(hub.events[i].Payload)
-		var got struct {
-			ThrottleLimitUnit string                            `json:"throttleLimitUnit"`
-			Conditions        []model.SubscriptionPlanCondition `json:"conditions"`
-		}
-		if err := json.Unmarshal(payload, &got); err != nil {
-			t.Fatal(err)
-		}
-		if got.ThrottleLimitUnit != want || len(got.Conditions) != 1 || got.Conditions[0].ID != "requests" {
-			t.Errorf("event %d payload = %s, want unit %s and the requests condition", i, payload, want)
-		}
+
+	repo.subscribedGateways = []string{"gw-2"}
+	if _, err := svc.UpdatePlan("gold", "org-1", "", &model.SubscriptionPlanUpdate{RequestLimit: requestLimit(5, "DAY")}); err != nil {
+		t.Fatalf("UpdatePlan: %v", err)
+	}
+	if len(hub.events) != 1 || hub.events[0].Type != "subscriptionPlan.created" || hub.gateways[0] != "gw-2" {
+		t.Fatalf("events = %+v, want one subscriptionPlan.created to gw-2", hub.events)
+	}
+	payload, _ := json.Marshal(hub.events[0].Payload)
+	var got struct {
+		ThrottleLimitUnit string                            `json:"throttleLimitUnit"`
+		Conditions        []model.SubscriptionPlanCondition `json:"conditions"`
+	}
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ThrottleLimitUnit != "Day" || len(got.Conditions) != 1 || got.Conditions[0].ID != "requests" {
+		t.Errorf("payload = %s, want unit Day and the requests condition", payload)
+	}
+
+	hub.events, hub.gateways = nil, nil
+	if err := svc.DeletePlan("gold", "org-1", ""); err != nil {
+		t.Fatalf("DeletePlan: %v", err)
+	}
+	if len(hub.events) != 0 {
+		t.Fatalf("deprecating sent %+v, want nothing: gateways keep the plan for its subscriptions", hub.events)
 	}
 }

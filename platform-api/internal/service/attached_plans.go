@@ -80,7 +80,8 @@ func logAttachedPlanChanges(slogger *slog.Logger, orgUUID, apiID, apiKind, actor
 
 // annotatePlanRefs fills in each reference's displayName and sourceStatus against the catalog, by the
 // publication rule (see sourceStatus in the publication handler): DELETED when the plan no longer
-// exists (its stored name is kept), UPDATED when it changed after it was attached, else UNCHANGED.
+// exists (its stored name is kept), DEPRECATED when it was deprecated, UPDATED when it changed after it
+// was attached, else UNCHANGED.
 // A plan stored before the details were kept (no attach time) reads as UNCHANGED.
 func annotatePlanRefs(planRepo repository.SubscriptionPlanRepository, refs *[]api.SubscriptionPlanRef, stored model.AttachedPlans, orgUUID string) error {
 	if refs == nil || len(*refs) == 0 || planRepo == nil {
@@ -104,7 +105,10 @@ func annotatePlanRefs(planRepo repository.SubscriptionPlanRepository, refs *[]ap
 		default:
 			name := plan.Name
 			ref.DisplayName = &name
-			if at := attachedAt[ref.Id]; at != nil && plan.UpdatedAt.After(*at) {
+			switch {
+			case plan.Deprecated():
+				status = api.SubscriptionPlanRefDeprecated
+			case attachedAt[ref.Id] != nil && plan.UpdatedAt.After(*attachedAt[ref.Id]):
 				status = api.SubscriptionPlanRefUpdated
 			}
 		}

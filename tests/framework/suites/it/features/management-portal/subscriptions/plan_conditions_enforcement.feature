@@ -52,7 +52,7 @@ Feature: A plan defined by its conditions is enforced on the gateway
     When I generate a unique resource name from "cond-enf-app" and store it as "appHandle"
     And I create an application "${CTX:appHandle}" via the control plane in project "${CTX:projectHandle}"
     And I create a subscription for REST API "${CTX:apiHandle}" application "${CTX:appHandle}" plan "${CTX:planHandle}" via the control plane and store the subscription token as "subscriptionToken"
-    And I generate a unique value from "cond-enf-key" and store it as "apiKeyValue"
+    And I generate a unique value from "cond-enf-key-api-key-0123456789" and store it as "apiKeyValue"
     And I issue an API key "${CTX:apiKeyValue}" for REST API "${CTX:apiHandle}" via the control plane
 
     # The first one-unit window (per minute, not per 2 hours) is the limit: the 4th request in a minute is throttled

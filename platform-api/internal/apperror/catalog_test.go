@@ -63,6 +63,8 @@ var messageArity = map[string]int{
 	CodeOf(MeterExists):                           1,
 	CodeOf(MeterInUse):                            1,
 	CodeOf(SubscriptionPlanInUse):                 1,
+	CodeOf(SubscriptionPlanDeprecated):            1,
+	CodeOf(SubscriptionPlanNameExists):            1,
 	CodeOf(SubscriptionPlanConditionsUnsupported): 1,
 }
 

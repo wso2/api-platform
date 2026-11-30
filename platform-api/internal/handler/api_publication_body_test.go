@@ -70,10 +70,12 @@ func TestSourceStatus(t *testing.T) {
 		sel  model.PublicationSelection
 		want api.PublicationSelectionSourceStatus
 	}{
-		{name: "unchanged", sel: model.PublicationSelection{}, want: api.UNCHANGED},
-		{name: "updated", sel: model.PublicationSelection{Edited: true}, want: api.UPDATED},
-		{name: "deleted", sel: model.PublicationSelection{Deleted: true}, want: api.DELETED},
-		{name: "deleted wins over updated", sel: model.PublicationSelection{Deleted: true, Edited: true}, want: api.DELETED},
+		{name: "unchanged", sel: model.PublicationSelection{}, want: api.PublicationSelectionSourceStatusUNCHANGED},
+		{name: "updated", sel: model.PublicationSelection{Edited: true}, want: api.PublicationSelectionSourceStatusUPDATED},
+		{name: "deleted", sel: model.PublicationSelection{Deleted: true}, want: api.PublicationSelectionSourceStatusDELETED},
+		{name: "deleted wins over updated", sel: model.PublicationSelection{Deleted: true, Edited: true}, want: api.PublicationSelectionSourceStatusDELETED},
+		{name: "deprecated", sel: model.PublicationSelection{Deprecated: true}, want: api.PublicationSelectionSourceStatusDEPRECATED},
+		{name: "deprecated wins over updated", sel: model.PublicationSelection{Deprecated: true, Edited: true}, want: api.PublicationSelectionSourceStatusDEPRECATED},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

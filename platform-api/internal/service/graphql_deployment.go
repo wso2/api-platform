@@ -51,6 +51,9 @@ import (
 // tables) are reused as-is; only the REST-specific artifact lookup and YAML
 // builder are kind-specific, exactly as they are for LLM Provider/Proxy.
 type GraphQLAPIDeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	graphqlRepo          repository.GraphQLAPIRepository
 	deploymentRepo       repository.DeploymentRepository
 	gatewayRepo          repository.GatewayRepository
@@ -60,6 +63,11 @@ type GraphQLAPIDeploymentService struct {
 	builds               *BuildService
 	cfg                  *config.Server
 	slogger              *slog.Logger
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *GraphQLAPIDeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 // NewGraphQLAPIDeploymentService creates a new GraphQL API deployment service.
@@ -370,6 +378,10 @@ func (s *GraphQLAPIDeploymentService) DeployGraphQLAPI(apiID string, req *api.De
 		// Push existing active API keys for this artifact to the (possibly newly
 		// associated) gateway — see BackfillAPIKeysToGateway.
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, gatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(
@@ -459,6 +471,10 @@ func (s *GraphQLAPIDeploymentService) RestoreGraphQLAPIDeployment(apiID, deploym
 			s.slogger.Warn("Failed to broadcast GraphQL API deployment event", "error", err)
 		}
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, targetDeployment.GatewayID, "")
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, targetDeployment.GatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(

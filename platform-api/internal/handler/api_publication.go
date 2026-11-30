@@ -657,15 +657,17 @@ func selectionsToResponse(selections []model.PublicationSelection) []api.Publica
 }
 
 // sourceStatus reports how a selection's source compares with the stored
-// copy. A deleted source is never also reported as updated.
+// copy. A deleted source is never also reported as updated, nor a deprecated plan.
 func sourceStatus(sel model.PublicationSelection) api.PublicationSelectionSourceStatus {
 	switch {
 	case sel.Deleted:
-		return api.DELETED
+		return api.PublicationSelectionSourceStatusDELETED
+	case sel.Deprecated:
+		return api.PublicationSelectionSourceStatusDEPRECATED
 	case sel.Edited:
-		return api.UPDATED
+		return api.PublicationSelectionSourceStatusUPDATED
 	default:
-		return api.UNCHANGED
+		return api.PublicationSelectionSourceStatusUNCHANGED
 	}
 }
 

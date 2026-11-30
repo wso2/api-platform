@@ -159,7 +159,7 @@ func (s *MCPProxyService) Create(orgUUID, createdBy string, req *api.MCPProxy) (
 	if err := validateMCPSpecVersions(req); err != nil {
 		return nil, err
 	}
-	if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID); err != nil {
+	if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, nil); err != nil {
 		return nil, err
 	}
 
@@ -424,7 +424,7 @@ func (s *MCPProxyService) Update(orgUUID, handle, updatedBy string, req *api.MCP
 	}
 	// A gateway-originated proxy keeps its stored plans (see below), so the sent ones aren't checked.
 	if existing.Origin != constants.OriginDP {
-		if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID); err != nil {
+		if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, existing.Configuration.SubscriptionPlans); err != nil {
 			return nil, err
 		}
 	}

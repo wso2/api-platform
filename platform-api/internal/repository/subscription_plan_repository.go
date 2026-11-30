@@ -43,7 +43,15 @@ type planSchema struct {
 	conditions   bool // subscription_plan_conditions
 	legacyLimits bool // subscription_plan_limits
 	description  bool // subscription_plans.description
+	// lifecycle: subscription_plans.origin, source_changed_at and deprecated_at. Without them a plan
+	// can't be deprecated, and it reads as made here and current.
+	lifecycle bool
 }
+
+// ErrPlanLifecycleColumnsMissing: the database has no subscription_plans.deprecated_at (or origin,
+// source_changed_at) column yet, so a plan can't be deprecated.
+var ErrPlanLifecycleColumnsMissing = errors.New("the database has no subscription_plans.deprecated_at column; " +
+	"run this release's database upgrade to deprecate subscription plans")
 
 // ErrPlanConditionsTableMissing: the database has no subscription_plan_conditions table yet, and the
 // plan has conditions that subscription_plan_limits can't hold.
@@ -90,14 +98,22 @@ func (r *SubscriptionPlanRepo) schema() (planSchema, error) {
 	if found.description, err = r.db.HasColumn("subscription_plans", "description"); err != nil {
 		return planSchema{}, err
 	}
+	found.lifecycle = true
+	for _, column := range []string{"origin", "source_changed_at", "deprecated_at"} {
+		has, err := r.db.HasColumn("subscription_plans", column)
+		if err != nil {
+			return planSchema{}, err
+		}
+		found.lifecycle = found.lifecycle && has
+	}
 	r.planSchema = found
-	r.schemaUpdated = found.conditions && found.description
+	r.schemaUpdated = found.conditions && found.description && found.lifecycle
 	if !r.schemaUpdated && !r.schemaWarned {
 		// Once per process: until the upgrade script runs, only request limits and no description are saved.
 		r.schemaWarned = true
 		slog.Warn("Database not upgraded for subscription plan conditions; using legacy request limits",
 			"conditionsTable", found.conditions, "descriptionColumn", found.description,
-			"legacyLimitsTable", found.legacyLimits)
+			"lifecycleColumns", found.lifecycle, "legacyLimitsTable", found.legacyLimits)
 	}
 	return found, nil
 }
@@ -122,9 +138,14 @@ func (r *SubscriptionPlanRepo) planSelectColumns() (string, error) {
 	if schema.description {
 		description = "p.description"
 	}
+	lifecycle := "NULL, NULL, NULL"
+	if schema.lifecycle {
+		lifecycle = "p.origin, p.source_changed_at, p.deprecated_at"
+	}
 	return `
 		p.uuid, p.handle, p.display_name, ` + description + `, p.expiry_time,
-		p.organization_uuid, p.status, p.created_by, p.updated_by, p.created_at, p.updated_at
+		p.organization_uuid, p.status, p.created_by, p.updated_by, p.created_at, p.updated_at,
+		` + lifecycle + `
 	FROM subscription_plans p`, nil
 }
 
@@ -169,6 +190,10 @@ func (r *SubscriptionPlanRepo) CreateWithPricing(plan *model.SubscriptionPlan, p
 	if schema.description {
 		cols = append(cols, "description")
 		args = append(args, nullIfEmpty(plan.Description))
+	}
+	if schema.lifecycle {
+		cols = append(cols, "origin", "source_changed_at", "deprecated_at")
+		args = append(args, nullIfEmpty(plan.OriginOrDefault()), plan.SourceChangedAt, plan.DeprecatedAt)
 	}
 	if _, err := tx.Exec(r.db.Rebind(`INSERT INTO subscription_plans (`+strings.Join(cols, ", ")+`)
 		VALUES (`+inPlaceholders(len(cols))+`)`), args...); err != nil {
@@ -275,14 +300,25 @@ func (r *SubscriptionPlanRepo) saveLegacyLimitTx(tx *sql.Tx, plan *model.Subscri
 // scanPlan reads a plan's own columns (see planSelectColumns).
 func scanPlan(scanner rowScanner) (*model.SubscriptionPlan, error) {
 	plan := &model.SubscriptionPlan{}
-	var createdBy, updatedBy, description sql.NullString
+	var createdBy, updatedBy, description, origin sql.NullString
+	var sourceChangedAt, deprecatedAt sql.NullTime
 	if err := scanner.Scan(
 		&plan.UUID, &plan.Handle, &plan.Name, &description, &plan.ExpiryTime,
 		&plan.OrganizationUUID, &plan.Status, &createdBy, &updatedBy, &plan.CreatedAt, &plan.UpdatedAt,
+		&origin, &sourceChangedAt, &deprecatedAt,
 	); err != nil {
 		return nil, err
 	}
 	plan.Description = description.String
+	plan.Origin = origin.String
+	if sourceChangedAt.Valid {
+		t := sourceChangedAt.Time.UTC()
+		plan.SourceChangedAt = &t
+	}
+	if deprecatedAt.Valid {
+		t := deprecatedAt.Time.UTC()
+		plan.DeprecatedAt = &t
+	}
 	plan.CreatedBy = createdBy.String
 	plan.UpdatedBy = updatedBy.String
 	return plan, nil
@@ -589,7 +625,12 @@ func (r *SubscriptionPlanRepo) ListByOrganization(orgUUID string, opts ListOptio
 		args = append(args, filterArgs...)
 	}
 	pageClause, pageArgs := r.db.PaginationClause(opts.Limit, opts.Offset)
-	query += " ORDER BY p.created_at DESC " + pageClause
+	order := " ORDER BY p.created_at DESC "
+	if schema, err := r.schema(); err == nil && schema.lifecycle {
+		// Current plans first, then deprecated ones; each newest first.
+		order = " ORDER BY CASE WHEN p.deprecated_at IS NULL THEN 0 ELSE 1 END, p.created_at DESC "
+	}
+	query += order + pageClause
 	args = append(args, pageArgs...)
 	rows, err := r.db.Query(r.db.Rebind(query), args...)
 	if err != nil {
@@ -658,6 +699,11 @@ func (r *SubscriptionPlanRepo) Update(plan *model.SubscriptionPlan) error {
 		set += ", description = ?"
 		args = append(args, nullIfEmpty(plan.Description))
 	}
+	if schema.lifecycle {
+		// deprecated_at is set only by Deprecate.
+		set += ", source_changed_at = ?"
+		args = append(args, plan.SourceChangedAt)
+	}
 	args = append(args, plan.UUID, plan.OrganizationUUID)
 	result, err := tx.Exec(r.db.Rebind(`
 		UPDATE subscription_plans SET `+set+`
@@ -685,6 +731,81 @@ func (r *SubscriptionPlanRepo) Update(plan *model.SubscriptionPlan) error {
 	return nil
 }
 
+// Deprecate marks the plan deprecated at the given time, with the actor that did it, and returns
+// false when the plan doesn't exist or is already deprecated (the earlier time is kept). sourceChangedAt
+// is when an API Portal deprecated it, by the portal's clock; nil for a deprecation made here.
+func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error) {
+	schema, err := r.schema()
+	if err != nil {
+		return false, err
+	}
+	if !schema.lifecycle {
+		return false, ErrPlanLifecycleColumnsMissing
+	}
+	set := "deprecated_at = ?, updated_by = ?, updated_at = ?"
+	args := []any{at.UTC(), actor, at.UTC()}
+	if sourceChangedAt != nil {
+		set += ", source_changed_at = ?"
+		args = append(args, sourceChangedAt.UTC())
+	}
+	args = append(args, planUUID, orgUUID)
+	result, err := r.db.Exec(r.db.Rebind(`UPDATE subscription_plans SET `+set+`
+		WHERE uuid = ? AND organization_uuid = ? AND deprecated_at IS NULL`), args...)
+	if err != nil {
+		return false, fmt.Errorf("failed to deprecate subscription plan: %w", err)
+	}
+	n, _ := result.RowsAffected()
+	return n > 0, nil
+}
+
+// GatewaysWithActiveSubscriptions returns the gateways (by UUID) associated with an artifact that has
+// ACTIVE subscriptions on the plan: the gateways a change to the plan is sent to.
+func (r *SubscriptionPlanRepo) GatewaysWithActiveSubscriptions(planUUID, orgUUID string) ([]string, error) {
+	rows, err := r.db.Query(r.db.Rebind(`
+		SELECT DISTINCT m.gateway_uuid
+		FROM subscriptions s
+		JOIN artifact_gateway_mappings m ON m.artifact_uuid = s.artifact_uuid AND m.organization_uuid = s.organization_uuid
+		WHERE s.organization_uuid = ? AND s.subscription_plan_uuid = ? AND s.status = ?
+	`), orgUUID, planUUID, string(model.SubscriptionStatusActive))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the gateways with subscriptions on the plan: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SubscribedPlanUUIDsForGateway returns the plans (by UUID) that subscriptions of any status are on, to
+// artifacts associated with the gateway: the plans that gateway pulls when it connects.
+func (r *SubscriptionPlanRepo) SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error) {
+	rows, err := r.db.Query(r.db.Rebind(`
+		SELECT DISTINCT s.subscription_plan_uuid
+		FROM subscriptions s
+		JOIN artifact_gateway_mappings m ON m.artifact_uuid = s.artifact_uuid AND m.organization_uuid = s.organization_uuid
+		WHERE s.organization_uuid = ? AND m.gateway_uuid = ? AND s.subscription_plan_uuid IS NOT NULL
+	`), orgUUID, gatewayUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the subscribed plans of the gateway: %w", err)
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
 // Delete removes a subscription plan by ID and organization
 func (r *SubscriptionPlanRepo) Delete(planID, orgUUID string) error {
 	query := `DELETE FROM subscription_plans WHERE uuid = ? AND organization_uuid = ?`
@@ -697,6 +818,25 @@ func (r *SubscriptionPlanRepo) Delete(planID, orgUUID string) error {
 		return fmt.Errorf("subscription plan not found: %s", planID)
 	}
 	return nil
+}
+
+// ExistsByNameAndOrg reports whether another plan of the organization (deprecated ones included) has the
+// name. exceptUUID is the plan being renamed, or "" for a new plan.
+func (r *SubscriptionPlanRepo) ExistsByNameAndOrg(name, orgUUID, exceptUUID string) (bool, error) {
+	query := `
+		SELECT 1 FROM subscription_plans
+		WHERE organization_uuid = ? AND display_name = ? AND uuid <> ?
+		ORDER BY (SELECT NULL)
+		` + r.db.FetchFirstClause(1)
+	var exists int
+	err := r.db.QueryRow(r.db.Rebind(query), orgUUID, strings.TrimSpace(name), exceptUUID).Scan(&exists)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to check the subscription plan name: %w", err)
+	}
+	return exists == 1, nil
 }
 
 // ExistsByHandleAndOrg returns true if a plan with the given handle exists in the organization

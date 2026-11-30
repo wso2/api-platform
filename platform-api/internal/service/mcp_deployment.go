@@ -39,6 +39,9 @@ import (
 )
 
 type MCPDeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	artifactRepo         repository.ArtifactRepository
 	mcpRepo              repository.MCPProxyRepository
 	deploymentRepo       repository.DeploymentRepository
@@ -51,6 +54,11 @@ type MCPDeploymentService struct {
 	// builds is the shared build store every artifact kind uses.
 	builds  *BuildService
 	slogger *slog.Logger
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *MCPDeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 func NewMCPDeploymentService(mcpRepo repository.MCPProxyRepository, deploymentRepo repository.DeploymentRepository,
@@ -400,6 +408,10 @@ func (s *MCPDeploymentService) deployMCPProxy(proxyUUID string, req *api.DeployR
 
 		// Push existing active API keys for this proxy to the gateway (see BackfillAPIKeysToGateway).
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, proxyUUID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(proxyUUID, orgId, gatewayID)
+		}
 	}
 
 	// Return deployment response
@@ -615,6 +627,10 @@ func (s *MCPDeploymentService) restoreMCPProxyDeployment(proxyUUID string, deplo
 
 		// Backfill existing active API keys to the gateway (see BackfillAPIKeysToGateway).
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, proxyUUID, targetDeployment.GatewayID, "")
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(proxyUUID, orgId, targetDeployment.GatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(
