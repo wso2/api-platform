@@ -7176,6 +7176,10 @@ func TestCreateSelfHostedGatewayWithKeepsTheEndpointsAndProperties(t *testing.T)
 
 func TestRegistrationTokensAreRevokedOneAtATime(t *testing.T) {
 	steps, ctx, _, platform := selfHostedSteps(t, map[string]any{"name": "Randil"})
+	local, ok := tcontext.LocalOf(ctx)
+	require.True(t, ok)
+	local.Set(keyIssuedTokenIDs, "tok-of-an-earlier-gateway")
+	local.Set(keyRevokedTokenIDs, "tok-of-an-earlier-gateway")
 	require.NoError(t, steps.createSelfHostedGateway(ctx))
 	require.Equal(t, []any{pendingEndpoint}, platform.created["endpoints"], "the console's create is unchanged")
 	_, hasProperties := platform.created["properties"]

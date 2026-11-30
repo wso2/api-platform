@@ -57,8 +57,8 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
-	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens the scenario issued,
-	// in the order they were issued.
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
 	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
 	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
 	// and properties a self-hosted gateway was created with.

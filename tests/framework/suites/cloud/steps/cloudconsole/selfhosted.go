@@ -124,8 +124,11 @@ func (s *Steps) createSelfHostedGatewayWith(ctx context.Context, table *godog.Ta
 }
 
 // registerSelfHostedGateway registers a regular self-hosted gateway in the selected environment,
-// and keeps the endpoints and properties it sends for the assertions that follow.
+// and keeps the endpoints and properties it sends for the assertions that follow. The token ids
+// kept so far belong to an earlier gateway of the runner, so a new gateway starts with none.
 func (s *Steps) registerSelfHostedGateway(ctx context.Context, endpoints []string, properties map[string]any) error {
+	tcontext.Remove(ctx, keyIssuedTokenIDs)
+	tcontext.Remove(ctx, keyRevokedTokenIDs)
 	recorded := properties
 	if recorded == nil {
 		recorded = map[string]any{}
