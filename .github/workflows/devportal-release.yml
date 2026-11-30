@@ -132,7 +132,7 @@ jobs:
           PLATFORM_API_VERSION: ${{ inputs.platform_api_version }}
         run: |
           version="${PLATFORM_API_VERSION:-$(sed 's/-SNAPSHOT//' platform-api/VERSION | tr -d '[:space:]')}"
-          zip="wso2apip-platform-api-binary-${version}.zip"
+          zip="platform-api-${version}.zip"
           if ! gh release download "platform-api/v${version}" --repo "${{ github.repository }}" \
                  --pattern "${zip}" --dir portals/api-portal/target; then
             echo "Error: ${zip} not found on the platform-api/v${version} release." >&2
@@ -142,8 +142,7 @@ jobs:
           echo "zip=${zip}" >> "$GITHUB_OUTPUT"
 
       # One zip with both components this release ships, api-portal/ next to
-      # platform-api/, written to target/product/ (the API Portal component zip in
-      # target/ has the same name and is not attached).
+      # platform-api/ (target/api-portal-binary-<version>.zip).
       - name: Build product binary zip
         env:
           PLATFORM_API_ZIP: ${{ steps.platform_api_binary.outputs.zip }}
@@ -192,13 +191,15 @@ jobs:
             standalone API Portal + Platform API distribution (docker-compose and configs).
 
             ### Binary zip (build your own images)
-            The attached `wso2apip-api-portal-binary-${{ steps.version.outputs.version }}.zip` holds
+            The attached `api-portal-binary-${{ steps.version.outputs.version }}.zip` holds
             both components this release ships: `api-portal/`, the API Portal source its image is
             built from, and `platform-api/`, the prebuilt Platform API binaries (linux/amd64,
             linux/arm64) of the version this distribution pins, with the files they read at runtime.
+            Build the images from it with the Dockerfiles in
+            [`docker/api-portal/`](https://github.com/${{ github.repository }}/tree/main/docker/api-portal).
           files: |
             portals/api-portal/target/wso2apip-api-portal-${{ steps.version.outputs.version }}.zip
-            portals/api-portal/target/product/wso2apip-api-portal-binary-${{ steps.version.outputs.version }}.zip
+            portals/api-portal/target/api-portal-binary-${{ steps.version.outputs.version }}.zip
           fail_on_unmatched_files: true
           draft: true
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}

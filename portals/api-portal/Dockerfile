@@ -20,16 +20,17 @@
 #
 # Builds the API Portal image from a folder that holds an `api-portal/` folder, which
 # the COPY lines below read from. That folder comes from the binary zip
-# (wso2apip-api-portal-binary-<version>.zip, built by `make binary`), which holds no
+# (api-portal-<version>.zip, built by `make binary`), which holds no
 # Dockerfile: unzip it next to this Dockerfile and run a plain `docker build .`:
 #
 #   ./Dockerfile
 #   ./api-portal/      <- unzipped binary zip
 #
 # This is the Dockerfile for our released images, which are built from that zip the
-# same way, and the one customers use to build their own image, for example on a
-# different base image. Builds from source use the repository's portals/ folder,
-# which holds api-portal/ too.
+# same way. Customers build their own image, for example on a different base image,
+# with the Dockerfiles in docker/api-portal/<version>/ and the product binary zip
+# (api-portal-binary-<version>.zip, which holds this zip's api-portal/ folder).
+# Builds from source use the repository's portals/ folder, which holds api-portal/ too.
 #
 # Changing the base image: edit both FROM lines. The base must provide Node.js 24,
 # and npm in the build stage. The steps below work on any Linux base with a POSIX

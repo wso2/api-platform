@@ -117,7 +117,7 @@ build: binary ## Build Docker image (from the binary zip, for this machine's CPU
 # For a local build on any builder, build for this machine only, e.g.
 # `make build BINARY_PLATFORMS=linux/arm64`; that zip then holds only that platform's
 # binary, so it's for local use, never for a release.
-BINARY_NAME      := wso2apip-platform-api-binary-$(VERSION)
+BINARY_NAME      := platform-api-$(VERSION)
 BINARY_PLATFORMS := linux/amd64,linux/arm64
 
 .PHONY: binary
@@ -146,6 +146,9 @@ binary: ## Build target/$(BINARY_NAME).zip (needs a multi-platform builder, unle
 	@mkdir -p target/.binary-stage/platform-api/bin target/.binary-stage/platform-api/internal/database target/.binary-stage/platform-api/resources
 	@for p in $$(echo "$(BINARY_PLATFORMS)" | tr ',' ' '); do \
 		src="target/.binary-out/$$(echo $$p | tr '/' '_')/$$(echo $$p | tr '/' '-')/platform-api"; \
+		if [ ! -f "$$src" ] && ! echo "$(BINARY_PLATFORMS)" | grep -q ','; then \
+			src="target/.binary-out/$$(echo $$p | tr '/' '-')/platform-api"; \
+		fi; \
 		dst="target/.binary-stage/platform-api/bin/$$(echo $$p | tr '/' '-')"; \
 		test -f "$$src" || { echo "Error: no binary exported for $$p ($$src)" >&2; exit 1; }; \
 		mkdir -p "$$dst" && cp "$$src" "$$dst/platform-api"; \
@@ -158,29 +161,6 @@ binary: ## Build target/$(BINARY_NAME).zip (needs a multi-platform builder, unle
 	@cd target/.binary-stage && zip -rq ../$(BINARY_NAME).zip platform-api
 	@rm -rf target/.binary-out target/.binary-stage
 	@echo "✓ Built target/$(BINARY_NAME).zip"
-
-# Binary image: the binary zip's files as an image, so registries can store, copy and
-# sign them and a Dockerfile can COPY --from them (none of which works with a zip).
-# It holds only /platform-api/ (no OS, no entrypoint), so it can't be run. It's built
-# for linux/amd64 and linux/arm64 with identical files in both entries; each entry
-# holds both architectures' binaries, like the zip, so a plain FROM works on any
-# machine. Built from the zip itself, so the image and the zip hold the same files.
-# PUSH=true pushes it; otherwise it's only built (a check).
-BINARY_IMAGE_REGISTRY ?= $(DOCKER_REGISTRY)
-BINARY_IMAGE          := $(BINARY_IMAGE_REGISTRY)/binaries/platform-api:$(VERSION)
-PUSH                  ?= false
-
-.PHONY: binary-image
-binary-image: binary ## Build $(BINARY_IMAGE) from the binary zip (PUSH=true to push it)
-	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
-	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
-	printf 'FROM scratch\nCOPY platform-api/ /platform-api/\n' | docker buildx build -f - \
-		--platform $(BINARY_PLATFORMS) \
-		--tag $(BINARY_IMAGE) \
-		$(if $(filter true,$(PUSH)),--push,) \
-		target/.binary-ctx
-	@rm -rf target/.binary-ctx
-	@echo "✓ Built $(BINARY_IMAGE)$(if $(filter true,$(PUSH)), and pushed it,; PUSH=true pushes it)"
 
 cloud-build: VERSION := $(CLOUD_IMAGE_TAG)
 cloud-build: ## Build cloud Docker image with the event-gateway plugin (EXPERIMENTAL=true), tagged <branch>-<commit> (override with VERSION=x)

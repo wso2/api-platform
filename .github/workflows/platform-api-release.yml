@@ -85,10 +85,10 @@ jobs:
             - `linux/arm64`
 
             ### Binary zip
-            The attached `wso2apip-platform-api-binary-${{ inputs.version }}.zip` holds the prebuilt
+            The attached `platform-api-${{ inputs.version }}.zip` holds the prebuilt
             Platform API binaries for linux/amd64 and linux/arm64 and the files they read at runtime,
             which the image above is built from.
-          files: platform-api/target/wso2apip-platform-api-binary-${{ inputs.version }}.zip
+          files: platform-api/target/platform-api-${{ inputs.version }}.zip
           fail_on_unmatched_files: true
           draft: true
           prerelease: ${{ contains(inputs.version, '-') }}
