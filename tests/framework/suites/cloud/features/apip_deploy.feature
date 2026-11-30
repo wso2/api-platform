@@ -344,7 +344,7 @@ Feature: APIP cloud builds and deployments
   Scenario: Deploying with an invalid virtual host is refused and deploys nothing, while the gateway-default placeholder deploys
     Given I obtain an APIP cloud console token
     And I find the APIP test project
-    And I find an active APIP gateway
+    And I find an active APIP gateway that lists a public host
     And an echo backend is available for deployment overrides
     When I create a synthetic REST API in the APIP test project
     And I request a deployment of the synthetic REST API with:
@@ -384,7 +384,7 @@ Feature: APIP cloud builds and deployments
   Scenario: A deployment that names no virtual host is reported and served on its gateway's public host, and one that names its own hosts reports them
     Given I obtain an APIP cloud console token
     And I find the APIP test project
-    And I find an active APIP gateway
+    And I find an active APIP gateway that lists a public host
     And an echo backend is available for deployment overrides
     When I create a synthetic REST API in the APIP test project
     And I request a deployment of the synthetic REST API with:

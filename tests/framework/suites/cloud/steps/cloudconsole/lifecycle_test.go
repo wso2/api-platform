@@ -2324,6 +2324,26 @@ func TestFindActiveGatewayChoosesARegularGatewayOfThePipelineThatNoRunCreated(t 
 	require.Equal(t, []string{"functionalityType=regular"}, queries, "the platform is asked for regular gateways only")
 }
 
+func TestFindActiveGatewayWithHostPassesOverAGatewayThatListsNone(t *testing.T) {
+	steps, ctx := gatewayChoiceStub(t, []map[string]any{
+		listedGateway("dev-hostless", "development", map[string]any{"host": " "}),
+		listedGateway("dev-hosted", "development", map[string]any{"host": "dev.example.com"}),
+	}, nil)
+
+	require.NoError(t, steps.findActiveGateway(ctx))
+	id, err := tcontext.ResolveString(ctx, keyGatewayID)
+	require.NoError(t, err)
+	require.Equal(t, "dev-hostless", id, "a scenario that checks no host takes the first gateway")
+
+	require.NoError(t, steps.findActiveGatewayWithHost(ctx))
+	id, err = tcontext.ResolveString(ctx, keyGatewayID)
+	require.NoError(t, err)
+	require.Equal(t, "dev-hosted", id)
+	host, err := tcontext.ResolveString(ctx, keyGatewayHost)
+	require.NoError(t, err)
+	require.Equal(t, "dev.example.com", host)
+}
+
 func TestFindActiveGatewayPassesOverAGatewayOfAPromotionTarget(t *testing.T) {
 	steps, ctx := gatewayChoiceStub(t, []map[string]any{
 		listedGateway("stage-default", "staging", nil),
@@ -6284,6 +6304,8 @@ func TestNeedsOfStepsNamesWhatEachStepAsksOfTheOrganisation(t *testing.T) {
 		"creating an API in the test project": {[]string{"I create a synthetic REST API in the APIP test project with:"}, projectOne,
 			[]precondition{projectOneNeed}},
 		"project and gateway": {[]string{"I find the APIP test project", "I find an active APIP gateway"}, projectOne,
+			[]precondition{projectOneNeed, gatewayOne}},
+		"project and a gateway with a public host": {[]string{"I find the APIP test project", "I find an active APIP gateway that lists a public host"}, projectOne,
 			[]precondition{projectOneNeed, gatewayOne}},
 		"portal": {[]string{"I find an active managed API Portal"}, projectTwo,
 			[]precondition{preAPIPortal}},
