@@ -202,7 +202,7 @@ Feature: APIP cloud policies and conditions
     And I find the APIP test project
     And I find an active APIP gateway
     When I create a synthetic REST API in the APIP test project with:
-      | operations | [{"name":"getGet","request":{"method":"GET","path":"/get"}},{"name":"getData","request":{"method":"GET","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}},{"name":"postData","request":{"method":"POST","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}},{"name":"putData","request":{"method":"PUT","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}}] |
+      | operations | [{"name":"getGet","request":{"method":"GET","path":"/get"}},{"name":"getData","request":{"method":"GET","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}},{"name":"postData","request":{"method":"POST","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}},{"name":"putData","request":{"method":"PUT","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}},{"name":"deleteData","request":{"method":"DELETE","path":"/data","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Write-Operation","value":"true"}]}},"executionCondition":"request.Method in [\"POST\", \"PUT\", \"DELETE\"]"}]}}] |
     And I deploy the synthetic REST API to the active gateway
     Then the synthetic REST API deployment should become DEPLOYED
     And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/get" until status 200
@@ -214,6 +214,10 @@ Feature: APIP cloud policies and conditions
     And the cloud API response should report:
       | headers.X-Write-Operation | ["true"] |
     When I send a "PUT" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/data" with a JSON body of 32 bytes
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | headers.X-Write-Operation | ["true"] |
+    When I send a "DELETE" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/data"
     Then the cloud API response status code should be 200
     And the cloud API response should report:
       | headers.X-Write-Operation | ["true"] |
@@ -286,7 +290,7 @@ Feature: APIP cloud policies and conditions
     And I deploy the synthetic REST API to the active gateway
     Then the synthetic REST API deployment should become DEPLOYED
     And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/get" until status 200
-    When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/secure"
+    When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/secure" with the header "X-Auth-Token" set to "valid-token"
     Then the cloud API response status code should be 200
     And the cloud API response should not report "headers.X-Secure-Write"
     When I send a "POST" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/secure" with a JSON body of 32 bytes
