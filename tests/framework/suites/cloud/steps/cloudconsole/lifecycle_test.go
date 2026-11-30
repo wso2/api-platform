@@ -7180,6 +7180,8 @@ func TestRegistrationTokensAreRevokedOneAtATime(t *testing.T) {
 	require.Equal(t, []any{pendingEndpoint}, platform.created["endpoints"], "the console's create is unchanged")
 	_, hasProperties := platform.created["properties"]
 	require.False(t, hasProperties)
+	require.JSONEq(t, `["`+pendingEndpoint+`"]`, optionalValue(ctx, keySelfHostedGatewayEndpoints), "every create path records what it sends")
+	require.JSONEq(t, `{}`, optionalValue(ctx, keySelfHostedGatewayProperties))
 	require.Error(t, steps.revokeFirstRegistrationToken(ctx), "nothing was issued yet")
 
 	require.NoError(t, steps.generateRegistrationToken(ctx))

@@ -120,21 +120,25 @@ func (s *Steps) createSelfHostedGatewayWith(ctx context.Context, table *godog.Ta
 			return fmt.Errorf("properties must be a JSON object, got %q", raw)
 		}
 	}
-	if err := tcontext.Set(ctx, keySelfHostedGatewayEndpoints, values["endpoints"]); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(properties)
-	if err != nil {
-		return err
-	}
-	if err := tcontext.Set(ctx, keySelfHostedGatewayProperties, string(encoded)); err != nil {
-		return err
-	}
 	return s.registerSelfHostedGateway(ctx, endpoints, properties)
 }
 
-// registerSelfHostedGateway registers a regular self-hosted gateway in the selected environment.
+// registerSelfHostedGateway registers a regular self-hosted gateway in the selected environment,
+// and keeps the endpoints and properties it sends for the assertions that follow.
 func (s *Steps) registerSelfHostedGateway(ctx context.Context, endpoints []string, properties map[string]any) error {
+	recorded := properties
+	if recorded == nil {
+		recorded = map[string]any{}
+	}
+	for key, value := range map[string]any{keySelfHostedGatewayEndpoints: endpoints, keySelfHostedGatewayProperties: recorded} {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if err := tcontext.Set(ctx, key, string(encoded)); err != nil {
+			return err
+		}
+	}
 	environment, err := requiredValue(ctx, keyEnvironmentName)
 	if err != nil {
 		return err

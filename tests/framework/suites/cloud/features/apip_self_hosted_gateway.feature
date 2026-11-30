@@ -78,7 +78,8 @@ Feature: APIP cloud self-hosted gateway lifecycle
     Given I obtain an APIP cloud console token
     And I select an existing APIP environment for a self-hosted gateway
     When I create a synthetic self-hosted APIP gateway
-    And I generate a registration token for the self-hosted APIP gateway
+    Then the self-hosted APIP gateway should be retrievable and awaiting connection
+    When I generate a registration token for the self-hosted APIP gateway
     And I generate another registration token for the self-hosted APIP gateway
     Then the self-hosted APIP gateway should have exactly 2 active registration tokens
     When I revoke the first registration token of the self-hosted APIP gateway
