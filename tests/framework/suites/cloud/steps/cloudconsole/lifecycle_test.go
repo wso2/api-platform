@@ -11099,6 +11099,12 @@ func TestSendOnceSendsTheHeaderAndBodyAndPublishesAnyStatus(t *testing.T) {
 	require.NoError(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 64))
 	require.Equal(t, 64, gotBody)
 	require.ErrorContains(t, steps.sendOnceWithHeader(ctx, http.MethodGet, server.URL, " ", "v"), "header name is required")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
+	require.NoError(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 64))
+	require.ErrorContains(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 1), "at least 14 bytes")
+	_, err = httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
 }
 
 func TestResponseHeaderAssertions(t *testing.T) {
@@ -11135,7 +11141,11 @@ func TestBodyAssertions(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	publishedResponse(t, steps, ctx, 304, "")
 	require.NoError(t, steps.assertEmptyBody(ctx))
-	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not JSON")
+	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object")
+	for _, body := range []string{"null", "[]", `"healthy"`, "1"} {
+		publishedResponse(t, steps, ctx, 200, body)
+		require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object", body)
+	}
 
 	publishedResponse(t, steps, ctx, 200, `{"status":"healthy","checks":{}}`)
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")

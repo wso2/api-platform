@@ -52,6 +52,8 @@ func (s *Steps) sendOnce(ctx context.Context, method, target string) error {
 }
 
 func (s *Steps) sendOnceWithHeader(ctx context.Context, method, target, name, value string) error {
+	// Cleared before the checks, so a step that sends nothing leaves no earlier answer to assert on.
+	httpx.ClearPublished(ctx)
 	resolved, err := expandCloudValue(ctx, value)
 	if err != nil {
 		return err
@@ -64,6 +66,7 @@ func (s *Steps) sendOnceWithHeader(ctx context.Context, method, target, name, va
 
 // sendOnceWithJSONBody sends a JSON document of exactly size bytes: a string field padded to fill it.
 func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string, size int) error {
+	httpx.ClearPublished(ctx)
 	body, err := jsonBodyOfSize(size)
 	if err != nil {
 		return err
@@ -161,15 +164,16 @@ func (s *Steps) assertEmptyBody(ctx context.Context) error {
 	return nil
 }
 
-// assertResponseOmits checks that a dotted path is absent from the published JSON response.
+// assertResponseOmits checks that a dotted path is absent from the published response, which must
+// be a JSON object: null, an array or a scalar holds no path, so it would pass any omission.
 func (s *Steps) assertResponseOmits(ctx context.Context, path string) error {
 	response, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	var document any
-	if err := json.Unmarshal(response.Body, &document); err != nil {
-		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	var document map[string]any
+	if err := json.Unmarshal(response.Body, &document); err != nil || document == nil {
+		return fmt.Errorf("the response is not a JSON object (%s)", response.Describe())
 	}
 	if got, present := documentPath(document, path); present {
 		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
