@@ -204,13 +204,14 @@ func (s *Steps) assertPlanLimitCount(ctx context.Context, count int) error {
 	return nil
 }
 
-// assertPlanHasNoPricing checks that the published plan carries no pricing field.
+// assertPlanHasNoPricing checks that the published plan carries no pricing: the member is absent or
+// null, as the platform answers for an unpriced plan.
 func (s *Steps) assertPlanHasNoPricing(ctx context.Context) error {
 	plan, response, err := publishedPlan(ctx)
 	if err != nil {
 		return err
 	}
-	if plan.Pricing != nil {
+	if len(plan.Pricing) > 0 && string(plan.Pricing) != "null" {
 		return fmt.Errorf("expected no pricing: %s", response.Describe())
 	}
 	return nil

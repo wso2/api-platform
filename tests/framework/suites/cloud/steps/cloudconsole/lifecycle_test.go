@@ -10488,8 +10488,10 @@ func TestAssertCredentialsExchangeNeverReportsTheToken(t *testing.T) {
 	require.Empty(t, platform.tokenForm.Get("client_id"), "HTTP Basic sends no credential fields")
 	require.Empty(t, platform.tokenForm.Get("client_secret"))
 	require.Equal(t, basicClientCredentials("sa_client", optionalValue(ctx, keyServiceAccountClientSecret)), platform.tokenAuth)
-	_, err := httpx.Published(ctx)
-	require.Error(t, err, "the issued token is never published")
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err, "the control's answer is published, so no earlier answer is asserted after it")
+	require.Equal(t, http.StatusOK, published.StatusCode)
+	require.NotContains(t, string(published.Body), "eyJ.token.sig", "the issued token is never published")
 
 	for name, body := range map[string]string{
 		"another scope":   `{"access_token":"eyJ.token.sig","token_type":"Bearer","expires_in":900,"scope":"ap:other"}`,
@@ -10690,6 +10692,9 @@ func TestPlanReadsListsAndUpdates(t *testing.T) {
 	require.Equal(t, "GET /subscription-plans/"+a, platform.sent[len(platform.sent)-1])
 	require.NoError(t, steps.assertPlanLimitCount(ctx, 0))
 	require.NoError(t, steps.assertPlanHasNoPricing(ctx))
+	platform.plan = `{"id":"` + a + `","pricing":null}`
+	require.NoError(t, steps.readPlan(ctx, "synthetic subscription plan", "A"))
+	require.NoError(t, steps.assertPlanHasNoPricing(ctx), "a null pricing is no pricing")
 	platform.plan = `{"id":"` + a + `","pricing":{"pricingType":"FLAT_RATE"}}`
 	require.NoError(t, steps.readPlan(ctx, "synthetic subscription plan", "A"))
 	require.ErrorContains(t, steps.assertPlanHasNoPricing(ctx), "expected no pricing")

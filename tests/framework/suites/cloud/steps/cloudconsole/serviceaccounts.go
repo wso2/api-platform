@@ -194,7 +194,8 @@ func (s *Steps) exchangeServiceAccountCredentials(ctx context.Context, basic, cl
 }
 
 // assertCredentialsExchange exchanges the account's own credentials for scope and checks that a
-// token is issued: the control for the refusals. The token is never published or reported.
+// token is issued: the control for the refusals. The answer is published with its token redacted,
+// so the token is never published or reported.
 func (s *Steps) assertCredentialsExchange(ctx context.Context, basic, scope string) error {
 	id, err := requiredValue(ctx, keyServiceAccountClientID)
 	if err != nil {
@@ -213,11 +214,17 @@ func (s *Steps) assertCredentialsExchange(ctx context.Context, basic, scope stri
 		form.Del("client_secret")
 		authorization = basicClientCredentials(id, secret)
 	}
+	httpx.ClearPublished(ctx)
 	resp, err := s.sendTokenRequest(ctx, form, authorization)
 	if err != nil {
 		return err
 	}
 	redacted := redactAccessToken(resp)
+	if s.funnel != nil {
+		if err := s.funnel.Publish(ctx, redacted); err != nil {
+			return err
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("the exchange refused the account's own credentials: %s", redacted.Describe())
 	}
