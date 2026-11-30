@@ -37,6 +37,54 @@ no changelog, exactly as it has no migrations directory.
 entry for the release being built, the same role `storage/next/` plays for
 the schema.
 
+## Who this is written for
+
+**An operator whose `config.toml` is the previous release's
+`config-template.toml`.** Every entry answers one question for them: *given my
+file, what changes when I upgrade?*
+
+That premise decides the classification, so get it right before picking a
+section:
+
+- **A key their file carries is pinned.** The shipped default can move
+  underneath it and their gateway goes on doing exactly what it did. That is a
+  `default` entry - advisory, "the recommended value is now X" - never a
+  behaviour change, however alarming the diff looks.
+- **A key their file does not carry is inherited.** They silently take whatever
+  the Go default is. If that default encodes new behaviour, *this* is the
+  `behaviour-reversal`.
+
+So the test for `behaviour-reversal` is mechanical: was the key absent from the
+previous release's template, and does its Go default differ from what the
+gateway did before? `mcp.append_resource_path_to_backend` in 1.2.0 is the
+worked example - absent from the 1.1.0 template, Go default `false`, and the
+gateway used to append `/mcp`.
+
+**The effective default lives in `pkg/config/config.go`, not in the template.**
+The template is documentation; a value changing there alone changes nothing for
+anyone. Check the struct defaults before writing `was:` and `default:`, or you
+will record a behaviour change that never happened - 1.1.0's log `format` keys
+read `json -> text` in the template while Go had said `"text"` all along.
+
+The two are *supposed* to agree: the template must carry the Go default
+verbatim, and the `changing-gateway-config` skill makes that a step. They can
+still drift, and a drifted template is what produces a phantom entry, so verify
+rather than trust. `analytics.enabled` is drifted today - `true` in the
+template, `false` in `config.go`, because the template followed the shipped
+`config.toml` instead of the default.
+
+### What a leftover key does
+
+Nothing, almost everywhere. The config loader does not set `ErrorUnused`, so an
+unknown key is read and discarded. The exceptions are `controller.health`,
+`controller.health.database` and `router.health`, which `checkHealthKeys`
+rejects outright - a misspelled `allowed_clients` would otherwise leave a health
+endpoint open to every client.
+
+That makes a `removed` entry the quiet kind of breakage: the key sits in the
+operator's file looking active and is never read. Say what the value used to do,
+so they can tell whether they need the replacement.
+
 ## Schema
 
 A changelog groups its entries by **what kind of change each is**. The section
@@ -80,13 +128,13 @@ declared once, in the table below, and the file follows it.
 
 | Section | Costs the operator | Rendered under |
 |---|---|---|
-| `behaviour-reversal` | a decision; the gateway behaves differently on upgrade | Breaking Changes |
+| `behaviour-reversal` | a decision; the gateway behaves differently on upgrade. Only possible for a key absent from the previous template | Breaking Changes |
 | `added-required` | a decision; startup fails until they make it | Breaking Changes |
-| `removed` | delete the key, nothing replaces it | Breaking Changes |
+| `removed` | delete the key, nothing replaces it. A leftover does not stop the gateway - see below | Breaking Changes |
 | `renamed` | rename it; the old name is **not** read | Breaking Changes |
 | `deprecated` | rename it eventually; the old name still works and warns | Deprecations |
 | `added-optional` | nothing - the default is what the gateway already did | New Options |
-| `default` | nothing - a tuning tweak with no behaviour change | New Options |
+| `default` | nothing - their file pins the old value; the shipped default moved | New Options |
 
 `added-optional` and `default` are the two that mean "read no further". Putting
 a behaviour change in either is the one failure this registry cannot catch for

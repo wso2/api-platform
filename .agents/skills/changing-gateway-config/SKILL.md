@@ -33,8 +33,8 @@ fourth is the only one the operator ever reads.
 | File | Carries | Comments? |
 |---|---|---|
 | `gateway/gateway-controller/pkg/config/config.go` | the koanf field and its `// migrate:` note | yes, the migrate note |
-| `gateway/configs/config-template.toml` | the default, and a description of at most 5 lines | **the description, max 5 lines** |
-| `gateway/configs/config.toml` | the key, only if a minimal install must set it | **none, ever** |
+| `gateway/configs/config-template.toml` | the Go default **verbatim**, and a description of at most 5 lines | **the description, max 5 lines** |
+| `gateway/configs/config.toml` | the key, only if a minimal install must set it. May override the default on purpose | **none, ever** |
 | `gateway/migrations/config/next.yaml` | what the operator has to do | n/a, it is the document |
 
 ### config.toml carries no comments
@@ -107,6 +107,44 @@ whole registry exists to stop.
 
 ### 3. Add the default and its description to `config-template.toml`
 
+**The value you write here must be the Go default, exactly.** The template is
+the reference an operator reads to learn what a key does if they never set it.
+If it says something the code does not, it is not documentation - it is a lie
+with a plausible shape, and nobody finds out until an upgrade goes wrong.
+
+```
+config.go      Format: "text"          <- the effective default
+template       format = "text"          <- must agree
+```
+
+Where the default is reached through an environment variable, the variable's
+fallback is the value that has to match:
+
+```
+config.go      InsecureSkipVerify: true
+template       insecure_skip_verify = '{{ env "APIP_GW_..._INSECURE_SKIP_VERIFY" "true" }}'
+                                                                               ^^^^^^
+```
+
+Check it before you write the entry:
+
+```bash
+grep -n '"<koanf_key>"' gateway/gateway-controller/pkg/config/config.go   # find the field
+grep -n '^<key> ' gateway/configs/config-template.toml                    # find the template line
+```
+
+**`config.toml` is not bound by this.** It is the shipped *configuration*, and
+it may deliberately set a key to something other than the default - that is an
+override, and it belongs there. What it must never do is make the template
+misstate the default to match it.
+
+This invariant is why today's `analytics.enabled` reads `true` in the template
+while `config.go` says `false`: the shipped `config.toml` turns analytics on,
+and the template drifted to match the shipped file instead of the default. The
+cost was a changelog entry claiming 1.2.0 flipped analytics on, when the
+effective default had never moved - see **Pick the section** below.
+
+
 ### 4. Write the entry in `next.yaml`
 
 Entries are grouped by what kind of change they are. Pick the section; that IS
@@ -125,13 +163,13 @@ The seven sections, in the order they appear in the file:
 
 | Section | Use it when |
 |---|---|
-| `behaviour-reversal` | the gateway behaves differently on upgrade |
+| `behaviour-reversal` | the gateway behaves differently on upgrade - only possible for a key the previous template did NOT carry |
 | `added-required` | startup fails until the operator sets it |
 | `removed` | the key is gone and nothing replaces it |
 | `renamed` | renamed with **no** shim - the old name stops working |
 | `deprecated` | renamed **with** a shim - the old name still reads and warns |
 | `added-optional` | new, and the default is what the gateway already did |
-| `default` | new default, no behaviour change |
+| `default` | the shipped default moved; a file that pins the old value is unaffected |
 
 Only `behaviour-reversal` needs a `change:` field, because it is the one section
 that covers two verbs - a key can behave differently because it was added, or
@@ -141,15 +179,27 @@ Give every entry a `type` - `boolean`, `int`, `float`, `string`, `duration`,
 `list`, `map`. It is inferred from the default when you leave it out, but
 declaring it is what lets a *change* of type be expressed at all.
 
-**Choosing between `added-optional`/`default` and everything else is the whole
-job.** Those two mean "read no further", and claiming one for a change that
-does alter behaviour is the single failure the tests cannot catch for you.
+**Choosing the section is the whole job.** Picture the reader: their
+`config.toml` is the previous release's `config-template.toml`. A key their
+file carries is pinned, so moving its shipped default changes nothing for them
+- that is `default`, not `behaviour-reversal`, however alarming the diff looks.
+Only a key their file does NOT carry can change behaviour, because only then do
+they inherit the new Go default.
+
+**Read the effective default out of `pkg/config/config.go`, not the template.**
+The template is documentation. A value that moves there alone moves nothing:
+1.1.0's log `format` keys read `json -> text` in the template while the Go
+default had been `"text"` all along, so nobody's logs changed.
 
 ### 5. Run the check
 
 ```bash
 bash gateway/migrations/scripts/check-config-changelog.sh origin/main
 ```
+
+Nothing automated compares the template against the Go defaults yet, so do it
+by eye for the key you touched - step 3. A template that disagrees with the
+code produces a changelog entry describing a change that never happened.
 
 It diffs `config-template.toml` against the base ref and fails if a key moved
 without an entry in `next.yaml`. The same script runs in CI as the `config-changelog` job of

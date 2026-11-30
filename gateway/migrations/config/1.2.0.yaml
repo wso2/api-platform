@@ -6,90 +6,9 @@ previous: 1.1.0
 changes:
 
   # Changes what a running gateway does. Decide before upgrading.
+  # Only a key your config.toml does NOT carry can do this: one it does carry
+  # pins the old value and nothing moves.
   behaviour-reversal:
-    - keys:
-        - key: controller.auth.basic.users.username
-          type: string
-          was: '"admin"'
-          default: "'{{ env \"APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME\" \"\" }}'"
-        - key: controller.auth.basic.users.password
-          type: string
-          was: '"admin"'
-          default: "'{{ env \"APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH\" \"\" }}'"
-      change: default
-      required: true
-      action: >
-        Set both, through the environment variables or directly, before
-        upgrading. Basic auth is enabled and a gateway that reaches this release
-        with no user configured refuses to start rather than starting open.
-      detail: >
-        1.1.0 and earlier shipped a working admin/admin in every fresh install,
-        so every deployment that never changed it had the same known credential
-        on its management API. 1.2.0 ships zero users. The empty default is
-        deliberate and is not a value to fall back to - startup validation
-        refuses an enabled basic-auth block with no users.
-
-    - key: controller.auth.basic.users.password_hashed
-      type: boolean
-      was: false
-      default: true
-      change: default
-      action: >
-        Supply a bcrypt hash, not a plaintext password. If you keep a plaintext
-        password in your own config, set this back to false explicitly - leaving
-        it at the new default makes the gateway read your plaintext as a hash
-        and every login fails.
-      detail: >
-        Follows from the credential change above: the generated credential is a
-        bcrypt hash, so hashed is the right default for the shipped shape. A
-        config carried over from 1.1.0 with a plaintext password inherits the
-        new default and stops authenticating anyone, which reads as a broken
-        password rather than as a changed default.
-
-    - key: controller.controlplane.insecure_skip_verify
-      type: string
-      was: false
-      default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_INSECURE_SKIP_VERIFY\" \"true\" }}'"
-      change: default
-      action: >
-        Set it to false for any deployment whose control plane presents a
-        certificate you trust. Left at the new default the gateway does not
-        verify that certificate.
-      detail: >
-        Defaulted on to make self-signed control-plane setups work out of the
-        box. It disables certificate verification on the control-plane
-        connection, so it is the wrong default for anything but a local or demo
-        deployment.
-
-    - key: analytics.enabled
-      type: boolean
-      was: false
-      default: true
-      change: default
-      action: >
-        Set it to false to keep 1.1.0 behaviour. Left on, the gateway publishes
-        analytics to whatever analytics.enabled_publishers names.
-      detail: >
-        Flipped on so a fresh install reports without extra setup. On an
-        upgraded gateway it means analytics starts flowing to whatever
-        enabled_publishers names - data that was previously collected and
-        dropped. Check that list before upgrading if it matters to you where
-        that data goes.
-
-    - key: controller.metrics.enabled
-      type: boolean
-      was: true
-      default: false
-      change: default
-      action: >
-        Set it to true to keep 1.1.0 behaviour. Left off, the controller stops
-        serving its Prometheus endpoint and anything scraping it goes blind.
-      detail: >
-        Flipped off as the inverse trade to analytics above: the metrics
-        endpoint became opt-in rather than always served. Nothing fails loudly
-        when it goes away - the scrape returns nothing, so a dashboard goes flat
-        instead of erroring, which is the kind of change that is noticed late.
-
     - key: mcp.append_resource_path_to_backend
       type: boolean
       default: false
@@ -100,18 +19,41 @@ changes:
         Below 1.2.0 the gateway appended the resource path to the MCP backend
         upstream. This key makes that configurable, but it shipped defaulting to
         false - the new behaviour - so every existing gateway with an MCP API
-        silently reroutes its upstream on upgrade. It should have defaulted to
-        true and been flipped a release later.
+        silently reroutes its upstream on upgrade. Verify by calling an MCP API
+        through the gateway and checking the path the upstream receives.
+
+    - key: collector.server.mode
+      type: string
+      default: uds
+      change: added
+      action: >
+        Set collector.server.mode = "tcp" and point your consumer at the Unix
+        socket or the TCP listener deliberately. Doing nothing moves analytics
+        off TCP port 18090 and onto a Unix socket.
+      detail: >
+        1.1.0 served the access-log stream over TCP on
+        analytics.grpc_event_server.server_port, default 18090. 1.2.0 replaced
+        that server with collector.server, which defaults to a Unix socket, and
+        stopped reading server_port - so the port you have pinned is ignored
+        rather than honoured. Anything that dialled 18090, a sidecar, an
+        external ALS consumer, a NetworkPolicy or a firewall rule, stops
+        receiving data. Verify with "ss -lntp | grep 18090" before and after.
 
   # Delete these. Nothing replaces them.
+  # A leftover key here does NOT stop the gateway: unknown keys are ignored
+  # everywhere except controller.health, controller.health.database and
+  # router.health, which reject them. So the risk is the quieter one - the
+  # value sits in your file looking active and is never read.
   removed:
     - key: analytics.grpc_event_server.server_port
       type: int
       was: 18090
       action: >
-        Drop it. collector.server defaults to mode = "uds" and listens on a Unix
-        socket, which has no port. Set collector.server.mode = "tcp" if you need
-        a TCP listener.
+        Drop it - it is no longer read, so the port it names is not honoured.
+        If you were serving the access-log stream over TCP on this port, and
+        the shipped default means you were, set collector.server.mode = "tcp"
+        to keep a TCP listener; see the behaviour-reversal entry for
+        collector.server.mode above.
 
     - keys:
         - key: router.policy_engine.failure_mode_allow
@@ -193,7 +135,8 @@ changes:
           default: 25
         - key: controller.storage.database.options.encrypt
           type: string
-          default: '"true" # disable, false, true, strict'
+          default: '"true"'
+          allowed_values: [disable, false, true, strict]
         - key: controller.storage.database.options.trust_server_certificate
           type: string
           default: '"false"'
@@ -217,9 +160,6 @@ changes:
         - key: collector.ignore_path_prefixes
           type: list
           default: '[]'
-        - key: collector.server.mode
-          type: string
-          default: '"uds" # "uds" (default) or "tcp"'
         - key: analytics.send_request_body
           type: boolean
           default: false
@@ -375,8 +315,64 @@ changes:
       action: >
         None. Pool and queue sizes default to 0, meaning the built-in sizing.
 
-  # Same key, same meaning, new default. No behaviour change.
+  # Same key, same meaning, new default. Your own file pins the old value, so
+  # nothing changes until you choose to follow.
   default:
+    - keys:
+        - key: controller.auth.basic.users.username
+          type: string
+          was: '"admin"'
+          default: 'empty, from APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME'
+        - key: controller.auth.basic.users.password
+          type: string
+          was: '"admin"'
+          default: 'empty, from APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH'
+        - key: controller.auth.basic.users.password_hashed
+          type: boolean
+          was: false
+          default: true
+      action: >
+        Your admin/admin keeps working - the credential is in your file, and
+        1.2.0 does not touch it. Change it anyway. Until you do, every
+        deployment that ever copied this template shares one published
+        credential on its management API. Set the two environment variables to
+        a username and a bcrypt hash, flip password_hashed to true, and drop
+        the literals.
+      detail: >
+        The Go default was an empty user list before and after 1.2.0; what
+        changed is that the shipped template stopped carrying a working
+        credential. So this is a change to what a FRESH install gets, not to
+        your running one - a new install now refuses to start until an operator
+        chooses a credential, rather than starting on admin/admin.
+
+    - key: controller.controlplane.insecure_skip_verify
+      type: boolean
+      was: false
+      default: true
+      action: >
+        None, and do not follow this one. Your file pins false, so the gateway
+        goes on verifying the control plane's certificate. The shipped default
+        moved to true to make self-signed setups work out of the box; adopting
+        it would stop that verification.
+
+    - key: analytics.enabled
+      type: boolean
+      was: false
+      default: true
+      action: >
+        None. Your file pins false and the gateway publishes nothing. Follow it
+        only if you want analytics going to whatever enabled_publishers names -
+        check that list first if it matters where the data goes.
+
+    - key: controller.metrics.enabled
+      type: boolean
+      was: true
+      default: false
+      action: >
+        None. Your file pins true and the Prometheus endpoint keeps being
+        served. Do not follow this one if anything scrapes it: nothing fails
+        loudly when the endpoint goes away, the scrape just returns nothing.
+
     - keys:
         - key: controller.server.gateway_id
           type: string
@@ -432,8 +428,9 @@ changes:
           default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_PASSWORD\" \"\" }}'"
         - key: controller.storage.postgres.sslmode
           type: string
-          was: '"require" # disable, require, verify-ca, verify-full'
-          default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_SSLMODE\" \"require\" }}' # disable, require, verify-ca, verify-full"
+          was: '"require"'
+          default: '''{{ env "APIP_GW_CONTROLLER_STORAGE_POSTGRES_SSLMODE" "require" }}'''
+          allowed_values: [disable, require, verify-ca, verify-full]
         - key: analytics.publishers.moesif.application_id
           type: string
           was: '"<MOESIF_APPLICATION_ID>"'
