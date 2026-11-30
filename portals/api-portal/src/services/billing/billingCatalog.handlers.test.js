@@ -364,6 +364,9 @@ const calls = () => moesifCalls.splice(0).map((c) => c[0]).sort();
     await createPlan('bronze', 'Bronze', { pricingType: 'FLAT_RATE', currency: 'USD', billingPeriod: 'MONTH', flatAmount: '5.00' });
     out.unknownPlan = await offer('free', 'gold', 'platinum', 'ai', 'bronze', 'no-such-plan');
     out.unknownPlanCalls = moesifCalls.splice(0).map((c) => c[0]);
+    // The same for a new API: the plans it lists are checked before any paid plan is created with the provider.
+    out.unknownPlanCreate = await publishNew('free', 'gold', 'platinum', 'ai', 'bronze', 'no-such-plan');
+    out.unknownPlanCreateCalls = moesifCalls.splice(0).map((c) => c[0]);
     // A request whose own save fails after its paid plans were created removes them.
     const updateApiMapping = subscriptionPlanDao.updateApiMapping;
     subscriptionPlanDao.updateApiMapping = async () => { throw new Error('save failed'); };
@@ -639,8 +642,22 @@ test('a usage based plan with token prices is created price by price, side by si
 });
 
 test('an update that lists an unknown plan is refused before anything is created', () => {
-    assert.equal(results().unknownPlan.status, 404, JSON.stringify(results().unknownPlan.body));
+    const r = results().unknownPlan;
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'COMMON_VALIDATION_ERROR');
+    // The answer names the unknown plan, and says plan ids (not display names) are expected.
+    assert.match(r.body.errors[0].message, /Subscription plans not found: no-such-plan\./);
+    assert.match(r.body.errors[0].message, /plan IDs \(not display names\)/);
     assert.deepEqual(results().unknownPlanCalls, []);
+});
+
+test('a new API that lists an unknown plan is refused before any paid plan is created', () => {
+    const r = results().unknownPlanCreate;
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'COMMON_VALIDATION_ERROR');
+    assert.match(r.body.errors[0].message, /Subscription plans not found: no-such-plan\./);
+    // Nothing reached the billing provider (not even the create-then-undo of the paid plan it also lists).
+    assert.deepEqual(results().unknownPlanCreateCalls, []);
 });
 
 test('a request whose own save fails after its paid plans were created removes them', () => {
