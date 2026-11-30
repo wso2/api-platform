@@ -979,6 +979,126 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "GET" request to "/views/${CTX:deniedViewId}" on the managed API Portal
     Then the cloud API response status code should be 404
 
+  # The cloud counterpart of on-premises APIP-011. The API that carries the label is published from
+  # the control plane with the label on its publication draft, as a cloud API reaches the portal, and
+  # the view's public page of the API shows whether the view still lists it.
+  @ID_APIP_PORTAL_080 @layer:inherited @type:negative
+  Scenario: The portal administrator manages a label, and deleting it takes it off every API and view
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    And I sign in to the managed API Portal as the portal administrator
+    # A label from creation to deletion
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Premium APIs |
+    And the portal administrator sends a "GET" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Premium APIs |
+    When the portal administrator sends a "GET" request to "/labels" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:labelId}"
+    When the portal administrator sends a "PUT" request to "/labels/${CTX:labelId}" on the managed API Portal with:
+      | id          | ${CTX:labelId} |
+      | displayName | Partner APIs   |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Partner APIs |
+    When the portal administrator sends a "DELETE" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Deleting a label takes it off every API and view that carried it
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "doomedLabelId" with:
+      | displayName | Doomed Label |
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "keptLabelId" with:
+      | displayName | Kept Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "doomedViewId" with:
+      | displayName | Doomed Label View                                |
+      | labels      | ["${CTX:doomedLabelId}", "${CTX:keptLabelId}"]   |
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | labels | ["${CTX:doomedLabelId}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:doomedViewId}/api/${CTX:cloudAPIID}.md" from the managed API Portal until status 200
+    And the portal administrator sends a "GET" request to "/apis?view=${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:cloudAPIID}"
+    When the portal administrator sends a "DELETE" request to "/labels/${CTX:doomedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/labels/${CTX:doomedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | [] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | ["${CTX:keptLabelId}"] |
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:cloudAPIID}"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:doomedViewId}/api/${CTX:cloudAPIID}.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    # A duplicate label, and a label without a display name, without a handle or with an unknown field, are refused and store nothing
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "guardedLabelId" with:
+      | displayName | Guarded Label |
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:guardedLabelId} |
+      | displayName | Duplicate Label       |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id | ${CTX:refusedLabelId} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | displayName | Nameless Label |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:refusedLabelId} |
+      | displayName | X                     |
+      | x           | 1                     |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

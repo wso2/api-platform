@@ -709,3 +709,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The portal administrator manages a view's labels and handle, within its deletion and access rules"
+  - id: ID_APIP_PORTAL_080
+    title: "The portal administrator creates, renames and deletes a label; deleting a label takes it off the published APIs and views that carried it, and a duplicate label or one without a display name, without a handle or with an unknown field is refused and stores nothing."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-011; the labelled API is published from the control
+      # plane with the label on its publication draft.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages a label, and deleting it takes it off every API and view"

@@ -139,8 +139,10 @@ type portalOutcome struct {
 type Starter struct {
 	starter *starter.Starter
 	client  *httpx.Client
-	suffix  string
-	log     *slog.Logger
+	// identityClient calls the Identity Platform, whose deploys outlast a default request.
+	identityClient *httpx.Client
+	suffix         string
+	log            *slog.Logger
 	// pollInterval is how often a gateway or portal that is being built is checked; zero selects
 	// the defaults.
 	pollInterval time.Duration
@@ -172,15 +174,18 @@ func NewStarter() (*Starter, error) {
 	}
 	log := slog.Default()
 	return &Starter{
-		starter:   starter.New(log),
-		client:    httpx.NewClient(httpx.Options{MaxRetries: 1}),
-		suffix:    strings.ToLower(generator.Suffix()),
-		log:       log,
-		gateways:  map[string]gatewayOutcome{},
-		pipelines: map[string]pipelineState{},
-		unmet:     map[precondition]error{},
-		failures:  map[precondition]error{},
-		skipped:   map[precondition]int{},
+		starter: starter.New(log),
+		client:  httpx.NewClient(httpx.Options{MaxRetries: 1}),
+		// A deploy to the Identity Platform answers once it is applied, which on an organisation
+		// with many pending changes takes longer than a request's default 30 seconds.
+		identityClient: httpx.NewClient(httpx.Options{Timeout: identityPlatformRequestTimeout, MaxRetries: 1}),
+		suffix:         strings.ToLower(generator.Suffix()),
+		log:            log,
+		gateways:       map[string]gatewayOutcome{},
+		pipelines:      map[string]pipelineState{},
+		unmet:          map[precondition]error{},
+		failures:       map[precondition]error{},
+		skipped:        map[precondition]int{},
 	}, nil
 }
 
@@ -514,7 +519,7 @@ func (s *Starter) preparePortalAdmin(ctx context.Context, platform organisationA
 }
 
 func (s *Starter) makePortalAdmin(ctx context.Context, platform organisationAPI, portalID string, state *portalAdminState) error {
-	identity, err := identityPlatformFromEnv(s.client)
+	identity, err := identityPlatformFromEnv(s.identityClient)
 	if err != nil {
 		return err
 	}

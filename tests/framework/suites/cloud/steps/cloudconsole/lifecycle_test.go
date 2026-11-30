@@ -5595,8 +5595,11 @@ func TestDraftBody(t *testing.T) {
 	require.ErrorContains(t, err, "JSON array")
 	_, err = draftBody("api-1", "plan-1", map[string]string{"docIds": `[1]`})
 	require.ErrorContains(t, err, "JSON array")
-	_, err = draftBody("api-1", "plan-1", map[string]string{"labels": "[]"})
+	_, err = draftBody("api-1", "plan-1", map[string]string{"visibleRoles": "[]"})
 	require.ErrorContains(t, err, "unsupported draft field")
+	labelled, err := draftBody("api-1", "plan-1", map[string]string{"labels": `["partner"]`})
+	require.NoError(t, err)
+	require.Equal(t, []string{"partner"}, labelled["labels"], "a publication carries the portal labels it is listed under")
 }
 
 func TestActiveAPIPortalID(t *testing.T) {
