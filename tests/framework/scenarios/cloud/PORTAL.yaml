@@ -742,3 +742,15 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Invalid webhook subscribers are refused, and only the portal administrator can see or register one"
+  - id: ID_APIP_PORTAL_083
+    title: "An application's and an API key's life is delivered to the webhook subscribers that asked for it, without the key, a subscriber is sent no event it did not ask for, and an action that changes nothing reports nothing."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-052's API-key scenario. A subscriber's delivery
+      # list is checked for the kind of event it did not ask for, since the shared portal also
+      # delivers other scenarios' events.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Application and API key events reach only the webhook subscribers that asked for them"

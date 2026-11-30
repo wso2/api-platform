@@ -1292,6 +1292,136 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:deniedSubscriberId}" on the managed API Portal
     Then the cloud API response status code should be 404
 
+  # The cloud counterpart of on-premises APIP-052 ("Application and API key events reach only the
+  # subscribers that asked for them"). The shared portal also delivers the events other scenarios
+  # cause, so where on-premises expects a subscriber's delivery list to be empty, the cloud checks
+  # that it holds no event of the kind the subscriber did not ask for. The publisher's key actions
+  # are the consumer's, who owns the key.
+  @ID_APIP_PORTAL_083 @layer:inherited
+  Scenario: Application and API key events reach only the webhook subscribers that asked for them
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # An application's whole life is delivered to a subscriber
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "appSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type        | application.created                     |
+      | data.handle       | ${CTX:cloudPortalApplicationID}         |
+      | data.display_name | Synthetic ${CTX:cloudPortalApplicationID} |
+      | data.type         | web                                     |
+      | encrypted_fields  | []                                      |
+    And the cloud API response should report "org.ref_id"
+    And the portal webhook subscriber "${CTX:appSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    When the consumer updates the synthetic application on the managed API Portal with:
+      | displayName | Updated Webhook Application |
+      | description | after                       |
+    And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.display_name | Updated Webhook Application |
+      | data.description  | after                       |
+    When the consumer deletes the synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.deleted" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalApplicationID} |
+    # Deleting it again finds nothing, and so reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer sends a "DELETE" request to "/applications/${CTX:cloudPortalApplicationID}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    And the webhook receiver should get no "application.deleted" event containing "${CTX:cloudPortalApplicationID}"
+    # A subscriber is not sent application events it did not ask for
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keySubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["apikey.*"] |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "appControlSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:appControlSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:keySubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "application."
+    # A subscriber with an exact event name receives only that event
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "exactSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.created"] |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "allAppsSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:exactSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    When the consumer updates the synthetic application on the managed API Portal with:
+      | displayName | Renamed Webhook Application |
+      | description | Renamed                     |
+    And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the portal webhook subscriber "${CTX:allAppsSubscriberId}" should have a "application.updated" delivery that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:exactSubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "application.updated"
+    # An API key's life is delivered, without the key, to a subscriber that has no secret
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keyLifeSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["apikey.*"] |
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    When the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the webhook receiver should get an "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle      | ${CTX:cloudPortalAPIKeyID} |
+      | encrypted_fields | []                         |
+    And the cloud API response should not report "data.key"
+    And the cloud API response body should not contain "${CTX:cloudAPIKey}"
+    And the portal webhook subscriber "${CTX:keyLifeSubscriberId}" should have a "apikey.generated" delivery that is "DELIVERED"
+    When the consumer regenerates the API key on the managed API Portal
+    And the webhook receiver should get an "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalAPIKeyID} |
+    And the cloud API response should not report "data.key"
+    When the consumer revokes the API key on the managed API Portal
+    And the webhook receiver should get an "apikey.revoked" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalAPIKeyID} |
+    # A revoked key cannot be rotated, and the refused rotation reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer sends a "POST" request to "/apis/${CTX:cloudAPIID}/api-keys/regenerate" on the managed API Portal with:
+      | keyId | ${CTX:cloudPortalAPIKeyID} |
+    Then the cloud API response status code should be 409
+    And the webhook receiver should get no "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
+    # Linking an API key to an application, and unlinking it, are delivered
+    When the consumer creates a synthetic application on the managed API Portal
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the consumer associates the API key with the synthetic application on the managed API Portal
+    And the webhook receiver should get an "apikey.application_updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.handle             | ${CTX:cloudPortalAPIKeyID}      |
+      | data.application.handle | ${CTX:cloudPortalApplicationID} |
+    When the webhook receiver's deliveries are cleared
+    And the consumer dissociates the API key from the synthetic application on the managed API Portal
+    And the webhook receiver should get an "apikey.application_updated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.application | null |
+    # A key that is no longer linked has nothing to unlink, so a second unlink reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer dissociates the API key from the synthetic application on the managed API Portal
+    Then the cloud API response status code should be 204
+    And the webhook receiver should get no "apikey.application_updated" event containing "${CTX:cloudPortalAPIKeyID}"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

@@ -11620,7 +11620,13 @@ func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.
 		_, _ = mac.Write([]byte("1700000000." + body))
 		return "t=1700000000,v1=" + hex.EncodeToString(mac.Sum(nil))
 	}
+	resets := 0
 	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/test/reset") {
+			resets++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		require.Equal(t, http.MethodGet, r.Method)
 		require.True(t, strings.HasSuffix(r.URL.Path, "/test/deliveries"), r.URL.Path)
 		mu.Lock()
@@ -11652,6 +11658,9 @@ func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.
 	require.NoError(t, steps.awaitWebhookEvent(ctx, "apikey.generated", "key-1"))
 	require.NoError(t, steps.assertResponseReports(ctx, valuesTable(t, []string{"data.handle", "key-1"})), "the matching event is published")
 	require.NoError(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", "s3cret"))
+	require.ErrorContains(t, steps.assertNoWebhookEvent(ctx, "apikey.generated", "key-1"), "was delivered", "a delivered event fails at once")
+	require.NoError(t, steps.clearWebhookReceiver(ctx))
+	require.Equal(t, 1, resets)
 	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
 }
 

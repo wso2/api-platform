@@ -59,6 +59,8 @@ var webhookPollInterval = 2 * time.Second
 func (s *Steps) registerPortalWebhookSteps(sc stepRegistrar) {
 	sc.Step(`^I use a webhook receiver of the scenario's own$`, s.useWebhookReceiver)
 	sc.Step(`^the webhook receiver should get an? "([^"]*)" event containing "([^"]*)"$`, s.awaitWebhookEvent)
+	sc.Step(`^the webhook receiver should get no "([^"]*)" event containing "([^"]*)"$`, s.assertNoWebhookEvent)
+	sc.Step(`^the webhook receiver's deliveries are cleared$`, s.clearWebhookReceiver)
 	sc.Step(`^the webhook receiver's "([^"]*)" event containing "([^"]*)" should be signed with "([^"]*)"$`, s.assertWebhookSigned)
 	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery that is "([^"]*)"$`, s.awaitPortalDelivery)
 }
@@ -164,6 +166,43 @@ func (s *Steps) awaitWebhookEvent(ctx context.Context, eventType, marker string)
 	}
 	return s.publishPortalAnswer(ctx, &httpx.Response{StatusCode: http.StatusOK, Method: http.MethodPost,
 		URL: "webhook receiver", Body: delivery.Body})
+}
+
+// assertNoWebhookEvent watches the scenario's partition for the whole wait and fails if a delivery
+// of the event type whose body holds the marker arrives. It is the counterpart of an action that
+// should report nothing, so it follows that action.
+func (s *Steps) assertNoWebhookEvent(ctx context.Context, eventType, marker string) error {
+	eventType, marker, err := expandPair(ctx, eventType, marker)
+	if err != nil {
+		return err
+	}
+	delivery, err := s.awaitDeliveries(ctx, eventType, func(d webhookDelivery) bool {
+		return bytes.Contains(d.Body, []byte(marker))
+	})
+	if err == nil {
+		return fmt.Errorf("a %q event containing %q was delivered: %s", eventType, marker, delivery.Body)
+	}
+	if strings.Contains(err.Error(), "delivery matched") {
+		return nil
+	}
+	return err
+}
+
+// clearWebhookReceiver empties the scenario's partition of the webhook mock, so a later wait sees
+// only what is delivered after it.
+func (s *Steps) clearWebhookReceiver(ctx context.Context) error {
+	base, partition, err := webhookReceiver(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.Do(ctx, httpx.Request{Method: http.MethodPost, URL: base + "/" + url.PathEscape(partition) + "/test/reset"}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("clearing the webhook receiver: the mock answered %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // assertWebhookSigned waits for a delivery of the event type whose body holds the marker and is
