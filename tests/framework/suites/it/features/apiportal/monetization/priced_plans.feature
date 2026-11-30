@@ -137,7 +137,7 @@ Feature: Subscription plans and their prices in the API Portal
     Then the response status code should be 200
     And the JSON response field "paid" should be false
 
-    # A paid plan an API offers can't be deleted
+    # A paid plan an API offers is deprecated, not deleted: the API keeps offering it
     Given I generate a unique resource name from "portal-plan" and store it as "planId"
     And I generate a unique resource name from "portal-calls" and store it as "meterId"
     And a unique API Portal resource is created at "/meters" as "admin" with values and stored as "meterId":
@@ -158,11 +158,13 @@ Feature: Subscription plans and their prices in the API Portal
     Then the response status code should be 200
     And the JSON response array "subscriptionPlans" should contain an item with "id" equal to "${CTX:planId}"
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 409
-    And the JSON response field "code" should be "PLAN_IN_USE"
-    And the JSON response field "message" should be "The plan Pro ${CTX:planId} is in use and can't be deleted."
+    Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
+    And the JSON response field "paid" should be true
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
+    Then the JSON response array "subscriptionPlans" should contain an item with "id" equal to "${CTX:planId}"
 
     # A price that can't be billed is refused with the reason, and no plan is created
     Given I generate a unique resource name from "portal-plan" and store it as "planId"
@@ -431,8 +433,9 @@ Feature: Subscription plans and their prices in the API Portal
       | subscriptionPlans | [{"id":"Gold"}]   |
     Then the response status code should be 200
     And the JSON response array "subscriptionPlans" should not contain an item with "id" equal to "${CTX:planId}"
-    # Not offered anywhere, the plan can be deleted.
+    # Plans are never deleted: DELETE deprecates the plan, which is kept with its pricing.
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 404
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true

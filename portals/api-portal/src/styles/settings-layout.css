@@ -2981,6 +2981,13 @@
   font-size: .875rem; font-weight: 600; color: #1a2433; max-width: 100%;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.cfg-plan-name-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cfg-plan-name-line > .cfg-plan-name { min-width: 0; }
+.cfg-plan-deprecated-badge {
+  flex: none; border-radius: 6px; padding: 2px 7px; font-size: .688rem; font-weight: 600;
+  background: var(--surface-sunken); color: var(--text-muted); border: 1px solid var(--border);
+}
+.cfg-plan-row--deprecated .cfg-plan-name { color: var(--text-muted); }
 .cfg-plan-desc {
   font-size: .75rem; color: #637282; margin-top: 2px; max-width: 100%;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

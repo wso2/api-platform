@@ -215,14 +215,18 @@ curl -k -X PUT https://localhost:9543/api-portal/api/v0.9/subscription-plans \
   -F "subscriptionPlan=@plan-update.yaml"
 ```
 
-## Delete a Subscription Plan
+## Deprecate a Subscription Plan
+
+Plans are never deleted. `DELETE` deprecates the plan:
 
 ```bash
 curl -k -X DELETE "https://localhost:9543/api-portal/api/v0.9/subscription-plans/{planId}" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-> **Note:** A plan that has subscriptions cannot be deleted. The request is refused with `409` and code `PLAN_IN_USE`, for example "The plan Gold is in use and can't be deleted." Suspended subscriptions, and paid subscriptions that run until the end of their billing period, still count.
+A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal tells the Platform API with a `subscription_plan.deleted` event, which deprecates the plan there too.
+
+**Upgrading:** deprecation is stored in the `subscription_plans.deprecated_at` column. SQLite adds it at startup. For PostgreSQL and SQL Server, re-run `schema.postgres.sql` or `schema.sqlserver.sql`. Until then, every plan reads as current and deprecating a plan is refused with `503`.
 
 ---
 

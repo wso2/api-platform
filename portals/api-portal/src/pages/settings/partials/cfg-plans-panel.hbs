@@ -1,7 +1,7 @@
       <!-- ══ Subscription Plans ══ -->
       <div class="cfg-panel" id="cfg-plans">
         <!-- Two sibling views, one visible at a time (see plan-editor.js): the list below, and the
-             add/edit form in cfg-plan-form-view. Deleting still uses a modal, as elsewhere in settings. -->
+             add/edit form in cfg-plan-form-view. Deprecating uses a modal, as deleting does elsewhere in settings. -->
         <div id="pln-list-view">
         <div class="cfg-panel-header">
           <div>
@@ -25,7 +25,7 @@
             </thead>
             <tbody id="cfg-plans-tbody">
               {{#orgPlans}}
-              <tr id="cfg-plan-row-{{planId}}"
+              <tr id="cfg-plan-row-{{planId}}" class="{{#if deprecated}}cfg-plan-row--deprecated{{/if}}"
                 data-id="{{planId}}"
                 data-name="{{planName}}"
                 data-display="{{displayName}}"
@@ -34,7 +34,10 @@
                 data-pricing="{{{jsonAttr pricing}}}"
                 data-refid="{{refId}}">
                 <td>
-                  <div class="cfg-plan-name">{{displayName}}</div>
+                  <div class="cfg-plan-name-line">
+                    <div class="cfg-plan-name">{{displayName}}</div>
+                    {{#if deprecated}}<span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>{{/if}}
+                  </div>
                   {{!-- One line; settings-plans.js adds the full text as a hover title only when it is cut. --}}
                   {{#if description}}<div class="cfg-plan-desc">{{description}}</div>{{/if}}
                 </td>
@@ -72,6 +75,8 @@
                   {{/if}}
                 </td>
                 <td>
+                  {{!-- A deprecated plan is read-only: no actions. --}}
+                  {{#unless deprecated}}
                   <div class="cfg-row-actions">
                     <button class="cfg-icon-btn cfg-plan-edit-btn" type="button" data-id="{{planId}}"
                       title="Edit" aria-label="Edit {{displayName}}">
@@ -79,10 +84,12 @@
                     </button>
                     <button class="cfg-icon-btn cfg-icon-btn--danger cfg-plan-delete-btn" type="button"
                       data-id="{{planId}}" data-name="{{planName}}" data-display="{{displayName}}"
-                      data-apis="{{apiCount}}" data-subscriptions="{{subscriptionCount}}" title="Delete">
-                      <i class="bi bi-trash"></i>
+                      data-apis="{{apiCount}}" data-subscriptions="{{subscriptionCount}}"
+                      title="Deprecate" aria-label="Deprecate {{displayName}}">
+                      <i class="bi bi-archive"></i>
                     </button>
                   </div>
+                  {{/unless}}
                 </td>
               </tr>
               {{/orgPlans}}

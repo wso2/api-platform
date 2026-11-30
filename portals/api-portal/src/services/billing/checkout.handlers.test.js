@@ -478,6 +478,12 @@ async function receive(type, objectId) {
     await billingApiPlanDao.insertApiPlan({ orgId: ORG, apiUuid: 'mcp-1', planUuid: 'plan-gold', items: [{ priceUuid: pricing.prices[0].uuid, planRef: 'prod_2', priceRef: 'price_mcp_calls', meterRef: 'bm_2' }] });
     out.mcpStarted = await call(checkout.createCheckoutSession, as('mia', { body: { artifactId: 'files-mcp', subscriptionPlanId: 'gold' } }));
     out.mcpSessionArgs = stripeCalls.filter((c) => c[0] === 'session').pop()[1];
+
+    // Once deprecated, the plan keeps its subscriptions but can't be bought.
+    run("UPDATE subscription_plans SET deprecated_at = ? WHERE uuid = 'plan-gold'", new Date().toISOString());
+    out.sessionsBeforeDeprecated = stripeCalls.filter((c) => c[0] === 'session').length;
+    out.deprecatedPlan = await call(checkout.createCheckoutSession, as('dora', { body: { artifactId: 'weather', subscriptionPlanId: 'gold' } }));
+    out.sessionsAfterDeprecated = stripeCalls.filter((c) => c[0] === 'session').length;
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
 })();
@@ -526,6 +532,13 @@ function results() {
     _results = JSON.parse(line.slice('PROBE_JSON:'.length));
     return _results;
 }
+
+test('a deprecated plan is not checked out: 409 PLAN_DEPRECATED, and no session is started', () => {
+    const r = results().deprecatedPlan;
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'PLAN_DEPRECATED');
+    assert.equal(results().sessionsAfterDeprecated, results().sessionsBeforeDeprecated);
+});
 
 test('a free plan is not checked out', () => {
     assert.equal(results().freePlan.status, 400);

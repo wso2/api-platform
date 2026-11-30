@@ -188,6 +188,8 @@
     var q = (query||'').toLowerCase().trim();
     var matches = allPolicies.filter(function(p) {
       if (policyChips.some(function(c){ return c.planName === p.planName; })) return false;
+      // A deprecated plan can't be added to an API; one an API already offers stays as its chip.
+      if (p.deprecated) return false;
       if (!q) return true;
       return (p.displayName||'').toLowerCase().indexOf(q) >= 0 ||
              (p.planName||'').toLowerCase().indexOf(q) >= 0 ||

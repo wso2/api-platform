@@ -80,29 +80,29 @@
   // The plans panel may be shown after load (settings tabs): fit it when it becomes visible.
   window.addEventListener('hashchange', function() { setTimeout(fitAllChips, 0); });
 
-  /* ── delete; adding and editing a plan open its own page ── */
+  /* ── deprecate; adding and editing a plan open its own page ── */
+  // DELETE deprecates the plan: it is kept for its subscriptions and offers, which keep working.
   var pendingDelPlanId = null;
   document.addEventListener('click', function(e) {
     if (e.target.closest('.cfg-plan-delete-btn')) {
       var btn = e.target.closest('.cfg-plan-delete-btn');
-      // A plan that an API offers, or that has subscriptions, can't be deleted: the dialog says it is in
-      // use, and Delete is disabled.
       var name = btn.dataset.display || btn.dataset.name;
       var apis = Number(btn.dataset.apis) || 0;
       var subscriptions = Number(btn.dataset.subscriptions) || 0;
-      var blocked = apis > 0 || subscriptions > 0;
-      document.getElementById('cfg-del-plan-ask').style.display = blocked ? 'none' : '';
-      document.getElementById('cfg-del-plan-blocked').style.display = blocked ? '' : 'none';
-      document.getElementById('cfg-del-plan-confirm').disabled = blocked;
-      pendingDelPlanId = blocked ? null : btn.dataset.id;
-      if (blocked) {
-        var strong = document.createElement('strong');
-        strong.textContent = name;
-        document.getElementById('cfg-del-plan-blocked')
-          .replaceChildren(strong, document.createTextNode(' is in use and can\'t be deleted.'));
+      document.getElementById('cfg-del-plan-name-txt').textContent = name;
+      var inUse = document.getElementById('cfg-del-plan-in-use');
+      if (apis > 0 || subscriptions > 0) {
+        var parts = [];
+        if (subscriptions > 0) {
+          parts.push(subscriptions === 1 ? 'its subscription keeps working' : 'its ' + subscriptions + ' subscriptions keep working');
+        }
+        if (apis > 0) parts.push(apis === 1 ? 'the API that offers it keeps it' : 'the ' + apis + ' APIs that offer it keep it');
+        inUse.textContent = parts.join(', and ').replace(/^./, function(c) { return c.toUpperCase(); }) + '.';
+        inUse.style.display = '';
       } else {
-        document.getElementById('cfg-del-plan-name-txt').textContent = name;
+        inUse.style.display = 'none';
       }
+      pendingDelPlanId = btn.dataset.id;
       document.getElementById('cfg-delete-plan-modal').style.display = 'flex';
       return;
     }
@@ -114,19 +114,19 @@
   document.getElementById('cfg-delete-plan-modal').addEventListener('click', function(e){ if(e.target===this) this.style.display='none'; });
   document.getElementById('cfg-del-plan-confirm').addEventListener('click', function() {
     if (!pendingDelPlanId) return;
-    withButtonBusy(this, 'Deleting…', async function() {
+    withButtonBusy(this, 'Deprecating…', async function() {
       try {
         var res = await fetch(window.apiPortalApi.root('/subscription-plans/'+encodeURIComponent(pendingDelPlanId)), {
           method: 'DELETE',
           headers: { 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
         });
         if (res.ok || res.status===204) {
-          await showAlert('Plan deleted.', 'success');
+          await showAlert('Plan deprecated.', 'success');
           window.location.reload();
           return;
         }
         var err = await res.json().catch(function(){ return {}; });
-        await showAlert('Plan could not be deleted: '+(err.message||err.description||res.statusText), 'error');
+        await showAlert('Plan could not be deprecated: '+(err.message||err.description||res.statusText), 'error');
       } catch(e) { await showAlert('The portal could not be reached. Check your connection and try again.', 'error'); }
       document.getElementById('cfg-delete-plan-modal').style.display = 'none';
       pendingDelPlanId = null;

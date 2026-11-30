@@ -39,6 +39,11 @@ class SubscriptionPlan {
         if (subscriptionPlan.pricing) {
             this.pricing = new PlanPricing(subscriptionPlan.pricing);
         }
+        // A deprecated plan is kept for its subscriptions, read-only, and is not offered for new ones.
+        this.deprecated = Boolean(subscriptionPlan.deprecated_at);
+        if (subscriptionPlan.deprecated_at) {
+            this.deprecatedAt = new Date(subscriptionPlan.deprecated_at).toISOString();
+        }
         applyAudit(this, audit);
     }
 }

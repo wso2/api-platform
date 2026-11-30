@@ -60,20 +60,19 @@
   </div>
 </div>
 
-<!-- Delete Plan modal -->
+<!-- Deprecate Plan modal (DELETE /subscription-plans/{planId} deprecates the plan) -->
 <div class="cfg-modal-overlay" id="cfg-delete-plan-modal" style="display:none;">
   <div class="cfg-modal">
     <div class="cfg-modal-header">
-      <span class="cfg-modal-icon"><i class="bi bi-trash"></i></span>
-      <h2 class="cfg-modal-title">Delete Plan</h2>
+      <span class="cfg-modal-icon"><i class="bi bi-archive"></i></span>
+      <h2 class="cfg-modal-title">Deprecate Plan</h2>
     </div>
-    <p class="cfg-modal-body" id="cfg-del-plan-ask">Are you sure you want to delete <strong id="cfg-del-plan-name-txt"></strong>? This action can't be undone.</p>
-    {{!-- A plan an API offers, or that has subscriptions, can't be deleted: settings-plans.js shows this instead,
-          with Delete disabled. --}}
-    <p class="cfg-modal-body" id="cfg-del-plan-blocked" style="display:none;"></p>
+    <p class="cfg-modal-body" id="cfg-del-plan-ask">Deprecate <strong id="cfg-del-plan-name-txt"></strong>? It will no longer be offered for new subscriptions or added to APIs, and it can't be edited. This can't be undone.</p>
+    {{!-- settings-plans.js fills this in when APIs offer the plan or it has subscriptions: they keep working. --}}
+    <p class="cfg-modal-body" id="cfg-del-plan-in-use" style="display:none;"></p>
     <div class="cfg-modal-actions">
       <button type="button" class="cfg-btn-secondary" id="cfg-del-plan-cancel">Cancel</button>
-      <button type="button" class="cfg-btn-danger" id="cfg-del-plan-confirm">Delete plan</button>
+      <button type="button" class="cfg-btn-danger" id="cfg-del-plan-confirm">Deprecate plan</button>
     </div>
   </div>
 </div>

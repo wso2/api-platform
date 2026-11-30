@@ -29,7 +29,7 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
 
   @APIP-023 @type:smoke
   Scenario: An administrator manages plans and their limits
-    # An administrator manages a free plan with limits from creation to deletion
+    # An administrator manages a free plan with limits from creation to deprecation
     Given I generate a unique resource name from "portal-plan" and store it as "planId"
     And I generate a unique resource name from "portal-calls" and store it as "meterId"
     And a unique API Portal resource is created at "/meters" as "admin" with values and stored as "meterId":
@@ -68,10 +68,19 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     And the JSON response array field "limits" should have 0 items
     And the JSON response array field "conditions" should have 0 items
 
+    # Plans are never deleted: DELETE deprecates the plan, which is kept read-only
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 404
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
+    When I send an authenticated API Portal "PUT" request to "/subscription-plans" as "admin" with JSON values:
+      | id          | ${CTX:planId}             |
+      | displayName | Team again ${CTX:planId}  |
+    Then the response status code should be 409
+    And the JSON response field "code" should be "PLAN_DEPRECATED"
+    When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
+    Then the response status code should be 204
 
     # A plan created without an id gets a generated one
     Given I generate a unique resource name from "portal-plan" and store it as "planId"
@@ -165,7 +174,7 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     And the JSON response array field "conditions" should have 0 items
 
   @APIP-023 @type:negative @type:security
-  Scenario: Invalid plans are refused, plans are read-only for other roles, and a plan in use cannot be deleted
+  Scenario: Invalid plans are refused, plans are read-only for other roles, and a plan in use is deprecated, not deleted
     # A plan whose limit count is zero is refused with the reason and nothing is stored
     Given I generate a unique resource name from "portal-plan" and store it as "planId"
     And I generate a unique resource name from "portal-calls" and store it as "meterId"
@@ -298,7 +307,8 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:deniedPlanId}" as "admin"
     Then the response status code should be 404
 
-    # A free plan with a subscription can't be deleted or taken off its API, and the subscription keeps working
+    # A free plan with a subscription is deprecated, not deleted: it stays on its API and the subscription keeps
+    # working, but it can't be subscribed to anew, taken off the API while subscribed, or added to another API
     Given I generate a unique resource name from "portal-limit-plan" and store it as "planId"
     Given a unique API Portal resource is created at "/subscription-plans" as "admin" with values and stored as "planId":
       | id          | ${CTX:planId}                                                       |
@@ -313,8 +323,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     Given a developer subscription for API "${CTX:apiId}" using plan "${CTX:planId}" is created and stored as "subscriptionId"
 
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 409
-    And the JSON response field "code" should be "PLAN_IN_USE"
+    Then the response status code should be 204
+    When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
     When I update the API Portal API "${CTX:apiId}" from "resources/templates/api-portal-api.yaml" as "publisher" with definition "none" with values:
       | id                | ${CTX:apiId}    |
       | name              | ${CTX:apiId}    |
@@ -323,21 +335,30 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     And the response body should contain "has subscriptions to this API"
     When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
     Then the JSON response array "subscriptionPlans" should contain an item with "id" equal to "${CTX:planId}"
-    When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 200
     When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "developer"
     Then the response status code should be 200
     And the JSON response field "status" should be "ACTIVE"
     And the JSON response field "subscriptionPlanName" should be "Free ${CTX:planId}"
 
+    And a REST API is created in the API Portal and stored as "otherApiId"
+    When I update the API Portal API "${CTX:otherApiId}" from "resources/templates/api-portal-api.yaml" as "publisher" with definition "none" with values:
+      | id                | ${CTX:otherApiId}                       |
+      | name              | ${CTX:otherApiId}                       |
+      | subscriptionPlans | [{"id":"Gold"},{"id":"${CTX:planId}"}] |
+    Then the response status code should be 409
+    And the JSON response field "code" should be "PLAN_DEPRECATED"
+
     When I send an authenticated API Portal "DELETE" request to "/subscriptions/${CTX:subscriptionId}" as "developer"
     Then the response status code should be 200
+    When I send an authenticated API Portal "POST" request to "/subscriptions" as "developer" with JSON values:
+      | artifactId         | ${CTX:apiId}  |
+      | subscriptionPlanId | ${CTX:planId} |
+    Then the response status code should be 409
+    And the JSON response field "code" should be "PLAN_DEPRECATED"
     When I update the API Portal API "${CTX:apiId}" from "resources/templates/api-portal-api.yaml" as "publisher" with definition "none" with values:
       | id                | ${CTX:apiId}    |
       | name              | ${CTX:apiId}    |
       | subscriptionPlans | [{"id":"Gold"}] |
     Then the response status code should be 200
-    When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
-    Then the response status code should be 404
+    Then the response status code should be 200

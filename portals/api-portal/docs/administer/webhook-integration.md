@@ -40,7 +40,7 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `application.deleted` | An application was deleted | — |
 | `subscription_plan.created` | An administrator created a subscription plan | — |
 | `subscription_plan.updated` | A subscription plan's name, description or limits changed | — |
-| `subscription_plan.deleted` | A subscription plan was deleted | — |
+| `subscription_plan.deleted` | A subscription plan was deprecated (plans are never deleted) | — |
 | `meter.created` | An administrator created a meter | — |
 | `meter.updated` | A meter's name, description, type, event key or filter fields changed | — |
 | `meter.deleted` | A meter was deleted | — |
@@ -629,7 +629,7 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 
 ### `subscription_plan.deleted`
 
-Fired when a subscription plan is deleted. `data` carries only `handle`.
+Fired when a subscription plan is deprecated (`DELETE /subscription-plans/{planId}`): the plan is kept for its subscriptions and no longer offered for new ones. The event keeps its name for the Platform API, which deprecates the plan on it. `data` carries only `handle`.
 
 ### `meter.created` / `meter.updated`
 

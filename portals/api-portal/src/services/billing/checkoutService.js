@@ -291,6 +291,11 @@ async function startCheckout(req) {
     if (!api) throw new CheckoutError(404, 'API not found');
     const plan = (api.subscription_plans || []).find((p) => p.handle === planHandle);
     if (!plan) throw new CheckoutError(400, 'Subscription plan not found for this API');
+    // A deprecated plan keeps its subscriptions but can't be bought.
+    if (subscriptionPlanDao.isDeprecated(plan)) {
+        throw new CheckoutError(409, `The plan ${plan.display_name || plan.handle} is deprecated and can't be subscribed to.`,
+            'PLAN_DEPRECATED');
+    }
     const pricing = await planPricingDao.getByPlan(orgId, plan.uuid);
     if (!pricing) {
         throw new CheckoutError(400, 'This plan is free: subscribe to it directly.', 'FREE_PLAN');

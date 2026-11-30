@@ -273,9 +273,15 @@ CREATE TABLE dbo.subscription_plans (
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
     updated_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
+    -- Set when the plan is deprecated (DELETE /subscription-plans/{planId}). A deprecated plan is kept,
+    -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
+    deprecated_at DATETIME2(7) NULL,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
+-- Adds deprecated_at to a subscription_plans table from an earlier release.
+IF COL_LENGTH(N'dbo.subscription_plans', N'deprecated_at') IS NULL
+ALTER TABLE dbo.subscription_plans ADD deprecated_at DATETIME2(7) NULL;
 -- org_uuid is nullable -- filtered for the same NULL-handling reason as api_metadata above.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_org_handle' AND object_id = OBJECT_ID(N'dbo.subscription_plans'))
 CREATE UNIQUE INDEX uq_subscription_plan_org_handle ON dbo.subscription_plans(org_uuid, handle, portal_id) WHERE org_uuid IS NOT NULL;

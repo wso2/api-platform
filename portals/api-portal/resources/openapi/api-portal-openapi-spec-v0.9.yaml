@@ -490,7 +490,8 @@ paths:
         update returns `200` when every plan already existed and `201` when at least one plan was created. A plan
         created here may carry its `pricing`, saved with it in the same transaction. Pricing is given only when a plan
         is created: a plan that already exists keeps its pricing when it is updated without `pricing`, and the request
-        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists.
+        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists,
+        and with `409` and code `PLAN_DEPRECATED` when the plan is deprecated.
       operationId: putSubscriptionPlans
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionPlanBody"
@@ -536,23 +537,31 @@ paths:
     delete:
       tags:
         - Subscription Plans
-      summary: Delete a subscription plan
+      summary: Deprecate a subscription plan
       operationId: deleteSubscriptionPlan
       description: >-
-        Deletes a subscription plan by `planId`. A plan that an API offers, or that has subscriptions, is kept and
-        the request is refused with `409` and code `PLAN_IN_USE`, naming the plan, such as "The plan Gold is in use
-        and can't be deleted."
+        Deprecates a subscription plan by `planId`; plans are never deleted. A deprecated plan is kept with its
+        conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code
+        `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the
+        current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. Returns `503` when the
+        database has not been upgraded for deprecation yet.
       responses:
         "204":
-          description: Subscription plan deleted successfully.
+          description: Subscription plan deprecated, or already deprecated.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "503":
+          description: >-
+            The database has no `subscription_plans.deprecated_at` column yet: run this release's database schema
+            script.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
       security:
         - OAuth2Security:
             - dp:subscription_plan:delete
@@ -4966,7 +4975,7 @@ components:
     SubscriptionPlanPutConflict:
       description: >-
         The request conflicts with an existing plan. Code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan
-        that already exists.
+        that already exists, and `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited.
       content:
         application/json:
           schema:
@@ -4978,6 +4987,12 @@ components:
                 status: error
                 code: PLAN_PRICING_LOCKED
                 message: The plan gold already exists; its pricing can't be updated once a plan is created.
+            planDeprecated:
+              summary: The plan is deprecated
+              value:
+                status: error
+                code: PLAN_DEPRECATED
+                message: The plan Gold is deprecated and can't be edited.
     UnsupportedMediaType:
       description: Unsupported request media type.
       content:
@@ -6254,6 +6269,15 @@ components:
             - $ref: "#/components/schemas/PlanPricing"
           description: >-
             What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.
+        deprecated:
+          type: boolean
+          description: >-
+            Whether the plan is deprecated (`DELETE /subscription-plans/{planId}`). A deprecated plan is kept, read-only,
+            for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.
+        deprecatedAt:
+          type: string
+          format: date-time
+          description: When the plan was deprecated; absent for a current plan.
         createdBy:
           type: string
           description: >-

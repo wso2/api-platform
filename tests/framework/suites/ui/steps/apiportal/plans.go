@@ -48,7 +48,7 @@ func (u *Steps) registerPlanSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the administrator raises that plan's per-minute limit$`, u.editFreePlanLimit)
 	sc.Step(`^the administrator offers that plan on an API in the settings$`, u.offerPlanOnAPI)
 	sc.Step(`^the API page shows that plan's card with both of its limits$`, u.planCardOnAPIPage)
-	sc.Step(`^that plan cannot be deleted while a developer subscribes to it$`, u.planDeleteRefused)
+	sc.Step(`^that plan is deprecated, not deleted, while a developer subscribes to it$`, u.planDeprecatedWhileSubscribed)
 }
 
 // addFreePlan adds a plan with a request-count condition of two limits, refusing a limit count that
@@ -292,9 +292,10 @@ func (u *Steps) planCardOnAPIPage(ctx context.Context) error {
 	return u.expect.Locator(lines).ToHaveCount(2)
 }
 
-// planDeleteRefused subscribes the developer to the plan, then checks as the administrator that
-// the delete dialog explains the plan is in use and offers no delete, and that the plan is kept.
-func (u *Steps) planDeleteRefused(ctx context.Context) error {
+// planDeprecatedWhileSubscribed subscribes the developer to the plan, then checks as the
+// administrator that the deprecate dialog says the subscription keeps working, and that deprecating
+// keeps the plan, marked Deprecated and read-only.
+func (u *Steps) planDeprecatedWhileSubscribed(ctx context.Context) error {
 	planID, err := resolveText(ctx, keyBillingPlan)
 	if err != nil {
 		return err
@@ -331,24 +332,39 @@ func (u *Steps) planDeleteRefused(ctx context.Context) error {
 	if err := row.Locator(".cfg-plan-delete-btn").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-blocked")).ToHaveText(name + " is in use and can't be deleted."); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-name-txt")).ToHaveText(name); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-ask")).ToBeHidden(); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-in-use")).ToContainText("Its subscription keeps working"); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-confirm")).ToBeDisabled(); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-confirm")).ToBeEnabled(); err != nil {
 		return err
 	}
-	if err := page.Locator("#cfg-del-plan-cancel").Click(); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deprecated."); err != nil {
 		return err
 	}
-	status, _, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
+	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(row.Locator(".cfg-plan-edit-btn")).ToHaveCount(0); err != nil {
+		return fmt.Errorf("a deprecated plan should not be editable: %w", err)
+	}
+	status, body, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
 	if err != nil {
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("GET /subscription-plans/%s = %d after the refused delete, want 200", planID, status)
+		return fmt.Errorf("GET /subscription-plans/%s = %d after deprecating it, want 200", planID, status)
+	}
+	var plan struct {
+		Deprecated bool `json:"deprecated"`
+	}
+	if err := decodeJSONBody(body, &plan); err != nil {
+		return err
+	}
+	if !plan.Deprecated {
+		return fmt.Errorf("GET /subscription-plans/%s: deprecated = false, want true", planID)
 	}
 	return nil
 }

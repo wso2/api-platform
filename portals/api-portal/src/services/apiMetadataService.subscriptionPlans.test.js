@@ -69,6 +69,8 @@ function call(handler, body, files) {
 }
 
 const inTransaction = (t) => t.mock.method(db, 'withTransaction', (fn) => fn({}));
+// An update first checks that the plan is not deprecated: here no plan is.
+const noDeprecatedPlan = (t) => t.mock.method(subscriptionPlanDao, 'getByName', async () => null);
 
 test('bulk create refuses an empty list with 400', async () => {
     const res = await call(addSubscriptionPlans, []);
@@ -91,6 +93,7 @@ test('bulk update refuses an empty list with 400', async () => {
 
 test('bulk update answers 500 when a plan was not saved', async (t) => {
     inTransaction(t);
+    noDeprecatedPlan(t);
     t.mock.method(subscriptionPlanDao, 'put', async () => ({}));
 
     const res = await call(putSubscriptionPlans, [{ id: 'gold', displayName: 'Gold' }]);
@@ -125,6 +128,7 @@ test('a plan in a YAML list takes its metadata.name as its id', async (t) => {
 
 test('a plan updated from YAML is found by its metadata.name', async (t) => {
     inTransaction(t);
+    noDeprecatedPlan(t);
     const handles = handlesSaved(t, 'put');
     await call(putSubscriptionPlans, {}, yamlFile('kind: SubscriptionPlan\nmetadata:\n  name: gold\nspec:\n  displayName: Gold plus\n'));
     assert.deepStrictEqual(handles, ['gold']);

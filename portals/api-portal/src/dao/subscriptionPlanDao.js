@@ -364,36 +364,47 @@ const update = async (orgId, planId, plan, updatedBy, t) => {
   return findPlanByUuid(orgId, planId, t);
 };
 
-/**
- * Deletes the plan unless subscriptions use it. Resolves to `{ deleted, subscriptionCount }`:
- * `deleted` is 1 when the plan was deleted, and 0 when it was not found or has subscriptions;
- * `subscriptionCount` is how many subscriptions it has. Run it inside a transaction: on PostgreSQL
- * and SQL Server the plan row is locked before the count, so no subscription can be added before
- * the delete. SQLite runs one write transaction at a time, so it needs no lock.
+/** Whether the plan (a subscription_plans row) is deprecated. A database not upgraded yet has no deprecated_at: every plan is current. */
+const isDeprecated = (plan) => Boolean(plan && plan.deprecated_at);
+
+/*
+ * Whether subscription_plans has deprecated_at. PostgreSQL and SQL Server get it when the operator
+ * runs this release's schema script, SQLite at startup (db/sqliteColumns.js). Checked again on each
+ * deprecation until it is found. Reads need no check: a row without the column reads as current.
  */
-const deletePlan = async (orgId, planName, t) => {
-  const exec = t || db;
+let hasDeprecatedAt = false;
+
+const deprecatedAtExists = async (exec) => {
+  if (hasDeprecatedAt) return true;
   const dialect = db.getDialect();
-  const lockHint = dialect === 'mssql' ? ' WITH (UPDLOCK, ROWLOCK)' : '';
-  const forUpdate = dialect === 'postgres' ? ' FOR UPDATE' : '';
-  const plan = await exec.queryOne(
-    `SELECT uuid FROM ${SUBSCRIPTION_PLANS_TABLE}${lockHint} WHERE handle = ? AND org_uuid = ? AND portal_id = ?${forUpdate}`,
-    [planName, orgId, getPortalId()]
-  );
-  if (!plan) return { deleted: 0, subscriptionCount: 0 };
+  const sql = dialect === 'postgres'
+    ? 'SELECT 1 AS found FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?'
+    : dialect === 'mssql'
+      ? 'SELECT 1 AS found FROM sys.columns WHERE object_id = OBJECT_ID(?) AND name = ?'
+      : 'SELECT 1 AS found FROM pragma_table_info(?) WHERE name = ?';
+  hasDeprecatedAt = Boolean(await exec.queryOne(sql, [SUBSCRIPTION_PLANS_TABLE, 'deprecated_at']));
+  return hasDeprecatedAt;
+};
 
-  const { n } = await exec.queryOne(
-    'SELECT COUNT(*) AS n FROM subscriptions WHERE plan_uuid = ? AND org_uuid = ? AND portal_id = ?',
-    [plan.uuid, orgId, getPortalId()]
-  );
-  const subscriptionCount = Number(n);
-  if (subscriptionCount > 0) return { deleted: 0, subscriptionCount };
-
+/**
+ * Deprecates the plan: it is kept, with its conditions, pricing, API offers and subscriptions, and
+ * is no longer offered for new subscriptions. Resolves to 1 when the plan was deprecated now, and 0
+ * when it was already deprecated or not found. Throws 503 when the database has no deprecated_at
+ * column yet.
+ */
+const deprecate = async (orgId, planId, updatedBy, t) => {
+  const exec = t || db;
+  if (!(await deprecatedAtExists(exec))) {
+    throw new CustomError(503, 'Service Unavailable',
+      'The database has no subscription_plans.deprecated_at column; run this release\'s database schema script to deprecate plans.');
+  }
+  const now = new Date();
   const { rowCount } = await exec.execute(
-    `DELETE FROM ${SUBSCRIPTION_PLANS_TABLE} WHERE uuid = ? AND org_uuid = ? AND portal_id = ?`,
-    [plan.uuid, orgId, getPortalId()]
+    `UPDATE ${SUBSCRIPTION_PLANS_TABLE} SET deprecated_at = ?, updated_by = ?, updated_at = ?
+     WHERE uuid = ? AND org_uuid = ? AND portal_id = ? AND deprecated_at IS NULL`,
+    [now, updatedBy, now, planId, orgId, getPortalId()]
   );
-  return { deleted: rowCount, subscriptionCount: 0 };
+  return rowCount;
 };
 
 /**
@@ -425,27 +436,6 @@ const getByName = async (orgId, planName, t) => {
  * where: {uuid: apiId}}, ...PLAN_INCLUDE]` shape. Intentionally not scoped by
  * org_uuid — the original Sequelize query wasn't either.
  */
-/** How many APIs offer the plan. */
-const countApis = async (orgId, planUuid, t) => {
-  const exec = t || db;
-  const { n } = await exec.queryOne(
-    `SELECT COUNT(*) AS n FROM ${API_SUBSCRIPTION_PLAN_MAPPINGS_TABLE} m
-     JOIN ${SUBSCRIPTION_PLANS_TABLE} sp ON sp.uuid = m.plan_uuid AND sp.portal_id = m.portal_id
-     WHERE m.plan_uuid = ? AND sp.org_uuid = ? AND m.portal_id = ?`,
-    [planUuid, orgId, getPortalId()]
-  );
-  return Number(n);
-};
-
-/** How many subscriptions the plan has. */
-const countSubscriptions = async (orgId, planUuid) => {
-  const { n } = await db.queryOne(
-    'SELECT COUNT(*) AS n FROM subscriptions WHERE plan_uuid = ? AND org_uuid = ? AND portal_id = ?',
-    [planUuid, orgId, getPortalId()]
-  );
-  return Number(n);
-};
-
 /** How many subscriptions each of the organization's plans has, as a Map of plan uuid to count; plans with none are left out. */
 const countSubscriptionsByPlan = async (orgId) => {
   const rows = await db.query(
@@ -458,7 +448,7 @@ const countSubscriptionsByPlan = async (orgId) => {
 /**
  * How many subscriptions each of the plans has to the API, as a Map of plan uuid to count (a plan
  * with none is absent). Given a transaction `t`, on PostgreSQL and SQL Server the plan rows are
- * locked before the count, as in deletePlan, so no subscription to these plans can be added until
+ * locked before the count, so no subscription to these plans can be added until
  * the transaction ends.
  */
 const countApiSubscriptions = async (orgId, apiId, planUuids, t) => {
@@ -498,10 +488,13 @@ const listByApi = async (apiId, t) => {
 
 const list = async (orgId, t) => {
   const exec = t || db;
-  const plans = await exec.query(
+  const rows = await exec.query(
     `SELECT * FROM ${SUBSCRIPTION_PLANS_TABLE} WHERE org_uuid = ? AND portal_id = ? ORDER BY handle`,
     [orgId, getPortalId()]
   );
+  // Current plans first, then deprecated ones, each by handle. Sorted here rather than in SQL, so a
+  // database without deprecated_at still lists its plans.
+  const plans = [...rows.filter((p) => !isDeprecated(p)), ...rows.filter(isDeprecated)];
   await attachDetails(plans, t);
   return plans;
 };
@@ -537,13 +530,12 @@ module.exports = {
     createMany,
     put,
     update,
-    delete: deletePlan,
+    deprecate,
+    isDeprecated,
     getByName,
     getByUuid: findPlanByUuid,
     setRefId,
     listByApi,
-    countSubscriptions,
-    countApis,
     countApiSubscriptions,
     countSubscriptionsByPlan,
     list,

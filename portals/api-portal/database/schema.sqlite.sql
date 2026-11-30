@@ -234,6 +234,11 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- Set when the plan is deprecated (DELETE /subscription-plans/{planId}). A deprecated plan is kept,
+    -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
+    -- SQLite has no ADD COLUMN IF NOT EXISTS: the portal adds it at startup to a table from an earlier
+    -- release (src/db/sqliteColumns.js).
+    deprecated_at DATETIME,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );

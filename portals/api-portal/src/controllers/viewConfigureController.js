@@ -187,7 +187,7 @@ const loadSettingsPage = async (req, res) => {
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
-            // A plan an API offers, or that has subscriptions, can't be deleted: the delete dialog says it is in use.
+            // How many APIs offer each plan and how many subscriptions it has, which the deprecate dialog says.
             const apiCounts = new Map();
             for (const api of allAPIs) {
                 for (const plan of api.subscription_plans || []) {
@@ -201,6 +201,8 @@ const loadSettingsPage = async (req, res) => {
                 planId: p.handle,
                 planName: p.handle,
                 displayName: p.display_name,
+                // Listed after the current plans (subscriptionPlanDao.list), read-only, and not offered to APIs.
+                deprecated: subscriptionPlanDao.isDeprecated(p),
                 description: p.description || '',
                 refId: p.ref_id || '',
                 limits: (p.limits || []).map(l => ({

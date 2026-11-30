@@ -1396,8 +1396,8 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A paid plan is left out unless
- * the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, and
+ * a paid plan is left out unless the API can sell it now (see services/billing/billingVisibility.js).
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
@@ -1416,6 +1416,8 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            // A deprecated plan keeps its subscriptions but is not offered for new ones.
+            if (subscriptionPlanDao.isDeprecated(planRow)) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
             if (subscriptionPlan.paid) {
                 // Loaded once, and only when the API offers a paid plan.

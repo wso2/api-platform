@@ -77,7 +77,7 @@ func (u *Steps) registerBillingSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the administrator is sent to set up billing when pricing a plan without it$`, u.paidPlanNeedsBilling)
 	sc.Step(`^the administrator prices a flat rate plan in the settings, correcting its limits and amount$`,
 		u.priceFlatRatePlanInSettings)
-	sc.Step(`^the administrator edits that plan, and deletes it$`, u.editAndDeletePlan)
+	sc.Step(`^the administrator edits that plan, and deprecates it$`, u.editAndDeprecatePlan)
 	sc.Step(`^the administrator prices a usage based plan in the settings, correcting each price$`,
 		u.priceUsagePlanInSettings)
 }
@@ -1075,8 +1075,9 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	return u.registerPlan(ctx, page, name)
 }
 
-// editAndDeletePlan renames the plan's description, its pricing shown read-only, then deletes it.
-func (u *Steps) editAndDeletePlan(ctx context.Context) error {
+// editAndDeprecatePlan renames the plan's description, its pricing shown read-only, then deprecates
+// it: the plan stays listed, marked Deprecated, with no actions.
+func (u *Steps) editAndDeprecatePlan(ctx context.Context) error {
 	name, err := resolveText(ctx, keyBillingPlanName)
 	if err != nil {
 		return err
@@ -1113,10 +1114,13 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-del-plan-name-txt")).ToHaveText(name); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deleted."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deprecated."); err != nil {
 		return err
 	}
-	return u.expect.Locator(row).ToHaveCount(0)
+	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
+		return err
+	}
+	return u.expect.Locator(row.Locator(".cfg-row-actions")).ToHaveCount(0)
 }
 
 // priceBox is one usage price of the plan form, numbered from 1.

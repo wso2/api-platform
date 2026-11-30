@@ -26,6 +26,7 @@ const { buildOutboundAgents } = require('./config/httpClientOptions');
 const webhookDispatcher = require('./services/webhooks/dispatcher');
 const webhookDeliveryWorker = require('./services/webhooks/deliveryWorker');
 const db = require('./db/driver');
+const sqliteColumns = require('./db/sqliteColumns');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
@@ -146,6 +147,9 @@ async function ensureSchema() {
     for (const statement of splitSchemaStatements(schemaSql)) {
         await db.execute(statement);
     }
+    // Columns this release adds to tables a database from an earlier release already has.
+    const added = await sqliteColumns.ensureColumns(db);
+    if (added.length > 0) logger.info('Database: SQLite columns added', { columns: added });
     logger.info('Database: SQLite schema ensured ✓');
 }
 

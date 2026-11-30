@@ -72,7 +72,7 @@ const UPSERT_SQL = db.buildUpsert(
  * lock is what makes them queue instead. The application row is the thing to
  * lock because the invariant belongs to the application, not to either key.
  *
- * Locked per dialect, as `subscriptionPlanDao.deletePlan` already does it:
+ * Locked per dialect, as `subscriptionPlanDao.countApiSubscriptions` already does it:
  * PostgreSQL takes `FOR UPDATE`, SQL Server `UPDLOCK, ROWLOCK`, and SQLite needs
  * neither — its adapter holds a process-wide lock for the whole BEGIN..COMMIT
  * window, so transactions there are already serialized.
