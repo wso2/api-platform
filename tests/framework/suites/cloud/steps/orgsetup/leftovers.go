@@ -23,7 +23,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -142,9 +141,9 @@ func (f *Finalizer) Finalize(ctx context.Context) ([]string, error) {
 	if !f.finals.Tracked() || len(bases) == 0 {
 		return nil, nil
 	}
-	token := strings.TrimSpace(os.Getenv(cloudbase.CloudConsoleAccessTokenEnv))
-	if token == "" {
-		return nil, fmt.Errorf("cloud run finalizer: environment variable %s is required to look for leftovers", cloudbase.CloudConsoleAccessTokenEnv)
+	token, err := cloudbase.ConsoleToken()
+	if err != nil {
+		return nil, fmt.Errorf("cloud run finalizer: looking for leftovers: %w", err)
 	}
 
 	var removed []string
@@ -316,7 +315,7 @@ func portalSweeps(client *httpx.Client, base, token string, owns func(names []st
 						resp, err := client.Do(ctx, httpx.Request{
 							Method:  method,
 							URL:     cloudbase.CloudAPIURL(base, path),
-							Headers: map[string]string{"Authorization": "Bearer " + token},
+							Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(token)},
 						}, 0, 0)
 						if err != nil {
 							return false, retry.Transient(err)
@@ -391,7 +390,7 @@ func portalPublications(ctx context.Context, client *httpx.Client, base, token s
 				resp, err := client.Do(ctx, httpx.Request{
 					Method:  http.MethodGet,
 					URL:     cloudbase.CloudAPIURL(base, target.Path("/publication")),
-					Headers: map[string]string{"Authorization": "Bearer " + token},
+					Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(token)},
 				}, 0, 0)
 				switch {
 				case err != nil:

@@ -1657,3 +1657,64 @@ func TestStarterRunsWithoutAPortalAdministratorAndSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupSendsAReplacedTokenFileOnItsNextRequest(t *testing.T) {
+	path := cloudbase.WriteTokenFile(t, "", "first-token")
+	t.Setenv(cloudbase.CloudConsoleAccessTokenFileEnv, path)
+	recorder := &cloudbase.AuthorizationRecorder{}
+	client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second})
+	base := cloudbase.RecordingServer(t, recorder)
+
+	_, err := cloudbase.ListCollection(context.Background(), client, base, "token-at-start", "/subscription-plans")
+	require.NoError(t, err)
+	cloudbase.WriteTokenFile(t, path, "second-token")
+	require.NoError(t, deleteLeftover(context.Background(), client, base, "token-at-start", "/subscription-plans", "syn-plan-1"))
+
+	require.Equal(t, []string{"Bearer first-token", "Bearer second-token"}, recorder.Headers())
+}
+
+func TestStarterSendsTheTokenTheFileHoldsWhenAScenarioAsks(t *testing.T) {
+	t.Setenv(cloudbase.CloudConsoleAccessTokenEnv, "")
+	t.Setenv(cloudbase.CloudGatewayPinEnv, "")
+	path := cloudbase.WriteTokenFile(t, "", "token-at-start")
+	t.Setenv(cloudbase.CloudConsoleAccessTokenFileEnv, path)
+	recorder := &cloudbase.AuthorizationRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(recorder.Handler))
+	t.Cleanup(server.Close)
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	starter.pollInterval = retry.BaseInterval
+	require.NoError(t, starter.StartAt(context.Background(), server.URL))
+
+	cloudbase.WriteTokenFile(t, path, "token-later-in-the-run")
+	// Whether the project is found does not matter here, only the token the starter sends.
+	_ = starter.checkScenario(context.Background(), "a scenario that needs its project", []precondition{projectOneNeed})
+
+	sent := recorder.Headers()
+	require.NotEmpty(t, sent)
+	for _, header := range sent {
+		require.Equal(t, "Bearer token-later-in-the-run", header)
+	}
+}
+
+func TestFinalizerSendsTheTokenTheFileHoldsAtTheEnd(t *testing.T) {
+	t.Setenv(cloudbase.CloudConsoleAccessTokenEnv, "")
+	path := cloudbase.WriteTokenFile(t, "", "token-at-start")
+	t.Setenv(cloudbase.CloudConsoleAccessTokenFileEnv, path)
+	recorder := &cloudbase.AuthorizationRecorder{}
+	topo := cloudbase.CloudAPIStub(t, recorder.Handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+	finalizer := NewFinalizer()
+	finalizer.Watch(base, "abcde234")
+
+	cloudbase.WriteTokenFile(t, path, "token-at-the-end")
+	_, err = finalizer.Finalize(context.Background())
+	require.NoError(t, err)
+
+	sent := recorder.Headers()
+	require.NotEmpty(t, sent)
+	for _, header := range sent {
+		require.Equal(t, "Bearer token-at-the-end", header)
+	}
+}

@@ -540,3 +540,57 @@ func TestSignInAsSignsAPortalUserInAndReportsARefusal(t *testing.T) {
 	_, err = signInAs(context.Background(), site.client(), portal, portalAdminUsername, "Wrong-Pw9!")
 	require.ErrorContains(t, err, "refused the sign-in of "+portalAdminUsername)
 }
+
+func TestIdentityPlatformReadsItsTokenFile(t *testing.T) {
+	t.Setenv(cloudIAMAccessTokenEnv, "")
+	t.Setenv(cloudIAMAPIURLEnv, "https://iam.example.com/iam/v1")
+	t.Setenv(cloudIAMAccessTokenFileEnv, cloudbase.WriteTokenFile(t, "", "iam-token"))
+
+	identity, err := identityPlatformFromEnv(httpx.NewClient(httpx.Options{Timeout: time.Second}))
+	require.NoError(t, err)
+	require.Equal(t, "iam-token", identity.token)
+}
+
+func TestIdentityPlatformSendsAReplacedTokenFileOnItsNextRequest(t *testing.T) {
+	path := cloudbase.WriteTokenFile(t, "", "first-token")
+	t.Setenv(cloudIAMAccessTokenFileEnv, path)
+	recorder := &cloudbase.AuthorizationRecorder{}
+	identity := identityPlatform{client: httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}),
+		base: cloudbase.RecordingServer(t, recorder), token: "token-at-start"}
+
+	_, err := identity.do(context.Background(), http.MethodGet, "/organization-units", nil)
+	require.NoError(t, err)
+	cloudbase.WriteTokenFile(t, path, "second-token")
+	_, err = identity.do(context.Background(), http.MethodGet, "/organization-units", nil)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"Bearer first-token", "Bearer second-token"}, recorder.Headers())
+}
+
+func TestPortalDeleteRetrySendsAReplacedTokenFile(t *testing.T) {
+	fastPortalPolls(t)
+	path := cloudbase.WriteTokenFile(t, "", "first-token")
+	t.Setenv(cloudbase.CloudConsoleAccessTokenFileEnv, path)
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, r.Header.Get("Authorization"))
+		if len(sent) == 1 {
+			// The portal is still being built; the token file is replaced before the retry.
+			cloudbase.WriteTokenFile(t, path, "second-token")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(server.Close)
+
+	require.NoError(t, deletePortal(context.Background(), httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}),
+		server.URL, "token-at-start", "syn-portal-1", time.Minute))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"Bearer first-token", "Bearer second-token"}, sent)
+}

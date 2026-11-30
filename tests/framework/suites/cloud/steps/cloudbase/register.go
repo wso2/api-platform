@@ -64,8 +64,11 @@ const (
 	keyGatewayDeleteStatus     = "cloudGatewayDeleteStatus"
 	KeyDeployedTargets         = "cloudDeployedTargets"
 	CloudConsoleAccessTokenEnv = "CLOUD_CONSOLE_ACCESS_TOKEN"
-	CloudGatewayPinEnv         = "CLOUD_GATEWAY_ID"
-	ResourceActor              = "apip-console"
+	// CloudConsoleAccessTokenFileEnv names a file holding the console token. Whoever runs the suite
+	// replaces the file before the token in it expires, so a run can outlive any one token.
+	CloudConsoleAccessTokenFileEnv = "CLOUD_CONSOLE_ACCESS_TOKEN_FILE"
+	CloudGatewayPinEnv             = "CLOUD_GATEWAY_ID"
+	ResourceActor                  = "apip-console"
 )
 
 // ManagedGatewaysCollection is the collection a managed gateway is listed in and deleted from.
@@ -168,7 +171,7 @@ func DeleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 		Method: http.MethodDelete,
 		URL:    cloudResourceURL(base, collection, id),
 		Headers: map[string]string{
-			"Authorization": "Bearer " + bearer,
+			"Authorization": "Bearer " + LiveConsoleToken(bearer),
 		},
 	}, 0, 0)
 	if err != nil {
@@ -180,8 +183,13 @@ func DeleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 	return ResponseError(resp)
 }
 
-// BearerToken returns the console token of the run.
+// BearerToken returns the console token a request sends. A token file is read on every call,
+// because the file is replaced as its token nears expiry; a token from the environment is read
+// once and kept in the context.
 func BearerToken(ctx context.Context) (string, error) {
+	if strings.TrimSpace(os.Getenv(CloudConsoleAccessTokenFileEnv)) != "" {
+		return ConsoleToken()
+	}
 	if token, err := tcontext.ResolveString(ctx, keyToken); err == nil && strings.TrimSpace(token) != "" {
 		return token, nil
 	}
@@ -193,6 +201,53 @@ func BearerToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+// ConsoleToken returns the console token to send now, for a caller that holds no scenario context.
+func ConsoleToken() (string, error) {
+	return CurrentToken(CloudConsoleAccessTokenEnv, CloudConsoleAccessTokenFileEnv)
+}
+
+// CurrentToken returns the token to send now. When fileEnv names a file, the file is read on every
+// call and its token wins; otherwise tokenEnv's value is returned. Errors name the variables and
+// never include a token.
+func CurrentToken(tokenEnv, fileEnv string) (string, error) {
+	if path := strings.TrimSpace(os.Getenv(fileEnv)); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading the token file %s names: %w", fileEnv, err)
+		}
+		token := strings.TrimSpace(string(raw))
+		if token == "" {
+			return "", fmt.Errorf("the token file %s names is empty", fileEnv)
+		}
+		return token, nil
+	}
+	token := strings.TrimSpace(os.Getenv(tokenEnv))
+	if token == "" {
+		return "", fmt.Errorf("environment variable %s is required", tokenEnv)
+	}
+	return token, nil
+}
+
+// LiveConsoleToken returns the console token a request sends now; see LiveToken. The request
+// helpers that take a token only ever carry the console token, so they pass it through here.
+func LiveConsoleToken(held string) string {
+	return LiveToken(held, CloudConsoleAccessTokenFileEnv)
+}
+
+// LiveToken returns the token a request sends now: the one the file fileEnv names holds, or held
+// when no file is set or it cannot be read. It is called as each request is built, so a poll or a
+// sweep that outlives one token sends the token the file holds at that moment.
+func LiveToken(held, fileEnv string) string {
+	if strings.TrimSpace(os.Getenv(fileEnv)) == "" {
+		return held
+	}
+	token, err := CurrentToken("", fileEnv)
+	if err != nil {
+		return held
+	}
+	return token
 }
 
 // ResponseError turns an unexpected cloud API response into an error.

@@ -1267,7 +1267,7 @@ func RestoreDefaultDeleter(topo *frameworkruntime.Topology, client *httpx.Client
 			return client.Do(ctx, httpx.Request{
 				Method:  method,
 				URL:     cloudbase.CloudAPIURL(base, path),
-				Headers: map[string]string{"Authorization": "Bearer " + bearer, "Content-Type": "application/json"},
+				Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(bearer), "Content-Type": "application/json"},
 				Body:    payload,
 			}, 0, 0)
 		}, resource.ID)

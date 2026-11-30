@@ -28,9 +28,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -335,4 +338,45 @@ func RestAPISteps(t *testing.T) (*Steps, context.Context, *tcontext.Local, *Rest
 	steps, ctx, local, _ := CloudSteps(t, func(w http.ResponseWriter, r *http.Request) { stub.handler(w, r) })
 	local.Set(KeyAPIID, "api-1")
 	return steps, ctx, local, stub
+}
+
+// WriteTokenFile writes token to a file in a test directory and returns its path. An empty path
+// names a new file.
+func WriteTokenFile(t *testing.T, path, token string) string {
+	t.Helper()
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "token")
+	}
+	require.NoError(t, os.WriteFile(path, []byte(token+"\n"), 0o600))
+	return path
+}
+
+// AuthorizationRecorder answers every request with an empty list and keeps the Authorization
+// header of each.
+type AuthorizationRecorder struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+// Handler answers a request and records its Authorization header.
+func (r *AuthorizationRecorder) Handler(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	r.sent = append(r.sent, req.Header.Get("Authorization"))
+	r.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{}})
+}
+
+// Headers returns the Authorization header of every request so far.
+func (r *AuthorizationRecorder) Headers() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
+// RecordingServer starts a server that answers like AuthorizationRecorder and returns its URL.
+func RecordingServer(t *testing.T, recorder *AuthorizationRecorder) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(recorder.Handler))
+	t.Cleanup(server.Close)
+	return server.URL
 }

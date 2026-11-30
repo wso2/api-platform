@@ -104,7 +104,7 @@ func getListPage(ctx context.Context, client *httpx.Client, target, token string
 			resp, err := client.Do(ctx, httpx.Request{
 				Method:  http.MethodGet,
 				URL:     target,
-				Headers: map[string]string{"Authorization": "Bearer " + token},
+				Headers: map[string]string{"Authorization": "Bearer " + LiveConsoleToken(token)},
 			}, 0, 0)
 			if err != nil {
 				return nil, retry.Transient(err)

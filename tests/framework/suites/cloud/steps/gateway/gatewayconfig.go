@@ -583,7 +583,7 @@ func (s *Steps) sendConfigurationWrite(ctx context.Context, token, id string, va
 	return s.Client.Do(ctx, httpx.Request{
 		Method:  http.MethodPut,
 		URL:     target,
-		Headers: map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+		Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(token), "Content-Type": "application/json"},
 		Body:    raw,
 	}, 0, 0)
 }

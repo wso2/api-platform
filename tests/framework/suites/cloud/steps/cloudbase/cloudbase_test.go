@@ -63,6 +63,81 @@ func TestBearerTokenRequiresEnvironmentToken(t *testing.T) {
 	require.ErrorContains(t, err, CloudConsoleAccessTokenEnv)
 }
 
+func TestBearerTokenReadsTheTokenFileOnEveryCall(t *testing.T) {
+	t.Setenv(CloudConsoleAccessTokenEnv, "env-token")
+	path := WriteTokenFile(t, "", "first-token")
+	t.Setenv(CloudConsoleAccessTokenFileEnv, path)
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	local, _ := tcontext.LocalOf(ctx)
+	local.Set(keyToken, "token-kept-from-an-earlier-step")
+
+	token, err := BearerToken(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "first-token", token, "the file wins over the environment and the context")
+
+	WriteTokenFile(t, path, "second-token")
+	token, err = BearerToken(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "second-token", token, "a replaced file is read again")
+}
+
+func TestBearerTokenReportsAnUnreadableOrEmptyTokenFile(t *testing.T) {
+	t.Setenv(CloudConsoleAccessTokenEnv, "env-token")
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+
+	t.Setenv(CloudConsoleAccessTokenFileEnv, filepath.Join(t.TempDir(), "missing"))
+	_, err := BearerToken(ctx)
+	require.ErrorContains(t, err, CloudConsoleAccessTokenFileEnv)
+
+	t.Setenv(CloudConsoleAccessTokenFileEnv, WriteTokenFile(t, "", "  "))
+	_, err = BearerToken(ctx)
+	require.ErrorContains(t, err, "is empty")
+	require.NotContains(t, err.Error(), "env-token")
+}
+
+func TestLiveTokenUsesTheFileOnlyWhenItCanBeRead(t *testing.T) {
+	t.Setenv(CloudConsoleAccessTokenFileEnv, "")
+	require.Equal(t, "held-token", LiveConsoleToken("held-token"), "no file: the token given is sent")
+
+	t.Setenv(CloudConsoleAccessTokenFileEnv, WriteTokenFile(t, "", "file-token"))
+	require.Equal(t, "file-token", LiveConsoleToken("held-token"))
+
+	t.Setenv(CloudConsoleAccessTokenFileEnv, filepath.Join(t.TempDir(), "missing"))
+	require.Equal(t, "held-token", LiveConsoleToken("held-token"), "an unreadable file keeps the token given")
+}
+
+func TestListingSendsAReplacedTokenFileOnItsNextRequest(t *testing.T) {
+	path := WriteTokenFile(t, "", "first-token")
+	t.Setenv(CloudConsoleAccessTokenFileEnv, path)
+	recorder := &AuthorizationRecorder{}
+	client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second})
+	base := RecordingServer(t, recorder)
+
+	_, err := ListCollection(context.Background(), client, base, "token-at-start", "/subscription-plans")
+	require.NoError(t, err)
+	WriteTokenFile(t, path, "second-token")
+	_, err = ListCollection(context.Background(), client, base, "token-at-start", "/subscription-plans")
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"Bearer first-token", "Bearer second-token"}, recorder.Headers())
+}
+
+func TestPlatformAPISendsAReplacedTokenFileOnItsNextRequest(t *testing.T) {
+	path := WriteTokenFile(t, "", "first-token")
+	t.Setenv(CloudConsoleAccessTokenFileEnv, path)
+	recorder := &AuthorizationRecorder{}
+	platform := OrganisationAPI{Client: httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}),
+		Base: RecordingServer(t, recorder), Token: "token-at-start"}
+
+	_, err := platform.Get(context.Background(), "/managed-gateways/gw-1")
+	require.NoError(t, err)
+	WriteTokenFile(t, path, "second-token")
+	_, err = platform.Get(context.Background(), "/managed-gateways/gw-1")
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"Bearer first-token", "Bearer second-token"}, recorder.Headers())
+}
+
 func TestCloudAPIURLUsesResolvedEndpointAsBase(t *testing.T) {
 	require.Equal(t,
 		"https://cloud.example.com/apip-platform-api-apip-platform-api-endpoint/api/v0.9/projects",

@@ -54,7 +54,7 @@ func (p OrganisationAPI) Do(ctx context.Context, method, path string, body []byt
 		Method: method,
 		URL:    CloudAPIURL(p.Base, path),
 		Headers: map[string]string{
-			"Authorization": "Bearer " + p.Token,
+			"Authorization": "Bearer " + LiveConsoleToken(p.Token),
 			"Content-Type":  "application/json",
 		},
 		Body: body,

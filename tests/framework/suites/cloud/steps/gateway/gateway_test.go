@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -910,4 +911,29 @@ func cloudSteps(t *testing.T, handler http.HandlerFunc) (*Steps, context.Context
 	t.Helper()
 	base, ctx, local, registry := cloudbase.CloudSteps(t, handler)
 	return &Steps{Steps: base}, ctx, local, registry
+}
+
+func TestRestoreDefaultSendsAReplacedTokenFileOnItsUpdate(t *testing.T) {
+	path := cloudbase.WriteTokenFile(t, "", "first-token")
+	t.Setenv(cloudbase.CloudConsoleAccessTokenFileEnv, path)
+	var mu sync.Mutex
+	var sent []string
+	topo := cloudbase.CloudAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, r.Method+" "+r.Header.Get("Authorization"))
+		if r.Method == http.MethodGet {
+			cloudbase.WriteTokenFile(t, path, "second-token")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "gw-1", "isDefault": false})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "gw-1", "isDefault": true})
+	})
+	deleter := RestoreDefaultDeleter(topo, httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}))
+
+	require.NoError(t, deleter(context.Background(), cleanup.Resource{Kind: KindDefaultRestore, ID: "gw-1"}))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"GET Bearer first-token", "PUT Bearer second-token"}, sent)
 }

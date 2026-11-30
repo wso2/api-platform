@@ -239,9 +239,9 @@ func (s *Starter) CheckProjects(ctx context.Context) {
 
 // StartAt is Start for the platform API endpoint given as a URL, for a caller that has no topology.
 func (s *Starter) StartAt(_ context.Context, base string) error {
-	token := strings.TrimSpace(os.Getenv(cloudbase.CloudConsoleAccessTokenEnv))
-	if token == "" {
-		return fmt.Errorf("cloud run starter: environment variable %s is required to prepare the organisation", cloudbase.CloudConsoleAccessTokenEnv)
+	token, err := cloudbase.ConsoleToken()
+	if err != nil {
+		return fmt.Errorf("cloud run starter: preparing the organisation: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

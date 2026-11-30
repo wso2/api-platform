@@ -281,7 +281,7 @@ func awaitPortalDeleted(ctx context.Context, client *httpx.Client, base, bearer,
 			resp, err := client.Do(ctx, httpx.Request{
 				Method:  http.MethodGet,
 				URL:     cloudbase.CloudAPIURL(base, portalPath(id)),
-				Headers: map[string]string{"Authorization": "Bearer " + bearer},
+				Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(bearer)},
 			}, 0, 0)
 			if err != nil {
 				return nil, retry.Transient(err)
@@ -609,7 +609,7 @@ func deletePortal(ctx context.Context, client *httpx.Client, base, bearer, id st
 			resp, err := client.Do(ctx, httpx.Request{
 				Method:  http.MethodDelete,
 				URL:     cloudbase.CloudAPIURL(base, portalPath(id)),
-				Headers: map[string]string{"Authorization": "Bearer " + bearer},
+				Headers: map[string]string{"Authorization": "Bearer " + cloudbase.LiveConsoleToken(bearer)},
 			}, 0, 0)
 			if err != nil {
 				return nil, retry.Transient(err)
