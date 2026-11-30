@@ -1139,8 +1139,13 @@ const MAX_PLAN_HANDLE_CHARS = 40;
 
 /** Refuses (400) a new plan whose handle the Platform API could not keep. */
 function checkNewPlanHandle(plan) {
-    if ([...String(plan.handle)].length > MAX_PLAN_HANDLE_CHARS) {
+    const handle = String(plan.handle);
+    if ([...handle].length > MAX_PLAN_HANDLE_CHARS) {
         throw new CustomError(400, constants.ERROR_CODE[400], `id must be at most ${MAX_PLAN_HANDLE_CHARS} characters`);
+    }
+    // "." and ".." are dot segments: URL clients drop them, so /subscription-plans/{id} would address the collection.
+    if (/^\.+$/.test(handle)) {
+        throw new CustomError(400, constants.ERROR_CODE[400], 'id must not consist only of dots');
     }
 }
 
@@ -1973,9 +1978,14 @@ function billingApi(apiUuid, apiMetadata) {
  */
 async function buildPaidPlans(orgId, api, plans) {
     const pairs = [];
+    const seenPlanUuids = new Set();
     for (const plan of Array.isArray(plans) ? plans : []) {
         const found = plan && plan.id ? await subscriptionPlanDao.getByName(orgId, plan.id) : null;
-        if (found) pairs.push({ api, planUuid: found.uuid });
+        // One billing pair per plan, however many times the request lists it.
+        if (found && !seenPlanUuids.has(found.uuid)) {
+            seenPlanUuids.add(found.uuid);
+            pairs.push({ api, planUuid: found.uuid });
+        }
     }
     const conn = pairs.length > 0 ? await billingConfigurationDao.getWithSecrets(orgId) : null;
     return billingCatalogService.build(orgId, conn, pairs);
