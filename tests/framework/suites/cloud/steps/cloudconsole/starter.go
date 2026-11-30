@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ import (
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 	"github.com/wso2/api-platform/tests/framework/suites/cloud/setup/starter"
 )
@@ -262,8 +264,50 @@ func (s *Starter) StartAt(_ context.Context, base string) error {
 // needs nothing of the organisation, or whose needs are met, is left alone.
 func (s *Starter) Register(sc *godog.ScenarioContext) {
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
-		return ctx, s.checkScenario(ctx, scenario.Name, needsOfScenario(scenario))
+		needs := needsOfScenario(scenario)
+		if err := s.checkScenario(ctx, scenario.Name, needs); err != nil {
+			return ctx, err
+		}
+		if slices.Contains(needs, prePortalAdmin) {
+			return ctx, s.handPortalAdmin(ctx)
+		}
+		return ctx, nil
 	})
+}
+
+// handPortalAdmin gives a scenario that asks for it the portal administrator the starter made, so
+// it can sign in as the administrator. The password stays in the scenario's context and is never
+// published or reported.
+func (s *Starter) handPortalAdmin(ctx context.Context) error {
+	s.mu.Lock()
+	admin := s.admin.admin
+	s.mu.Unlock()
+	if admin.username == "" || admin.password == "" {
+		return errors.New("cloud run starter: the portal administrator precondition was met, but no administrator was kept")
+	}
+	if err := tcontext.Set(ctx, keyPortalAdminUsername, admin.username); err != nil {
+		return err
+	}
+	return tcontext.Set(ctx, keyPortalAdminPassword, admin.password)
+}
+
+// checkPortalAdmin reports whether the starter made the portal administrator when it prepared the
+// portal. Without an Identity Platform token there is none to make, and the scenarios that need one
+// are skipped; with a token, a failure to make it fails the run.
+func (s *Starter) checkPortalAdmin() error {
+	s.mu.Lock()
+	state := s.admin
+	s.mu.Unlock()
+	switch {
+	case state.browser != nil:
+		return nil
+	case state.unavailable == nil:
+		return errors.New("the managed API Portal was not prepared, so no portal administrator was made")
+	case strings.TrimSpace(os.Getenv(cloudIAMAccessTokenEnv)) == "" && strings.TrimSpace(os.Getenv(cloudIAMAccessTokenFileEnv)) == "":
+		return unavailable("no %s or %s to make the portal administrator with", cloudIAMAccessTokenEnv, cloudIAMAccessTokenFileEnv)
+	default:
+		return fmt.Errorf("making the portal administrator: %w", state.unavailable)
+	}
 }
 
 // checkScenario makes sure the preconditions a scenario needs are met, and returns godog.ErrSkip

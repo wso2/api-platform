@@ -209,6 +209,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
+	s.registerPortalAdminSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)
@@ -377,6 +378,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	}
 	signIn := func(ctx context.Context) error { return (&Steps{client: client}).signInConsumer(ctx) }
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {

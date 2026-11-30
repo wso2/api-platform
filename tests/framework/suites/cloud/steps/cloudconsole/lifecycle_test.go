@@ -6375,6 +6375,8 @@ func TestNeedsOfStepsNamesWhatEachStepAsksOfTheOrganisation(t *testing.T) {
 			[]precondition{projectOneNeed, gatewayOne}},
 		"portal": {[]string{"I find an active managed API Portal"}, projectTwo,
 			[]precondition{preAPIPortal}},
+		"the portal administrator": {[]string{"I sign in to the managed API Portal as the portal administrator"}, projectOne,
+			[]precondition{preAPIPortal, prePortalAdmin}},
 		"environment to host a managed gateway": {[]string{"I select an existing APIP environment for a managed gateway"}, projectOne,
 			[]precondition{preEnvironment}},
 		"environment to register a self-hosted gateway": {[]string{"I select an existing APIP environment for a self-hosted gateway"}, projectTwo,
@@ -6456,7 +6458,7 @@ func TestPreconditionsNamedFindsEveryPrecondition(t *testing.T) {
 		require.Equal(t, []precondition{need}, got)
 	}
 	require.Equal(t, []string{"project", "default-gateway", "environment", "second-environment",
-		"pipeline-project", "pipeline-chain-2", "pipeline-chain-3", "api-portal"}, Preconditions())
+		"pipeline-project", "pipeline-chain-2", "pipeline-chain-3", "api-portal", "portal-admin"}, Preconditions())
 	got, err := preconditionsNamed("pipeline-chain-2")
 	require.NoError(t, err)
 	require.Equal(t, []precondition{scoped(prePipelineChain2, projectOne), chainOfTwo}, got, "a project-scoped name stands for every project")
@@ -7353,6 +7355,10 @@ func TestRemoveUnregisteredSelfHostedGatewayDeletesItAndReportsWhenItMayRemain(t
 
 // fakeConsumerAPI is the consumer's part of a portal's REST API; it checks the session and CSRF token.
 type fakeConsumerAPI struct {
+	// resources holds what the portal administrator created in the generic collections (views,
+	// labels), keyed "<collection>/<id>".
+	resources map[string]map[string]any
+
 	// offered names the plans each API offers, and planNames each plan's display name.
 	offered   map[string][]string
 	planNames map[string]string
@@ -7486,6 +7492,8 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "API not found"})
 	case parts[0] == "apis" && len(parts) >= 3 && parts[2] == "api-keys":
 		api.serveAPIKeys(w, r.Method, parts[1], parts[3:], body)
+	case parts[0] == "views" || parts[0] == "labels":
+		api.serveResources(w, r.Method, parts, body)
 	default:
 		f.t.Errorf("unexpected portal API request %s %s", r.Method, path)
 		w.WriteHeader(http.StatusNotFound)
@@ -7536,6 +7544,39 @@ func (a *fakeConsumerAPI) serveApplications(w http.ResponseWriter, method string
 		}
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}
+}
+
+// serveResources is a generic collection: a create keeps the body under its id, a read returns it
+// and a delete removes it. A body with "refuse" set is refused.
+func (a *fakeConsumerAPI) serveResources(w http.ResponseWriter, method string, parts []string, body map[string]any) {
+	if a.resources == nil {
+		a.resources = map[string]map[string]any{}
+	}
+	switch {
+	case len(parts) == 1 && method == http.MethodPost:
+		if body["refuse"] == true {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "refused"})
+			return
+		}
+		id, _ := body["id"].(string)
+		a.resources[parts[0]+"/"+id] = body
+		writeJSON(w, http.StatusCreated, body)
+	case len(parts) == 2 && method == http.MethodGet:
+		if stored, ok := a.resources[parts[0]+"/"+parts[1]]; ok {
+			writeJSON(w, http.StatusOK, stored)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
+	case len(parts) == 2 && method == http.MethodDelete:
+		if _, ok := a.resources[parts[0]+"/"+parts[1]]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
+			return
+		}
+		delete(a.resources, parts[0]+"/"+parts[1])
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeMethodNotAllowed(w)
 	}
 }
 
@@ -10601,6 +10642,92 @@ func TestSignInAsSignsAPortalUserInAndReportsARefusal(t *testing.T) {
 
 	_, err = signInAs(context.Background(), site.client(), portal, portalAdminUsername, "Wrong-Pw9!")
 	require.ErrorContains(t, err, "refused the sign-in of "+portalAdminUsername)
+}
+
+func TestCheckPortalAdminSkipsWithoutATokenAndFailsWithOne(t *testing.T) {
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	require.ErrorContains(t, starter.checkPortalAdmin(), "was not prepared")
+
+	t.Setenv(cloudIAMAccessTokenEnv, "")
+	t.Setenv(cloudIAMAccessTokenFileEnv, "")
+	starter.admin.unavailable = errors.New("environment variable CLOUD_IAM_ACCESS_TOKEN is required")
+	require.ErrorIs(t, starter.checkPortalAdmin(), errUnavailable, "without a token the scenarios are skipped")
+
+	t.Setenv(cloudIAMAccessTokenFileEnv, "/tmp/iam-token")
+	err = starter.checkPortalAdmin()
+	require.ErrorContains(t, err, "making the portal administrator")
+	require.NotErrorIs(t, err, errUnavailable, "with a token, a failure fails the run")
+
+	starter.admin = portalAdminState{browser: &portalBrowser{}, admin: portalAdmin{username: portalAdminUsername, password: "Pw9!"}}
+	require.NoError(t, starter.checkPortalAdmin())
+}
+
+func TestHandPortalAdminGivesTheScenarioTheAdministrator(t *testing.T) {
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	require.ErrorContains(t, starter.handPortalAdmin(ctx), "no administrator was kept")
+	starter.admin.admin = portalAdmin{username: portalAdminUsername, password: "Pw9!"}
+	require.NoError(t, starter.handPortalAdmin(ctx))
+	username, password, err := portalAdminCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, portalAdminUsername, username)
+	require.Equal(t, "Pw9!", password)
+}
+
+func TestPortalAdminSignsInSendsAndCreatesWhatCleanupRemoves(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+
+	require.ErrorContains(t, steps.signInPortalAdmin(ctx), "no portal administrator")
+	require.ErrorContains(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/x"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/missing"))
+	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx), "any answer is published")
+
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t,
+		[]string{"displayName", "View ${CTX:viewId}"}, []string{"labels", `["a"]`})))
+	id := optionalValue(ctx, "viewId")
+	require.True(t, strings.HasPrefix(id, "syn-views"), id)
+	require.Equal(t, map[string]any{"id": id, "displayName": "View " + id, "labels": []any{"a"}}, site.consumer.resources["views/"+id])
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/${CTX:viewId}"))
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+
+	require.ErrorContains(t, steps.portalAdminCreates(ctx, "/labels", "labelId", valuesTable(t, []string{"refuse", "true"})), "refused")
+	refused := optionalValue(ctx, "labelId")
+	pending := pendingOf(registry, kindPortalAdminResource)
+	require.Equal(t, []string{"/views/" + id}, pending, "a refused create leaves nothing registered")
+	require.NotContains(t, pending, "/labels/"+refused)
+	for _, bad := range []string{"", "/", "/views/x"} {
+		require.ErrorContains(t, steps.portalAdminCreates(ctx, bad, "k", valuesTable(t, []string{"a", "b"})), "a resource is created in a collection", bad)
+	}
+
+	require.NoError(t, steps.generatePortalHandle(ctx, "renamed"))
+	renamed := optionalValue(ctx, "renamed")
+	require.True(t, strings.HasPrefix(renamed, "syn-handle"), renamed)
+	site.consumer.resources["views/"+renamed] = map[string]any{"id": renamed}
+	require.NoError(t, steps.registerPortalResource(ctx, "/views/${CTX:renamed}"))
+	require.NoError(t, steps.registerPortalResource(ctx, "/views/${CTX:renamed}"), "registering twice is harmless")
+	for _, bad := range []string{"/views", "views/", "/views/a/b"} {
+		require.ErrorContains(t, steps.registerPortalResource(ctx, bad), "is named", bad)
+	}
+	require.ErrorContains(t, steps.portalActorSends(ctx, "consumer", http.MethodGet, "/views"), "opened no managed API Portal")
+	require.NoError(t, steps.signUpConsumer(ctx))
+	require.NoError(t, steps.portalActorSendsWith(ctx, "consumer", http.MethodPost, "/views", valuesTable(t, []string{"id", "by-consumer"})))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx), "the consumer sends with its own session")
+	delete(site.consumer.resources, "views/by-consumer")
+	require.NoError(t, registry.Sweep(ctx))
+	require.Empty(t, site.consumer.resources, "cleanup deletes what the administrator created")
+	require.NoError(t, registry.Register(cleanup.Resource{Kind: kindPortalAdminResource, ID: "/views/gone", Actor: portalAdminActor}))
+	require.NoError(t, registry.Sweep(ctx), "a resource already gone is deleted")
 }
 
 func TestStarterRunsWithoutAPortalAdministratorAndSaysWhy(t *testing.T) {

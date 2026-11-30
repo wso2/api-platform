@@ -1,0 +1,265 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except in compliance
+ * with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package cloudconsole
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/cucumber/godog"
+
+	"github.com/wso2/api-platform/tests/framework/core/cleanup"
+	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
+)
+
+const (
+	// keyPortalAdminUsername and keyPortalAdminPassword are the portal administrator the run's
+	// starter made, handed to a scenario that asks for it. The password is never published or
+	// reported.
+	keyPortalAdminUsername = "cloudPortalAdminUsername"
+	keyPortalAdminPassword = "cloudPortalAdminPassword"
+	// keyPortalAdminBrowser is the scenario's browser, signed in as the portal administrator.
+	keyPortalAdminBrowser = "cloudPortalAdminBrowser"
+
+	portalAdminActor = "portal-administrator"
+)
+
+// kindPortalAdminResource is something the portal administrator created on the portal's REST API,
+// identified as "<collection>/<id>". It goes after what the consumer created, which can refer to it.
+var kindPortalAdminResource = cleanup.Kind{Name: "portal-admin-resource", Order: 30}
+
+// registerPortalAdminSteps binds the steps the portal administrator takes on the portal's REST API.
+func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
+	sc.Step(`^I sign in to the managed API Portal as the portal administrator$`, s.signInPortalAdmin)
+	sc.Step(`^the (portal administrator|consumer) sends a "(GET|POST|PUT|PATCH|DELETE)" request to "([^"]*)" on the managed API Portal$`,
+		s.portalActorSends)
+	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with:$`,
+		s.portalActorSendsWith)
+	sc.Step(`^the portal administrator creates a resource at "([^"]*)" on the managed API Portal stored as "([^"]*)" with:$`,
+		s.portalAdminCreates)
+	sc.Step(`^I generate a portal handle stored as "([^"]*)"$`, s.generatePortalHandle)
+	sc.Step(`^the portal resource "([^"]*)" is registered for cleanup$`, s.registerPortalResource)
+}
+
+// portalActorBrowser is the scenario's signed-in browser of the portal administrator or the consumer.
+func portalActorBrowser(ctx context.Context, actor string) (*portalBrowser, error) {
+	if actor == "consumer" {
+		return scenarioBrowser(ctx)
+	}
+	return portalAdminBrowser(ctx)
+}
+
+// portalAdminCredentials is the portal administrator the starter handed to the scenario.
+func portalAdminCredentials(ctx context.Context) (username, password string, err error) {
+	if username, err = requiredValue(ctx, keyPortalAdminUsername); err != nil {
+		return "", "", fmt.Errorf("the run has no portal administrator: %w", err)
+	}
+	if password, err = requiredValue(ctx, keyPortalAdminPassword); err != nil {
+		return "", "", fmt.Errorf("the run has no portal administrator: %w", err)
+	}
+	return username, password, nil
+}
+
+// signInPortalAdmin signs the portal administrator in to the runner's portal in a browser of the
+// scenario's own.
+func (s *Steps) signInPortalAdmin(ctx context.Context) error {
+	browser, err := s.portalAdminSignIn(ctx)
+	if err != nil {
+		return err
+	}
+	return tcontext.Set(ctx, keyPortalAdminBrowser, browser)
+}
+
+func (s *Steps) portalAdminSignIn(ctx context.Context) (*portalBrowser, error) {
+	username, password, err := portalAdminCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	portal, err := portalBaseURL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	browser, err := signInAs(ctx, s.client, portal, username, password)
+	if err != nil {
+		return nil, fmt.Errorf("signing the portal administrator in: %w", err)
+	}
+	return browser, nil
+}
+
+// portalAdminBrowser is the scenario's browser signed in as the portal administrator.
+func portalAdminBrowser(ctx context.Context) (*portalBrowser, error) {
+	value, ok := tcontext.Get(ctx, keyPortalAdminBrowser)
+	if !ok {
+		return nil, errors.New("the portal administrator has not signed in in this scenario")
+	}
+	browser, ok := value.(*portalBrowser)
+	if !ok || browser == nil {
+		return nil, fmt.Errorf("context key %q holds %T, not a portal browser", keyPortalAdminBrowser, value)
+	}
+	return browser, nil
+}
+
+// portalAdminCall sends one request of the portal's REST API as the portal administrator and
+// publishes the answer.
+func (s *Steps) portalAdminCall(ctx context.Context, method, path string, body any) (*httpx.Response, error) {
+	return s.portalActorCall(ctx, "portal administrator", method, path, body)
+}
+
+// portalActorCall sends one request of the portal's REST API as the portal administrator or the
+// consumer and publishes the answer.
+func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string, body any) (*httpx.Response, error) {
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	path, err = expandCloudValue(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	httpx.ClearPublished(ctx)
+	resp, err := browser.apiRequest(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	return resp, s.publishPortalAnswer(ctx, resp)
+}
+
+func (s *Steps) portalActorSends(ctx context.Context, actor, method, path string) error {
+	_, err := s.portalActorCall(ctx, actor, method, path, nil)
+	return err
+}
+
+func (s *Steps) portalActorSendsWith(ctx context.Context, actor, method, path string, table *godog.Table) error {
+	body, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	_, err = s.portalActorCall(ctx, actor, method, path, body)
+	return err
+}
+
+// generatePortalHandle keeps a handle no portal resource holds yet, for a request that should
+// create nothing or a rename that moves a resource to it.
+func (s *Steps) generatePortalHandle(ctx context.Context, key string) error {
+	return generateResourceAndStore(ctx, "syn-handle", key)
+}
+
+// registerPortalResource registers a resource of the portal's REST API, "<collection>/<id>", for
+// the portal administrator to delete after the scenario: one a rename moved to a new handle.
+func (s *Steps) registerPortalResource(ctx context.Context, path string) error {
+	path, err := expandCloudValue(ctx, path)
+	if err != nil {
+		return err
+	}
+	collection, id, ok := strings.Cut(strings.Trim(strings.TrimSpace(path), "/"), "/")
+	if !ok || collection == "" || id == "" || strings.Contains(id, "/") {
+		return fmt.Errorf("a portal resource is named \"/<collection>/<id>\", got %q", path)
+	}
+	return registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: "/" + collection + "/" + id,
+		Actor: portalAdminActor, Description: "portal " + collection + " " + id})
+}
+
+// portalAdminBody reads a field-and-value table into a JSON object. A cell that spells JSON (an
+// object, an array, a number, a boolean or null) is sent as that value, any other as text.
+func portalAdminBody(ctx context.Context, table *godog.Table) (map[string]any, error) {
+	values, err := tableValues(table)
+	if err != nil {
+		return nil, err
+	}
+	body := make(map[string]any, len(values))
+	for field, raw := range values {
+		expanded, err := expandCloudValue(ctx, raw)
+		if err != nil {
+			return nil, fmt.Errorf("expanding %q: %w", field, err)
+		}
+		body[field] = parseConfigCell(expanded)
+	}
+	return body, nil
+}
+
+// portalAdminCreates creates a resource in a collection of the portal's REST API as the portal
+// administrator, under an id the scenario generates and keeps as key. The resource is registered
+// for cleanup before it is created, and a refused create leaves nothing registered.
+func (s *Steps) portalAdminCreates(ctx context.Context, collection, key string, table *godog.Table) error {
+	collection = "/" + strings.Trim(strings.TrimSpace(collection), "/")
+	if collection == "/" || strings.Contains(collection[1:], "/") {
+		return fmt.Errorf("a resource is created in a collection such as /views, got %q", collection)
+	}
+	if err := generateResourceAndStore(ctx, "syn-"+strings.TrimPrefix(collection, "/"), key); err != nil {
+		return err
+	}
+	id, err := requiredValue(ctx, key)
+	if err != nil {
+		return err
+	}
+	body, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	if _, given := body["id"]; !given {
+		body["id"] = id
+	}
+	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor,
+		Description: "portal " + strings.TrimPrefix(collection, "/") + " " + id}
+	if err := registerConsumerResource(ctx, resource); err != nil {
+		return fmt.Errorf("registering %s for cleanup: %w", resource.Description, err)
+	}
+	resp, err := s.portalAdminCall(ctx, http.MethodPost, collection, body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		if refusedCreate(resp) {
+			deregister(ctx, kindPortalAdminResource, resource.ID)
+		}
+		return responseError(resp)
+	}
+	return nil
+}
+
+// portalAdminResourceDeleter deletes what the portal administrator created, with the scenario's
+// administrator browser, or one it signs in when the scenario has none. A resource already gone is
+// deleted.
+func portalAdminResourceDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		browser, err := portalAdminBrowser(ctx)
+		if err != nil {
+			if browser, err = signIn(ctx); err != nil {
+				return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
+			}
+		}
+		collection, id, ok := strings.Cut(strings.TrimPrefix(resource.ID, "/"), "/")
+		if !ok || collection == "" || id == "" {
+			return fmt.Errorf("portal resource %q names no collection and id", resource.ID)
+		}
+		resp, err := browser.apiRequest(ctx, http.MethodDelete, "/"+collection+"/"+url.PathEscape(id), nil)
+		if err != nil {
+			return err
+		}
+		switch resp.StatusCode {
+		case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
+			return nil
+		default:
+			return answerError(resp)
+		}
+	}
+}

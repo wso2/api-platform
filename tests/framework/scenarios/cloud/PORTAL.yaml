@@ -698,3 +698,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "A consumer's invalid change to a subscription is refused and leaves it as it was, and a subscription that does not exist is not found"
+  - id: ID_APIP_PORTAL_079
+    title: "The portal administrator creates, relabels, renames and deletes views, a view is addressed by its handle, and a duplicate view, an unknown label and the consumer's changes are refused, while the consumer can read labels and views."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-010's automated scenario, without its block on API
+      # workflows (an AI portal feature, dropped for now).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages a view's labels and handle, within its deletion and access rules"

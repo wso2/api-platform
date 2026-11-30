@@ -824,6 +824,161 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/specification.json" from the managed API Portal until status 200
     Then the portal answer should contain "/ping"
 
+  # The cloud counterpart of on-premises APIP-010 ("An administrator manages a view's labels and
+  # handle, within its deletion and access rules"). The managed portal's administrator is the run's
+  # portal administrator, and its developer the runner's consumer. The on-premises block on API
+  # workflows is left out with the other AI portal scenarios. A rename moves a view to a new handle,
+  # which is registered for cleanup under that handle.
+  @ID_APIP_PORTAL_079 @layer:inherited @type:negative
+  Scenario: The portal administrator manages a view's labels and handle, within its deletion and access rules
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # Views with and without labels
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Partner APIs |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "labelledViewId" with:
+      | displayName | Partner View         |
+      | labels      | ["${CTX:labelId}"]   |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "unlabelledViewId" with:
+      | displayName | Empty View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:labelledViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Partner View       |
+      | labels      | ["${CTX:labelId}"] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:unlabelledViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | [] |
+    # Relabel and rename a view, and refuse a rename onto another view
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "firstLabel" with:
+      | displayName | First Label |
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "secondLabel" with:
+      | displayName | Second Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Original View         |
+      | labels      | ["${CTX:firstLabel}"] |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "otherViewId" with:
+      | displayName | Other View |
+    And the portal administrator sends a "GET" request to "/labels" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:firstLabel}"
+    When the portal administrator sends a "PUT" request to "/views/${CTX:viewId}" on the managed API Portal with:
+      | displayName | Updated View           |
+      | labels      | ["${CTX:secondLabel}"] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Updated View           |
+      | labels      | ["${CTX:secondLabel}"] |
+    When I generate a portal handle stored as "renamedViewId"
+    And the portal resource "/views/${CTX:renamedViewId}" is registered for cleanup
+    And the portal administrator sends a "PUT" request to "/views/${CTX:viewId}" on the managed API Portal with:
+      | id          | ${CTX:renamedViewId} |
+      | displayName | Updated View         |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:renamedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | ["${CTX:secondLabel}"] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "PUT" request to "/views/${CTX:otherViewId}" on the managed API Portal with:
+      | id          | ${CTX:renamedViewId} |
+      | displayName | Other View           |
+    Then the cloud API response status code should be 409
+    When the portal administrator sends a "GET" request to "/views/${CTX:otherViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Other View |
+    When the portal administrator sends a "GET" request to "/views/${CTX:renamedViewId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Updated View |
+    # A view is addressed by its handle, never by its display name
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "handleViewId" with:
+      | displayName | Handle Resolution View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Handle Resolution View |
+    When the portal administrator sends a "GET" request to "/views/Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis?view=Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/mcp-servers?view=${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/mcp-servers?view=Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/views/Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Delete a view; deleting it again is not found
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "deletableViewId" with:
+      | displayName | Deletable View |
+    And the portal administrator sends a "DELETE" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/default" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # A duplicate view, a view with an unknown label and the consumer's change are refused
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "guardedViewId" with:
+      | displayName | Guarded View |
+    And the portal administrator sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:guardedViewId} |
+      | displayName | Duplicate View       |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When I generate a portal handle stored as "unknownLabel"
+    And I generate a portal handle stored as "unknownLabelViewId"
+    And the portal resource "/views/${CTX:unknownLabelViewId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:unknownLabelViewId} |
+      | displayName | Unknown Label View        |
+      | labels      | ["${CTX:unknownLabel}"]   |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:unknownLabelViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "PUT" request to "/views/${CTX:guardedViewId}" on the managed API Portal with:
+      | displayName | Changed by the consumer |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/views/${CTX:guardedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded View |
+    # The consumer can read labels and views but cannot create them
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "readableLabelId" with:
+      | displayName | Public APIs |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "readableViewId" with:
+      | displayName | Public View |
+    And the consumer sends a "GET" request to "/labels/${CTX:readableLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/views/${CTX:readableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I generate a portal handle stored as "deniedLabelId"
+    And I generate a portal handle stored as "deniedViewId"
+    And the portal resource "/labels/${CTX:deniedLabelId}" is registered for cleanup
+    And the portal resource "/views/${CTX:deniedViewId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:deniedLabelId} |
+      | displayName | Denied Label         |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:deniedViewId} |
+      | displayName | Denied View         |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/labels/${CTX:deniedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:deniedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
