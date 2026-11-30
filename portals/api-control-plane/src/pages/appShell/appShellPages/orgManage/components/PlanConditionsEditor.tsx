@@ -322,7 +322,7 @@ export type PlanConditionsEditorProps = {
   check: ConditionsCheck;
   /** Shows every problem, not only those of fields the user has left. */
   showAllErrors: boolean;
-  /** A plan in use keeps its conditions: they are shown, not edited. */
+  /** Locked conditions (the plan is published or has subscriptions, or is deprecated) are shown, not edited. */
   readOnly: boolean;
   disabled?: boolean;
 };

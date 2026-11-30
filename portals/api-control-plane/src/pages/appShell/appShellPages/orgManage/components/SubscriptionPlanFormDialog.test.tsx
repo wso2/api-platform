@@ -1438,24 +1438,29 @@ describe('SubscriptionPlanFormDialog conditions', () => {
     expect(within(card('Request count')).getByRole('button', { name: 'Add limit' })).toBeDisabled();
   });
 
-  it('locks the name and conditions of a plan in use, and still saves its description and expiry', async () => {
+  const NAME_REASON =
+    'Offered in a portal draft or publication, or has subscriptions, so the name can’t change.';
+  const CONDITIONS_REASON =
+    'Published to a portal or has subscriptions. To change the conditions, create a new plan.';
+  const EXPIRY_REASON = 'Published to a portal or has subscriptions, so the expiry date can’t change.';
+
+  /** Gold, with a request-count condition and an expiry, as the server reads it with `usage`. */
+  const lockedSetup = (
+    usage: Partial<NonNullable<SubscriptionPlanFixture['usage']>>,
+    overrides: Partial<SubscriptionPlanFixture> = {},
+  ) => {
     const plan = aSubscriptionPlan({
       conditions: [requestsCondition],
       displayName: 'Gold',
+      expiryTime: '2099-12-31T00:00:00Z',
       id: 'gold',
+      ...overrides,
     });
     server.use(accepts('put', `${PLANS}/gold`, plan, { record: requests }));
-    const { user } = setup({
-      plan,
-      usage: { ...UNUSED, inUse: true, restApis: 1, subscriptions: 2 },
-    });
+    return setup({ plan, usage: { ...UNUSED, inUse: true, ...usage } });
+  };
 
-    expect(
-      await screen.findByText(
-        'This plan is in use. To change its name or conditions, create a new plan.',
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
+  const expectConditionsReadOnly = async (user: User) => {
     expect(screen.queryByRole('button', { name: 'Add condition' })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'Remove Request count condition' }),
@@ -1467,6 +1472,60 @@ describe('SubscriptionPlanFormDialog conditions', () => {
     }
     expect(screen.queryByRole('button', { name: 'Remove limit' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add limit' })).not.toBeInTheDocument();
+  };
+
+  it('locks only the name of a plan a portal draft offers, and still saves its conditions and expiry', async () => {
+    const { user } = lockedSetup({ drafts: 1, nameLocked: true });
+
+    expect(await screen.findByText(NAME_REASON)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add condition' })).toBeEnabled();
+    expect(screen.queryByText(CONDITIONS_REASON)).not.toBeInTheDocument();
+    expect(screen.queryByText(EXPIRY_REASON)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(requests.count()).toBe(1));
+    const body = JSON.parse(requests.last()!.body);
+    expect(body).toMatchObject({ displayName: 'Gold', expiryTime: null });
+    expect(body.conditions).toHaveLength(1);
+  });
+
+  it('locks the conditions and expiry of a published plan, and still saves a new name and description', async () => {
+    const { user } = lockedSetup({ conditionsLocked: true, publications: 1 });
+
+    expect(await screen.findByText(CONDITIONS_REASON)).toBeInTheDocument();
+    expect(screen.getByText(EXPIRY_REASON)).toBeInTheDocument();
+    expect(screen.queryByText(NAME_REASON)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Plan name/)).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
+    await expectConditionsReadOnly(user);
+
+    const name = screen.getByLabelText(/Plan name/);
+    await user.clear(name);
+    await user.type(name, 'Gold plus');
+    await user.type(screen.getByLabelText(/Description/), 'Now with support');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(requests.count()).toBe(1));
+    const body = JSON.parse(requests.last()!.body);
+    expect(body).toMatchObject({ description: 'Now with support', displayName: 'Gold plus' });
+    // Omitted means "keep": the plan keeps its conditions and expiry.
+    expect(body).not.toHaveProperty('conditions');
+    expect(body).not.toHaveProperty('expiryTime');
+    expect(body).not.toHaveProperty('limits');
+  });
+
+  it('locks the name, conditions and expiry of a plan with subscriptions, and still saves its description', async () => {
+    const { user } = lockedSetup({ conditionsLocked: true, nameLocked: true, subscriptions: 2 });
+
+    expect(await screen.findByText(NAME_REASON)).toBeInTheDocument();
+    expect(screen.getByText(CONDITIONS_REASON)).toBeInTheDocument();
+    expect(screen.getByText(EXPIRY_REASON)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
+    await expectConditionsReadOnly(user);
 
     await user.type(screen.getByLabelText(/Description/), 'Now with support');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -1474,8 +1533,56 @@ describe('SubscriptionPlanFormDialog conditions', () => {
     await waitFor(() => expect(requests.count()).toBe(1));
     const body = JSON.parse(requests.last()!.body);
     expect(body).toMatchObject({ description: 'Now with support', displayName: 'Gold' });
-    // Omitted means "keep": the plan keeps its conditions.
     expect(body).not.toHaveProperty('conditions');
-    expect(body).not.toHaveProperty('limits');
+    expect(body).not.toHaveProperty('expiryTime');
+  });
+
+  it('locks nothing for a plan only attached to an API, though it is in use', async () => {
+    const { user } = lockedSetup({ restApis: 3 });
+
+    await waitFor(() => expect(screen.getByLabelText(/Plan name/)).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Add condition' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled();
+    expect(screen.queryByText(NAME_REASON)).not.toBeInTheDocument();
+    expect(screen.queryByText(CONDITIONS_REASON)).not.toBeInTheDocument();
+
+    const name = screen.getByLabelText(/Plan name/);
+    await user.clear(name);
+    await user.type(name, 'Gold plus');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(requests.count()).toBe(1));
+    const body = JSON.parse(requests.last()!.body);
+    expect(body).toMatchObject({ displayName: 'Gold plus', expiryTime: '2099-12-31T00:00:00.000Z' });
+    expect(body.conditions).toHaveLength(1);
+  });
+
+  it('shows a deprecated plan read-only, with no way to save it', async () => {
+    const { onClose, user } = lockedSetup(
+      { conditionsLocked: true, nameLocked: true, subscriptions: 2 },
+      { deprecated: true, deprecatedAt: '2026-11-01T00:00:00Z' },
+    );
+
+    expect(await screen.findByText('View subscription plan')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'This plan is deprecated. It is kept for its current subscribers and can no longer be changed.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
+    expect(screen.getByLabelText(/Description/)).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
+    // The note says why, so the per-field reasons stay out of the way.
+    expect(screen.queryByText(NAME_REASON)).not.toBeInTheDocument();
+    expect(screen.queryByText(CONDITIONS_REASON)).not.toBeInTheDocument();
+    await expectConditionsReadOnly(user);
+    expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+
+    // The icon in the title and the button in the actions both close it.
+    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+    expect(closeButtons).toHaveLength(2);
+    await user.click(closeButtons[1]);
+    expect(onClose).toHaveBeenCalled();
+    expect(requests.count()).toBe(0);
   });
 });

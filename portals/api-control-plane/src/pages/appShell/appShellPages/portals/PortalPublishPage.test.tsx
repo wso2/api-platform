@@ -626,6 +626,38 @@ describe('PortalPublishPage', () => {
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
   });
 
+  it('keeps a deprecated plan the draft offers, tagged, until it is unticked, and offers no other deprecated plan', async () => {
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
+    const copper = aSubscriptionPlan({ deprecated: true, displayName: 'Copper', id: 'copper' });
+    const tin = aSubscriptionPlan({ deprecated: true, displayName: 'Tin', id: 'tin' });
+    servePublicationState({
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'copper') }),
+      plans: [gold, copper, tin],
+    });
+    const draftRequests = recorder();
+    server.use(
+      accepts('put', DRAFT_PATH, aPublicationDraftDetails(), { record: draftRequests }),
+      accepts('put', DRAFT_DEFINITION_PATH, undefined),
+    );
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+
+    const copperCard = await screen.findByRole('checkbox', { name: /Copper/ });
+    expect(copperCard).toHaveAttribute('aria-checked', 'true');
+    expect(copperCard).toHaveTextContent('Deprecated');
+    expect(screen.queryByRole('checkbox', { name: /Tin/ })).not.toBeInTheDocument();
+    // Held by the draft, it is not dropped as a plan the draft can't offer.
+    expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+
+    await user.click(copperCard);
+    await user.click(screen.getByRole('button', { name: 'Save Draft' }));
+    await waitFor(() => expect(draftRequests.count()).toBe(1));
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
+  });
+
   it('drops a selected plan that no longer exists, without a warning, and does not send it', async () => {
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
     servePublicationState({

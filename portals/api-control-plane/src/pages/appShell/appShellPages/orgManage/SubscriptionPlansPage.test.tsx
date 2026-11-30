@@ -74,7 +74,15 @@ const plans: SubscriptionPlanFixture[] = [
 let requests: Recorder;
 
 /** The usage of a plan nothing offers or uses. */
-const UNUSED = { drafts: 0, inUse: false, publications: 0, restApis: 0, subscriptions: 0 };
+const UNUSED = {
+  conditionsLocked: false,
+  drafts: 0,
+  inUse: false,
+  nameLocked: false,
+  publications: 0,
+  restApis: 0,
+  subscriptions: 0,
+};
 
 /** The plan's own read, which carries its usage. */
 const planRead = (plan: SubscriptionPlanFixture, usage = UNUSED) =>
@@ -336,94 +344,88 @@ describe('SubscriptionPlansPage', () => {
     expect(screen.getByText('Edit subscription plan')).toBeInTheDocument();
   });
 
-  it('deletes a plan once its name is typed to confirm', async () => {
+  it('deprecates a plan once its name is typed to confirm, though it is in use', async () => {
     server.use(
       collection(PLANS, plans, { record: requests }),
-      planRead(plans[0]),
       noContent('delete', `${PLANS}/bronze`, { record: requests }),
     );
     const { user } = renderPage();
 
     await screen.findByText('Bronze');
-    await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
+    await user.click(screen.getByRole('button', { name: 'Deprecate Bronze' }));
 
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
+    expect(within(dialog).getByText('Deprecate plan')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        'Deprecating "Bronze" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Deprecate' })).toBeDisabled();
 
-    await user.type(await within(dialog).findByRole('textbox'), 'Bronze');
-    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await user.type(within(dialog).getByRole('textbox'), 'Bronze');
+    await user.click(within(dialog).getByRole('button', { name: 'Deprecate' }));
 
-    // Not `.last()`: a successful delete also invalidates the list, and that
+    // Not `.last()`: a successful deprecation also invalidates the list, and that
     // refetch's GET can land after the DELETE.
     await waitFor(() => expect(requests.calls.some((call) => call.method === 'DELETE')).toBe(true));
-    // The dialog closes from the mutation's own onSuccess, a tick after the
-    // request itself resolves — not necessarily settled by the line above.
+    expect(await screen.findByText('Deprecated plan "Bronze".')).toBeInTheDocument();
+    // Its usage is not read first: deprecating is allowed whatever uses the plan.
+    expect(requests.calls.some((call) => call.url.pathname.endsWith('/bronze') && call.method === 'GET')).toBe(
+      false,
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
-  it.each([
-    [
-      'what still uses the plan',
-      409,
-      'SUBSCRIPTION_PLAN_IN_USE',
-      "The plan Bronze is in use and can't be deleted.",
-    ],
-    [
-      'a plan that is already gone',
-      404,
-      'SUBSCRIPTION_PLAN_NOT_FOUND',
-      'The specified subscription plan could not be found.',
-    ],
-  ])(
-    "shows the server's reason for refusing a delete: %s",
-    async (_case, status, code, message) => {
-      // The plan looked unused when the dialog opened: the server's refusal is still shown.
-      server.use(
-        collection(PLANS, plans),
-        planRead(plans[0]),
-        failure('delete', `${PLANS}/bronze`, status, code, { message, record: requests }),
-      );
-      const { user } = renderPage();
-
-      await screen.findByText('Bronze');
-      await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
-      const dialog = screen.getByRole('dialog');
-      await user.type(await within(dialog).findByRole('textbox'), 'Bronze');
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-
-      expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(requests.count()).toBe(1);
-      // Nothing was deleted, so the plan stays listed.
-      expect(screen.getByText('Bronze')).toBeInTheDocument();
-    },
-  );
-
-  it('says a plan is in use instead of offering to delete it', async () => {
+  it("shows the server's reason for refusing a deprecation", async () => {
+    const message = 'The specified subscription plan could not be found.';
     server.use(
       collection(PLANS, plans),
-      planRead(plans[0], {
-        drafts: 0,
-        inUse: true,
-        publications: 1,
-        restApis: 240,
-        subscriptions: 2,
+      failure('delete', `${PLANS}/bronze`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+        message,
+        record: requests,
       }),
-      noContent('delete', `${PLANS}/bronze`, { record: requests }),
     );
     const { user } = renderPage();
 
     await screen.findByText('Bronze');
-    await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
+    await user.click(screen.getByRole('button', { name: 'Deprecate Bronze' }));
     const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox'), 'Bronze');
+    await user.click(within(dialog).getByRole('button', { name: 'Deprecate' }));
 
-    expect(
-      await within(dialog).findByText('"Bronze" is in use and can\'t be deleted.'),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
-    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(requests.count()).toBe(0);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(requests.count()).toBe(1);
+    expect(screen.getByText('Bronze')).toBeInTheDocument();
+  });
+
+  it('marks a deprecated plan and offers only to view it: no edit, deprecate or status switch', async () => {
+    const silver = aSubscriptionPlan({
+      deprecated: true,
+      deprecatedAt: '2026-11-01T00:00:00Z',
+      displayName: 'Silver',
+      id: 'silver',
+    });
+    server.use(collection(PLANS, [...plans, silver]), planRead(silver));
+    const { user } = renderPage();
+
+    const row = (await screen.findByText('Silver')).closest('tr')!;
+    expect(within(row).getByText('Deprecated')).toBeInTheDocument();
+    expect(within(row).queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Edit Silver' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Deprecate Silver' })).not.toBeInTheDocument();
+    // A current plan keeps all three, and no chip.
+    const bronze = screen.getByText('Bronze').closest('tr')!;
+    expect(within(bronze).queryByText('Deprecated')).not.toBeInTheDocument();
+    expect(within(bronze).getByRole('checkbox', { name: 'Bronze, active' })).toBeInTheDocument();
+    expect(within(bronze).getByRole('button', { name: 'Edit Bronze' })).toBeInTheDocument();
+    expect(within(bronze).getByRole('button', { name: 'Deprecate Bronze' })).toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: 'View Silver' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('View subscription plan')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
   });
 
   it("shows the server's reason for refusing a status change", async () => {

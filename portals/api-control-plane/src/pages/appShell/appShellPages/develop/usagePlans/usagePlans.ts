@@ -41,7 +41,10 @@ import {
 export type AttachedPlanRef =
   string | { readonly id?: string; readonly displayName?: string; readonly sourceStatus?: string };
 
-/** The ids of the plans attached to an API. A plan deleted since it was attached is left out. */
+/**
+ * The ids of the plans attached to an API. A plan deleted since it was attached is left out; a
+ * deprecated one stays until it is detached.
+ */
 export const attachedPlanIdsOf = (api: {
   subscriptionPlans?: readonly AttachedPlanRef[];
 }): string[] =>
@@ -49,6 +52,17 @@ export const attachedPlanIdsOf = (api: {
     if (typeof plan === 'string') return plan ? [plan] : [];
     return plan.id && plan.sourceStatus !== 'DELETED' ? [plan.id] : [];
   });
+
+/**
+ * The ids of the attached plans deprecated since they were attached (`sourceStatus` DEPRECATED).
+ * They keep serving the API's subscribers, but once detached can't be attached again.
+ */
+export const deprecatedPlanIdsOf = (api: {
+  subscriptionPlans?: readonly AttachedPlanRef[];
+}): string[] =>
+  (api.subscriptionPlans ?? []).flatMap((plan) =>
+    typeof plan !== 'string' && plan.id && plan.sourceStatus === 'DEPRECATED' ? [plan.id] : [],
+  );
 
 /** The update body with the API's usage plans replaced by `planIds`, as `{ id }` references. */
 export const withAttachedPlans = <T extends object>(

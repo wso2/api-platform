@@ -44,7 +44,7 @@ export type { SubscriptionPlanListFilters } from './subscriptionPlans.hooks';
 export {
   useAllSubscriptionPlans,
   useCreateSubscriptionPlan,
-  useDeleteSubscriptionPlan,
+  useDeprecateSubscriptionPlan,
   useSubscriptionPlan,
   useSubscriptionPlanOptions,
   useSubscriptionPlans,

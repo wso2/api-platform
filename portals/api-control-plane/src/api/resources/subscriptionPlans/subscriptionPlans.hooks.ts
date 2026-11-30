@@ -23,7 +23,7 @@ import { useApiScope } from '../../core/scope';
 import { meterKeys } from '../meters/meters.queries';
 import {
   createSubscriptionPlan,
-  deleteSubscriptionPlan,
+  deprecateSubscriptionPlan,
   updateSubscriptionPlan,
   type CreateSubscriptionPlanBody,
   type ListSubscriptionPlansQuery,
@@ -105,7 +105,7 @@ const useInvalidateSubscriptionPlans = (orgId?: string) => {
 
 /**
  * A plan's prices name the meters they count with, so creating or deleting a plan
- * changes those meters' `planCount`. A plan's pricing can't be updated, so plan
+ * changes those meters' `planCount`; deprecating one may too. A plan's pricing can't be updated, so plan
  * updates leave the meters alone.
  */
 const useInvalidateMeters = (orgId?: string) => {
@@ -186,26 +186,18 @@ export const useUpdateSubscriptionPlan = (overrides: { orgId?: string } = {}) =>
 };
 
 /**
- * Deletes a plan.
- *
- * A refusal's `ApiError.message` is the server's own explanation, such as how
- * many things still use the plan (`SUBSCRIPTION_PLAN_IN_USE`).
+ * Deprecates a plan (`DELETE /subscription-plans/{id}`). The plan stays, so its detail is read
+ * again rather than dropped from the cache.
  */
-export const useDeleteSubscriptionPlan = (overrides: { orgId?: string } = {}) => {
-  const { org, orgId } = useApiScope(overrides);
-  const queryClient = useQueryClient();
+export const useDeprecateSubscriptionPlan = (overrides: { orgId?: string } = {}) => {
+  const { orgId } = useApiScope(overrides);
   const invalidate = useInvalidateSubscriptionPlans(orgId);
   const invalidateMeters = useInvalidateMeters(orgId);
 
   return useMutation<void, ApiError, { subscriptionPlanId: string }>({
     mutationFn: ({ subscriptionPlanId }) =>
-      deleteSubscriptionPlan(subscriptionPlanId, { orgId }),
-    onSuccess: (_result, { subscriptionPlanId }) => {
-      if (org) {
-        queryClient.removeQueries({
-          queryKey: subscriptionPlanKeys.detail(org, subscriptionPlanId),
-        });
-      }
+      deprecateSubscriptionPlan(subscriptionPlanId, { orgId }),
+    onSuccess: () => {
       invalidate();
       invalidateMeters();
     },

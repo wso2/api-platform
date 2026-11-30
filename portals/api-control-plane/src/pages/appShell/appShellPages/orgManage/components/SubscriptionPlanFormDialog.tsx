@@ -200,11 +200,40 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.edit',
     defaultMessage: 'Update the conditions and availability of this plan.',
   },
-  inUseNote: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.inUseNote',
-    defaultMessage: 'This plan is in use. To change its name or conditions, create a new plan.',
-    description:
-      'Shown when editing a plan that APIs offer or subscriptions use; the name and conditions are read-only.',
+  closeView: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.action.closeView',
+    defaultMessage: 'Close',
+    description: 'Button that closes the read-only view of a deprecated plan.',
+  },
+  conditionsLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.conditions.locked',
+    defaultMessage: 'Published to a portal or has subscriptions. To change the conditions, create a new plan.',
+    description: 'Under the read-only conditions of a plan whose conditions can no longer change.',
+  },
+  deprecatedNote: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.deprecatedNote',
+    defaultMessage:
+      'This plan is deprecated. It is kept for its current subscribers and can no longer be changed.',
+    description: 'Shown when a deprecated plan is opened; every field is read-only.',
+  },
+  expiryLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.expiry.locked',
+    defaultMessage: 'Published to a portal or has subscriptions, so the expiry date can’t change.',
+    description: 'Under the read-only expiry date of a plan whose conditions and expiry can no longer change.',
+  },
+  nameLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.locked',
+    defaultMessage: 'Offered in a portal draft or publication, or has subscriptions, so the name can’t change.',
+    description: 'Under the read-only name of a plan whose name can no longer change.',
+  },
+  subtitleView: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.view',
+    defaultMessage: 'The conditions, pricing and availability of this deprecated plan.',
+  },
+  viewTitle: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.title.view',
+    defaultMessage: 'View subscription plan',
+    description: 'Title of the dialog when it shows a deprecated plan read-only.',
   },
   nameConflict: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.error.conflict',
@@ -285,10 +314,15 @@ export function SubscriptionPlanFormDialog({
 
   const isEdit = plan !== null;
   const mutation = isEdit ? updateMutation : createMutation;
-  // A plan in use keeps its name and conditions (the server refuses a change); its description,
-  // status and expiry can still change.
+  // What may change depends on what offers or uses the plan (the server refuses a locked field):
+  // the name, once a portal draft or publication offers it or it has subscriptions; the conditions
+  // and expiry, once a publication offers it or it has subscriptions. The description and status
+  // can always change, and a deprecated plan can't change at all.
   const usageQuery = useSubscriptionPlan(open && isEdit ? plan.id : undefined);
-  const inUse = isEdit && usageQuery.data?.usage?.inUse === true;
+  const usage = isEdit ? usageQuery.data?.usage : undefined;
+  const deprecated = isEdit && (plan.deprecated === true || usageQuery.data?.deprecated === true);
+  const nameLocked = deprecated || usage?.nameLocked === true;
+  const conditionsLocked = deprecated || usage?.conditionsLocked === true;
 
   const [form, setForm] = useState<FormState>(emptyForm);
   const [conditions, setConditions] = useState<ConditionDraft[]>([]);
@@ -324,9 +358,9 @@ export function SubscriptionPlanFormDialog({
   const trimmedName = form.displayName.trim();
   const trimmedDescription = form.description.trim();
   const slug = slugify(trimmedName);
-  // A plan in use keeps the conditions it has: they are neither checked nor sent.
+  // Locked conditions are kept as they are: they are neither checked nor sent.
   const conditionsCheck = checkConditions(conditions);
-  const hasConditionsError = !inUse && conditionsCheck.body === null;
+  const hasConditionsError = !conditionsLocked && conditionsCheck.body === null;
 
   // Order matters: an empty name is reported before a bad slug, and a 409
   // (checked only after a real submit) only makes sense once the rest passes.
@@ -343,7 +377,8 @@ export function SubscriptionPlanFormDialog({
   const showNameError = (submitted || settled(nameVisit)) && hasNameError;
   const descriptionLength = charCount(trimmedDescription);
   const hasDescriptionError = descriptionLength > MAX_DESCRIPTION_CHARS;
-  const hasExpiryError = form.expiryDate !== null && Number.isNaN(form.expiryDate.getTime());
+  const hasExpiryError =
+    !conditionsLocked && form.expiryDate !== null && Number.isNaN(form.expiryDate.getTime());
   // An existing plan's pricing is only shown, so it is neither checked nor sent.
   const pricingResult = isEdit ? { body: null, problem: null } : buildPricingBody(pricing, meters);
   const hasPricingError = pricingResult.problem !== null;
@@ -355,6 +390,7 @@ export function SubscriptionPlanFormDialog({
     !hasConditionsError &&
     !hasExpiryError &&
     !busy &&
+    !deprecated &&
     (isEdit || !metersPending);
 
   const handleSubmit = (event: FormEvent) => {
@@ -367,7 +403,8 @@ export function SubscriptionPlanFormDialog({
       hasConditionsError ||
       hasExpiryError ||
       hasPricingError ||
-      busy
+      busy ||
+      deprecated
     ) {
       return;
     }
@@ -381,14 +418,16 @@ export function SubscriptionPlanFormDialog({
           // The editable fields only: a body with pricing is refused, and the
           // plan keeps the pricing it was created with. null, not undefined: an
           // omitted expiryTime means "keep", so clearing the date has to be sent
-          // explicitly. A plan in use keeps its conditions, so they are left out (omitted means
-          // "keep"); the description is sent only when it changed ("" clears it).
+          // explicitly. Locked conditions and expiry are left out (omitted means "keep"), and a
+          // locked name is sent as it was; the description is sent only when it changed ("" clears
+          // it).
           body: {
-            displayName: trimmedName,
-            expiryTime: expiryTime ?? null,
+            displayName: nameLocked ? plan.displayName : trimmedName,
             id: plan.id,
             status: plan.status,
-            ...(inUse ? {} : { conditions: conditionsCheck.body ?? [] }),
+            ...(conditionsLocked
+              ? {}
+              : { conditions: conditionsCheck.body ?? [], expiryTime: expiryTime ?? null }),
             ...(trimmedDescription !== (plan.description ?? '').trim()
               ? { description: trimmedDescription }
               : {}),
@@ -400,7 +439,12 @@ export function SubscriptionPlanFormDialog({
           onError: (error) =>
             notify(error.message || intl.formatMessage(messages.updateFailed), 'error'),
           onSuccess: () => {
-            notify(intl.formatMessage(messages.updated, { name: trimmedName }), 'success');
+            notify(
+              intl.formatMessage(messages.updated, {
+                name: nameLocked ? plan.displayName : trimmedName,
+              }),
+              'success',
+            );
             onClose();
           },
         },
@@ -450,10 +494,18 @@ export function SubscriptionPlanFormDialog({
         <Stack alignItems="flex-start" direction="row" spacing={1.5}>
           <Box sx={{ flex: 1 }}>
             <Typography sx={{ fontWeight: 700 }} variant="h6">
-              <FormattedMessage {...(isEdit ? messages.editTitle : messages.titleCreate)} />
+              <FormattedMessage
+                {...(deprecated ? messages.viewTitle : isEdit ? messages.editTitle : messages.titleCreate)}
+              />
             </Typography>
             <Typography color="text.secondary" sx={{ opacity: 0.7 }} variant="body2">
-              <FormattedMessage {...(isEdit ? messages.subtitleEdit : messages.subtitleCreate)} />
+              <FormattedMessage
+                {...(deprecated
+                  ? messages.subtitleView
+                  : isEdit
+                    ? messages.subtitleEdit
+                    : messages.subtitleCreate)}
+              />
             </Typography>
           </Box>
           <IconButton
@@ -477,9 +529,9 @@ export function SubscriptionPlanFormDialog({
       >
         <DialogContent>
           <Form.Stack spacing={3}>
-            {inUse && (
+            {deprecated && (
               <Alert severity="info">
-                <FormattedMessage {...messages.inUseNote} />
+                <FormattedMessage {...messages.deprecatedNote} />
               </Alert>
             )}
 
@@ -498,8 +550,8 @@ export function SubscriptionPlanFormDialog({
               </FormLabel>
               <OutlinedInput
                 aria-describedby={`${NAME_FIELD}-helper-text`}
-                autoFocus
-                disabled={inUse}
+                autoFocus={!nameLocked}
+                disabled={nameLocked}
                 id={NAME_FIELD}
                 onBlur={() => setNameVisit((visit) => ({ ...visit, blurred: true }))}
                 onChange={(event) => {
@@ -513,6 +565,8 @@ export function SubscriptionPlanFormDialog({
               <FormHelperText id={`${NAME_FIELD}-helper-text`}>
                 {showNameError && nameErrorMessage ? (
                   <FormattedMessage {...nameErrorMessage} />
+                ) : nameLocked && !deprecated ? (
+                  <FormattedMessage {...messages.nameLockedReason} />
                 ) : null}
               </FormHelperText>
             </FormControl>
@@ -526,7 +580,7 @@ export function SubscriptionPlanFormDialog({
               </FormLabel>
               <OutlinedInput
                 aria-describedby={`${DESCRIPTION_FIELD}-helper-text`}
-                disabled={busy}
+                disabled={busy || deprecated}
                 id={DESCRIPTION_FIELD}
                 minRows={2}
                 multiline
@@ -546,15 +600,22 @@ export function SubscriptionPlanFormDialog({
               </FormHelperText>
             </FormControl>
 
-            <PlanConditionsEditor
-              check={conditionsCheck}
-              disabled={busy}
-              key={session}
-              onChange={setConditions}
-              readOnly={inUse}
-              showAllErrors={submitted}
-              value={conditions}
-            />
+            <Box>
+              <PlanConditionsEditor
+                check={conditionsCheck}
+                disabled={busy}
+                key={session}
+                onChange={setConditions}
+                readOnly={conditionsLocked}
+                showAllErrors={submitted}
+                value={conditions}
+              />
+              {conditionsLocked && !deprecated && (
+                <Typography color="text.secondary" sx={{ display: 'block', mt: 1 }} variant="caption">
+                  <FormattedMessage {...messages.conditionsLockedReason} />
+                </Typography>
+              )}
+            </Box>
 
             <PlanPricingSection
               disabled={busy}
@@ -575,6 +636,7 @@ export function SubscriptionPlanFormDialog({
               </FormLabel>
               <DatePickers.LocalizationProvider dateAdapter={AdapterDateFns}>
                 <DatePickers.DatePicker
+                  disabled={conditionsLocked}
                   disablePast
                   onChange={(date) => setForm((current) => ({ ...current, expiryDate: date }))}
                   slotProps={{
@@ -592,7 +654,11 @@ export function SubscriptionPlanFormDialog({
               </DatePickers.LocalizationProvider>
               <FormHelperText id={`${EXPIRY_FIELD}-helper-text`}>
                 <FormattedMessage
-                  {...(hasExpiryError ? messages.expiryInvalid : messages.expiryHelper)}
+                  {...(hasExpiryError
+                    ? messages.expiryInvalid
+                    : conditionsLocked && !deprecated
+                      ? messages.expiryLockedReason
+                      : messages.expiryHelper)}
                 />
               </FormHelperText>
             </FormControl>
@@ -601,15 +667,17 @@ export function SubscriptionPlanFormDialog({
         <Divider />
         <DialogActions>
           <Button disabled={busy} onClick={onClose} variant="outlined">
-            <FormattedMessage {...messages.cancel} />
+            <FormattedMessage {...(deprecated ? messages.closeView : messages.cancel)} />
           </Button>
-          <Button disabled={!canSubmit} type="submit" variant="contained">
-            {busy ? (
-              <FormattedMessage {...(isEdit ? messages.saving : messages.adding)} />
-            ) : (
-              <FormattedMessage {...(isEdit ? messages.saveChanges : messages.addPlan)} />
-            )}
-          </Button>
+          {!deprecated && (
+            <Button disabled={!canSubmit} type="submit" variant="contained">
+              {busy ? (
+                <FormattedMessage {...(isEdit ? messages.saving : messages.adding)} />
+              ) : (
+                <FormattedMessage {...(isEdit ? messages.saveChanges : messages.addPlan)} />
+              )}
+            </Button>
+          )}
         </DialogActions>
       </Box>
     </Dialog>

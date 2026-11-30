@@ -3098,6 +3098,14 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.columnPricing": {
     "defaultMessage": "Pricing"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecated": {
+    "defaultMessage": "Deprecated",
+    "description": "Chip after the name of an attached plan that was deprecated."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecatedHint": {
+    "defaultMessage": "This plan is deprecated. It keeps serving the API’s subscribers, but once detached it can’t be attached again.",
+    "description": "Tooltip on the Deprecated chip of an attached plan."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.emptyDescription": {
     "defaultMessage": "Create subscription plans in Manage › Subscription Plans to attach them here."
   },
@@ -3288,11 +3296,41 @@
   "apiControlPlane.pages.appShell.appShellPages.orgManage.MetersPage.clearSearch": {
     "defaultMessage": "Clear search"
   },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecate": {
+    "defaultMessage": "Deprecate {name}",
+    "description": "Accessible name of the per-row deprecate icon button; {name} is the plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.view": {
+    "defaultMessage": "View {name}",
+    "description": "Accessible name of the per-row view icon button of a deprecated plan, which opens it read-only; {name} is the plan."
+  },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.clearSearch": {
     "defaultMessage": "Clear search"
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.column.conditions": {
     "defaultMessage": "Conditions"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmAction": {
+    "defaultMessage": "Deprecate"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmInputLabel": {
+    "defaultMessage": "Type the plan name to confirm"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.failed": {
+    "defaultMessage": "Failed to deprecate the plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.message": {
+    "defaultMessage": "Deprecating \"{name}\" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.succeeded": {
+    "defaultMessage": "Deprecated plan \"{name}\"."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.title": {
+    "defaultMessage": "Deprecate plan"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecated": {
+    "defaultMessage": "Deprecated",
+    "description": "Chip after the name of a deprecated plan."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.allowed": {
     "defaultMessage": "Allowed past the limit",
@@ -3464,6 +3502,18 @@
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanPricingSection.comingSoon": {
     "defaultMessage": "Coming soon"
   },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.action.closeView": {
+    "defaultMessage": "Close",
+    "description": "Button that closes the read-only view of a deprecated plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.conditions.locked": {
+    "defaultMessage": "Published to a portal or has subscriptions. To change the conditions, create a new plan.",
+    "description": "Under the read-only conditions of a plan whose conditions can no longer change."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.deprecatedNote": {
+    "defaultMessage": "This plan is deprecated. It is kept for its current subscribers and can no longer be changed.",
+    "description": "Shown when a deprecated plan is opened; every field is read-only."
+  },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.description.label": {
     "defaultMessage": "Description"
   },
@@ -3472,6 +3522,14 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.description.tooLong": {
     "defaultMessage": "Use at most {max, number} characters ({count, number} now)."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.expiry.locked": {
+    "defaultMessage": "Published to a portal or has subscriptions, so the expiry date can’t change.",
+    "description": "Under the read-only expiry date of a plan whose conditions and expiry can no longer change."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.locked": {
+    "defaultMessage": "Offered in a portal draft or publication, or has subscriptions, so the name can’t change.",
+    "description": "Under the read-only name of a plan whose name can no longer change."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.optionalField": {
     "defaultMessage": "{label} <muted>(optional)</muted>",
@@ -3482,6 +3540,13 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.edit": {
     "defaultMessage": "Update the conditions and availability of this plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.view": {
+    "defaultMessage": "The conditions, pricing and availability of this deprecated plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.title.view": {
+    "defaultMessage": "View subscription plan",
+    "description": "Title of the dialog when it shows a deprecated plan read-only."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.amountInvalid": {
     "defaultMessage": "Enter a whole number of at least 1."
@@ -4603,6 +4668,18 @@
     "defaultMessage": "Deleted since last publish",
     "description": "Helper text on a published plan card whose plan was deleted after it was last published."
   },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecated": {
+    "defaultMessage": "Deprecated",
+    "description": "Chip after the name of a plan that was deprecated."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedDraftHint": {
+    "defaultMessage": "Plan is deprecated. Its subscribers keep it, but once it is removed from the listing it can’t be offered again.",
+    "description": "Tooltip on a draft plan card whose plan is deprecated."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedPublishedHint": {
+    "defaultMessage": "Plan is deprecated. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.",
+    "description": "Tooltip on a published plan card whose plan is deprecated."
+  },
   "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.edited": {
     "defaultMessage": "Edited",
     "description": "Chip after the name of a published plan that was changed after it was last published."
@@ -5081,10 +5158,6 @@
   "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.create": {
     "defaultMessage": "Create plan"
   },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.delete": {
-    "defaultMessage": "Delete {name}",
-    "description": "Accessible name of the per-row delete icon button; {name} is the plan."
-  },
   "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.edit": {
     "defaultMessage": "Edit {name}",
     "description": "Accessible name of the per-row edit icon button; {name} is the plan."
@@ -5100,32 +5173,6 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.column.status": {
     "defaultMessage": "Status"
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.blockedMessage": {
-    "defaultMessage": "\"{name}\" is in use and can't be deleted.",
-    "description": "Shown in the delete dialog, with Delete disabled, for a plan in use."
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.checking": {
-    "defaultMessage": "Checking whether \"{name}\" is in use…",
-    "description": "Shown in the delete dialog while the plan's usage is read; Delete is disabled meanwhile."
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.confirmAction": {
-    "defaultMessage": "Delete"
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.confirmInputLabel": {
-    "defaultMessage": "Type the plan name to confirm"
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.failed": {
-    "defaultMessage": "Failed to delete the plan."
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.message": {
-    "defaultMessage": "This permanently deletes \"{name}\". This can’t be undone."
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.succeeded": {
-    "defaultMessage": "Deleted plan \"{name}\"."
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.title": {
-    "defaultMessage": "Delete plan"
   },
   "apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.empty.action": {
     "defaultMessage": "Create plan"
@@ -5565,10 +5612,6 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.expiry.label": {
     "defaultMessage": "Expiry date"
-  },
-  "apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.inUseNote": {
-    "defaultMessage": "This plan is in use. To change its name or conditions, create a new plan.",
-    "description": "Shown when editing a plan that APIs offer or subscriptions use; the name and conditions are read-only."
   },
   "apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.error.conflict": {
     "defaultMessage": "A plan with this name already exists"

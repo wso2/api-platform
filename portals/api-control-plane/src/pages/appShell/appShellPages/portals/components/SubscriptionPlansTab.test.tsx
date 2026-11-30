@@ -522,7 +522,7 @@ describe('SubscriptionPlansTab', () => {
     );
   });
 
-  it('draft: shows no chip on any card', async () => {
+  it('draft: shows no chip on a card that is not deprecated', async () => {
     server.use(collection(PLANS_PATH, [bronze, legacy]));
 
     renderTab({
@@ -586,5 +586,74 @@ describe('SubscriptionPlansTab', () => {
       screen.getByRole('checkbox', { name: /Platinum/ }).querySelectorAll('.MuiChip-root'),
     ).toHaveLength(0);
     expect(cardOrder(['Platinum', 'Legacy', 'Bronze'])).toEqual(['Platinum', 'Legacy', 'Bronze']);
+  });
+});
+
+describe('SubscriptionPlansTab: a deprecated plan', () => {
+  const copper = aSubscriptionPlan({ deprecated: true, displayName: 'Copper', id: 'copper' });
+
+  it('draft: is not offered for a selection that does not hold it, nor added by Select all', async () => {
+    server.use(collection(PLANS_PATH, [bronze, gold, copper]));
+    const onChange = vi.fn();
+
+    const { user } = renderTab({ onChange, values: values() });
+
+    await screen.findByText('Bronze');
+    expect(screen.queryByText('Copper')).not.toBeInTheDocument();
+    expect(summaryText('0 of 2 plans selected')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Select all' }));
+    expect([...onChange.mock.calls[0][0].subscriptionPlanIds].sort()).toEqual(['bronze', 'gold']);
+  });
+
+  it('draft: one the selection holds stays listed, tagged Deprecated, and can be unticked', async () => {
+    server.use(collection(PLANS_PATH, [bronze, gold, copper]));
+    const onChange = vi.fn();
+
+    const { user } = renderTab({
+      onChange,
+      savedPlanIds: ['copper', 'bronze'],
+      values: values({ subscriptionPlanIds: ['copper', 'bronze'] }),
+    });
+
+    const card = await screen.findByRole('checkbox', { name: /Copper/ });
+    expect(card).toHaveAttribute('aria-checked', 'true');
+    expect(card).toHaveTextContent('Deprecated');
+    expect(card.querySelectorAll('.MuiChip-root')).toHaveLength(1);
+    expect(
+      screen.getByRole('checkbox', { name: /Bronze/ }).querySelectorAll('.MuiChip-root'),
+    ).toHaveLength(0);
+
+    await user.hover(card);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Plan is deprecated. Its subscribers keep it, but once it is removed from the listing it can’t be offered again.',
+    );
+
+    await user.click(card);
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subscriptionPlanIds: ['bronze'] }),
+    );
+  });
+
+  it('read-only: tags a deprecated plan the listing holds, over Inactive, and explains it', async () => {
+    const tin = aSubscriptionPlan({ deprecated: true, displayName: 'Tin', id: 'tin', status: 'INACTIVE' });
+    server.use(collection(PLANS_PATH, [bronze, copper, tin]));
+
+    const { user } = renderTab({
+      readOnly: true,
+      values: values({ subscriptionPlanIds: ['bronze', 'copper', 'tin'] }),
+    });
+
+    const card = await screen.findByRole('checkbox', { name: /Copper/ });
+    expect(card).toHaveTextContent('Deprecated');
+    const inactive = screen.getByRole('checkbox', { name: /Tin/ });
+    expect(inactive).toHaveTextContent('Deprecated');
+    expect(inactive).not.toHaveTextContent('Inactive');
+    expect(inactive.querySelectorAll('.MuiChip-root')).toHaveLength(1);
+
+    await user.hover(card);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Plan is deprecated. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.',
+    );
   });
 });

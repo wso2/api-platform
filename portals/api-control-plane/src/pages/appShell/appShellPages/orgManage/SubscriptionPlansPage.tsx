@@ -19,6 +19,7 @@
 import { useEffect, useState } from 'react';
 import {
   Button,
+  Chip,
   IconButton,
   ListingTable,
   PageTitle,
@@ -29,13 +30,12 @@ import {
   Tooltip,
   Typography,
 } from '@wso2/oxygen-ui';
-import { Pencil, Plus, SearchX, Trash2 } from '@wso2/oxygen-ui-icons-react';
+import { Archive, Eye, Pencil, Plus, SearchX } from '@wso2/oxygen-ui-icons-react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 
 import { useMetersById } from '@/api/resources/meters';
 import {
-  useDeleteSubscriptionPlan,
-  useSubscriptionPlan,
+  useDeprecateSubscriptionPlan,
   useSubscriptionPlans,
   useUpdateSubscriptionPlan,
   type SubscriptionPlan,
@@ -88,50 +88,51 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.notification.deactivated',
     defaultMessage: 'Deactivated plan "{name}".',
   },
-  deleteAction: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.delete',
-    defaultMessage: 'Delete {name}',
-    description: 'Accessible name of the per-row delete icon button; {name} is the plan.',
+  deprecateAction: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecate',
+    defaultMessage: 'Deprecate {name}',
+    description: 'Accessible name of the per-row deprecate icon button; {name} is the plan.',
   },
-  deleteBlockedMessage: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.blockedMessage',
-    defaultMessage: '"{name}" is in use and can\'t be deleted.',
-    description: 'Shown in the delete dialog, with Delete disabled, for a plan in use.',
+  deprecateConfirmAction: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmAction',
+    defaultMessage: 'Deprecate',
   },
-  deleteChecking: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.checking',
-    defaultMessage: 'Checking whether "{name}" is in use…',
-    description:
-      "Shown in the delete dialog while the plan's usage is read; Delete is disabled meanwhile.",
-  },
-  deleteConfirmAction: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.confirmAction',
-    defaultMessage: 'Delete',
-  },
-  deleteConfirmInputLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.confirmInputLabel',
+  deprecateConfirmInputLabel: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmInputLabel',
     defaultMessage: 'Type the plan name to confirm',
   },
-  deleteFailed: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.failed',
-    defaultMessage: 'Failed to delete the plan.',
+  deprecateFailed: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.failed',
+    defaultMessage: 'Failed to deprecate the plan.',
   },
-  deleteMessage: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.message',
-    defaultMessage: 'This permanently deletes "{name}". This can’t be undone.',
+  deprecateMessage: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.message',
+    defaultMessage:
+      'Deprecating "{name}" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone.',
   },
-  deleteSucceeded: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.succeeded',
-    defaultMessage: 'Deleted plan "{name}".',
+  deprecateSucceeded: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.succeeded',
+    defaultMessage: 'Deprecated plan "{name}".',
   },
-  deleteTitle: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.delete.title',
-    defaultMessage: 'Delete plan',
+  deprecateTitle: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.title',
+    defaultMessage: 'Deprecate plan',
+  },
+  deprecatedChip: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecated',
+    defaultMessage: 'Deprecated',
+    description: 'Chip after the name of a deprecated plan.',
   },
   editAction: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.edit',
     defaultMessage: 'Edit {name}',
     description: 'Accessible name of the per-row edit icon button; {name} is the plan.',
+  },
+  viewAction: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.view',
+    defaultMessage: 'View {name}',
+    description:
+      'Accessible name of the per-row view icon button of a deprecated plan, which opens it read-only; {name} is the plan.',
   },
   emptyAction: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.empty.action',
@@ -231,11 +232,11 @@ export function SubscriptionPlansPage() {
     (plansQuery.data?.list ?? []).flatMap((plan) => summaryMeterIds(plan.pricing)),
   );
   const updateMutation = useUpdateSubscriptionPlan();
-  const deleteMutation = useDeleteSubscriptionPlan();
+  const deprecateMutation = useDeprecateSubscriptionPlan();
   const trackFeature = useTrackFeature();
 
   const [dialogTarget, setDialogTarget] = useState<'create' | SubscriptionPlan | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SubscriptionPlan | null>(null);
+  const [deprecateTarget, setDeprecateTarget] = useState<SubscriptionPlan | null>(null);
 
   const plans = plansQuery.data?.list ?? [];
   const total = plansQuery.data?.pagination.total ?? 0;
@@ -247,7 +248,7 @@ export function SubscriptionPlansPage() {
   // A new search starts from the first page.
   useEffect(() => setPage(0), [debouncedSearch]);
 
-  // Deleting the only row on the last page leaves `page` past the end.
+  // A search or page-size change can leave `page` past the end.
   useEffect(() => {
     if (page > lastPage) setPage(lastPage);
   }, [page, lastPage]);
@@ -281,23 +282,20 @@ export function SubscriptionPlansPage() {
     );
   };
 
-  // A plan in use can't be deleted: the dialog says so instead of asking to confirm.
-  const deleteUsageQuery = useSubscriptionPlan(deleteTarget?.id);
-  const checkingUsage = deleteTarget !== null && deleteUsageQuery.isPending;
-  const deleteBlocked = deleteUsageQuery.data?.usage?.inUse === true;
-
-  const confirmDelete = () => {
-    if (!deleteTarget?.id) return;
-    const { displayName, id } = deleteTarget;
+  // Deprecating keeps the plan (listed after the current ones), so it is always allowed.
+  const confirmDeprecate = () => {
+    if (!deprecateTarget?.id) return;
+    const { displayName, id } = deprecateTarget;
+    // The feature code predates deprecation: DELETE /subscription-plans/{id} now deprecates.
     trackFeature('apip.monetization.subscription-plan-delete-click', {});
-    deleteMutation.mutate(
+    deprecateMutation.mutate(
       { subscriptionPlanId: id },
       {
         onError: (error) =>
-          notify(error.message || intl.formatMessage(messages.deleteFailed), 'error'),
+          notify(error.message || intl.formatMessage(messages.deprecateFailed), 'error'),
         onSuccess: () => {
-          notify(intl.formatMessage(messages.deleteSucceeded, { name: displayName }), 'success');
-          setDeleteTarget(null);
+          notify(intl.formatMessage(messages.deprecateSucceeded, { name: displayName }), 'success');
+          setDeprecateTarget(null);
         },
       },
     );
@@ -384,9 +382,19 @@ export function SubscriptionPlansPage() {
                     {plans.map((plan) => (
                       <ListingTable.Row key={plan.id ?? plan.displayName}>
                         <ListingTable.Cell sx={{ maxWidth: 240 }}>
-                          <Typography noWrap sx={{ fontWeight: 600 }} title={plan.displayName} variant="body2">
-                            {plan.displayName}
-                          </Typography>
+                          <Stack alignItems="center" direction="row" spacing={1} sx={{ minWidth: 0 }}>
+                            <Typography noWrap sx={{ fontWeight: 600 }} title={plan.displayName} variant="body2">
+                              {plan.displayName}
+                            </Typography>
+                            {plan.deprecated && (
+                              <Chip
+                                label={<FormattedMessage {...messages.deprecatedChip} />}
+                                size="small"
+                                sx={{ flexShrink: 0 }}
+                                variant="outlined"
+                              />
+                            )}
+                          </Stack>
                         </ListingTable.Cell>
                         <ListingTable.Cell>
                           {/* One line in every row: three chips at most, the rest in "+N". */}
@@ -402,62 +410,86 @@ export function SubscriptionPlansPage() {
                           </Typography>
                         </ListingTable.Cell>
                         <ListingTable.Cell align="center">
-                          <Can do="UpdateSubscriptionPlan" denied="disable">
-                            <Switch
-                              checked={plan.status === 'ACTIVE'}
-                              disabled={updateMutation.isPending}
-                              onChange={() => toggleStatus(plan)}
-                              size="small"
-                              slotProps={{
-                                input: {
-                                  'aria-label': intl.formatMessage(
-                                    plan.status === 'ACTIVE'
-                                      ? messages.statusActive
-                                      : messages.statusInactive,
-                                    { name: plan.displayName },
-                                  ),
-                                },
-                              }}
-                            />
-                          </Can>
+                          {/* A deprecated plan can't change, its status included. */}
+                          {!plan.deprecated && (
+                            <Can do="UpdateSubscriptionPlan" denied="disable">
+                              <Switch
+                                checked={plan.status === 'ACTIVE'}
+                                disabled={updateMutation.isPending}
+                                onChange={() => toggleStatus(plan)}
+                                size="small"
+                                slotProps={{
+                                  input: {
+                                    'aria-label': intl.formatMessage(
+                                      plan.status === 'ACTIVE'
+                                        ? messages.statusActive
+                                        : messages.statusInactive,
+                                      { name: plan.displayName },
+                                    ),
+                                  },
+                                }}
+                              />
+                            </Can>
+                          )}
                         </ListingTable.Cell>
                         <ListingTable.Cell align="center">
                           <Stack direction="row" justifyContent="center" spacing={0.5}>
-                            <Can do="UpdateSubscriptionPlan" denied="hide">
+                            {plan.deprecated ? (
+                              // Read-only, so anyone who can list the plans can open it.
                               <Tooltip
-                                title={intl.formatMessage(messages.editAction, {
+                                title={intl.formatMessage(messages.viewAction, {
                                   name: plan.displayName,
                                 })}
                               >
                                 <IconButton
-                                  aria-label={intl.formatMessage(messages.editAction, {
+                                  aria-label={intl.formatMessage(messages.viewAction, {
                                     name: plan.displayName,
                                   })}
                                   onClick={() => setDialogTarget(plan)}
                                   size="small"
                                 >
-                                  <Pencil size={16} />
+                                  <Eye size={16} />
                                 </IconButton>
                               </Tooltip>
-                            </Can>
-                            <Can do="DeleteSubscriptionPlan" denied="hide">
-                              <Tooltip
-                                title={intl.formatMessage(messages.deleteAction, {
-                                  name: plan.displayName,
-                                })}
-                              >
-                                <IconButton
-                                  aria-label={intl.formatMessage(messages.deleteAction, {
-                                    name: plan.displayName,
-                                  })}
-                                  color="error"
-                                  onClick={() => setDeleteTarget(plan)}
-                                  size="small"
-                                >
-                                  <Trash2 size={16} />
-                                </IconButton>
-                              </Tooltip>
-                            </Can>
+                            ) : (
+                              <>
+                                <Can do="UpdateSubscriptionPlan" denied="hide">
+                                  <Tooltip
+                                    title={intl.formatMessage(messages.editAction, {
+                                      name: plan.displayName,
+                                    })}
+                                  >
+                                    <IconButton
+                                      aria-label={intl.formatMessage(messages.editAction, {
+                                        name: plan.displayName,
+                                      })}
+                                      onClick={() => setDialogTarget(plan)}
+                                      size="small"
+                                    >
+                                      <Pencil size={16} />
+                                    </IconButton>
+                                  </Tooltip>
+                                </Can>
+                                <Can do="DeleteSubscriptionPlan" denied="hide">
+                                  <Tooltip
+                                    title={intl.formatMessage(messages.deprecateAction, {
+                                      name: plan.displayName,
+                                    })}
+                                  >
+                                    <IconButton
+                                      aria-label={intl.formatMessage(messages.deprecateAction, {
+                                        name: plan.displayName,
+                                      })}
+                                      color="error"
+                                      onClick={() => setDeprecateTarget(plan)}
+                                      size="small"
+                                    >
+                                      <Archive size={16} />
+                                    </IconButton>
+                                  </Tooltip>
+                                </Can>
+                              </>
+                            )}
                           </Stack>
                         </ListingTable.Cell>
                       </ListingTable.Row>
@@ -499,30 +531,20 @@ export function SubscriptionPlansPage() {
       />
 
       <ConfirmDialog
-        confirmDisabled={checkingUsage || deleteBlocked}
-        confirmInputLabel={intl.formatMessage(messages.deleteConfirmInputLabel)}
-        confirmLabel={intl.formatMessage(messages.deleteConfirmAction)}
-        confirmPhrase={
-          checkingUsage || deleteBlocked ? undefined : (deleteTarget?.displayName ?? '')
-        }
+        confirmInputLabel={intl.formatMessage(messages.deprecateConfirmInputLabel)}
+        confirmLabel={intl.formatMessage(messages.deprecateConfirmAction)}
+        confirmPhrase={deprecateTarget?.displayName ?? ''}
         destructive
-        loading={deleteMutation.isPending}
+        loading={deprecateMutation.isPending}
         message={
-          deleteTarget
-            ? intl.formatMessage(
-                checkingUsage
-                  ? messages.deleteChecking
-                  : deleteBlocked
-                    ? messages.deleteBlockedMessage
-                    : messages.deleteMessage,
-                { name: deleteTarget.displayName },
-              )
+          deprecateTarget
+            ? intl.formatMessage(messages.deprecateMessage, { name: deprecateTarget.displayName })
             : ''
         }
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={confirmDelete}
-        open={deleteTarget !== null}
-        title={intl.formatMessage(messages.deleteTitle)}
+        onCancel={() => setDeprecateTarget(null)}
+        onConfirm={confirmDeprecate}
+        open={deprecateTarget !== null}
+        title={intl.formatMessage(messages.deprecateTitle)}
       />
     </>
   );

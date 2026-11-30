@@ -77,6 +77,7 @@ import {
   attachedPlanIdsOf,
   customPolicyConditions,
   defaultPolicy,
+  deprecatedPlanIdsOf,
   missingPolicies,
   policiesToAttach,
   policiesToRemove,
@@ -168,6 +169,17 @@ const messages = defineMessages({
   columnPricing: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.columnPricing',
     defaultMessage: 'Pricing',
+  },
+  deprecated: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecated',
+    defaultMessage: 'Deprecated',
+    description: 'Chip after the name of an attached plan that was deprecated.',
+  },
+  deprecatedHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecatedHint',
+    defaultMessage:
+      'This plan is deprecated. It keeps serving the API’s subscribers, but once detached it can’t be attached again.',
+    description: 'Tooltip on the Deprecated chip of an attached plan.',
   },
   inactive: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.inactive',
@@ -317,6 +329,7 @@ type PolicyPrompt = {
 /** One row of the plan list. */
 type PlanRow = {
   conditions: SubscriptionPlan['conditions'];
+  deprecated: boolean;
   description?: string;
   id: string;
   inactive: boolean;
@@ -437,6 +450,9 @@ type PlanAttachmentProps = {
   apiHandle?: string;
   /** Plan ids the API offers now (its `subscriptionPlans`). */
   attachedPlanIds: string[];
+  /** The attached plans deprecated since (`sourceStatus` DEPRECATED); a plan's own `deprecated`
+   * says the same. They can be detached, never attached again. */
+  deprecatedPlanIds?: string[];
   /** The API's own (API-level) policies. */
   apiPolicies: Policy[];
   /** Per-operation policies (a REST API's resources); they count towards what applies to every
@@ -459,13 +475,15 @@ type PlanAttachmentProps = {
  * Ticking a plan offers to attach, at API level, the policies that enforce it that the API lacks
  * (subscription-validation first); unticking one offers to remove those no remaining plan needs.
  * A note lists the policies the attached plans need that the API lacks, as edited. One save stores
- * the plans and the policies on the API; nothing is deployed.
+ * the plans and the policies on the API; nothing is deployed. A deprecated plan is never offered;
+ * one already attached stays listed, marked Deprecated, until it is detached.
  */
 function PlanAttachmentPanel({
   apiHandle,
   apiPolicies,
   apiType,
   attachedPlanIds,
+  deprecatedPlanIds = [],
   kind,
   onSave,
   notice,
@@ -494,9 +512,12 @@ function PlanAttachmentPanel({
     Boolean(plan.id),
   );
   const plansById = new Map(allPlans.map((plan) => [plan.id, plan]));
-  // The active plans, and any attached plan made inactive since, so it can be detached.
+  const isDeprecated = (plan: DisplayablePlan) =>
+    plan.deprecated === true || deprecatedPlanIds.includes(plan.id);
+  // The active current plans, and any attached plan made inactive or deprecated since, so it can be
+  // detached. A deprecated plan, once detached, is not listed again: it can't be attached.
   const shownPlans = allPlans.filter(
-    (plan) => plan.status === 'ACTIVE' || planIds.includes(plan.id),
+    (plan) => (plan.status === 'ACTIVE' && !isDeprecated(plan)) || planIds.includes(plan.id),
   );
   // The unit a per-unit price counts (call or token) comes from its meter, as on the plans page.
   const { meters } = useMetersById(shownPlans.flatMap((plan) => summaryMeterIds(plan.pricing)));
@@ -644,6 +665,7 @@ function PlanAttachmentPanel({
 
   const rows: PlanRow[] = shownPlans.map((plan) => ({
     conditions: plan.conditions,
+    deprecated: isDeprecated(plan),
     description: plan.description,
     id: plan.id,
     inactive: plan.status !== 'ACTIVE',
@@ -734,7 +756,21 @@ function PlanAttachmentPanel({
                       </Tooltip>
                     </ListingTable.Cell>
                     <ListingTable.Cell sx={{ maxWidth: 240 }}>
-                      <TruncatedText primary text={row.name} />
+                      <Stack alignItems="center" direction="row" spacing={1} sx={{ minWidth: 0 }}>
+                        <Box sx={{ minWidth: 0 }}>
+                          <TruncatedText primary text={row.name} />
+                        </Box>
+                        {row.deprecated && (
+                          <Tooltip slotProps={tipSlotProps} title={intl.formatMessage(messages.deprecatedHint)}>
+                            <Chip
+                              label={<FormattedMessage {...messages.deprecated} />}
+                              size="small"
+                              sx={{ flexShrink: 0 }}
+                              variant="outlined"
+                            />
+                          </Tooltip>
+                        )}
+                      </Stack>
                       {row.inactive && (
                         <Typography color="text.secondary" variant="caption">
                           <FormattedMessage {...messages.inactive} />
@@ -847,6 +883,7 @@ export function UsagePlansPanel({ api }: { api: RestApi }) {
       apiPolicies={api.policies ?? []}
       apiType={REST_API_TYPE}
       attachedPlanIds={attachedPlanIdsOf(api)}
+      deprecatedPlanIds={deprecatedPlanIdsOf(api)}
       kind="rest"
       onSave={(planIds, policies, editedOperations, onSaved) => {
         if (!api.id) return;
@@ -907,6 +944,7 @@ export function GraphqlUsagePlansPanel({ api }: { api: GraphQLApiDetail }) {
       apiPolicies={api.policies ?? []}
       apiType={GRAPHQL_API_TYPE}
       attachedPlanIds={attachedPlanIdsOf(api)}
+      deprecatedPlanIds={deprecatedPlanIdsOf(api)}
       kind="graphql"
       notice={
         needsSdlForSave && sdlQuery.error ? (

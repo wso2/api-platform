@@ -86,6 +86,58 @@ describe('UsagePlansPanel', () => {
     expect(screen.getByText(/of 2 plans attached/)).toBeInTheDocument();
   });
 
+  describe('a deprecated plan', () => {
+    const bronze = aSubscriptionPlan({ deprecated: true, displayName: 'Bronze', id: 'bronze' });
+
+    it('is not offered for attaching', async () => {
+      server.use(collection('/subscription-plans', [gold, silver, bronze]));
+      renderPanel();
+
+      await screen.findByText('Gold');
+      expect(screen.queryByText('Bronze')).not.toBeInTheDocument();
+      expect(screen.getByText(/of 2 plans attached/)).toBeInTheDocument();
+    });
+
+    it('stays listed while attached, marked Deprecated, and once detached is not offered again', async () => {
+      const updates = recorder();
+      server.use(collection('/subscription-plans', [gold, silver, bronze]));
+      const { api, user } = renderPanel({
+        subscriptionPlans: [
+          { displayName: 'Gold', id: 'gold', sourceStatus: 'UNCHANGED' },
+          { displayName: 'Bronze', id: 'bronze', sourceStatus: 'DEPRECATED' },
+        ],
+      });
+      server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
+
+      expect(await boxOf('Bronze')).toBeChecked();
+      expect(await boxOf('Bronze')).toBeEnabled();
+      expect(within(rowOf('Bronze')).getByText('Deprecated')).toBeInTheDocument();
+      expect(within(rowOf('Gold')).queryByText('Deprecated')).not.toBeInTheDocument();
+
+      await user.click(await boxOf('Bronze'));
+      // It leaves the list at once; Bronze needs no policy Gold doesn't, so no removal is offered.
+      expect(screen.queryByText('Bronze')).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(updates.count()).toBe(1));
+      expect(JSON.parse(updates.last()?.body ?? '{}')).toMatchObject({
+        subscriptionPlans: [{ id: 'gold' }],
+      });
+    });
+
+    it('is recognized from the API’s reference alone', async () => {
+      // The plan list may not say so yet: the API's reference does.
+      server.use(collection('/subscription-plans', [gold, silver, { ...bronze, deprecated: undefined }]));
+      renderPanel({
+        subscriptionPlans: [{ displayName: 'Bronze', id: 'bronze', sourceStatus: 'DEPRECATED' }],
+      });
+
+      expect(await boxOf('Bronze')).toBeChecked();
+      expect(within(rowOf('Bronze')).getByText('Deprecated')).toBeInTheDocument();
+    });
+  });
+
   describe('a plan an API Portal selects', () => {
     const portal = (status: string) => ({ apiPortalId: 'default', apiPortalName: 'Default API Portal', status });
     const draftPath = '/api-portals/:apiPortalId/apis/:apiType/:apiId/draft';

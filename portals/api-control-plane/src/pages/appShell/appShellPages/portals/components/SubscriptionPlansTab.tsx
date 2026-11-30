@@ -134,6 +134,8 @@ type DisplayablePlan = SubscriptionPlan & { id: string };
  *
  * The draft offers the active plans only. An inactive or deleted plan never shows there, with no
  * chip or warning: the page drops it from the selection, so the next save or publish leaves it out.
+ * A deprecated plan is not offered either, except one the selection already holds, tagged
+ * Deprecated, so it can be unticked.
  * The published view lists exactly the plans the live listing holds, under the names stored at the
  * last publish, with deleted plans struck through and inactive or edited ones tagged by an outlined chip.
  */
@@ -163,10 +165,12 @@ export function SubscriptionPlansTab({
   const liveSet = new Set(readOnly ? [] : publishedPlanIds);
   // The plans the draft offers: the API's usage plans when known, or a plan the saved selection or
   // the current one holds although it was detached since, so it can be unticked, and ticked again
-  // until the draft is saved.
+  // until the draft is saved. A deprecated plan can't be newly offered: it is listed only while the
+  // selection (current or saved) holds it, so it can be unticked.
   const activePlans = allPlans.filter(
     (plan) =>
       plan.status === 'ACTIVE' &&
+      (!plan.deprecated || selectedSet.has(plan.id) || savedSet.has(plan.id)) &&
       (!attachedSet ||
         attachedSet.has(plan.id) ||
         selectedSet.has(plan.id) ||
@@ -301,6 +305,7 @@ export function SubscriptionPlansTab({
         ))}
         {shownPlans.map((plan) => (
           <PlanCard
+            deprecated={plan.deprecated === true}
             description={plan.description}
             disabled={disabled}
             displayName={(readOnly && storedNames?.[plan.id]) || plan.displayName}

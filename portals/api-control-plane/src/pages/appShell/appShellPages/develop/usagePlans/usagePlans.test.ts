@@ -22,6 +22,7 @@ import { describe, expect, it } from 'vitest';
 import {
   attachedPlanIdsOf,
   customPolicyConditions,
+  deprecatedPlanIdsOf,
   missingPolicies,
   policiesToAttach,
   policiesToRemove,
@@ -56,6 +57,20 @@ describe('usage plans helpers', () => {
       id: 'a',
       subscriptionPlans: [{ id: 'gold' }, { id: 'silver' }],
     });
+  });
+
+  it('keeps a deprecated plan attached, and tells which attached plans are deprecated', () => {
+    const api = {
+      subscriptionPlans: [
+        { displayName: 'Gold', id: 'gold', sourceStatus: 'UNCHANGED' },
+        { displayName: 'Silver', id: 'silver', sourceStatus: 'DEPRECATED' },
+        { displayName: 'Old', id: 'old', sourceStatus: 'DELETED' },
+        'bronze',
+      ],
+    };
+    expect(attachedPlanIdsOf(api)).toEqual(['gold', 'silver', 'bronze']);
+    expect(deprecatedPlanIdsOf(api)).toEqual(['silver']);
+    expect(deprecatedPlanIdsOf({})).toEqual([]);
   });
 
   it('offers subscription-validation first, and nothing already on every request', () => {

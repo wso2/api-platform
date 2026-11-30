@@ -25,6 +25,23 @@ import { useFormatters } from '@/i18n/useFormatters';
 import { focusRingSx } from '@/theme/receipes';
 
 const messages = defineMessages({
+  deprecated: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecated',
+    defaultMessage: 'Deprecated',
+    description: 'Chip after the name of a plan that was deprecated.',
+  },
+  deprecatedDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedDraftHint',
+    defaultMessage:
+      'Plan is deprecated. Its subscribers keep it, but once it is removed from the listing it can’t be offered again.',
+    description: 'Tooltip on a draft plan card whose plan is deprecated.',
+  },
+  deprecatedPublishedHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedPublishedHint',
+    defaultMessage:
+      'Plan is deprecated. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.',
+    description: 'Tooltip on a published plan card whose plan is deprecated.',
+  },
   inactive: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactive',
     defaultMessage: 'Inactive',
@@ -70,6 +87,8 @@ const messages = defineMessages({
 type PlanCardProps = {
   /** Published view only: the plan no longer exists, so its name is struck through. */
   deleted?: boolean;
+  /** The plan was deprecated: both views tag it. The draft shows it only while the selection holds it. */
+  deprecated?: boolean;
   disabled?: boolean;
   displayName: string;
   /** The plan was changed after the listing was published. Only the published view shows it; the draft always reads the live plan. */
@@ -88,8 +107,8 @@ type PlanCardProps = {
 /** The card's own colour: primary in the draft, success in the published view. State is carried by the chips, never the accent. */
 type Accent = 'primary' | 'success';
 
-/** The states of a published card that get a chip. Deleted has none: its name is struck through. */
-type Chipped = 'inactive' | 'edited';
+/** The states of a card that get a chip. Deleted has none: its name is struck through. */
+type Chipped = 'deprecated' | 'inactive' | 'edited';
 
 /** Side of the leading checkbox square. */
 const CHECK_SIZE = 20;
@@ -182,12 +201,14 @@ const planCardSx = (
  * It shows the plan's name and description only, plus when it expires: what a subscriber chooses by, not its limits
  * or price, which Manage › Subscription Plans shows.
  * The published card (`readOnly`) shows what became of the plan since publish: a deleted or inactive plan goes grey
- * and keeps its tick; deleted is struck through; inactive or edited gets an outlined chip (inactive wins). An edited
+ * and keeps its tick; deleted is struck through; deprecated, inactive or edited gets an outlined chip (in that
+ * order of precedence). A deprecated plan is tagged in the draft too. An edited
  * plan's description gives way to an "Edited since last publish" line, as it would be the current one.
  * `readOnly` never sets `disabled`, so hovering still shows the tooltip.
  */
 export function PlanCard({
   deleted = false,
+  deprecated = false,
   description,
   disabled,
   displayName,
@@ -205,11 +226,14 @@ export function PlanCard({
   const unavailable = Boolean(readOnly) && (deleted || inactive);
 
   let chip: Chipped | undefined;
-  if (readOnly && !deleted && inactive) chip = 'inactive';
+  if (!deleted && deprecated) chip = 'deprecated';
+  else if (readOnly && !deleted && inactive) chip = 'inactive';
   else if (readOnly && !deleted && edited) chip = 'edited';
 
   let hint: MessageDescriptor | undefined;
   if (readOnly && deleted) hint = messages.deletedPublishedHint;
+  else if (chip === 'deprecated')
+    hint = readOnly ? messages.deprecatedPublishedHint : messages.deprecatedDraftHint;
   else if (chip === 'inactive') hint = messages.inactivePublishedHint;
   else if (chip === 'edited') hint = messages.editedPublishedHint;
   const tooltip = hint ? intl.formatMessage(hint) : '';
@@ -245,7 +269,7 @@ export function PlanCard({
               <PlanName deleted={Boolean(readOnly) && deleted} name={displayName} unavailable={unavailable} />
               {chip && (
                 <Chip
-                  color={chip === 'inactive' ? 'default' : 'warning'}
+                  color={chip === 'edited' ? 'warning' : 'default'}
                   label={<FormattedMessage {...messages[chip]} />}
                   size="small"
                   sx={{ flexShrink: 0 }}

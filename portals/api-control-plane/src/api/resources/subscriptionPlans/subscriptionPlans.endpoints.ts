@@ -96,11 +96,11 @@ export const updateSubscriptionPlan = async (
 };
 
 /**
- * Deletes a plan, only while nothing offers or uses it: otherwise 409
- * `SUBSCRIPTION_PLAN_IN_USE`, with a message that counts what does. The delete
- * is not sent to API Portals.
+ * Deprecates a plan (`DELETE`: plans are never deleted). A deprecated plan is kept, read only, for
+ * the subscriptions on it; it can't be changed, attached to an API, offered in a publication or
+ * subscribed to again. Deprecating a deprecated plan changes nothing.
  */
-export const deleteSubscriptionPlan = async (
+export const deprecateSubscriptionPlan = async (
   subscriptionPlanId: string,
   options?: RequestOptions
 ): Promise<void> => {
