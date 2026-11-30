@@ -18,7 +18,7 @@
 # Runs in the llm-openai-compatible-errors-disabled block, whose overlay sets
 # [policy_engine.llm_errors] enable_openai_format = false.
 
-@llm @llm-openai-compatible-errors-disabled
+@FAULT @llm @llm-openai-compatible-errors-disabled
 Feature: Opting out of OpenAI-compatible error responses for LLM APIs
   As an operator whose LLM clients parse the gateway's previous error bodies
   I want to turn the OpenAI error envelope off

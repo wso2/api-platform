@@ -18,7 +18,7 @@
 # Runs in the llm-openai-compatible-errors block on the default config, where
 # [policy_engine.llm_errors] enable_openai_format is true.
 
-@llm @llm-openai-compatible-errors
+@FAULT @llm @llm-openai-compatible-errors
 Feature: OpenAI-compatible error responses for LLM APIs
   As an operator of an AI gateway
   I want every gateway-produced error on an LLM API to use the OpenAI error envelope
@@ -265,7 +265,10 @@ Feature: OpenAI-compatible error responses for LLM APIs
       | spec.upstream.main.url | http://testbench:3000     |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"word-count-guardrail","version":"v1","params":{"request":{"min":1,"max":5,"jsonPath":""}}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" until status 200 with body:
+      """
+      hello
+      """
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
