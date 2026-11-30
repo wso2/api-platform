@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -85,7 +86,8 @@ func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value
 		return err
 	}
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
-		return response.Headers.Get(name) == want
+		got, _ := headerValue(response.Headers, name)
+		return got == want
 	}, fmt.Sprintf("to answer with %s: %s", name, want))
 }
 
@@ -130,8 +132,15 @@ func publishedHeader(ctx context.Context, name string) (string, bool, *httpx.Res
 	if err != nil {
 		return "", false, nil, err
 	}
-	values := response.Headers.Values(name)
-	return strings.Join(values, ", "), len(values) > 0, response, nil
+	got, present := headerValue(response.Headers, name)
+	return got, present, response, nil
+}
+
+// headerValue returns a header's values joined as one, as a header sent on one line would read, and
+// whether it was present.
+func headerValue(headers http.Header, name string) (string, bool) {
+	values := headers.Values(name)
+	return strings.Join(values, ", "), len(values) > 0
 }
 
 func (s *Steps) assertResponseHeader(ctx context.Context, name, relation, expected string) error {
