@@ -675,7 +675,7 @@ test('a paid plan listed twice in one request is created with the provider once'
     assert.equal(r.dupCreate.status, 201, JSON.stringify(r.dupCreate.body));
     assert.equal(r.dupCreateCalls.filter((c) => c === 'plan').length, 1, JSON.stringify(r.dupCreateCalls));
     assert.equal(r.dupUpdate.status, 200, JSON.stringify(r.dupUpdate.body));
-    assert.ok(r.dupUpdateCalls.filter((c) => c === 'plan').length <= 1, JSON.stringify(r.dupUpdateCalls));
+    assert.equal(r.dupUpdateCalls.filter((c) => c === 'plan').length, 1, JSON.stringify(r.dupUpdateCalls));
 });
 
 test('a request whose own save fails after its paid plans were created removes them', () => {

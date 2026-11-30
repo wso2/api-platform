@@ -31,6 +31,13 @@ const { ValidationError } = require('../utils/errors/customErrors');
  * @throws {ValidationError} when the value is not an array, an entry has no usable id,
  *         or any referenced plan does not exist.
  */
+// A plan id comes from the request and is echoed in the error message, which the logger writes out with
+// the error's stack. Control characters (a newline in particular) are shown as U+FFFD so an id cannot
+// start a line of its own in the log.
+function printable(planId) {
+    return planId.replace(/[\p{Cc}\u2028\u2029]/gu, '\uFFFD');
+}
+
 async function resolveApiSubscriptionPlans(orgId, apiId, apiSubscriptionPlans, t) {
     if (!Array.isArray(apiSubscriptionPlans)) {
         throw new ValidationError("Missing or Invalid fields in the request payload");
@@ -51,7 +58,7 @@ async function resolveApiSubscriptionPlans(orgId, apiId, apiSubscriptionPlans, t
         seenIds.add(planId);
         const subscriptionPlan = await subscriptionPlanDao.getByName(orgId, planId, t);
         if (!subscriptionPlan) {
-            missing.push(planId);
+            missing.push(printable(planId));
         } else {
             mappings.push({ apiId: apiId, planId: subscriptionPlan.uuid });
         }

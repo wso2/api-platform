@@ -551,6 +551,19 @@ Feature: REST APIs are managed through the API Portal REST API
     When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
     Then the response status code should be 404
 
+    # A control character in an unknown plan ID is shown as a replacement character, never echoed raw
+    # (the message is also logged, where a newline would start a line of its own)
+    Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}             |
+      | name              | ${CTX:apiId}             |
+      | subscriptionPlans | [{"id": "bad\\nplan"}]   |
+    Then the response status code should be 400
+    And the response body should contain "Subscription plans not found: bad�plan"
+    And the response body should not contain "bad\nplan"
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
+    Then the response status code should be 404
+
     # A REST API with a label that does not exist is refused and stores nothing
     Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
     And I generate a unique resource name from "portal-missing-label" and store it as "missingLabelId"

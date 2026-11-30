@@ -133,3 +133,23 @@ test('entries without a usable id are rejected before any lookup', async () => {
     }
     assert.equal(lookups.length, 0);
 });
+
+test('control characters in an unknown id are not echoed raw, so an id cannot forge a log line', async () => {
+    const { resolve } = load(EXISTING);
+    for (const bad of ['x\n[AUDIT] forged', 'x\r\nforged', 'a\u0000b', 'a\u2028b', 'a\u001b[31mb']) {
+        await assert.rejects(resolve('org-1', 'api-1', [{ id: bad }]), (err) => {
+            assert.ok(err instanceof ValidationError);
+            assert.doesNotMatch(err.message, /[\p{Cc}\u2028\u2029]/u, JSON.stringify(err.message));
+            assert.match(err.message, /^Subscription plans not found: /);
+            return true;
+        });
+    }
+});
+
+test('an ordinary unknown id, including non-ASCII, is shown unchanged', async () => {
+    const { resolve } = load(EXISTING);
+    await assert.rejects(resolve('org-1', 'api-1', [{ id: 'планы-1' }, { id: "x' OR '1'='1" }]), (err) => {
+        assert.match(err.message, /Subscription plans not found: планы-1, x' OR '1'='1\./);
+        return true;
+    });
+});
