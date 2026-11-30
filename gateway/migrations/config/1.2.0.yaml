@@ -14,13 +14,16 @@ changes:
       default: false
       change: added
       action: >
-        Set it to true to keep pre-1.2.0 routing for MCP APIs.
+        Set it to true if any MCP API was created before 1.2.0. Their upstream
+        was written as the backend's base URL, and 1.2.0 stops appending the
+        /mcp the gateway used to add - so the backend starts receiving "/"
+        where it used to receive "/mcp".
       detail: >
-        Below 1.2.0 the gateway appended the resource path to the MCP backend
-        upstream. This key makes that configurable, but it shipped defaulting to
-        false - the new behaviour - so every existing gateway with an MCP API
-        silently reroutes its upstream on upgrade. Verify by calling an MCP API
-        through the gateway and checking the path the upstream receives.
+        Not every MCP backend serves at /mcp - some serve at the root, some at
+        another path - so the upstream URL is now authoritative and the gateway
+        appends nothing to it. The suffix was never stored, so an artifact whose
+        upstream is the bare base URL starts reaching "/" at the first restart.
+        Put the /mcp in the upstream URL; the key is a blunt fallback.
 
     - key: collector.server.mode
       type: string
@@ -31,13 +34,13 @@ changes:
         socket or the TCP listener deliberately. Doing nothing moves analytics
         off TCP port 18090 and onto a Unix socket.
       detail: >
-        1.1.0 served the access-log stream over TCP on
-        analytics.grpc_event_server.server_port, default 18090. 1.2.0 replaced
-        that server with collector.server, which defaults to a Unix socket, and
-        stopped reading server_port - so the port you have pinned is ignored
-        rather than honoured. Anything that dialled 18090, a sidecar, an
-        external ALS consumer, a NetworkPolicy or a firewall rule, stops
-        receiving data. Verify with "ss -lntp | grep 18090" before and after.
+        The access-log stream used to be served over TCP on
+        analytics.grpc_event_server.server_port, default 18090. collector.server
+        replaces that server, defaults to a Unix socket, and no longer reads
+        server_port - so a port pinned in your file is ignored rather than
+        honoured. Anything that dialled 18090, a sidecar, an external ALS
+        consumer, a NetworkPolicy or a firewall rule, stops receiving data.
+        Verify with "ss -lntp | grep 18090" before and after.
 
   # Delete these. Nothing replaces them.
   # A leftover key here does NOT stop the gateway: unknown keys are ignored
@@ -339,11 +342,11 @@ changes:
         a username and a bcrypt hash, flip password_hashed to true, and drop
         the literals.
       detail: >
-        The Go default was an empty user list before and after 1.2.0; what
-        changed is that the shipped template stopped carrying a working
-        credential. So this is a change to what a FRESH install gets, not to
-        your running one - a new install now refuses to start until an operator
-        chooses a credential, rather than starting on admin/admin.
+        The code default is an empty user list, unchanged; what moved is that
+        the shipped template stopped carrying a working credential. So this is a
+        change to what a FRESH install gets, not to your running one - a new
+        install now refuses to start until an operator chooses a credential,
+        rather than starting on admin/admin.
 
     - key: controller.controlplane.insecure_skip_verify
       type: boolean

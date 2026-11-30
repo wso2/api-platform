@@ -175,6 +175,13 @@ Only `behaviour-reversal` needs a `change:` field, because it is the one section
 that covers two verbs - a key can behave differently because it was added, or
 because it was re-defaulted. Everywhere else the section implies it.
 
+**Keep version numbers out of `detail`.** `release:` and `previous:` already
+carry them, and these files get concatenated into one report spanning several
+releases - an operator jumping 1.0.0 straight to the newest should not have to
+read a tour of the intermediate ones. Write "beforehand" and "this release",
+not "before 1.1.0". `action` may name a version where it identifies which
+resources are affected, like "any MCP API created before 1.2.0".
+
 Give every entry a `type` - `boolean`, `int`, `float`, `string`, `duration`,
 `list`, `map`. It is inferred from the default when you leave it out, but
 declaring it is what lets a *change* of type be expressed at all.

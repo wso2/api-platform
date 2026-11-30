@@ -23,47 +23,6 @@ changes:
         replaces them. Re-add either by hand under json_fields if you need it -
         the Envoy operator both map to is unchanged.
 
-  # Rename these. The old name is NOT read.
-  renamed:
-    - renames:
-        - from: router.access_logs.json_fields.authority
-          to: router.access_logs.json_fields.host
-        - from: router.access_logs.json_fields.bytes_received
-          to: router.access_logs.json_fields.bytesRx
-        - from: router.access_logs.json_fields.bytes_sent
-          to: router.access_logs.json_fields.bytesTx
-        - from: router.access_logs.json_fields.duration
-          to: router.access_logs.json_fields.dur
-        - from: router.access_logs.json_fields.method
-          to: router.access_logs.json_fields.meth
-        - from: router.access_logs.json_fields.protocol
-          to: router.access_logs.json_fields.proto
-        - from: router.access_logs.json_fields.request_id
-          to: router.access_logs.json_fields.reqId
-        - from: router.access_logs.json_fields.response_code
-          to: router.access_logs.json_fields.respCd
-        - from: router.access_logs.json_fields.response_flags
-          to: router.access_logs.json_fields.respFlg
-        - from: router.access_logs.json_fields.start_time
-          to: router.access_logs.json_fields.t
-        - from: router.access_logs.json_fields.upstream_host
-          to: router.access_logs.json_fields.upHost
-        - from: router.access_logs.json_fields.upstream_service_time
-          to: router.access_logs.json_fields.upSvcT
-        - from: router.access_logs.json_fields.user_agent
-          to: router.access_logs.json_fields.ua
-        - from: router.access_logs.json_fields.x_forwarded_for
-          to: router.access_logs.json_fields.xff
-      action: >
-        No config change either way. What changes is the label in the emitted
-        log line. A json_fields map you supply is merged into the default set
-        rather than replacing it, so the renamed labels above appear in your
-        output whether or not you set json_fields yourself - point anything
-        that reads them, a shipper, an alert rule, a dashboard query, at the
-        new names. Labels you defined yourself are untouched and need no
-        change at the consumer. Each pair above maps to the same Envoy
-        operator as before; only the label changed.
-
   # New. Every default is what the gateway already did.
   added-optional:
     - keys:
@@ -115,6 +74,47 @@ changes:
   # nothing changes until you choose to follow.
   default:
     - keys:
+        - key: router.access_logs.json_fields.authority
+        - key: router.access_logs.json_fields.bytes_received
+        - key: router.access_logs.json_fields.bytes_sent
+        - key: router.access_logs.json_fields.duration
+        - key: router.access_logs.json_fields.method
+        - key: router.access_logs.json_fields.protocol
+        - key: router.access_logs.json_fields.request_id
+        - key: router.access_logs.json_fields.response_code
+        - key: router.access_logs.json_fields.response_flags
+        - key: router.access_logs.json_fields.start_time
+        - key: router.access_logs.json_fields.upstream_host
+        - key: router.access_logs.json_fields.upstream_service_time
+        - key: router.access_logs.json_fields.user_agent
+        - key: router.access_logs.json_fields.x_forwarded_for
+        - key: router.access_logs.json_fields.host
+        - key: router.access_logs.json_fields.bytesRx
+        - key: router.access_logs.json_fields.bytesTx
+        - key: router.access_logs.json_fields.dur
+        - key: router.access_logs.json_fields.meth
+        - key: router.access_logs.json_fields.proto
+        - key: router.access_logs.json_fields.reqId
+        - key: router.access_logs.json_fields.respCd
+        - key: router.access_logs.json_fields.respFlg
+        - key: router.access_logs.json_fields.t
+        - key: router.access_logs.json_fields.upHost
+        - key: router.access_logs.json_fields.upSvcT
+        - key: router.access_logs.json_fields.ua
+        - key: router.access_logs.json_fields.xff
+      action: >
+        Delete the old names from your json_fields, or your log lines carry
+        every value twice. json_fields is a free-form map: your keys are still
+        read, and 1.1.0's renamed defaults merge in alongside them, so
+        authority and host both emit %REQ(:AUTHORITY)%. The pairs are
+        authority/host, bytes_received/bytesRx, bytes_sent/bytesTx,
+        duration/dur, method/meth, protocol/proto, request_id/reqId,
+        response_code/respCd, response_flags/respFlg, start_time/t,
+        upstream_host/upHost, upstream_service_time/upSvcT, user_agent/ua and
+        x_forwarded_for/xff - same Envoy operator either side, only the label
+        differs.
+
+    - keys:
         - key: controller.logging.format
           type: string
           was: '"json"'
@@ -133,7 +133,7 @@ changes:
         Follow it only if you want human-readable logs; a deployment that ships
         its logs anywhere wants to stay on "json".
       detail: >
-        The Go default was already "text" before 1.1.0 - what moved is the value
+        The code default was already "text" beforehand - what moved is the value
         the shipped template carries, so this reaches you only if you adopt the
         new template or delete the key from your own.
 

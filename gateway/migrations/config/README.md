@@ -73,6 +73,21 @@ rather than trust. `analytics.enabled` is drifted today - `true` in the
 template, `false` in `config.go`, because the template followed the shipped
 `config.toml` instead of the default.
 
+### Detail carries no version numbers
+
+`release:` and `previous:` already say which upgrade an entry describes, and
+the renderer prints them. Repeating a version inside `detail` breaks the moment
+entries are concatenated: a combined 1.0.0 -> 2026.10.0 report then reads as a
+tour of intermediate releases the operator is jumping straight past.
+
+Write it so it stays true at any distance. "The code default was already text
+beforehand" rather than "before 1.1.0"; "an artifact whose upstream is the bare
+base URL" rather than "a 1.1.0 artifact".
+
+`action` may still name a version where it identifies *which* resources are
+affected - "any MCP API created before 1.2.0" is a filter the operator applies
+to their own estate, not narration.
+
 ### What a leftover key does
 
 Nothing, almost everywhere. The config loader does not set `ErrorUnused`, so an
@@ -204,7 +219,7 @@ Field names are the same on a `keys:` item as on a bare entry.
 | `change` | entry, `behaviour-reversal` only | `added` or `default` - the one case the section cannot imply |
 | `required` | entry | only written when `true`; `added-required` implies it |
 | `action` | entry | what the operator does. `None.` is a real answer |
-| `detail` | entry | why, and what changes if they do nothing |
+| `detail` | entry | why, and what changes if they do nothing. No version numbers - see below |
 
 Everything derivable is left out. There is no `class` field - the section is
 the class. `change` survives only where a section covers two verbs, and
