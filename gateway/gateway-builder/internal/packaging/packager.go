@@ -66,15 +66,17 @@ func GenerateDockerfile(outputDir string, policies []*types.DiscoveredPolicy, bu
 	// Execute template
 	var buf bytes.Buffer
 	data := struct {
-		BuildTimestamp string
-		BuilderVersion string
-		BaseImage      string
-		Labels         map[string]string
+		BuildTimestamp    string
+		BuilderVersion    string
+		BaseImage         string
+		HasPythonPolicies bool
+		Labels            map[string]string
 	}{
-		BuildTimestamp: metadata.BuildTimestamp.Format(time.RFC3339),
-		BuilderVersion: builderVersion,
-		BaseImage:      metadata.BaseImage,
-		Labels:         labels,
+		BuildTimestamp:    metadata.BuildTimestamp.Format(time.RFC3339),
+		BuilderVersion:    builderVersion,
+		BaseImage:         metadata.BaseImage,
+		HasPythonPolicies: types.HasPythonPolicies(policies),
+		Labels:            labels,
 	}
 
 	if err := tmpl.Execute(&buf, data); err != nil {
