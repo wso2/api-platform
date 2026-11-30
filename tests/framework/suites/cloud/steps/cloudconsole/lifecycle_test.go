@@ -11141,9 +11141,4 @@ func TestBodyAssertions(t *testing.T) {
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
 	require.NoError(t, steps.assertResponseOmits(ctx, "checks.policy_engine"))
 	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "want it absent")
-
-	publishedResponse(t, steps, ctx, 200, `{"headers":{"x-request-id":"client-request-id-123"}}`)
-	require.NoError(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "client-request-id-123"))
-	require.ErrorContains(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "other"), `want "other"`)
-	require.ErrorContains(t, steps.assertEchoedHeader(ctx, "X-Other", "x"), `no "X-Other" header`)
 }

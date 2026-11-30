@@ -100,6 +100,10 @@ Feature: APIP cloud managed gateway runtime
     Then the cloud API response status code should be 200
     And the cloud API response should report:
       | status | ready |
+    When I create a synthetic REST API in the APIP test project with:
+      | operations | [{"name":"probe","request":{"method":"GET","path":"/status"}}] |
+    And I deploy the synthetic REST API to the active gateway
+    Then the synthetic REST API deployment should become DEPLOYED
 
     Examples:
       | case                                 | context                                   | operation                    |
@@ -126,9 +130,11 @@ Feature: APIP cloud managed gateway runtime
     Then the cloud API response status code should be 200
     And the response should carry a request ID the gateway generated
 
-  # The cloud counterpart of on-premises "A request ID sent by the client is returned unchanged". The
-  # gateway keeps a client's ID, but the cloud's edge in front of the managed gateway replaces it with
-  # a new one (see the scenario list entry).
+  # The cloud counterpart of on-premises "A request ID sent by the client is returned unchanged",
+  # without its upstream half, as in ID_APIP_GATEWAY_RUNTIME_006: the cloud's testbench sits behind
+  # another gateway that gives every request a new ID. The gateway keeps a client's ID, but the
+  # cloud's edge in front of the managed gateway replaces it with a new one (see the scenario list
+  # entry).
   @ID_APIP_GATEWAY_RUNTIME_007 @known-issue
   Scenario: A request ID sent by the client is returned unchanged
     Given I obtain an APIP cloud console token
@@ -145,7 +151,6 @@ Feature: APIP cloud managed gateway runtime
     When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" with the header "X-Request-Id" set to "client-request-id-123"
     Then the cloud API response status code should be 200
     And the response header "X-Request-Id" should be "client-request-id-123"
-    And the echoed request header "X-Request-Id" should be "client-request-id-123"
 
   # The cloud counterpart of on-premises "A request rejected by the policy engine still carries the
   # request ID". Its client-sent ID half is ID_APIP_GATEWAY_RUNTIME_007's known issue.
@@ -266,7 +271,9 @@ Feature: APIP cloud managed gateway runtime
     Given I obtain an APIP cloud console token
     And I find the APIP test project
     And I find an active APIP gateway
-    When I submit a synthetic REST API creation request with:
+    When I create a synthetic REST API in the APIP test project with:
+      | operations | [{"name":"jwks","request":{"method":"GET","path":"/jwks"}}] |
+    And I submit a synthetic REST API creation request with:
       | context    | /.well-known                                                |
       | operations | [{"name":"jwks","request":{"method":"GET","path":"/jwks"}}] |
     Then the cloud API response status code should be 400
