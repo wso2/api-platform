@@ -77,12 +77,14 @@ changes:
         - from: router.access_logs.json_fields.x_forwarded_for
           to: router.access_logs.json_fields.xff
       action: >
-        Nothing, if you never set json_fields: the new names are the new
-        default. If you did set it, your own field names are untouched and keep
-        working. What changes either way is the name each field carries in the
-        emitted log line, so anything consuming those lines by field name needs
-        the new names. Each pair above maps to the same Envoy operator as
-        before; only the label changed.
+        No config change either way. What changes is the label in the emitted
+        log line. A json_fields map you supply is merged into the default set
+        rather than replacing it, so the renamed labels above appear in your
+        output whether or not you set json_fields yourself - point anything
+        that reads them, a shipper, an alert rule, a dashboard query, at the
+        new names. Labels you defined yourself are untouched and need no
+        change at the consumer. Each pair above maps to the same Envoy
+        operator as before; only the label changed.
 
   # New. Every default is what the gateway already did.
   added-optional:

@@ -65,7 +65,8 @@ Read every in-scope schema file in full, then the rules file.
 | New table | R0-R6, R8-R11 |
 | New column | R0, R3-R11 |
 | New index | R0, R6, R8-R11 |
-| Type change on a shipped column | R0 - blocked |
+| Widening a shipped column | R0-WIDEN, R3, R8-R9, R11 |
+| Narrowing or retyping a shipped column | R0 - blocked |
 
 ### A2. Write the DDL
 

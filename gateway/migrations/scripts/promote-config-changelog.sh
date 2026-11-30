@@ -41,12 +41,28 @@ if [ ! -f "$next" ]; then
   echo "error: $next does not exist" >&2
   exit 1
 fi
+entries=$(grep -cE '^    - (key|keys|renames):' "$next" || true)
+
 if [ -e "$target" ]; then
-  echo "error: $target already exists - $release was already promoted" >&2
+  # Already promoted. A rerun is a normal thing to want: the commit can land
+  # while the upstream sync fails, and the only way to retry the sync is to run
+  # the workflow again. Treat the finished promotion as done and let the rest of
+  # the run proceed, the same way promote-migrations.sh no-ops once next/ has
+  # been reset.
+  #
+  # Only when next.yaml is back in its reset state, though. Entries in it are
+  # unreleased work belonging to the NEXT release; folding them into a released
+  # file would rewrite a changelog operators may already have acted on.
+  if [ "$entries" -eq 0 ]; then
+    echo "$release was already promoted and next.yaml is empty - nothing to do"
+    exit 0
+  fi
+  echo "error: $target already exists, and next.yaml holds $entries entry/entries." >&2
+  echo "       Those belong to a later release, not this one. A released changelog" >&2
+  echo "       is frozen - promote them under their own release name." >&2
   exit 1
 fi
 
-entries=$(grep -cE '^    - (key|keys|renames):' "$next" || true)
 echo "promoting $next to $release.yaml ($entries entry/entries)"
 
 # Stamp the release name in and give the file a release header: the promoted

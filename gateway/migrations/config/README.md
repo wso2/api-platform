@@ -173,8 +173,8 @@ parsing. Declare both ends:
     - type: duration
       was_type: int
       renames:
-        - was: auth.session_timeout_ms
-          now: auth.session_ttl
+        - from: auth.session_timeout_ms
+          to: auth.session_ttl
       action: Update your config and deployment manifests before deploying.
 ```
 
