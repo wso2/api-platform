@@ -1,4 +1,4 @@
-# Gateway releases that changed the schema, oldest first.
+# Gateway releases, oldest first.
 #
 # The order of these lines is the order migration steps are applied in. Nothing
 # sorts them: release tags cannot be compared (1.2.0 vs 1.10.0 needs semver, a
@@ -6,7 +6,14 @@
 # nowhere else. Both gateway/migrations/ and the gateway-controller config
 # changelog are keyed by it.
 #
-# Appended by scripts/promote-migrations.sh during a release. A merge conflict
+# A release appears here if it changed either one. It may therefore have a
+# config changelog and no migrations directory, or the reverse - a release does
+# not always change both, and listing it only when it changed the schema would
+# leave a config-only release with no name to be filed under.
+#
+# Appended by scripts/promote-migrations.sh and
+# scripts/promote-config-changelog.sh during a release; whichever runs first
+# adds the line, the other finds it already there. A merge conflict
 # here means two releases were cut in parallel - resolve it by deciding which
 # applies first, which is the question the conflict is asking.
 1.0.0

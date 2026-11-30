@@ -68,6 +68,7 @@ help: ## Show this help message
 	@echo 'Version Management:'
 	@echo '  make version-set VERSION=X              - Set gateway version and update artifacts'
 	@echo '  make migrations-promote VERSION=X       - Move migration steps from next/ into a release directory'
+	@echo '  make config-changelog-promote VERSION=X - Move the config changelog from next.yaml into a release file'
 	@echo '  make version-bump-patch                 - Bump patch version'
 	@echo '  make version-bump-minor                 - Bump minor version'
 	@echo '  make version-bump-major                 - Bump major version'
@@ -194,7 +195,16 @@ migrations-promote: ## Move gateway-controller migration steps from next/ into a
 		echo "Usage: make migrations-promote VERSION=1.2.0"; \
 		exit 1; \
 	fi
-	@bash scripts/promote-migrations.sh "$(VERSION)"
+	@bash migrations/scripts/promote-migrations.sh "$(VERSION)"
+
+.PHONY: config-changelog-promote
+config-changelog-promote: ## Promote the gateway-controller config changelog into a release
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Error: VERSION required"; \
+		echo "Usage: make config-changelog-promote VERSION=1.2.0"; \
+		exit 1; \
+	fi
+	@bash migrations/scripts/promote-config-changelog.sh "$(VERSION)"
 
 .PHONY: version-set
 version-set: ## Set gateway version and update artifacts

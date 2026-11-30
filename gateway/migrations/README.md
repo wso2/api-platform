@@ -1,4 +1,39 @@
-# Schema migrations
+# Gateway upgrade path
+
+What an operator has to do, or has done for them, to move a gateway from one
+release to the next. Two registries, both keyed by `../RELEASES`:
+
+| | Holds | Who applies it |
+|---|---|---|
+| `storage/` | per-dialect DDL steps | applied to their database |
+| `config/` | the config changelog | the operator, to their own `config.toml` |
+| `scripts/` | the checks and promotions for both | CI, and anyone running them locally |
+
+`scripts/` lives here rather than in `gateway/scripts/` because nothing in the
+gateway's own build or dev setup calls it. It is the tooling for these two
+directories, invoked by the **Gateway Migrations Check**, **Gateway Migrations
+Promote** and **Gateway Migration Tests** workflows - so it belongs with what
+it operates on. (`gateway/scripts/` keeps `setup.sh`/`setup.ps1`, which are
+developer setup and unrelated.)
+
+| Script | Does |
+|---|---|
+| `check-migration-steps.sh` | PR: a schema change ships a step; a released step is not edited |
+| `check-config-changelog.sh` | PR: a moved config key is declared; a released changelog is not edited |
+| `promote-migrations.sh` | release: `storage/next/` into a release directory |
+| `promote-config-changelog.sh` | release: `config/next.yaml` into a release file |
+| `verify-migrations.sh` | builds a 1.0.0 database, applies the whole chain, diffs against a fresh install |
+| `sync-migrations-upstream.sh` | opens the matching PR on the public repo |
+| `place-release-in-chain.sh` | works out where a release belongs in the upstream chain |
+
+Each is runnable by hand and anchored to its own location, so it does not care
+what directory you call it from.
+
+They are separate because the two things are owned by different people. A
+schema step is something the gateway can be given; a config change is in a file
+only the operator can edit, so all we can do is tell them precisely what it is.
+
+## Schema migrations (`storage/`)
 
 So a gateway can be upgraded from one release to another without losing its
 database.
@@ -30,8 +65,9 @@ the only place the order is recorded.
 
 It is maintained by hand because the tags cannot be sorted - `1.2.0` against
 `1.10.0` needs semver, and a date tag does not order against semver at all.
-`pkg/config/compat/changelog/` is keyed by the same list, and a test fails the
-build if either drifts from it.
+`config/` here is keyed by the same list, and a test fails the build if either
+drifts from it. A release appears in `../RELEASES` if it changed either one, so
+a release may have a config changelog and no directory here, or the reverse.
 
 ## Adding a change
 
@@ -39,10 +75,11 @@ Two edits, same PR:
 
 1. **Schema file** - the full current definition a fresh install gets. `CREATE`
    only; a test fails the build on an `ALTER` there.
-2. **`next/`** - the step that brings an existing database to the same shape.
+2. **`storage/next/`** - the step that brings an existing database to the same
+   shape.
 
-Never touch a release directory, never create one, and never edit `../RELEASES`
-by hand. All three happen in the **Gateway Migrations Promote** workflow, run
+Never touch a release directory under `storage/`, never create one, and never
+edit `../RELEASES` by hand. All three happen in the **Gateway Migrations Promote** workflow, run
 after a release has been cut.
 
 That is a separate workflow from the release on purpose: a release does not
@@ -55,14 +92,14 @@ from a later release never gets your fix. The guards make a forward-ported step 
 no-op if it has already been applied, so it costs nothing.
 
 ```
-next/{sqlite,postgres,sqlserver}.sql
+storage/next/{sqlite,postgres,sqlserver}.sql
 ```
 
 The three files always exist, each with a header comment. Append your statements
 below it. Several changes in one release share the file, in the order they must
 run, each with a one-line comment of its own.
 
-A release whose `next/` files still hold only their headers creates no
+A release whose `storage/next/` files still hold only their headers creates no
 directory - that is how "this release changed no schema" is expressed.
 
 | Change | Step carries |
@@ -109,8 +146,25 @@ compare column **sets**, not ordered lists, or a correct chain looks broken.
 
 ## Verified
 
-`gateway/scripts/verify-migrations.sh` builds a 1.0.0 database, applies every
+`gateway/migrations/scripts/verify-migrations.sh` builds a 1.0.0 database, applies every
 released step plus `next/`, and compares the columns against a fresh install of
 the current schema file. It runs on PostgreSQL 16 in CI.
 
 SQL Server is untested - the image is amd64 only and needs a CI runner.
+
+## The config changelog (`config/`)
+
+`config/` is the other half of the same promise, for the other thing an
+operator owns: their `config.toml`. A schema step brings their database
+forward; a config entry tells them what they have to change themselves, because
+nothing can reach into their helm values and do it for them.
+
+Same shape as `storage/` - `config/next.yaml` accumulates, and a promotion
+names it for the release - and the same freeze: a released file is never
+edited. `config/README.md` has the schema.
+
+One difference. A release that changed no schema creates no directory under
+`storage/`, but a release that changed no config still gets a file:
+`changes: {}`. "Nothing changed" is a fact an operator wants stated, and for a
+file they are reading by hand, a missing one cannot be told apart from one
+nobody wrote.

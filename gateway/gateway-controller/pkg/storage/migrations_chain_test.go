@@ -28,11 +28,11 @@ import (
 )
 
 const (
-	migrationsDir = "../../../migrations"
+	migrationsDir = "../../../migrations/storage"
 	// RELEASES sits beside VERSION: the chain is a gateway-wide fact, and both
 	// the schema steps and the config changelog are keyed by it.
 	releasesFile = "../../../RELEASES"
-	changelogDir = "../config/compat/changelog"
+	changelogDir = "../../../migrations/config"
 )
 
 // releaseChain reads gateway/RELEASES, the declared order in which release
@@ -67,6 +67,9 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 
 	entries, err := os.ReadDir(migrationsDir)
 	assert.NilError(t, err)
+	// next/ is the release being built; everything else under storage/ is a
+	// release directory. The config changelog lives in its own sibling
+	// directory, so nothing here has to know about it.
 	onDisk := map[string]bool{}
 	for _, e := range entries {
 		if e.IsDir() && e.Name() != "next" {
@@ -74,11 +77,12 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 		}
 	}
 
-	// The first entry is the baseline: nothing migrates a database to it, so it
-	// has no directory. Every later entry must have one.
-	for _, r := range chain[1:] {
-		assert.Assert(t, onDisk[r], "%s is in RELEASES but has no migrations directory", r)
-	}
+	// RELEASES is the gateway's release order, not the schema's. A release can
+	// change config and not the schema, or the schema and not config, so a
+	// listed release with no migrations directory is a release that changed no
+	// schema - which is what migrations/README.md has always said storage/next/ holding
+	// only its headers expresses. The direction that must hold is the other
+	// one, below: a directory that nothing lists is a step nobody applies.
 	var extra []string
 	for d := range onDisk {
 		if !seen[d] {
@@ -94,7 +98,9 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 func TestEveryReleaseHasEveryDialect(t *testing.T) {
 	for _, release := range append(releaseChain(t)[1:], "next") {
 		entries, err := os.ReadDir(filepath.Join(migrationsDir, release))
-		if os.IsNotExist(err) && release == "next" {
+		// A release that changed no schema has no directory at all; one that
+		// did must have every dialect. Absent is fine here, half-present is not.
+		if os.IsNotExist(err) {
 			continue
 		}
 		assert.NilError(t, err)
@@ -134,8 +140,14 @@ func TestConfigChangelogMatchesTheChain(t *testing.T) {
 	chain := releaseChain(t)
 	onDisk := map[string]bool{}
 	for _, e := range entries {
-		if n := e.Name(); strings.HasSuffix(n, ".yaml") {
-			onDisk[strings.TrimSuffix(n, ".yaml")] = true
+		n := e.Name()
+		if !strings.HasSuffix(n, ".yaml") {
+			continue
+		}
+		// next.yaml is the release being built, the same role storage/next
+		// plays above. It is not in RELEASES until it is promoted.
+		if name := strings.TrimSuffix(n, ".yaml"); name != "next" {
+			onDisk[name] = true
 		}
 	}
 	assert.Assert(t, len(onDisk) > 0,
@@ -158,4 +170,10 @@ func TestConfigChangelogMatchesTheChain(t *testing.T) {
 	for _, r := range chain[1:] {
 		assert.Assert(t, onDisk[r], "%s is in RELEASES but has no config changelog", r)
 	}
+
+	// next.yaml always exists, even when it holds no entries. A release that
+	// changed no config is a fact worth stating; a missing file is ambiguous
+	// between that and nobody having written one.
+	_, err = os.Stat(filepath.Join(changelogDir, "next.yaml"))
+	assert.NilError(t, err, "migrations/config/next.yaml is missing - it is never deleted, only emptied")
 }

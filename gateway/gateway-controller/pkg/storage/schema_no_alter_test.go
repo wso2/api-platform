@@ -57,7 +57,7 @@ func stripComments(sql string) string {
 // knownAlters records schema files still carrying an ALTER. It is empty: the
 // certificate columns that used to sit at the bottom of the Postgres and SQL
 // Server files now live in
-// gateway/migrations/2026.10.0/{postgres,sqlserver}.sql.
+// gateway/migrations/storage/2026.10.0/{postgres,sqlserver}.sql.
 //
 // Keep it empty. An entry here is a violation waiting to be cleaned up, not a
 // place to park a new one.
@@ -93,7 +93,7 @@ func TestSchemaFilesDeclareOnly(t *testing.T) {
 		sort.Strings(found)
 		t.Errorf("%s has %d ALTER statements, %d more than allowed (R11-NO-ALTER).\n"+
 			"A schema file is CREATE only. Put the column change in a migration step under\n"+
-			"gateway/migrations/next/ instead.\n  %s",
+			"gateway/migrations/storage/next/ instead.\n  %s",
 			base, len(found), len(found)-allowed, strings.Join(found, "\n  "))
 	}
 }

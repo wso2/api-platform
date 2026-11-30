@@ -5,7 +5,7 @@
 #   PGHOST=... PGUSER=... PGPASSWORD=... verify-migrations.sh
 #
 # Build a database from the 1.0.0 schema, apply every released step in chain
-# order plus whatever is pending in migrations/next/, and compare the tables and
+# order plus whatever is pending in migrations/storage/next/, and compare the tables and
 # columns against a fresh install of the current schema file. A column the chain
 # never adds is the bug this catches.
 #
@@ -13,8 +13,8 @@
 # applied by hand; SQL Server has no runner here yet (the image is amd64 only).
 set -uo pipefail
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
-migrations="$root/migrations"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+migrations="$root/migrations/storage"
 source_schema="$root/gateway-controller/pkg/storage/testdata/schemas/1.0.0/postgres.sql"
 current="$root/gateway-controller/pkg/storage/gateway-controller-db.postgres.sql"
 

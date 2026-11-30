@@ -1,0 +1,143 @@
+# Config changes an operator upgrading 1.0.0 -> 1.1.0 has to make.
+# Schema: ../README.md
+release: 1.1.0
+previous: 1.0.0
+
+changes:
+
+  # Changes what a running gateway does. Decide before upgrading.
+  behaviour-reversal:
+    - keys:
+        - key: controller.logging.format
+          type: string
+          was: '"json"'
+          default: '"text"'
+        - key: policy_engine.logging.format
+          type: string
+          was: '"json"'
+          default: '"text"'
+        - key: router.access_logs.format
+          type: string
+          was: '"json"'
+          default: '"text"'
+      change: default
+      action: >
+        Set all three to "json" to keep 1.0.0 output. Anything parsing these
+        logs - a shipper, an alert rule, a dashboard query - reads a different
+        shape after the upgrade until you do.
+      detail: >
+        1.0.0 emitted structured JSON on all three. 1.1.0 emits human-readable
+        text, chosen for a first-run console experience. The keys are separate
+        and can be set independently; a deployment that ships logs anywhere
+        wants json on all three.
+
+  # Delete these. Nothing replaces them.
+  removed:
+    - keys:
+        - key: router.access_logs.json_fields.response_flags_long
+          type: string
+          was: '"%RESPONSE_FLAGS_LONG%"'
+        - key: router.access_logs.json_fields.upstream_cluster
+          type: string
+          was: '"%UPSTREAM_CLUSTER%"'
+      action: >
+        Drop them. They are not in the 1.1.0 default field set and nothing
+        replaces them. Re-add either by hand under json_fields if you need it -
+        the Envoy operator both map to is unchanged.
+
+  # Rename these. The old name is NOT read.
+  renamed:
+    - renames:
+        - from: router.access_logs.json_fields.authority
+          to: router.access_logs.json_fields.host
+        - from: router.access_logs.json_fields.bytes_received
+          to: router.access_logs.json_fields.bytesRx
+        - from: router.access_logs.json_fields.bytes_sent
+          to: router.access_logs.json_fields.bytesTx
+        - from: router.access_logs.json_fields.duration
+          to: router.access_logs.json_fields.dur
+        - from: router.access_logs.json_fields.method
+          to: router.access_logs.json_fields.meth
+        - from: router.access_logs.json_fields.protocol
+          to: router.access_logs.json_fields.proto
+        - from: router.access_logs.json_fields.request_id
+          to: router.access_logs.json_fields.reqId
+        - from: router.access_logs.json_fields.response_code
+          to: router.access_logs.json_fields.respCd
+        - from: router.access_logs.json_fields.response_flags
+          to: router.access_logs.json_fields.respFlg
+        - from: router.access_logs.json_fields.start_time
+          to: router.access_logs.json_fields.t
+        - from: router.access_logs.json_fields.upstream_host
+          to: router.access_logs.json_fields.upHost
+        - from: router.access_logs.json_fields.upstream_service_time
+          to: router.access_logs.json_fields.upSvcT
+        - from: router.access_logs.json_fields.user_agent
+          to: router.access_logs.json_fields.ua
+        - from: router.access_logs.json_fields.x_forwarded_for
+          to: router.access_logs.json_fields.xff
+      action: >
+        Nothing, if you never set json_fields: the new names are the new
+        default. If you did set it, your own field names are untouched and keep
+        working. What changes either way is the name each field carries in the
+        emitted log line, so anything consuming those lines by field name needs
+        the new names. Each pair above maps to the same Envoy operator as
+        before; only the label changed.
+
+  # New. Every default is what the gateway already did.
+  added-optional:
+    - keys:
+        - key: router.access_logs.json_fields.connTrmDtl
+          type: string
+          default: '"%CONNECTION_TERMINATION_DETAILS%"'
+        - key: router.access_logs.json_fields.reqDur
+          type: string
+          default: '"%REQUEST_DURATION%"'
+        - key: router.access_logs.json_fields.reqTxDur
+          type: string
+          default: '"%REQUEST_TX_DURATION%"'
+        - key: router.access_logs.json_fields.respCdDtl
+          type: string
+          default: '"%RESPONSE_CODE_DETAILS%"'
+        - key: router.access_logs.json_fields.respDur
+          type: string
+          default: '"%RESPONSE_DURATION%"'
+        - key: router.access_logs.json_fields.respTxDur
+          type: string
+          default: '"%RESPONSE_TX_DURATION%"'
+        - key: router.access_logs.json_fields.upPath
+          type: string
+          default: '"%REQ(:PATH)%"'
+        - key: router.access_logs.json_fields.upProto
+          type: string
+          default: '"%UPSTREAM_PROTOCOL%"'
+      action: >
+        None. New fields in the default set - connection termination detail, the
+        four request/response duration breakdowns, response-code detail,
+        upstream path and protocol. Present only if you do not override
+        json_fields yourself.
+
+    - key: immutable_gateway.enabled
+      type: boolean
+      default: false
+      action: >
+        None. Off preserves 1.0.0 behaviour - artifacts come from the control
+        plane or the management API and stay mutable.
+
+    - key: immutable_gateway.artifacts_dir
+      type: string
+      default: '"/etc/api-platform-gateway/immutable_gateway/artifacts"'
+      action: >
+        None unless immutable_gateway.enabled is true, in which case point it at
+        the mount holding the artifacts this gateway serves.
+
+  # Same key, same meaning, new default. No behaviour change.
+  default:
+    - key: policy_configurations.llm_cost_v1.pricing_file
+      type: string
+      was: '"/home/wso2/conf/llm-pricing/model_prices.json"'
+      default: '"/etc/policy-engine/llm-pricing/model_prices.json"'
+      action: >
+        None, unless you mounted your own pricing file at the old path - then
+        either move it or set the key to where it already is. The file ships in
+        the image at the new path.

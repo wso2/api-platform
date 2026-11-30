@@ -9,7 +9,7 @@
 # A release that changed no schema leaves next/ empty and creates nothing.
 set -euo pipefail
 
-MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations}"
+MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations/storage}"
 MANIFEST="${MANIFEST:-RELEASES}"
 
 raw="${1:-}"
@@ -23,7 +23,7 @@ case "$release" in
   ""|*/*|*" "*) echo "error: bad release name '$raw' -> '$release'" >&2; exit 1 ;;
 esac
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 if [ ! -d "$MIGRATIONS_DIR/next" ]; then
   echo "error: $MIGRATIONS_DIR/next does not exist" >&2
   exit 1

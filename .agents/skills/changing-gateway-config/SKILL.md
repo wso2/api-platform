@@ -1,0 +1,243 @@
+---
+name: changing-gateway-config
+description: Add, re-default, rename, deprecate or remove a gateway configuration key - the koanf field in gateway/gateway-controller/pkg/config/config.go, its default in gateway/configs/config-template.toml, the minimal gateway/configs/config.toml, and the operator-facing entry in gateway/migrations/config/next.yaml. Use when adding a config option, changing a default, renaming or removing a key, when the config-changelog CI check fails on a PR, when asked what changed in a release's configuration, or when writing the config section of release notes.
+allowed-tools: Bash, Read, Edit, Write, Grep, Glob
+---
+
+# Changing gateway configuration
+
+## The one rule
+
+**A new key defaults to what gateways already do, never to what you want them to
+do.**
+
+Config is operator-owned. It lives in a customer's helm values, mounted files
+and CI pipelines, under their version control. You cannot edit it. So a default
+is not a convenience - it is the behaviour you are shipping to every deployment
+that never touches the key, which is most of them.
+
+Ship the preserving default, announce the change, and flip it a release later
+once operators have had a release to set it explicitly.
+
+`mcp.append_resource_path_to_backend` is the house cautionary tale. It shipped
+in 1.2.0 defaulting to `false` while every existing gateway behaved as `true`,
+so every deployment with an MCP API silently rerouted its upstream on upgrade,
+and no config change could restore the old behaviour until the operator knew the
+key existed.
+
+## The four files
+
+Every config change touches these, in the same PR. Three of them are code; the
+fourth is the only one the operator ever reads.
+
+| File | Carries | Comments? |
+|---|---|---|
+| `gateway/gateway-controller/pkg/config/config.go` | the koanf field and its `// migrate:` note | yes, the migrate note |
+| `gateway/configs/config-template.toml` | the default, and a description of at most 5 lines | **the description, max 5 lines** |
+| `gateway/configs/config.toml` | the key, only if a minimal install must set it | **none, ever** |
+| `gateway/migrations/config/next.yaml` | what the operator has to do | n/a, it is the document |
+
+### config.toml carries no comments
+
+`config.toml` is the minimal working configuration a fresh install runs on. It
+is a *value* file. Anything explanatory belongs in `config-template.toml`, which
+is the annotated reference an operator copies from.
+
+A comment in `config.toml` is duplicated prose that drifts from the template it
+duplicates, and it is read by nobody, because a reader wanting an explanation is
+already in the template.
+
+Most keys do not go in `config.toml` at all. A key goes there only if a fresh
+install cannot start, or starts wrong, without it.
+
+### config-template.toml carries a description of at most five lines
+
+Five lines is the budget. It is enough to say what the key does, what the
+default means, and what goes wrong. It is not enough to write an essay, which is
+the point - the template is 1500 lines and a reader is scanning it.
+
+```toml
+[controller.health]
+# Clients allowed to reach the admin health endpoints. "*" allows every
+# client. List IPs or CIDR ranges, comma-separated, to restrict it.
+allowed_clients = '{{ env "APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS" "*" }}'
+```
+
+Say what it does and what the default means. Do not restate the key name, do not
+describe the type the value already shows, and do not write the migration note
+here - that is `next.yaml`'s job, and a note here goes stale the moment the
+release ships.
+
+Some sections predate this budget and run much longer. Leave them. The budget
+applies to what you write, not to a rewrite of the file.
+
+### next.yaml is the deliverable
+
+The other three files make the gateway work. `next.yaml` is what makes the
+change *shippable*, because it is the only artifact that reaches the person who
+has to act on it.
+
+Schema, vocabulary and worked examples:
+`gateway/migrations/config/README.md`.
+
+## Procedure
+
+### 1. Decide the default before writing anything
+
+Ask: **what does a gateway running the last release do today?** That is the
+default. If you cannot answer it, you are not ready to add the key.
+
+If the behaviour you actually want differs, you are shipping two releases: this
+one adds the key defaulting to the old behaviour, the next one flips it. Say so
+in the entry.
+
+### 2. Add the field
+
+```go
+// migrate:1.3.0 behaviour-reversal
+//   Below 1.3.0 the gateway appended /mcp to the MCP backend upstream.
+//   This key preserves that. 1.4.0 will default it to false; set it
+//   explicitly now if you rely on either behaviour.
+AppendResourcePathToBackend bool `koanf:"append_resource_path_to_backend"`
+```
+
+The `// migrate:` note lives on the field so it cannot drift from the code it
+describes. It is a note, not the declaration - a note alone is the deferral this
+whole registry exists to stop.
+
+### 3. Add the default and its description to `config-template.toml`
+
+### 4. Write the entry in `next.yaml`
+
+Entries are grouped by what kind of change they are. Pick the section; that IS
+the classification, and nothing on the entry repeats it:
+
+```yaml
+changes:
+  added-optional:
+    - key: router.http_listener.allow_path_case_variants
+      type: boolean
+      default: false
+      action: None. False is the existing behaviour.
+```
+
+The seven sections, in the order they appear in the file:
+
+| Section | Use it when |
+|---|---|
+| `behaviour-reversal` | the gateway behaves differently on upgrade |
+| `added-required` | startup fails until the operator sets it |
+| `removed` | the key is gone and nothing replaces it |
+| `renamed` | renamed with **no** shim - the old name stops working |
+| `deprecated` | renamed **with** a shim - the old name still reads and warns |
+| `added-optional` | new, and the default is what the gateway already did |
+| `default` | new default, no behaviour change |
+
+Only `behaviour-reversal` needs a `change:` field, because it is the one section
+that covers two verbs - a key can behave differently because it was added, or
+because it was re-defaulted. Everywhere else the section implies it.
+
+Give every entry a `type` - `boolean`, `int`, `float`, `string`, `duration`,
+`list`, `map`. It is inferred from the default when you leave it out, but
+declaring it is what lets a *change* of type be expressed at all.
+
+**Choosing between `added-optional`/`default` and everything else is the whole
+job.** Those two mean "read no further", and claiming one for a change that
+does alter behaviour is the single failure the tests cannot catch for you.
+
+### 5. Run the check
+
+```bash
+bash gateway/migrations/scripts/check-config-changelog.sh origin/main
+```
+
+It diffs `config-template.toml` against the base ref and fails if a key moved
+without an entry in `next.yaml`. The same script runs in CI as the `config-changelog` job of
+**Gateway Migrations Check**, on every PR that touches the config surface.
+
+There is no baseline file to re-record: the base ref is the baseline, so there
+is nothing you can regenerate to make a failure go away. Write the entry.
+
+What it cannot check is whether you chose the right section. That is the
+judgement, and it is the reason this skill exists.
+
+### 6. Test the effective default, not the parsing
+
+Most config tests assert a value parses. Add one that asserts what the gateway
+*does* at default config, so a later flip of the default fails CI instead of
+shipping quietly.
+
+## The changes you are not allowed to make
+
+These are GA products in customer hands. A key is API.
+
+| Never | Instead |
+|---|---|
+| Retype a key in place - `30` becomes `"30s"` | A new key, or a release where both parse |
+| Reinterpret a key - same name, type and default, new meaning | A new key. The old one is deprecated |
+| Rename for tidiness | Nothing. The cost is entirely the operator's |
+| Remove a key | Deprecate, keep reading it, remove two releases later |
+| Change a default in place | Add a key that selects the behaviour |
+
+**Reinterpreting a key is the worst of these** because it produces an *empty
+diff*. No tooling catches it - not the surface check, not the changelog test,
+not review. The key looks untouched because it is untouched; only its meaning
+moved. One key, one meaning, for its whole life.
+
+**A retype is breaking even when the key keeps its name.** The operator's file
+stops parsing, and nothing about the key looks different in a diff. If you
+cannot avoid one, declare both ends - `type:` and `was_type:` - and it renders
+as `(renamed & retyped)` in the breaking section. The schema test rejects a
+retype filed as optional: put it in `renamed`/`deprecated` when the name moved
+too, and in `behaviour-reversal` when it did not.
+
+```yaml
+  renamed:
+    - type: duration
+      was_type: int
+      renames:
+        - was: auth.session_timeout_ms
+          now: auth.session_ttl
+      action: Update your config and deployment manifests before deploying.
+```
+
+A rename needs a compatibility shim: read the old name, warn, and fail if both
+are set rather than picking a winner silently. `common/configcompat` does this;
+`MigrateDestinationGuard` is the worked example. List the entry under `deprecated:` rather
+than `renamed:` and it renders as a deprecation rather than a break.
+
+## A newly required key fails closed
+
+Validate it at startup and refuse to start with a message naming the key and
+what to set it to. Never fall back to a working default for something the
+operator was supposed to choose - that is the `GO-AUTH-011` fail-closed rule,
+and `controller.auth.basic.users` in 1.2.0 is the case it came from.
+
+## At release time
+
+Not part of a normal change. **Gateway Migrations Promote** does it, promoting
+both registries in one run because both are keyed by `RELEASES`:
+
+```bash
+make -C gateway config-changelog-promote VERSION=2026.11.0
+```
+
+That stamps `next.yaml` as `2026.11.0.yaml` with a release header, appends the
+release to `gateway/RELEASES` if the migrations promote has not already, and
+leaves a fresh `next.yaml` whose `previous:` is the release just cut.
+
+A release that changed no config still gets a file: `next.yaml` with
+`changes: {}`, promoted as it stands. "Nothing changed" is a fact worth
+stating, and a missing file cannot be told apart from one nobody wrote.
+
+A released changelog is frozen from then on - the PR check rejects an edit to
+one. Operators may already have acted on it; correct a later release instead.
+
+## Reading the changes
+
+The changelog files are the document. They are grouped by what kind of change
+each is, breaking first, and every key carries its own default:
+
+```bash
+cat gateway/migrations/config/1.2.0.yaml
+```

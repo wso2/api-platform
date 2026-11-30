@@ -8,7 +8,7 @@
 # Two rules, both from R11:
 #
 #   1. A schema file change needs a step for that same dialect under
-#      migrations/next/. Without one the change reaches fresh installs only,
+#      migrations/storage/next/. Without one the change reaches fresh installs only,
 #      and a step written for another engine does not help.
 #   2. A file inside a release directory is frozen once that directory exists
 #      on the base. Fix a shipped step with a new one, never an edit.
@@ -17,7 +17,7 @@
 set -uo pipefail
 
 base="${1:-origin/main}"
-MIGRATIONS="gateway/migrations"
+MIGRATIONS="gateway/migrations/storage"
 SCHEMA_PREFIXES=(
   "gateway/gateway-controller/pkg/storage/gateway-controller-db"
   "gateway/gateway-controller/resources/gateway-controller-db"

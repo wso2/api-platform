@@ -1,7 +1,7 @@
 name: Gateway Migration Tests
 
 # Migrate a database from every supported source release up to the current
-# tree - including whatever is pending in gateway/migrations/next/ - and prove
+# tree - including whatever is pending in gateway/migrations/storage/next/ - and prove
 # the result holds everything the schema file declares.
 #
 # This is the check that catches a column added to a schema file with no step:
@@ -19,7 +19,7 @@ on:
       - 'gateway/gateway-controller/resources/**.sql'
       - 'gateway/migrations/**'
       - 'gateway/RELEASES'
-      - 'gateway/scripts/verify-migrations.sh'
+      - 'gateway/migrations/scripts/verify-migrations.sh'
       - '.github/workflows/gateway-migration-tests.yml'
   schedule:
     # Nightly, so a fixture or a released step that drifts is caught even when
@@ -60,4 +60,4 @@ jobs:
           sudo apt-get install -y -qq postgresql-client
 
       - name: Migrate every source release to the current schema
-        run: bash gateway/scripts/verify-migrations.sh
+        run: bash gateway/migrations/scripts/verify-migrations.sh

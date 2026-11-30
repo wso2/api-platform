@@ -2,9 +2,10 @@ name: Gateway Migrations Promote
 
 # Run this after a gateway release has been cut.
 #
-# It moves whatever is in gateway/migrations/next/ into a directory named for
-# the release, records the release in gateway/RELEASES, and resets next/ to its
-# empty per-dialect templates for the following cycle.
+# It moves whatever is in gateway/migrations/storage/next/ into a directory named
+# for the release, promotes gateway/migrations/config/next.yaml to a file named
+# for it, records the release in gateway/RELEASES, and resets both next slots
+# for the following cycle.
 #
 # When run from a private fork, set sync_upstream to the public repo
 # (wso2/api-platform) and it also opens a PR there. Without that the public
@@ -47,6 +48,16 @@ jobs:
         run: |
           make -C gateway migrations-promote VERSION="${{ inputs.release }}"
 
+      # The config changelog is keyed by the same RELEASES list, so it is
+      # promoted in the same run. It always has a file to promote, even when
+      # the release changed no config: "nothing changed" is a fact an operator
+      # wants stated, and a missing file cannot be told apart from one nobody
+      # wrote. Whichever promote runs first appends the release to RELEASES;
+      # the other finds it already listed.
+      - name: Promote the config changelog into ${{ inputs.release }}
+        run: |
+          make -C gateway config-changelog-promote VERSION="${{ inputs.release }}"
+
       - name: Show what changed
         run: |
           git --no-pager status --short gateway/migrations gateway/RELEASES
@@ -71,4 +82,4 @@ jobs:
           GH_TOKEN: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
           UPSTREAM_REPO: ${{ inputs.sync_upstream }}
         run: |
-          bash gateway/scripts/sync-migrations-upstream.sh "${{ inputs.release }}"
+          bash gateway/migrations/scripts/sync-migrations-upstream.sh "${{ inputs.release }}"

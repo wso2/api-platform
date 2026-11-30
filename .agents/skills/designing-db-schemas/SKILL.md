@@ -94,7 +94,7 @@ So on Postgres and SQL Server the schema file reaches a **fresh provisioning onl
 SQLite is local and demo: the binary applies the schema at startup, so it is not part of the plan. Write its step file for parity, but do not hand-apply it.
 
 ```
-<component>/migrations/next/{sqlite,postgres,sqlserver}.sql
+gateway/migrations/storage/next/{sqlite,postgres,sqlserver}.sql
 ```
 
 Gateway Controller is simply the first component to need a `migrations/` directory. If yours has none, create it in that shape with a header comment in each file.
@@ -105,7 +105,7 @@ Gateway Controller is simply the first component to need a `migrations/` directo
 | New table | its own `CREATE TABLE`, not a re-run of the schema file |
 | New index | its own guarded `CREATE INDEX` |
 
-Add it to `migrations/next/` - never to a release directory, never edit a released script, never create a release directory.
+Add it to `migrations/storage/next/` - never to a release directory, never edit a released script, never create a release directory.
 
 All three dialect files exist even when one is a no-op. Several changes in one release share the file, in the order they must run. Keep comments short - only what the SQL does not say.
 

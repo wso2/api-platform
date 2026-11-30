@@ -3,7 +3,7 @@
 `1.0.0/postgres.sql` is the gateway-controller Postgres schema as release 1.0.0
 shipped it - the oldest database the migration chain supports.
 
-`gateway/scripts/verify-migrations.sh` starts from it: apply every released step
+`gateway/migrations/scripts/verify-migrations.sh` starts from it: apply every released step
 plus `next/`, and the result must match a fresh install of the current schema
 file.
 

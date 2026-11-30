@@ -37,7 +37,7 @@ R11's migration steps give a change somewhere to live, but they do not make ever
 
 A rename cannot be done in one step at all: add the new column, write both, backfill, switch reads, drop the old one a release later. Three releases, and it needs approval before any of it starts.
 
-**R0-WIDEN** — Widening ships like any other change: the new width in the schema file, an `ALTER` per dialect in `migrations/next/`. Check first whether the engine rewrites the table at that size - a rewrite takes a lock, which turns a no-downtime step into an outage. Postgres does not rewrite for a `VARCHAR` length increase; SQL Server varies by version and by whether the column is indexed.
+**R0-WIDEN** — Widening ships like any other change: the new width in the schema file, an `ALTER` per dialect in `migrations/storage/next/`. Check first whether the engine rewrites the table at that size - a rewrite takes a lock, which turns a no-downtime step into an outage. Postgres does not rewrite for a `VARCHAR` length increase; SQL Server varies by version and by whether the column is indexed.
 
 **R0-LEGACY-ACCEPTED** — A shipped table that violates R1–R10 is **accepted legacy, not a finding to fix**. Report it at severity `LEGACY-ACCEPTED` and record it in the deviations table of `.claude/rules/db-schema-changes.md`; do not propose remediation DDL. Bringing it into conformance needs a versioned migration plan approved outside this skill — never a drive-by schema edit. Column removal is a two-release sequence under the same approval: stop reading the column and ship, drop it later.
 
@@ -620,7 +620,7 @@ Run through this before outputting DDL. Each line names the rule that explains i
 [ ] R9  All DDL idempotent per engine
 [ ] R10 Lowercase snake_case; pure mapping tables suffixed _mappings
 [ ] R11 Schema file updated to the full current definition, CREATE only - no ALTER
-[ ] R11 Step added in migrations/next/, all three dialects, <dialect>.sql
+[ ] R11 Step added in migrations/storage/next/, all three dialects, <dialect>.sql
 [ ] R11 New table or index where the schema file is not re-applied on start: the step
         carries its own CREATE, not a schema-file re-run
 [ ] R11 No file under a release directory touched, no release directory created
