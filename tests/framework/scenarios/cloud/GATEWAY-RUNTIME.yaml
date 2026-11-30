@@ -177,10 +177,10 @@ scenarios:
     priority: P2
     cloud:
       # The cloud counterpart of on-premises "A buffered request body above the listener buffer
-      # limit is rejected", a known issue there too.
-      # Passed three consecutive runs on development; on-premises the outcome depends on timing
-      # (wso2/api-platform#4061).
-      status: automated
+      # limit is rejected", a known issue there too. It passed every run on development so far,
+      # but the managed gateway is the same gateway, so the same race applies.
+      status: known-issue
+      issue: "api-platform: whether the gateway answers an over-limit buffered body with Envoy's 413 or the policy engine's empty 500 depends on timing (https://github.com/wso2/api-platform/issues/4061)."
       refs:
         - feature: suites/cloud/features/apip_gateway_runtime.feature
           scenario: "A buffered request body above the listener buffer limit is rejected"

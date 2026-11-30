@@ -288,8 +288,9 @@ Feature: APIP cloud managed gateway runtime
   # rejected". On-premises it is a known issue (wso2/api-platform#4061): whether Envoy answers 413 or
   # the policy engine an empty 500 depends on timing. The cloud's edge passes the body on, so the 413
   # is the managed gateway's. The testbench refuses a body over 10 MiB with its own 413 ("Request
-  # Entity Too Large"), so the body tells the gateway's 413 apart.
-  @ID_APIP_GATEWAY_RUNTIME_016 @type:negative
+  # Entity Too Large"), so the body tells the gateway's 413 apart. The managed gateway is the same
+  # gateway, so the race applies here too (see the scenario list entry).
+  @ID_APIP_GATEWAY_RUNTIME_016 @type:negative @known-issue
   Scenario: A buffered request body above the listener buffer limit is rejected
     Given I obtain an APIP cloud console token
     And I find the APIP test project
