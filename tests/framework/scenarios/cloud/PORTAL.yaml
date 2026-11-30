@@ -644,3 +644,57 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The gateway accepts an access token issued with a consumer's OAuth2 keys from the portal, and refuses a request without one or with a forged one"
+  - id: ID_APIP_PORTAL_073
+    title: "Each portal health path, with and without the portal's prefix, answers 200 with no-store and reports its database up."
+    priority: P0
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal health path <path> reports its database up"
+  - id: ID_APIP_PORTAL_074
+    title: "A HEAD probe of the portal's readiness answers 200 with no-store and no body."
+    priority: P1
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A HEAD probe of the portal's readiness gets the status without a body"
+  - id: ID_APIP_PORTAL_075
+    title: "A method other than GET or HEAD on the portal's readiness is refused with 405 and an Allow header naming GET and HEAD."
+    priority: P2
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal's readiness refuses the <method> method and names the allowed ones"
+  - id: ID_APIP_PORTAL_076
+    title: "A portal health probe sets no session cookie."
+    priority: P1
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal health probe starts no session"
+  - id: ID_APIP_PORTAL_077
+    title: "The portal's roots redirect to its organisation's default view, its health checks answer, and a path outside it, a page it does not have and a view that does not exist are not found."
+    priority: P0
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal's roots redirect to a view, health checks answer, and unknown paths are not found"
+  - id: ID_APIP_PORTAL_078
+    title: "A consumer's move of a subscription to a plan that does not exist, or to a status other than ACTIVE or INACTIVE, is refused and leaves the subscription as it was, and a subscription that does not exist is not found."
+    priority: P0
+    layer: inherited
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer's invalid change to a subscription is refused and leaves it as it was, and a subscription that does not exist is not found"

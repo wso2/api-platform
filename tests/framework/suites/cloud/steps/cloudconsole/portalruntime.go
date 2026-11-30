@@ -55,7 +55,7 @@ var portalServePollInterval = 3 * time.Second
 // registerPortalRuntimeSteps binds the steps that talk to a provisioned portal itself, as a
 // visitor or as the control plane would, and the checks that follow a portal's deletion.
 func (s *Steps) registerPortalRuntimeSteps(sc stepRegistrar) {
-	sc.Step(`^I request "([^"]*)" from the managed API Portal$`, s.requestFromPortal)
+	sc.Step(`^I (?:send a "([A-Z]+)" request for|request) "([^"]*)" from the managed API Portal$`, s.requestFromPortalWithMethod)
 	sc.Step(`^I request "([^"]*)" from the managed API Portal until status (\d+)(?: containing "([^"]*)")?$`, s.requestFromPortalUntilStatus)
 	sc.Step(`^I request "([^"]*)" from the managed API Portal with a wrong shared key$`, s.requestFromPortalWithWrongSharedKey)
 	sc.Step(`^I follow the front door of the managed API Portal to its view$`, s.followPortalFrontDoor)
@@ -111,18 +111,27 @@ func (s *Steps) publishPortalAnswer(ctx context.Context, resp *httpx.Response) e
 // requestFromPortal makes an anonymous GET of a path of the runner's portal and publishes the
 // answer.
 func (s *Steps) requestFromPortal(ctx context.Context, path string) error {
-	return s.requestFromPortalWith(ctx, path, nil)
+	return s.requestFromPortalWith(ctx, http.MethodGet, path, nil)
 }
 
-// requestFromPortalWith makes a GET of a path of the runner's portal with the given headers and
-// publishes the answer.
-func (s *Steps) requestFromPortalWith(ctx context.Context, path string, headers map[string]string) error {
+// requestFromPortalWithMethod makes an anonymous request of a path of the runner's portal, a GET
+// when no method is named, and publishes the answer.
+func (s *Steps) requestFromPortalWithMethod(ctx context.Context, method, path string) error {
+	if method == "" {
+		method = http.MethodGet
+	}
+	return s.requestFromPortalWith(ctx, method, path, nil)
+}
+
+// requestFromPortalWith makes a request of a path of the runner's portal with the given headers
+// and publishes the answer.
+func (s *Steps) requestFromPortalWith(ctx context.Context, method, path string, headers map[string]string) error {
 	path, err := expandCloudValue(ctx, path)
 	if err != nil {
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	resp, err := s.portalRequest(ctx, http.MethodGet, path, headers)
+	resp, err := s.portalRequest(ctx, method, path, headers)
 	if err != nil {
 		return err
 	}
@@ -136,7 +145,7 @@ func (s *Steps) requestFromPortalWithWrongSharedKey(ctx context.Context, path st
 	if err != nil {
 		return err
 	}
-	return s.requestFromPortalWith(ctx, path, map[string]string{"Authorization": "SharedKey " + random})
+	return s.requestFromPortalWith(ctx, http.MethodGet, path, map[string]string{"Authorization": "SharedKey " + random})
 }
 
 // requestFromPortalUntilStatus repeats an anonymous GET of a path of the runner's portal until it

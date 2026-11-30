@@ -271,6 +271,65 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 401
     And the portal answer should carry no "X-Powered-By" header
 
+  # The cloud counterpart of on-premises HEALTH-024, on the organisation's portal: each health path,
+  # with and without the portal's own prefix, answers through the cloud as on-premises.
+  @ID_APIP_PORTAL_073 @layer:core-smoke
+  Scenario Outline: The portal health path <path> reports its database up
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "<path>" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the response header "Cache-Control" should be "no-store"
+    And the cloud API response should report:
+      | status                 | ok |
+      | checks.database.status | up |
+    And the cloud API response should report "timestamp"
+    And the cloud API response should not report "checks.database.error"
+
+    Examples:
+      | path               |
+      | /health            |
+      | /ready             |
+      | /api-portal/health |
+      | /api-portal/ready  |
+
+  # The cloud counterpart of on-premises HEALTH-025.
+  @ID_APIP_PORTAL_074 @layer:core-smoke
+  Scenario: A HEAD probe of the portal's readiness gets the status without a body
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I send a "HEAD" request for "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Cache-Control" should be "no-store"
+    And the response body should be empty
+
+  # The cloud counterpart of on-premises HEALTH-026. A GET of the same path answers first.
+  @ID_APIP_PORTAL_075 @layer:core-smoke @type:negative
+  Scenario Outline: The portal's readiness refuses the <method> method and names the allowed ones
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I send a "<method>" request for "/ready" from the managed API Portal
+    Then the cloud API response status code should be 405
+    And the response header "Allow" should be "GET, HEAD"
+
+    Examples:
+      | method |
+      | POST   |
+      | PUT    |
+      | DELETE |
+
+  # The cloud counterpart of on-premises HEALTH-027.
+  @ID_APIP_PORTAL_076 @layer:core-smoke
+  Scenario: A portal health probe starts no session
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "Set-Cookie" header
+
   # Local cloud only: it has no CP Thunder, so the portal sign-in names no identity provider (consumer-login-not-configured.invalid).
   @known-issue
   @ID_APIP_PORTAL_047 @layer:cloud-owned
@@ -765,6 +824,55 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/specification.json" from the managed API Portal until status 200
     Then the portal answer should contain "/ping"
 
+  # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
+  # on-premises "default". A view sends a visitor without a session to the identity provider, so
+  # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
+  # the portal's own view that loads; the AI discovery file is the page that loads without one.
+  @ID_APIP_PORTAL_077 @layer:core-smoke @type:negative
+  Scenario: The portal's roots redirect to a view, health checks answer, and unknown paths are not found
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    When I request "/api-portal" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/default"
+    When I request "/api-portal/${CTX:cloudPortalOrg}" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/"
+    When I request "/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the cloud API response should report:
+      | status | ok |
+    When I request "/api-portal/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the cloud API response should report:
+      | status | ok |
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/llms.txt" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/not-the-portal/apis" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/plain"
+    And the portal answer should contain "Not Found"
+    And the portal answer should not contain "<html"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/no-such-page" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/html"
+    And the portal answer should contain "Page not found"
+    And the portal answer should not contain "stack"
+    When I sign in to the managed API Portal as the consumer
+    And the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/no-such-view/apis" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/html"
+    And the portal answer should contain "Page not found"
+    And the portal answer should not contain "stack"
+
   @ID_APIP_PORTAL_059 @layer:inherited
   Scenario: A consumer creates an application, renames it and deletes it
     Given I obtain an APIP cloud console token
@@ -910,6 +1018,44 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the consumer's subscriptions on the managed API Portal should not include the synthetic subscription
     When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
     Then the cloud API response status code should be 201
+
+  # The cloud counterpart of the invalid-change half of on-premises APIP-024 (its lifecycle half is
+  # ID_APIP_PORTAL_060 to 064). Each refused change follows an accepted one on the same route.
+  @ID_APIP_PORTAL_078 @layer:inherited @type:negative
+  Scenario: A consumer's invalid change to a subscription is refused and leaves it as it was, and a subscription that does not exist is not found
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I create a synthetic subscription plan
+    And I create another synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | subscriptionPlanIds | ["${CTX:cloudSubscriptionPlanID}", "${CTX:cloudSecondSubscriptionPlanID}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the cloud API response status code should be 201
+    And I sign in to the managed API Portal as the consumer
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the cloud API response status code should be 201
+    When the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer moves the synthetic subscription to a missing synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sets the synthetic subscription ACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sets the synthetic subscription PAUSED on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sets the synthetic subscription EXPIRED on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | subscriptionPlanName | Synthetic ${CTX:cloudSecondSubscriptionPlanID} |
+      | status               | ACTIVE                                         |
+    When the consumer reads a missing subscription on the managed API Portal
+    Then the cloud API response status code should be 404
 
   @ID_APIP_PORTAL_065 @ID_APIP_PORTAL_066 @layer:cloud-owned
   Scenario: The gateway accepts a consumer's API key from the portal, then only its regenerated value, and none once it is revoked

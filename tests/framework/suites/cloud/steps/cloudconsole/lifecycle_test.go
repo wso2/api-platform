@@ -3085,6 +3085,72 @@ func TestSendUntilEchoesRotatedWaitsForTheNewValue(t *testing.T) {
 	require.GreaterOrEqual(t, calls, 2, "the first answer still carried the old value")
 }
 
+func TestRequestFromPortalWithMethodSendsTheNamedMethodAndDefaultsToGET(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.Method == http.MethodPost {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	local.Set(keyAPIPortalURL, server.URL)
+
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, "", "/ready"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK))
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, http.MethodHead, "/api-portal/ready"))
+	require.NoError(t, steps.assertEmptyBody(ctx))
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, http.MethodPost, "/ready"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusMethodNotAllowed))
+	require.NoError(t, steps.assertResponseHeader(ctx, "Allow", "be", "GET, HEAD"))
+	require.ErrorContains(t, steps.requestFromPortalWithMethod(ctx, http.MethodGet, "https://elsewhere.example.test/ready"), "would leave the portal")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"GET /ready", "HEAD /api-portal/ready", "POST /ready"}, seen)
+}
+
+func TestConsumerRequestsFromPortalSendsTheSessionAndStaysOnThePortal(t *testing.T) {
+	var cookie string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie = r.Header.Get("Cookie")
+		if r.URL.Path == "/api-portal/org/views/no-such-view/apis" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("Page not found"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	require.ErrorContains(t, steps.consumerRequestsFromPortal(ctx, "/api-portal"), "opened no managed API Portal")
+
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	browser.jar.SetCookies(portal, []*http.Cookie{{Name: "session", Value: "consumer"}})
+	local.Set(keyPortalBrowser, browser)
+	local.Set("org", "org")
+
+	require.NoError(t, steps.consumerRequestsFromPortal(ctx, "/api-portal/${CTX:org}/views/no-such-view/apis"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNotFound))
+	require.NoError(t, steps.assertPortalAnswerText(ctx, "contain", "Page not found"))
+	require.Equal(t, "session=consumer", cookie, "the consumer's session goes with the request")
+	require.ErrorContains(t, steps.consumerRequestsFromPortal(ctx, "https://elsewhere.example.test/x"), "would leave the portal")
+}
+
 func TestCreateAPIInPipelineProjectRefusesAnyOtherProject(t *testing.T) {
 	steps, ctx, local, _ := cloudSteps(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("no request may be sent")
@@ -7537,6 +7603,10 @@ func (a *fakeConsumerAPI) serveSubscriptions(w http.ResponseWriter, method strin
 	case len(rest) == 1 && method == http.MethodGet:
 		writeJSON(w, http.StatusOK, sub)
 	case len(rest) == 1 && method == http.MethodPut:
+		if status := body["status"]; status != "ACTIVE" && status != "INACTIVE" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Invalid subscription status"})
+			return
+		}
 		sub["status"] = body["status"]
 		writeJSON(w, http.StatusOK, sub)
 	case len(rest) == 1 && method == http.MethodDelete:
@@ -7789,7 +7859,21 @@ func TestConsumerSubscriptionChangesPlanStatusAndToken(t *testing.T) {
 	require.NoError(t, steps.setConsumerSubscriptionStatus(ctx, "ACTIVE"))
 	require.Equal(t, "ACTIVE", site.consumer.subs[id]["status"])
 
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.changeConsumerPlan(ctx, "a missing"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, "Synthetic plan-2", site.consumer.subs[id]["subscriptionPlanName"], "a refused move leaves the plan")
+	for _, status := range []string{"PAUSED", "EXPIRED"} {
+		require.NoError(t, steps.setConsumerSubscriptionStatus(ctx, status))
+		require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx), status)
+		require.Equal(t, "ACTIVE", site.consumer.subs[id]["status"], status)
+	}
+	require.NoError(t, steps.readConsumerSubscription(ctx, "a missing"))
+	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx), "a subscription no one holds is not found")
+	missing, err := consumerSubscriptionOr(ctx, "a missing")
+	require.NoError(t, err)
+	require.NotEqual(t, id, missing)
+
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"))
 	require.ErrorContains(t, steps.assertConsumerSubscriptionToken(ctx, "replaced"), "kept its token")
 	require.NoError(t, steps.regenerateConsumerSubscriptionToken(ctx))
@@ -7797,14 +7881,14 @@ func TestConsumerSubscriptionChangesPlanStatusAndToken(t *testing.T) {
 	require.ErrorContains(t, err, "token changed")
 	require.NotContains(t, err.Error(), "token-", "an error never repeats a token")
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "replaced"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"), "the replaced token is the one the subscription keeps")
 
 	require.NoError(t, steps.unsubscribeConsumer(ctx))
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
 	require.Equal(t, []string{"portal-subscriptions:api-1"}, scenarioPending(registry),
 		"the scenario may subscribe again, so the API's subscriptions stay registered")
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx))
 	require.NoError(t, steps.assertConsumerListing(ctx, "subscriptions", "not include", "synthetic subscription", ""))
 	require.NoError(t, registry.Sweep(ctx), "an API with no subscription left is already clean")
@@ -8167,7 +8251,7 @@ func TestPublishedSubscriptionAnswersCarryNoToken(t *testing.T) {
 	published, err = httpx.Published(ctx)
 	require.NoError(t, err)
 	require.NotContains(t, string(published.Body), token, "a list's tokens are redacted too")
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"), "the token assertion still sees the token")
 }
 
@@ -8244,10 +8328,10 @@ func TestConsumerCleanupSignsInAgainOnAStaleCSRFToken(t *testing.T) {
 func TestASubscriptionOfAnotherAPIIsNotTheScenarios(t *testing.T) {
 	_, steps, ctx, _ := consumerSteps(t)
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 
 	require.NoError(t, tcontext.Set(ctx, keyAPIID, "api-2"))
-	require.ErrorContains(t, steps.readConsumerSubscription(ctx), "no subscription to the synthetic REST API api-2")
+	require.ErrorContains(t, steps.readConsumerSubscription(ctx, "the synthetic"), "no subscription to the synthetic REST API api-2")
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"), "a refusal is left to the status assertion")
 	_, err := requiredValue(ctx, keyConsumerSubscriptionToken)
 	require.Error(t, err, "a refused subscribe drops the token of another API's subscription")
@@ -8337,7 +8421,7 @@ func TestCreateConsumerOAuth2KeysReadsEveryPageOfKeyManagers(t *testing.T) {
 func TestTheSubscriptionTokenAssertionReadsOnlyTheLastAnswer(t *testing.T) {
 	_, steps, ctx, _ := consumerSteps(t)
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"))
 
 	require.NoError(t, steps.publishPortalAnswer(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: []byte(`{"status":"UP"}`)}))
@@ -11144,16 +11228,20 @@ func TestBodyAssertions(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	publishedResponse(t, steps, ctx, 304, "")
 	require.NoError(t, steps.assertEmptyBody(ctx))
-	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object")
+	require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "not JSON")
 	for _, body := range []string{"null", "[]", `"healthy"`, "1"} {
 		publishedResponse(t, steps, ctx, 200, body)
-		require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object", body)
+		require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "not a JSON object", body)
 	}
 
 	publishedResponse(t, steps, ctx, 200, `{"status":"healthy","checks":{}}`)
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
-	require.NoError(t, steps.assertResponseOmits(ctx, "checks.policy_engine"))
-	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "want it absent")
+	require.NoError(t, steps.assertResponseField(ctx, "not report", "checks.policy_engine"))
+	require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "want it absent")
+	require.NoError(t, steps.assertResponseField(ctx, "report", "checks"))
+	require.NoError(t, steps.assertResponseField(ctx, "report", "status"))
+	require.ErrorContains(t, steps.assertResponseField(ctx, "report", "checks.policy_engine"), "does not report checks.policy_engine")
+	require.ErrorContains(t, steps.assertResponseField(ctx, "include", "status"), "unsupported field relation")
 
 	publishedResponse(t, steps, ctx, 200, `{"headers":{"x-request-id":"client-request-id-123"}}`)
 	require.NoError(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "client-request-id-123"))

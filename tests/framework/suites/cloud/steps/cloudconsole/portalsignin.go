@@ -658,6 +658,36 @@ func (s *Steps) openSignedInPage(ctx context.Context, browser *portalBrowser) (*
 	return resp, nil
 }
 
+// consumerRequestsFromPortal makes a GET of a path of the portal in the scenario's browser, with
+// the consumer's session, and publishes the answer. The path must stay on the portal.
+func (s *Steps) consumerRequestsFromPortal(ctx context.Context, path string) error {
+	browser, err := scenarioBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	path, err = expandCloudValue(ctx, path)
+	if err != nil {
+		return err
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return fmt.Errorf("the portal path %q does not parse: %w", path, err)
+	}
+	target := browser.portal.ResolveReference(ref)
+	if !sameOrigin(target, browser.portal) {
+		return fmt.Errorf("the consumer's request would leave the portal for %s", target.Redacted())
+	}
+	httpx.ClearPublished(ctx)
+	resp, err := browser.send(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return err
+	}
+	if s.funnel != nil {
+		return s.funnel.Publish(ctx, resp)
+	}
+	return nil
+}
+
 // assertConsumerSignedIn checks the scenario's browser opens a page only a signed-in consumer may.
 func (s *Steps) assertConsumerSignedIn(ctx context.Context) error {
 	browser, err := scenarioBrowser(ctx)
@@ -762,5 +792,6 @@ func (s *Steps) registerPortalSignInSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer should be signed in to the managed API Portal$`, s.assertConsumerSignedIn)
 	sc.Step(`^the consumer should not be signed in to the managed API Portal$`, s.assertConsumerNotSignedIn)
 	sc.Step(`^a visitor without the consumer's session should be sent to sign in$`, s.assertVisitorWithoutSessionSentToSignIn)
+	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal$`, s.consumerRequestsFromPortal)
 	sc.Step(`^I sign out of the managed API Portal$`, s.signOutConsumer)
 }

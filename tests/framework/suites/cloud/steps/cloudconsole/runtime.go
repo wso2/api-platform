@@ -50,7 +50,7 @@ func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, s.storeResponseHeader)
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
 	sc.Step(`^the response body should be empty$`, s.assertEmptyBody)
-	sc.Step(`^the cloud API response should not report "([^"]*)"$`, s.assertResponseOmits)
+	sc.Step(`^the cloud API response should (report|not report) "([^"]*)"$`, s.assertResponseField)
 	sc.Step(`^the echoed request header "([^"]*)" should be "([^"]*)"$`, s.assertEchoedHeader)
 }
 
@@ -226,19 +226,29 @@ func (s *Steps) assertEmptyBody(ctx context.Context) error {
 	return nil
 }
 
-// assertResponseOmits checks that a dotted path is absent from the published response, which must
-// be a JSON object: null, an array or a scalar holds no path, so it would pass any omission.
-func (s *Steps) assertResponseOmits(ctx context.Context, path string) error {
+// assertResponseField checks that a dotted path is present in, or absent from, the published JSON
+// response. An absence is checked only in a JSON object: null, an array or a scalar holds no path,
+// so it would pass any omission.
+func (s *Steps) assertResponseField(ctx context.Context, relation, path string) error {
 	response, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	var document map[string]any
-	if err := json.Unmarshal(response.Body, &document); err != nil || document == nil {
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	if _, object := document.(map[string]any); relation == "not report" && !object {
 		return fmt.Errorf("the response is not a JSON object (%s)", response.Describe())
 	}
-	if got, present := documentPath(document, path); present {
+	got, present := documentPath(document, path)
+	switch {
+	case relation == "report" && !present:
+		return fmt.Errorf("the response does not report %s (%s)", path, response.Describe())
+	case relation == "not report" && present:
 		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
+	case relation != "report" && relation != "not report":
+		return fmt.Errorf("unsupported field relation %q", relation)
 	}
 	return nil
 }
