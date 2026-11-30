@@ -177,9 +177,15 @@ const UPGRADED_PROBE = `
     out.publishNewWithGold = await publishNew('gold');
     out.newsRows = count("SELECT COUNT(*) AS n FROM api_metadata WHERE handle = 'news'");
 
-    // --- the Platform API's own deprecation is not sent back to it -----------
+    // --- the Platform API's DELETE undoes a failed publish: it removes a plan it created that nothing
+    // --- uses, and keeps one an API offers ---------------------------------------------------------
+    out.tempCreated = await call(plans.addSubscriptionPlans, platformApi({ body: { id: 'temp', displayName: 'Temp' } }));
+    const eventsBeforeUndo = count('SELECT COUNT(*) AS n FROM events');
+    out.tempRemoved = await deprecate('temp', platformApi);
+    out.tempRows = count("SELECT COUNT(*) AS n FROM subscription_plans WHERE handle = 'temp'");
     out.silverByPlatform = await deprecate('silver', platformApi);
     out.silverAfter = await getPlan('silver');
+    out.undoEvents = count('SELECT COUNT(*) AS n FROM events') - eventsBeforeUndo;
     out.deletedEventsAfterSilver = deletedEvents();
     out.eventsTotal = count('SELECT COUNT(*) AS n FROM events') - eventsBefore;
 
@@ -328,11 +334,20 @@ test('plan lists show deprecated plans after the current ones', () => {
     assert.equal(r.body.list[0].deprecatedAt, undefined);
 });
 
-test('the Platform API\'s own deprecation is applied and not sent back to it', () => {
+test('the Platform API\'s DELETE (the undo of a failed publish) removes a plan nothing uses, and sends nothing back', () => {
     const r = upgraded();
-    assert.equal(r.silverByPlatform.status, 204);
-    assert.equal(r.silverAfter.body.deprecated, true);
-    assert.equal(r.deletedEventsAfterSilver, 1);
+    assert.equal(r.tempCreated.status, 201);
+    assert.equal(r.tempRemoved.status, 204);
+    assert.equal(r.tempRows, 0, 'removed, not deprecated: a publish retried later creates it again');
+    assert.equal(r.undoEvents, 0);
+});
+
+test('the Platform API\'s DELETE keeps a plan an API offers, as it is: 409 PLAN_IN_USE', () => {
+    const r = upgraded();
+    assert.equal(r.silverByPlatform.status, 409);
+    assert.equal(r.silverByPlatform.body.code, 'PLAN_IN_USE');
+    assert.equal(r.silverAfter.body.deprecated, false);
+    assert.equal(r.deletedEventsAfterSilver, 1, 'only gold\'s deprecation was sent');
 });
 
 // ---------------------------------------------------------------------------

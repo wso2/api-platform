@@ -1436,12 +1436,37 @@ async function refuseDeprecatedPlansAdded(orgId, plans, offeredHandles) {
     }
 }
 
+const PLAN_IN_USE = 'PLAN_IN_USE';
+
+/**
+ * Removes a plan the Platform API created here for a publish that then failed. No API offers it
+ * and nothing subscribes to it, so nothing needs it kept. A plan in use is kept as it is (409
+ * PLAN_IN_USE): the publish's listing was saved after all, and offers it. Nothing is published:
+ * the Platform API made the request.
+ */
+async function removeUnusedPlan(req, res, orgId, planId, existing) {
+    const { deleted, inUse } = await db.withTransaction((t) => subscriptionPlanDao.deleteUnused(orgId, planId, t));
+    if (inUse) {
+        throw Object.assign(new CustomError(409,
+            `The plan ${existing.display_name || existing.handle} is offered by an API or has subscriptions, so it is kept.`),
+            { catalogCode: PLAN_IN_USE });
+    }
+    if (deleted === 0) {
+        throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
+    }
+    // A deleted plan can no longer be bought: any checkout opened for it meanwhile is ended.
+    await endOpenCheckouts(orgId, { planUuid: existing.uuid });
+    res.status(204).send();
+    logUserAction('SUBSCRIPTION_PLAN_DELETED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
+}
+
 /**
  * Deprecates a plan; plans are never deleted. The plan is kept with its conditions, pricing, API
  * offers and subscriptions, which keep working, and it can no longer be edited, subscribed to or
  * newly offered by an API. A plan created here is reported to the Platform API with a
  * subscription_plan.deleted event, which the Platform API treats as a deprecation. Deprecating a
- * deprecated plan changes nothing and publishes nothing.
+ * deprecated plan changes nothing and publishes nothing. The Platform API's own request is the undo
+ * of a failed publish, and removes the plan instead (removeUnusedPlan).
  */
 const deleteSubscriptionPlan = async (req, res) => {
     const orgId = req.orgId;
@@ -1454,6 +1479,10 @@ const deleteSubscriptionPlan = async (req, res) => {
         const existing = await subscriptionPlanDao.getByName(orgId, planId);
         if (!existing) {
             throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
+        }
+        if (sharedKeyAuth.madeByPlatformApi(req)) {
+            await removeUnusedPlan(req, res, orgId, planId, existing);
+            return;
         }
         if (!subscriptionPlanDao.isDeprecated(existing)) {
             // A deprecated plan can no longer be bought: its open checkouts are ended first.

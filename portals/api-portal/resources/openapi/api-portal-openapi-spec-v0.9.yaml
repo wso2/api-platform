@@ -544,7 +544,9 @@ paths:
         conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code
         `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the
         current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. Returns `503` when the
-        database has not been upgraded for deprecation yet.
+        database has not been upgraded for deprecation yet. A request from the Platform API (shared key) is the undo
+        of a failed publish: it removes the plan when no API offers it and it has no subscriptions, and otherwise
+        keeps it as it is (`409` with code `PLAN_IN_USE`).
       responses:
         "204":
           description: Subscription plan deprecated, or already deprecated.
@@ -552,6 +554,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Platform API requests only. The plan is offered by an API or has subscriptions, so it is kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":

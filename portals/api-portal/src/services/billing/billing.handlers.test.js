@@ -820,8 +820,9 @@ test('the Platform API\'s own meter, plan and pricing changes are not sent back 
     assert.equal(results().quietMeter.status, 201, JSON.stringify(results().quietMeter.body));
     assert.ok(results().quietPlan.status < 300, JSON.stringify(results().quietPlan.body));
     assert.equal(results().quietPlanDeleted.status, 204, JSON.stringify(results().quietPlanDeleted.body));
-    // The deprecated quiet plan still prices the meter.
-    assert.equal(results().quietMeterDeleted.status, 409, JSON.stringify(results().quietMeterDeleted.body));
+    // The Platform API's DELETE removed the unused quiet plan (its undo of a failed publish), so
+    // nothing prices the meter any more.
+    assert.equal(results().quietMeterDeleted.status, 204, JSON.stringify(results().quietMeterDeleted.body));
     assert.deepEqual(results().quietEvents, []);
 });
 

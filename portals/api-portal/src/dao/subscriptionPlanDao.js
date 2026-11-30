@@ -408,6 +408,40 @@ const deprecate = async (orgId, planId, updatedBy, t) => {
 };
 
 /**
+ * Deletes the plan when no API offers it and it has no subscriptions: the Platform API's undo of a
+ * failed publish, which removes the plans that publish created here. Resolves to
+ * `{ deleted, inUse }`: `deleted` is 1 when the plan was deleted, and 0 when it was not found or
+ * is in use. Run it inside a transaction: on PostgreSQL and SQL Server the plan row is locked
+ * before the counts, so no offer or subscription can be added before the delete. SQLite runs one
+ * write transaction at a time, so it needs no lock.
+ */
+const deleteUnused = async (orgId, planName, t) => {
+  const exec = t || db;
+  const dialect = db.getDialect();
+  const lockHint = dialect === 'mssql' ? ' WITH (UPDLOCK, ROWLOCK)' : '';
+  const forUpdate = dialect === 'postgres' ? ' FOR UPDATE' : '';
+  const plan = await exec.queryOne(
+    `SELECT uuid FROM ${SUBSCRIPTION_PLANS_TABLE}${lockHint} WHERE handle = ? AND org_uuid = ? AND portal_id = ?${forUpdate}`,
+    [planName, orgId, getPortalId()]
+  );
+  if (!plan) return { deleted: 0, inUse: false };
+  const { subs } = await exec.queryOne(
+    'SELECT COUNT(*) AS subs FROM subscriptions WHERE plan_uuid = ? AND org_uuid = ? AND portal_id = ?',
+    [plan.uuid, orgId, getPortalId()]
+  );
+  const { apis } = await exec.queryOne(
+    `SELECT COUNT(*) AS apis FROM ${API_SUBSCRIPTION_PLAN_MAPPINGS_TABLE} WHERE plan_uuid = ? AND portal_id = ?`,
+    [plan.uuid, getPortalId()]
+  );
+  if (Number(subs) > 0 || Number(apis) > 0) return { deleted: 0, inUse: true };
+  const { rowCount } = await exec.execute(
+    `DELETE FROM ${SUBSCRIPTION_PLANS_TABLE} WHERE uuid = ? AND org_uuid = ? AND portal_id = ?`,
+    [plan.uuid, orgId, getPortalId()]
+  );
+  return { deleted: rowCount, inUse: false };
+};
+
+/**
  * Records the Platform API handle a plan is known by. Only used for a plan created in this
  * portal, whose ref_id is empty until the plan is sent to the Platform API.
  */
@@ -531,6 +565,7 @@ module.exports = {
     put,
     update,
     deprecate,
+    deleteUnused,
     isDeprecated,
     getByName,
     getByUuid: findPlanByUuid,
