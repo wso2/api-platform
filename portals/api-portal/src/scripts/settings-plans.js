@@ -30,8 +30,8 @@
   // The portal holds a new plan's ID to this many characters (it must fit the Platform API).
   var PLAN_ID_MAX = 40;
 
-  var PLAN_ID_HINT_ADD  = 'This is the ID APIs use to reference the plan in subscriptionPlans (up to 40 characters). It can\'t be changed once the plan is created. Leave it empty to generate a UUID.';
-  var PLAN_ID_HINT_EDIT = 'This is the ID APIs use to reference the plan in subscriptionPlans. It can\'t be changed.';
+  var PLAN_ID_HINT_ADD  = 'Can\'t be changed later. Auto-generated if empty.';
+  var PLAN_ID_HINT_EDIT = 'Can\'t be changed.';
 
   /* The same slug the label and view dialogs make from a name, cut to PLAN_ID_MAX characters.
      '' when nothing usable is left (the server then generates a UUID). */
