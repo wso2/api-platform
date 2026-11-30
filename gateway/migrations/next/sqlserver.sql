@@ -1,0 +1,2 @@
+-- Steps for the next release. Append below; leave this header in place.
+-- Guard every statement: IF COL_LENGTH(...) IS NULL, IF OBJECT_ID(...) IS NULL.

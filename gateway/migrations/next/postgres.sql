@@ -1,0 +1,2 @@
+-- Steps for the next release. Append below; leave this header in place.
+-- Guard every statement: ADD COLUMN IF NOT EXISTS, CREATE ... IF NOT EXISTS.

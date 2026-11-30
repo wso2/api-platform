@@ -1,0 +1,15 @@
+# Gateway releases that changed the schema, oldest first.
+#
+# The order of these lines is the order migration steps are applied in. Nothing
+# sorts them: release tags cannot be compared (1.2.0 vs 1.10.0 needs semver, a
+# date tag does not order against semver at all), so the order lives here and
+# nowhere else. Both gateway/migrations/ and the gateway-controller config
+# changelog are keyed by it.
+#
+# Appended by scripts/promote-migrations.sh during a release. A merge conflict
+# here means two releases were cut in parallel - resolve it by deciding which
+# applies first, which is the question the conflict is asking.
+1.0.0
+1.1.0
+1.2.0
+2026.10.0

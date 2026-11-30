@@ -1,0 +1,2 @@
+-- Steps for the next release. Append below; leave this header in place.
+-- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.

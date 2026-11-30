@@ -1,0 +1,63 @@
+name: Gateway Migration Tests
+
+# Migrate a database from every supported source release up to the current
+# tree - including whatever is pending in gateway/migrations/next/ - and prove
+# the result holds everything the schema file declares.
+#
+# This is the check that catches a column added to a schema file with no step:
+# a fresh install gets it, every upgraded database does not, and nothing else
+# notices until a query fails in production.
+#
+# PostgreSQL only for now. SQLite is migrated by the binary rather than by these
+# files, and the SQL Server image needs a runner that can pull it.
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'gateway/gateway-controller/pkg/storage/**.sql'
+      - 'gateway/gateway-controller/resources/**.sql'
+      - 'gateway/migrations/**'
+      - 'gateway/RELEASES'
+      - 'gateway/scripts/verify-migrations.sh'
+      - '.github/workflows/gateway-migration-tests.yml'
+  schedule:
+    # Nightly, so a fixture or a released step that drifts is caught even when
+    # nobody touches the migration paths.
+    - cron: '0 2 * * *'
+
+jobs:
+  postgres:
+    name: PostgreSQL
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: migration-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: migration-tests
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install psql
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Migrate every source release to the current schema
+        run: bash gateway/scripts/verify-migrations.sh

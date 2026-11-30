@@ -1,0 +1,161 @@
+/*
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ */
+
+package storage
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"gotest.tools/v3/assert"
+)
+
+const (
+	migrationsDir = "../../../migrations"
+	// RELEASES sits beside VERSION: the chain is a gateway-wide fact, and both
+	// the schema steps and the config changelog are keyed by it.
+	releasesFile = "../../../RELEASES"
+	changelogDir = "../config/compat/changelog"
+)
+
+// releaseChain reads gateway/RELEASES, the declared order in which release
+// steps are applied. Order is declared rather than sorted: release tags cannot
+// be compared.
+func releaseChain(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(releasesFile)
+	assert.NilError(t, err)
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// TestReleaseChainMatchesDirectories keeps RELEASES and the step directories in
+// agreement. A release promoted without being listed is skipped on upgrade; a
+// release listed without a directory applies nothing. Both fail silently.
+func TestReleaseChainMatchesDirectories(t *testing.T) {
+	chain := releaseChain(t)
+	assert.Assert(t, len(chain) > 0, "RELEASES is empty")
+
+	seen := map[string]bool{}
+	for _, r := range chain {
+		assert.Assert(t, !seen[r], "%s listed twice in RELEASES", r)
+		seen[r] = true
+	}
+
+	entries, err := os.ReadDir(migrationsDir)
+	assert.NilError(t, err)
+	onDisk := map[string]bool{}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != "next" {
+			onDisk[e.Name()] = true
+		}
+	}
+
+	// The first entry is the baseline: nothing migrates a database to it, so it
+	// has no directory. Every later entry must have one.
+	for _, r := range chain[1:] {
+		assert.Assert(t, onDisk[r], "%s is in RELEASES but has no migrations directory", r)
+	}
+	var extra []string
+	for d := range onDisk {
+		if !seen[d] {
+			extra = append(extra, d)
+		}
+	}
+	sort.Strings(extra)
+	assert.Assert(t, len(extra) == 0, "migration directories missing from RELEASES: %v", extra)
+}
+
+// TestEveryReleaseHasEveryDialect catches a dialect forgotten in a release:
+// one file per dialect, named for it, and all three present.
+func TestEveryReleaseHasEveryDialect(t *testing.T) {
+	for _, release := range append(releaseChain(t)[1:], "next") {
+		entries, err := os.ReadDir(filepath.Join(migrationsDir, release))
+		if os.IsNotExist(err) && release == "next" {
+			continue
+		}
+		assert.NilError(t, err)
+		seen := map[string]bool{}
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasSuffix(name, ".sql") {
+				continue
+			}
+			dialect := strings.TrimSuffix(name, ".sql")
+			assert.Assert(t, dialect == "sqlite" || dialect == "postgres" || dialect == "sqlserver",
+				"%s/%s is not <dialect>.sql", release, name)
+			seen[dialect] = true
+		}
+		// next/ may legitimately hold nothing between releases.
+		if len(seen) == 0 && release == "next" {
+			continue
+		}
+		for _, d := range []string{"sqlite", "postgres", "sqlserver"} {
+			assert.Assert(t, seen[d], "%s has no %s.sql", release, d)
+		}
+	}
+}
+
+// TestConfigChangelogMatchesTheChain keeps the other release-keyed registry in
+// step. Both the schema steps and the config changelog are indexed by release,
+// so a release added to one and not the other is drift nothing else sees.
+func TestConfigChangelogMatchesTheChain(t *testing.T) {
+	// The changelog is optional: not every tree carries the config-compat work.
+	// Absent is a documented skip; present-but-empty is drift and fails.
+	entries, err := os.ReadDir(changelogDir)
+	if os.IsNotExist(err) {
+		t.Skip("no config changelog directory in this tree - nothing to cross-check")
+	}
+	assert.NilError(t, err)
+
+	chain := releaseChain(t)
+	onDisk := map[string]bool{}
+	for _, e := range entries {
+		if n := e.Name(); strings.HasSuffix(n, ".yaml") {
+			onDisk[strings.TrimSuffix(n, ".yaml")] = true
+		}
+	}
+	assert.Assert(t, len(onDisk) > 0,
+		"config changelog directory exists but holds no .yaml - every release in RELEASES needs one")
+
+	inChain := map[string]bool{}
+	for _, r := range chain {
+		inChain[r] = true
+	}
+	var extra []string
+	for f := range onDisk {
+		if !inChain[f] {
+			extra = append(extra, f)
+		}
+	}
+	sort.Strings(extra)
+	assert.Assert(t, len(extra) == 0, "config changelog files for releases not in RELEASES: %v", extra)
+
+	// The baseline has no changelog: nothing changed on the way to it.
+	for _, r := range chain[1:] {
+		assert.Assert(t, onDisk[r], "%s is in RELEASES but has no config changelog", r)
+	}
+}

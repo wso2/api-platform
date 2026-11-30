@@ -1,0 +1,35 @@
+name: Gateway Migrations Check
+
+# Two rules on every PR that touches the gateway-controller schema or its
+# migrations:
+#
+#   1. A schema file change ships a step in gateway/migrations/next/.
+#      CREATE TABLE IF NOT EXISTS is a no-op against an existing database, so a
+#      change without a step reaches fresh installs only - which is how the
+#      artifacts.cp_sync_* columns and graphql_apis were missed before.
+#   2. A file in an already-released migration directory is not edited. A
+#      shipped step is frozen; a fix is a new migration.
+#
+# Adding a new release directory is allowed: that is what a promotion does.
+
+on:
+  pull_request:
+    paths:
+      - 'gateway/gateway-controller/pkg/storage/**.sql'
+      - 'gateway/gateway-controller/resources/**.sql'
+      - 'gateway/migrations/**'
+      - 'gateway/RELEASES'
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check migration steps
+        run: |
+          bash gateway/scripts/check-migration-steps.sh \
+            "origin/${{ github.event.pull_request.base.ref }}"

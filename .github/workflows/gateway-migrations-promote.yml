@@ -1,0 +1,74 @@
+name: Gateway Migrations Promote
+
+# Run this after a gateway release has been cut.
+#
+# It moves whatever is in gateway/migrations/next/ into a directory named for
+# the release, records the release in gateway/RELEASES, and resets next/ to its
+# empty per-dialect templates for the following cycle.
+#
+# When run from a private fork, set sync_upstream to the public repo
+# (wso2/api-platform) and it also opens a PR there. Without that the public
+# chain would skip the release and an operator upgrading past it would have no
+# steps to apply.
+#
+# Deliberately separate from the release workflow: a release does not always
+# change the schema, the promotion has to be reviewable on its own, and a failed
+# promotion must not fail a release that already shipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        required: true
+        type: string
+      branch:
+        description: 'Branch to commit the promotion to'
+        required: true
+        default: main
+        type: string
+      sync_upstream:
+        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+
+      - name: Promote next/ into ${{ inputs.release }}
+        run: |
+          make -C gateway migrations-promote VERSION="${{ inputs.release }}"
+
+      - name: Show what changed
+        run: |
+          git --no-pager status --short gateway/migrations gateway/RELEASES
+          echo "--- RELEASES ---"
+          grep -v '^#' gateway/RELEASES | grep -v '^$'
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A gateway/migrations gateway/RELEASES
+          if git diff --cached --quiet; then
+            echo "nothing to commit - ${{ inputs.release }} changed no schema"
+            exit 0
+          fi
+          git commit -m "Promote gateway migration steps for ${{ inputs.release }}"
+          git push origin HEAD:${{ inputs.branch }}
+
+      - name: Open a PR on the public repo
+        if: inputs.sync_upstream != ''
+        env:
+          GH_TOKEN: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+          UPSTREAM_REPO: ${{ inputs.sync_upstream }}
+        run: |
+          bash gateway/scripts/sync-migrations-upstream.sh "${{ inputs.release }}"
