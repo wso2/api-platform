@@ -23,7 +23,7 @@
 #
 # It builds from a folder that holds a `platform-api/` folder, which the COPY lines
 # read from. Where the binary comes from:
-#   - The binary zip (wso2apip-platform-api-binary-<version>.zip, built by
+#   - The binary zip (platform-api-<version>.zip, built by
 #     `make binary`) holds platform-api/ with bin/linux-amd64/platform-api and
 #     bin/linux-arm64/platform-api, but no Dockerfile. Unzip it next to this
 #     Dockerfile and run a plain `docker build .`:
@@ -32,7 +32,9 @@
 #       ./platform-api/    <- unzipped binary zip
 #
 #     Our released images are built from that zip the same way, so they hold
-#     exactly the zipped binaries, and customers use this Dockerfile the same way.
+#     exactly the zipped binaries. Customers build their own image with the
+#     Dockerfiles in docker/api-portal/<version>/ and the API Portal product binary
+#     zip, which holds this zip's platform-api/ folder.
 #   - For builds from source (docker-bake.hcl, e.g. the coverage image), bake
 #     replaces the `bin` stage with the binary Dockerfile.build compiles
 #     (contexts bin = "target:compile").

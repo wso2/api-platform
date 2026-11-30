@@ -44,10 +44,9 @@ help: ## Show this help message
 	@echo 'Build Targets:'
 	@echo '  make build                      - Build API Portal Docker image (buildx)'
 	@echo '  make build-and-push-multiarch   - Build and push multi-arch image to GHCR'
-	@echo '  make binary                     - Build the binary zip (target/wso2apip-api-portal-binary-<VERSION>.zip)'
-	@echo '  make binary-image               - Build the binary zip as an image (PUSH=true to push it)'
+	@echo '  make binary                     - Build the API Portal binary zip (target/api-portal-<VERSION>.zip)'
 	@echo '  make product-binary PLATFORM_API_BINARY_ZIP=<zip>'
-	@echo '                                  - Build the product binary zip (API Portal + Platform API) in target/product/'
+	@echo '                                  - Build the product binary zip (target/api-portal-binary-<VERSION>.zip)'
 	@echo ''
 	@echo 'Distribution Targets:'
 	@echo '  make dist                        - Build standalone distribution zip (target/wso2apip-api-portal-<VERSION>.zip)'
@@ -128,7 +127,7 @@ build-and-push-multiarch: binary ## Build and push multi-arch API Portal image t
 .PHONY: binary
 binary: ## Build target/$(BINARY_NAME).zip
 	@rm -rf target/.binary-stage
-	@rm -f target/wso2apip-api-portal-binary-*.zip
+	@rm -f target/api-portal-[0-9]*.zip
 	@mkdir -p target/.binary-stage/api-portal
 	@set -o pipefail; git ls-files -z --cached --others --exclude-standard -- $(SOURCE_FILES) ':(exclude)*.test.js' \
 		| tar --null -T - -cf - | tar -xf - -C target/.binary-stage/api-portal
@@ -137,41 +136,18 @@ binary: ## Build target/$(BINARY_NAME).zip
 	@rm -rf target/.binary-stage
 	@echo "✓ Built target/$(BINARY_NAME).zip"
 
-# Binary image: the binary zip's files as an image, so registries can store, copy and
-# sign them and a Dockerfile can COPY --from them (none of which works with a zip).
-# It holds only /api-portal/ (no OS, no entrypoint), so it can't be run. It's built
-# for linux/amd64 and linux/arm64 with identical files in both entries, so a plain
-# FROM works on any machine. Built from the zip itself, so the image and the zip hold
-# the same files. PUSH=true pushes it; otherwise it's only built (a check).
-BINARY_IMAGE_REGISTRY ?= $(DOCKER_REGISTRY)
-BINARY_IMAGE          := $(BINARY_IMAGE_REGISTRY)/binaries/api-portal:$(VERSION)
-PUSH                  ?= false
-
-.PHONY: binary-image
-binary-image: binary ## Build $(BINARY_IMAGE) from the binary zip (PUSH=true to push it)
-	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
-	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
-	printf 'FROM scratch\nCOPY api-portal/ /api-portal/\n' | docker buildx build -f - \
-		--platform linux/amd64,linux/arm64 \
-		--tag $(BINARY_IMAGE) \
-		$(if $(filter true,$(PUSH)),--push,) \
-		target/.binary-ctx
-	@rm -rf target/.binary-ctx
-	@echo "✓ Built $(BINARY_IMAGE)$(if $(filter true,$(PUSH)), and pushed it,; PUSH=true pushes it)"
-
 # Product binary zip: the API Portal product's files in one zip, api-portal/ next to
 # platform-api/ (the Platform API binary zip given by PLATFORM_API_BINARY_ZIP, the
-# version this release ships with). The API Portal release attaches it. It has the
-# same file name as the component zip, so it's written to its own folder,
-# target/product/; the component zip in target/ is left as it is.
+# version this release ships with). The API Portal release attaches it. Customers
+# build both images from it with the Dockerfiles in docker/api-portal/.
 .PHONY: product-binary
-product-binary: binary ## Build target/product/$(BINARY_NAME).zip (API Portal + PLATFORM_API_BINARY_ZIP)
+product-binary: binary ## Build target/$(PRODUCT_BINARY_NAME).zip (API Portal + PLATFORM_API_BINARY_ZIP)
 	@if [ -z "$(PLATFORM_API_BINARY_ZIP)" ] || [ ! -f "$(PLATFORM_API_BINARY_ZIP)" ]; then \
 		echo "Error: set PLATFORM_API_BINARY_ZIP to the Platform API binary zip to include." >&2; \
 		exit 1; \
 	fi
-	@rm -rf target/.product-stage target/product
-	@mkdir -p target/.product-stage target/product
+	@rm -rf target/.product-stage target/$(PRODUCT_BINARY_NAME).zip
+	@mkdir -p target/.product-stage
 	@unzip -q target/$(BINARY_NAME).zip -d target/.product-stage
 	@unzip -qo "$(PLATFORM_API_BINARY_ZIP)" -d target/.product-stage
 	@if [ "$$(ls -A target/.product-stage | tr '\n' ' ')" != "api-portal platform-api " ]; then \
@@ -180,9 +156,9 @@ product-binary: binary ## Build target/product/$(BINARY_NAME).zip (API Portal + 
 		rm -rf target/.product-stage; \
 		exit 1; \
 	fi
-	@cd target/.product-stage && zip -rq ../product/$(BINARY_NAME).zip api-portal platform-api
+	@cd target/.product-stage && zip -rq ../$(PRODUCT_BINARY_NAME).zip api-portal platform-api
 	@rm -rf target/.product-stage
-	@echo "✓ Built target/product/$(BINARY_NAME).zip"
+	@echo "✓ Built target/$(PRODUCT_BINARY_NAME).zip"
 
 # Version Management Targets
 
@@ -231,7 +207,9 @@ DIST_DIR     := target/$(DIST_NAME)
 # Everything the Docker image build reads from its context (see the COPY lines in
 # Dockerfile), staged by `make binary`.
 SOURCE_FILES := .npmrc package.json package-lock.json src database resources
-BINARY_NAME  := wso2apip-api-portal-binary-$(VERSION)
+BINARY_NAME  := api-portal-$(VERSION)
+# The product binary zip carries the product version, like the distribution zip.
+PRODUCT_BINARY_NAME := api-portal-binary-$(DIST_VERSION)
 DIST_ZIP     := target/$(DIST_NAME).zip
 
 # Version/image used to pin the optional ai-workspace image (the profile-gated
@@ -463,17 +441,17 @@ endif
 	@echo "✓ Built $(DIST_ZIP)"
 
 .PHONY: clean-dist
-clean-dist: ## Remove distribution staging dir and zip (binary and product zips are left alone; their targets replace their own)
-	@find -H target -maxdepth 1 -name 'wso2apip-api-portal-*' ! -name 'wso2apip-api-portal-binary-*' -exec rm -rf {} + 2>/dev/null || true
+clean-dist: ## Remove distribution staging dir and zip
+	@find -H target -maxdepth 1 -name 'wso2apip-api-portal-*' -exec rm -rf {} + 2>/dev/null || true
 
 # Clean Targets
-# `clean` also removes the binary zip and the folders the binary, image and product
-# zip targets work in, including any a failed build left behind.
+# `clean` also removes the binary and product binary zips and the folders their
+# targets work in, including any a failed build left behind.
 
 .PHONY: clean
 clean: clean-dist ## Clean all build artifacts
-	@rm -rf target/.binary-stage target/.binary-ctx target/.product-stage target/product
-	@rm -f target/wso2apip-api-portal-binary-*.zip
+	@rm -rf target/.binary-stage target/.binary-ctx target/.product-stage
+	@rm -f target/api-portal-[0-9]*.zip target/api-portal-binary-*.zip
 	@echo "Cleaned API Portal build artifacts"
 
 # Docs Targets
