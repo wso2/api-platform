@@ -720,3 +720,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The portal administrator manages a label, and deleting it takes it off every API and view"
+  - id: ID_APIP_PORTAL_081
+    title: "The portal administrator creates, updates and deletes a webhook subscriber whose secret is never shown and is kept by an update that sends none, deliveries are signed with it, a subscriber created without a handle gets its own, and only an enabled subscriber is sent an event."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-050's first scenario. Deliveries go to the
+      # scenario's own partition of the testbench webhook mock.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages webhook subscribers, and only enabled ones are sent events"

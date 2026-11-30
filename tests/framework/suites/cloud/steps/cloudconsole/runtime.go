@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after (\d+) seconds with status (\d+)$`, s.sendUntilTimedOut)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response header "([^"]*)" is "([^"]*)"$`, s.sendUntilHeader)
 	sc.Step(`^the response header "([^"]*)" should (be|not be|contain) "([^"]*)"$`, s.assertResponseHeader)
-	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, s.storeResponseHeader)
+	sc.Step(`^I store the response (header|field) "([^"]*)" as "([^"]*)"$`, s.storeResponseValue)
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
 	sc.Step(`^the response body should be empty$`, s.assertEmptyBody)
 	sc.Step(`^the cloud API response should (report|not report) "([^"]*)"$`, s.assertResponseField)
@@ -191,6 +192,37 @@ func (s *Steps) assertResponseHeader(ctx context.Context, name, relation, expect
 		return fmt.Errorf("unsupported header relation %q", relation)
 	}
 	return nil
+}
+
+// storeResponseValue keeps a header of the published response, or a dotted field of its JSON body,
+// under key.
+func (s *Steps) storeResponseValue(ctx context.Context, kind, name, key string) error {
+	if kind == "field" {
+		return storeResponseField(ctx, name, key)
+	}
+	return s.storeResponseHeader(ctx, name, key)
+}
+
+// storeResponseField keeps a text or number field of the published JSON response under key.
+func storeResponseField(ctx context.Context, path, key string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	got, present := documentPath(document, path)
+	switch value := got.(type) {
+	case string:
+		if present && value != "" {
+			return tcontext.Set(ctx, key, value)
+		}
+	case float64:
+		return tcontext.Set(ctx, key, strconv.FormatFloat(value, 'f', -1, 64))
+	}
+	return fmt.Errorf("the response has no text or number %q to store (%s)", path, response.Describe())
 }
 
 func (s *Steps) storeResponseHeader(ctx context.Context, name, key string) error {

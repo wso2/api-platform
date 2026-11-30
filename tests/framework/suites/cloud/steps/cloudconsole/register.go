@@ -210,6 +210,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
 	s.registerPortalAdminSteps(sc)
+	s.registerPortalWebhookSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)

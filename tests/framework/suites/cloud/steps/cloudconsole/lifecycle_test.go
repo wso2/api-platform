@@ -19,10 +19,12 @@ package cloudconsole
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -7361,6 +7363,8 @@ type fakeConsumerAPI struct {
 	// resources holds what the portal administrator created in the generic collections (views,
 	// labels), keyed "<collection>/<id>".
 	resources map[string]map[string]any
+	// deliveries lists each webhook subscriber's deliveries.
+	deliveries map[string][]any
 
 	// offered names the plans each API offers, and planNames each plan's display name.
 	offered   map[string][]string
@@ -7495,6 +7499,12 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "API not found"})
 	case parts[0] == "apis" && len(parts) >= 3 && parts[2] == "api-keys":
 		api.serveAPIKeys(w, r.Method, parts[1], parts[3:], body)
+	case parts[0] == "webhook-subscribers" && len(parts) == 3 && parts[2] == "deliveries" && r.Method == http.MethodGet:
+		list := api.deliveries[parts[1]]
+		if list == nil {
+			list = []any{}
+		}
+		writeJSON(w, http.StatusOK, fakePage(r, list))
 	case parts[0] == "views" || parts[0] == "labels":
 		api.serveResources(w, r.Method, parts, body)
 	default:
@@ -11600,4 +11610,113 @@ func TestUseSyntheticGatewayMakesItTheActiveGateway(t *testing.T) {
 		require.Equal(t, want, got, key)
 	}
 	require.ErrorContains(t, steps.useSyntheticGateway(ctx, 2), "does not exist")
+}
+
+func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.T) {
+	var mu sync.Mutex
+	var deliveries []webhookDelivery
+	sign := func(secret, body string) string {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write([]byte("1700000000." + body))
+		return "t=1700000000,v1=" + hex.EncodeToString(mac.Sum(nil))
+	}
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.True(t, strings.HasSuffix(r.URL.Path, "/test/deliveries"), r.URL.Path)
+		mu.Lock()
+		defer mu.Unlock()
+		writeJSON(w, http.StatusOK, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+
+	require.ErrorContains(t, steps.awaitWebhookEvent(ctx, "apikey.generated", "key-1"), "no webhook receiver of its own")
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	partition := optionalValue(ctx, keyWebhookPartition)
+	require.True(t, strings.HasPrefix(partition, "syn-hook"), partition)
+	require.Equal(t, mock.URL+"/"+partition+"/webhook", optionalValue(ctx, keyWebhookURL))
+
+	other := `{"event_type":"apikey.generated","data":{"handle":"key-of-another-scenario"}}`
+	mine := `{"event_type":"apikey.generated","data":{"handle":"key-1"}}`
+	mu.Lock()
+	deliveries = []webhookDelivery{
+		{Headers: map[string][]string{"X-Api-Portal-Signature": {sign("s3cret", other)}}, Body: json.RawMessage(other)},
+		{Headers: map[string][]string{"x-api-portal-signature": {sign("s3cret", mine)}}, Body: json.RawMessage(mine)},
+	}
+	mu.Unlock()
+	require.NoError(t, steps.awaitWebhookEvent(ctx, "apikey.generated", "key-1"))
+	require.NoError(t, steps.assertResponseReports(ctx, valuesTable(t, []string{"data.handle", "key-1"})), "the matching event is published")
+	require.NoError(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", "s3cret"))
+	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
+}
+
+func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	headers := http.Header{}
+	headers.Set("ETag", `"abc"`)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: 200, Headers: headers}))
+	require.NoError(t, steps.storeResponseValue(ctx, "header", "ETag", "etagAgain"))
+	require.Equal(t, `"abc"`, optionalValue(ctx, "etagAgain"))
+
+	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"sub-1","timeoutMs":5000,"nested":{"name":"n"},"enabled":true,"empty":""}`)
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "id", "subscriberId"))
+	require.Equal(t, "sub-1", optionalValue(ctx, "subscriberId"))
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "timeoutMs", "timeout"))
+	require.Equal(t, "5000", optionalValue(ctx, "timeout"))
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "nested.name", "nested"))
+	require.Equal(t, "n", optionalValue(ctx, "nested"))
+	for _, path := range []string{"missing", "enabled", "empty", "nested"} {
+		require.ErrorContains(t, steps.storeResponseValue(ctx, "field", path, "k"), "no text or number", path)
+	}
+	publishedResponse(t, steps, ctx, http.StatusOK, `not json`)
+	require.ErrorContains(t, steps.storeResponseValue(ctx, "field", "id", "k"), "not JSON")
+}
+
+func TestValidWebhookSignature(t *testing.T) {
+	body := []byte(`{"a":1}`)
+	mac := hmac.New(sha256.New, []byte("k"))
+	_, _ = mac.Write([]byte("42." + string(body)))
+	good := hex.EncodeToString(mac.Sum(nil))
+	require.True(t, validWebhookSignature("k", body, "t=42,v1="+good))
+	require.True(t, validWebhookSignature("k", body, " t=42 , v1="+good+" "))
+	for _, header := range []string{"", "t=42", "t=42,v1=" + good + ",v2=x", "t=x,v1=" + good, "t=42,v1=abc", "t=43,v1=" + good, "t=42,v0=" + good} {
+		require.False(t, validWebhookSignature("k", body, header), header)
+	}
+	require.False(t, validWebhookSignature("other", body, "t=42,v1="+good))
+}
+
+func TestAwaitPortalDeliveryWaitsForTheStatus(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "DELIVERED"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	site.consumer.deliveries = map[string][]any{"sub-1": {
+		map[string]any{"eventType": "application.created", "status": "PENDING"},
+		map[string]any{"eventType": "application.created", "status": "DELIVERED"},
+	}}
+	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "DELIVERED"))
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+}
+
+func TestHasDeliveryNeedsTheEventAndTheStatus(t *testing.T) {
+	answer := func(status int, body string) *httpx.Response {
+		return &httpx.Response{StatusCode: status, Body: []byte(body)}
+	}
+	list := `{"list":[{"eventType":"application.created","status":"PENDING"},{"eventType":"apikey.generated","status":"DELIVERED"}]}`
+	require.False(t, hasDelivery(answer(200, list), "application.created", "DELIVERED"), "pending is not delivered")
+	require.False(t, hasDelivery(answer(200, list), "application.deleted", "DELIVERED"), "another event")
+	require.True(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED"))
+	require.False(t, hasDelivery(answer(200, `{"list":[]}`), "apikey.generated", "DELIVERED"))
+	require.False(t, hasDelivery(answer(404, list), "apikey.generated", "DELIVERED"), "an error answer lists nothing")
+	require.False(t, hasDelivery(answer(200, `not json`), "apikey.generated", "DELIVERED"))
 }

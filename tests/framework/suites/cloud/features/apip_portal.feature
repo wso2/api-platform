@@ -1099,6 +1099,111 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response should report:
       | displayName | Guarded Label |
 
+  # The cloud counterpart of on-premises APIP-050 ("An administrator manages webhook subscribers, and
+  # only enabled ones are sent events"). Each subscriber delivers to the scenario's own partition of
+  # the testbench webhook mock, and an event is told apart by the key or application it names, since
+  # the shared portal also sends the events other scenarios cause.
+  @ID_APIP_PORTAL_081 @layer:inherited
+  Scenario: The portal administrator manages webhook subscribers, and only enabled ones are sent events
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # A subscriber from creation to deletion, its secret never shown
+    When I generate a portal handle stored as "secretValue"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Credential Subscriber           |
+      | targetUrl   | https://example.invalid/webhook |
+      | secret      | ${CTX:secretValue}              |
+      | events      | ["apikey.*"]                    |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | hasSecret | true         |
+      | enabled   | true         |
+      | timeoutMs | 5000         |
+      | events    | ["apikey.*"] |
+    And the cloud API response should not report "secret"
+    And the cloud API response body should not contain "${CTX:secretValue}"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | targetUrl | https://example.invalid/webhook |
+    And the cloud API response body should not contain "${CTX:secretValue}"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:subscriberId}"
+    # An update that sends no secret keeps the stored one
+    When the portal administrator sends a "PUT" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal with:
+      | displayName | Credential Subscriber                   |
+      | targetUrl   | https://updated.example.invalid/webhook |
+      | events      | ["subscription.*"]                      |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response should report:
+      | targetUrl | https://updated.example.invalid/webhook |
+      | events    | ["subscription.*"]                      |
+      | hasSecret | true                                    |
+    # The kept secret is the original one: a later delivery is signed with it
+    When the portal administrator sends a "PUT" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal with:
+      | displayName | Credential Subscriber   |
+      | targetUrl   | ${CTX:cloudWebhookURL}  |
+      | events      | ["apikey.*"]            |
+    Then the cloud API response status code should be 200
+    When I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    Then the webhook receiver should get an "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}"
+    And the webhook receiver's "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}" should be signed with "${CTX:secretValue}"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Subscribers created without a handle each get their own, and no secret
+    When I generate a portal handle stored as "generatedName"
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | displayName | ${CTX:generatedName}            |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "firstSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:firstSubscriberId}" is registered for cleanup
+    And the cloud API response should report:
+      | hasSecret | false |
+    When the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | displayName | ${CTX:generatedName}            |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "secondSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:secondSubscriberId}" is registered for cleanup
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:secondSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:firstSubscriberId}"
+    # A disabled subscriber is sent nothing while an enabled one is sent the event
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "disabledSubscriberId" with:
+      | displayName | Disabled Subscriber    |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+      | enabled     | false                  |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "enabledSubscriberId" with:
+      | displayName | Enabled Subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+    And the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:enabledSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:disabledSubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | list | [] |
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
