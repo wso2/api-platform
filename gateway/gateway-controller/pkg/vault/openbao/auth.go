@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,6 +42,9 @@ type authenticator interface {
 	// invalidate drops tok if it is still the cached token.
 	invalidate(tok string)
 	method() string
+	// logsIn reports whether a fresh token costs a login to the server. A 403
+	// then triggers a new token only when the current one is no longer valid.
+	logsIn() bool
 }
 
 // tokenFileAuth reads a token from a file. The token is cached and the file
@@ -53,6 +57,7 @@ type tokenFileAuth struct {
 }
 
 func (a *tokenFileAuth) method() string { return "token_file" }
+func (a *tokenFileAuth) logsIn() bool   { return false }
 
 func (a *tokenFileAuth) token(context.Context) (string, error) {
 	a.mu.Lock()
@@ -99,6 +104,7 @@ func newKubernetesAuth(cfg KubernetesAuthConfig, kv *KV) *kubernetesAuth {
 }
 
 func (a *kubernetesAuth) method() string { return "kubernetes" }
+func (a *kubernetesAuth) logsIn() bool   { return true }
 
 func (a *kubernetesAuth) token(ctx context.Context) (string, error) {
 	select {
@@ -174,4 +180,166 @@ func (a *kubernetesAuth) login(ctx context.Context) (string, error) {
 		slog.Int64("lease_seconds", resp.Auth.LeaseDuration),
 	)
 	return a.cached, nil
+}
+
+// retryAfterFailedRefresh is how long an AppRole token keeps serving after an
+// early renewal and login both failed, before they are tried again.
+const retryAfterFailedRefresh = 10 * time.Second
+
+// appRoleAuth logs in through auth/{mount_path}/login with a role ID and a
+// secret ID read from a file, renews the token through renew-self as its lease
+// runs down, and logs in again when renewal fails or the token nears its
+// maximum TTL. If both fail while the cached token is still within its lease,
+// the cached token keeps serving reads and the refresh is retried shortly.
+type appRoleAuth struct {
+	cfg AppRoleAuthConfig
+	kv  *KV
+	now func() time.Time
+
+	// lock serializes logins and renewals. It is a channel so a caller waiting
+	// behind another caller's login can give up when its own context ends.
+	lock      chan struct{}
+	cached    string
+	renewable bool
+	// loginLease is the lease of the last login. A renewal that returns much
+	// less means the token is close to its maximum TTL.
+	loginLease time.Duration
+	refreshAt  time.Time // zero when the token has no lease expiry
+	expiresAt  time.Time // zero when the token has no lease expiry
+}
+
+func newAppRoleAuth(cfg AppRoleAuthConfig, kv *KV) *appRoleAuth {
+	return &appRoleAuth{cfg: cfg, kv: kv, now: time.Now, lock: make(chan struct{}, 1)}
+}
+
+func (a *appRoleAuth) method() string { return "approle" }
+func (a *appRoleAuth) logsIn() bool   { return true }
+
+func (a *appRoleAuth) token(ctx context.Context) (string, error) {
+	select {
+	case a.lock <- struct{}{}:
+	case <-ctx.Done():
+		return "", fmt.Errorf("waiting for approle login: %w", ctx.Err())
+	}
+	defer func() { <-a.lock }()
+
+	now := a.now()
+	if a.cached != "" && (a.refreshAt.IsZero() || now.Before(a.refreshAt)) {
+		return a.cached, nil
+	}
+	stillValid := a.cached != "" && now.Before(a.expiresAt)
+	if stillValid && a.renewable {
+		err := a.renew(ctx)
+		if err == nil {
+			return a.cached, nil
+		}
+		a.kv.logger.Debug("OpenBao token renewal failed; logging in again",
+			slog.String("resolver", a.kv.name), slog.Any("error", err))
+	}
+	err := a.login(ctx)
+	if err == nil {
+		return a.cached, nil
+	}
+	if stillValid {
+		a.kv.logger.Warn("OpenBao approle login failed; using the cached token until its lease ends",
+			slog.String("resolver", a.kv.name),
+			slog.Time("lease_ends", a.expiresAt),
+			slog.Any("error", err))
+		a.refreshAt = now.Add(min(retryAfterFailedRefresh, a.expiresAt.Sub(now)/2))
+		return a.cached, nil
+	}
+	a.cached = ""
+	return "", err
+}
+
+func (a *appRoleAuth) invalidate(tok string) {
+	a.lock <- struct{}{}
+	defer func() { <-a.lock }()
+	if a.cached == tok {
+		a.cached = ""
+	}
+}
+
+type authResponse struct {
+	Auth struct {
+		ClientToken   string `json:"client_token"`
+		LeaseDuration int64  `json:"lease_duration"`
+		Renewable     bool   `json:"renewable"`
+	} `json:"auth"`
+}
+
+// login must be called with a.lock held.
+func (a *appRoleAuth) login(ctx context.Context) error {
+	// Read the secret ID on every login, so replacing the file rotates it
+	// without a restart.
+	secretID, err := readCredentialFile(a.cfg.SecretIDFile)
+	if err != nil {
+		return fmt.Errorf("reading approle secret_id_file: %w", err)
+	}
+	body, err := json.Marshal(map[string]string{"role_id": a.cfg.RoleID, "secret_id": secretID})
+	if err != nil {
+		return fmt.Errorf("encoding approle login: %w", err)
+	}
+	var resp authResponse
+	status, err := a.kv.do(ctx, http.MethodPost, "auth/"+a.cfg.MountPath+"/login", nil, bytes.NewReader(body), "", &resp)
+	if err != nil {
+		return fmt.Errorf("approle login: %w", err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("approle login: openbao returned HTTP %d", status)
+	}
+	if resp.Auth.ClientToken == "" {
+		return errors.New("approle login: openbao returned no client token")
+	}
+	a.store(resp.Auth.ClientToken, resp.Auth.LeaseDuration, resp.Auth.Renewable)
+	a.loginLease = time.Duration(resp.Auth.LeaseDuration) * time.Second
+	a.kv.logger.Debug("Logged in to OpenBao with approle auth",
+		slog.String("resolver", a.kv.name),
+		slog.Int64("lease_seconds", resp.Auth.LeaseDuration),
+	)
+	return nil
+}
+
+// renew extends the cached token. A token near its maximum TTL comes back with
+// less than half the lease a login gives, so renew reports an error and the
+// caller logs in for a fresh token instead of renewing ever shorter leases.
+// It must be called with a.lock held.
+func (a *appRoleAuth) renew(ctx context.Context) error {
+	var resp authResponse
+	status, err := a.kv.do(ctx, http.MethodPost, "auth/token/renew-self", nil, strings.NewReader("{}"), a.cached, &resp)
+	if err != nil {
+		return fmt.Errorf("token renewal: %w", err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("token renewal: openbao returned HTTP %d", status)
+	}
+	if resp.Auth.LeaseDuration <= 0 {
+		return errors.New("token renewal: openbao returned no lease")
+	}
+	lease := time.Duration(resp.Auth.LeaseDuration) * time.Second
+	if lease < a.loginLease/2 {
+		return fmt.Errorf("token is near its maximum TTL (%s left)", lease)
+	}
+	tok := a.cached
+	if resp.Auth.ClientToken != "" {
+		tok = resp.Auth.ClientToken
+	}
+	a.store(tok, resp.Auth.LeaseDuration, resp.Auth.Renewable)
+	a.kv.logger.Debug("Renewed the OpenBao token",
+		slog.String("resolver", a.kv.name),
+		slog.Int64("lease_seconds", resp.Auth.LeaseDuration),
+	)
+	return nil
+}
+
+func (a *appRoleAuth) store(tok string, leaseSeconds int64, renewable bool) {
+	a.cached = tok
+	a.renewable = renewable
+	a.refreshAt, a.expiresAt = time.Time{}, time.Time{}
+	if leaseSeconds > 0 {
+		lease := time.Duration(leaseSeconds) * time.Second
+		now := a.now()
+		a.refreshAt = now.Add(time.Duration(float64(lease) * renewFraction))
+		a.expiresAt = now.Add(lease)
+	}
 }

@@ -444,6 +444,9 @@ conn_max_idle_time = "5m"
 # and keeps the value in memory only; the stored artifact keeps the reference.
 # <field> defaults to "value". Pin ?version= for an immutable reference. The
 # gateway only reads: give its identity "read" on <mount>/data/<assigned paths>.
+# A resolver that logs in (approle or kubernetes) also uses the token endpoints
+# that OpenBao's default policy grants: auth/token/renew-self to extend its
+# token and auth/token/lookup-self to tell a revoked token from a denied read.
 # Works with OpenBao and HashiCorp Vault.
 #
 # Values are read when an artifact is rendered (deploy, update, replica sync
@@ -472,6 +475,13 @@ conn_max_idle_time = "5m"
 # controller config through gateway.config_toml and mount the token or CA
 # files into the controller with the chart's volume settings.
 #
+# Docker Compose and other non-Kubernetes deployments: use approle. Create a
+# role for the gateway, put its secret ID in a file only the controller can
+# read (mode 0600), mount it read-only and set role_id and secret_id_file. The
+# file is re-read on every login, so replacing it rotates the secret ID without
+# a restart. The token is renewed as its lease runs down and the gateway logs
+# in again when it reaches the role's token_max_ttl.
+#
 # Supported path: deploy artifacts that use kv:// references to the gateway
 # directly, through its management API. The Platform API does not understand
 # external references yet: on create or update it looks them up as
@@ -488,7 +498,12 @@ conn_max_idle_time = "5m"
 # request_timeout = "10s"
 #
 # [controller.vault.resolvers.auth]
-# token_file = "/var/run/secrets/openbao/token"   # or use kubernetes below
+# token_file = "/var/run/secrets/openbao/token"   # or use approle or kubernetes below
+#
+# # [controller.vault.resolvers.auth.approle]
+# # role_id = '{{ env "APIP_GW_CONTROLLER_VAULT_ROLE_ID" }}'
+# # secret_id_file = "/run/secrets/openbao-secret-id"
+# # mount_path = "approle"
 #
 # # [controller.vault.resolvers.auth.kubernetes]
 # # role = "gateway-controller"

@@ -49,6 +49,14 @@ func buildSecretVault(cfg config.VaultConfig, secretsService *secrets.SecretServ
 					JWTFile:   r.Auth.Kubernetes.JWTFile,
 				}
 			}
+			var appRole *openbao.AppRoleAuthConfig
+			if r.Auth.AppRole.RoleID != "" {
+				appRole = &openbao.AppRoleAuthConfig{
+					RoleID:       r.Auth.AppRole.RoleID,
+					SecretIDFile: r.Auth.AppRole.SecretIDFile,
+					MountPath:    r.Auth.AppRole.MountPath,
+				}
+			}
 			kv, err := openbao.New(openbao.Config{
 				Name:           r.Name,
 				Address:        r.Address,
@@ -59,6 +67,7 @@ func buildSecretVault(cfg config.VaultConfig, secretsService *secrets.SecretServ
 				RequestTimeout: r.RequestTimeout,
 				TokenFile:      r.Auth.TokenFile,
 				Kubernetes:     kube,
+				AppRole:        appRole,
 			}, log)
 			if err != nil {
 				return nil, fmt.Errorf("secret resolver %q: %w", r.Name, err)

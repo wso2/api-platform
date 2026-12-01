@@ -147,3 +147,94 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	_, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "revoked token")
 }
+
+// The gateway logs in with AppRole, renews its token and logs in again past the
+// token's max TTL, picks up a rotated secret ID from disk, and recovers from a
+// revoked token. The run takes about 25 seconds.
+func TestIntegration_KVResolverWithAppRole(t *testing.T) {
+	addr := os.Getenv("OPENBAO_ADDR")
+	root := os.Getenv("OPENBAO_ROOT_TOKEN")
+	if addr == "" || root == "" {
+		t.Skip("OPENBAO_ADDR and OPENBAO_ROOT_TOKEN are not set")
+	}
+	run := strings.ReplaceAll(time.Now().Format("150405.000"), ".", "")
+	base := "gateways/ar-" + run
+	mount := "approle-" + run
+	role := "gw1"
+	ok := func(status int, what string) {
+		t.Helper()
+		require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status, what)
+	}
+
+	status, _ := bao(t, addr, root, http.MethodPost, "secret/data/"+base+"/gw1/openai", map[string]any{"data": map[string]any{"api_key": "sk-1"}})
+	ok(status, "write gw1")
+	status, _ = bao(t, addr, root, http.MethodPost, "secret/data/"+base+"/gw2/openai", map[string]any{"data": map[string]any{"api_key": "sk-2"}})
+	ok(status, "write gw2")
+	policy := `path "secret/data/` + base + `/gw1/*" { capabilities = ["read"] }`
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/policies/acl/ar-"+run, map[string]any{"policy": policy})
+	ok(status, "policy")
+
+	status, _ = bao(t, addr, root, http.MethodPost, "sys/auth/"+mount, map[string]any{"type": "approle"})
+	ok(status, "enable approle")
+	t.Cleanup(func() { bao(t, addr, root, http.MethodDelete, "sys/auth/"+mount, nil) })
+	// Short TTLs so renewal and the max-TTL re-login happen within the test.
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role, map[string]any{
+		"token_policies": []string{"ar-" + run}, "token_ttl": "4s", "token_max_ttl": "10s",
+	})
+	ok(status, "create role")
+	_, out := bao(t, addr, root, http.MethodGet, "auth/"+mount+"/role/"+role+"/role-id", nil)
+	roleID := out["data"].(map[string]any)["role_id"].(string)
+	newSecretID := func() string {
+		t.Helper()
+		status, out := bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id", map[string]any{})
+		ok(status, "secret id")
+		return out["data"].(map[string]any)["secret_id"].(string)
+	}
+	firstSecretID := newSecretID()
+	secretFile := filepath.Join(t.TempDir(), "secret-id")
+	require.NoError(t, os.WriteFile(secretFile, []byte(firstSecretID+"\n"), 0o600))
+
+	kv, err := openbao.New(openbao.Config{Name: "amp-shared", Address: addr,
+		AppRole: &openbao.AppRoleAuthConfig{RoleID: roleID, SecretIDFile: secretFile, MountPath: mount}}, nil)
+	require.NoError(t, err)
+	v := vault.New(nil, map[string]vault.Adapter{"amp-shared": kv}, nil)
+	own := "kv://amp-shared/" + base + "/gw1/openai#api_key"
+
+	got, err := v.Resolve(own)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-1", got)
+	_, err = v.Resolve("kv://amp-shared/" + base + "/gw2/openai#api_key")
+	assert.ErrorIs(t, err, vault.ErrAccessDenied, "another gateway's entry")
+
+	// Rotate the secret ID: write the new one and destroy the old one, so any
+	// login from here on must use the file's new contents.
+	second := newSecretID()
+	require.NoError(t, os.WriteFile(secretFile, []byte(second), 0o600))
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id/destroy", map[string]any{"secret_id": firstSecretID})
+	ok(status, "destroy old secret id")
+
+	// Read across more than the 10s max TTL: the token is renewed, then
+	// replaced by a login with the rotated secret ID.
+	deadline := time.Now().Add(14 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := v.Resolve(own)
+		require.NoError(t, err)
+		require.Equal(t, "sk-1", got)
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Revoke every token the role issued; the next read logs in again.
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/leases/revoke-prefix/auth/"+mount+"/login", nil)
+	ok(status, "revoke tokens")
+	got, err = v.Resolve(own)
+	require.NoError(t, err, "a revoked token is replaced by a new login")
+	assert.Equal(t, "sk-1", got)
+
+	// With no valid secret ID and a revoked token, reads fail as unavailable.
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id/destroy", map[string]any{"secret_id": second})
+	ok(status, "destroy secret id")
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/leases/revoke-prefix/auth/"+mount+"/login", nil)
+	ok(status, "revoke tokens")
+	_, err = v.Resolve(own)
+	assert.ErrorIs(t, err, vault.ErrUnavailable)
+}

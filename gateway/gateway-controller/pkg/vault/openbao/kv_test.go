@@ -51,12 +51,43 @@ type fakeKV struct {
 	scheduled map[string]bool // "path@version"
 	requests  []*http.Request
 	logins    atomic.Int32
-	// loginDown makes kubernetes login answer 503.
+	// loginDown makes kubernetes and approle login answer 503.
 	loginDown atomic.Bool
+	// renewDown makes renew-self answer 503.
+	renewDown atomic.Bool
+	renewals  atomic.Int32
+	lookups   atomic.Int32
+	// secretID is the AppRole secret ID login accepts for role ID "gw-role".
+	secretID string
+	// lease is the lease login gives; renewLease, when set, the one renewal gives.
+	lease      int
+	renewLease int
+	// denied paths answer 403 even to the valid token, like a policy denial.
+	denied map[string]bool
 }
 
 func newFakeKV(token string) *fakeKV {
-	return &fakeKV{token: token, entries: map[string]map[int]map[string]any{}, deleted: map[string]bool{}, scheduled: map[string]bool{}}
+	return &fakeKV{token: token, entries: map[string]map[int]map[string]any{}, deleted: map[string]bool{},
+		scheduled: map[string]bool{}, secretID: "sid", lease: 100, denied: map[string]bool{}}
+}
+
+// set changes the fake's state under its lock.
+func (f *fakeKV) set(change func(f *fakeKV)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
+}
+
+func (f *fakeKV) countRequests(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.requests {
+		if r.URL.Path == path {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeKV) put(path string, data map[string]any) int {
@@ -96,6 +127,22 @@ func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": f.token, "lease_duration": 100}})
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/approle/login" {
+		f.logins.Add(1)
+		if f.loginDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["role_id"] != "gw-role" || body["secret_id"] != f.secretID {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{
+			"client_token": f.token, "lease_duration": f.lease, "renewable": true}})
+		return
+	}
 
 	if r.Header.Get("X-Vault-Token") != f.token {
 		w.WriteHeader(http.StatusForbidden)
@@ -106,9 +153,33 @@ func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/auth/token/lookup-self":
+		f.lookups.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ttl": f.lease}})
+		return
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/renew-self":
+		f.renewals.Add(1)
+		if f.renewDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		lease := f.lease
+		if f.renewLease > 0 {
+			lease = f.renewLease
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{
+			"client_token": f.token, "lease_duration": lease, "renewable": true}})
+		return
+	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/v1/secret/data/")
 	if !ok || r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if f.denied[path] {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
 		return
 	}
 	versions := f.entries[path]
@@ -436,6 +507,17 @@ func TestNew_ValidatesConfig(t *testing.T) {
 		"both auths": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
 			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt}},
 		"missing ca file": {Name: "amp", Address: "https://x:8200", TokenFile: tok, CAFile: "/nonexistent.pem"},
+		"token and approle": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
+			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
+		"kubernetes and approle": {Name: "amp", Address: "http://x:8200",
+			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt},
+			AppRole:    &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
+		"approle without secret id file": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r"}},
+		"approle multi-line role id": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r\nx", SecretIDFile: tok}},
+		"approle bad mount path": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok, MountPath: "a/../b"}},
 	}
 	for name, cfg := range tests {
 		t.Run(name, func(t *testing.T) {

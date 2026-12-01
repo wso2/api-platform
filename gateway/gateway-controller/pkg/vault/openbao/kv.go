@@ -52,12 +52,14 @@ const (
 	DefaultKubernetesMountPath = "kubernetes"
 	// DefaultKubernetesJWTFile is the projected service account token path in a pod.
 	DefaultKubernetesJWTFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	// DefaultAppRoleMountPath is the AppRole auth mount used when none is configured.
+	DefaultAppRoleMountPath = "approle"
 	// DefaultRequestTimeout bounds every call to the server.
 	DefaultRequestTimeout = 10 * time.Second
 
 	// maxResponseBytes caps how much of a response is read.
 	maxResponseBytes = 1 << 20
-	// maxCredentialFileBytes caps the token and JWT files read from disk.
+	// maxCredentialFileBytes caps the token, JWT and secret ID files read from disk.
 	maxCredentialFileBytes = 64 << 10
 )
 
@@ -66,6 +68,13 @@ type KubernetesAuthConfig struct {
 	Role      string // role bound to the pod's service account
 	MountPath string // auth method mount path, default "kubernetes"
 	JWTFile   string // service account token file, re-read on every login
+}
+
+// AppRoleAuthConfig configures login through the AppRole auth method.
+type AppRoleAuthConfig struct {
+	RoleID       string // the role's ID; identifies the role but is not secret on its own
+	SecretIDFile string // file holding the secret ID, re-read on every login
+	MountPath    string // auth method mount path, default "approle"
 }
 
 // Config holds the settings for one KV resolver.
@@ -78,9 +87,10 @@ type Config struct {
 	TLSSkipVerify  bool   // disables certificate verification (testing only)
 	RequestTimeout time.Duration
 
-	// Exactly one of TokenFile and Kubernetes must be set.
+	// Exactly one of TokenFile, Kubernetes and AppRole must be set.
 	TokenFile  string
 	Kubernetes *KubernetesAuthConfig
+	AppRole    *AppRoleAuthConfig
 
 	// HTTPClient overrides the client built from the TLS settings. Used by tests.
 	HTTPClient *http.Client
@@ -151,9 +161,10 @@ func New(cfg Config, logger *slog.Logger) (*KV, error) {
 
 	hasToken := strings.TrimSpace(cfg.TokenFile) != ""
 	hasKube := cfg.Kubernetes != nil && strings.TrimSpace(cfg.Kubernetes.Role) != ""
+	hasAppRole := cfg.AppRole != nil && strings.TrimSpace(cfg.AppRole.RoleID) != ""
 	switch {
-	case hasToken && hasKube:
-		return nil, errors.New("openbao auth must set exactly one of token_file and kubernetes, not both")
+	case countTrue(hasToken, hasKube, hasAppRole) > 1:
+		return nil, errors.New("openbao auth must set exactly one of token_file, kubernetes and approle")
 	case hasToken:
 		kv.auth = &tokenFileAuth{path: cfg.TokenFile}
 	case hasKube:
@@ -169,8 +180,25 @@ func New(cfg Config, logger *slog.Logger) (*KV, error) {
 			k.JWTFile = DefaultKubernetesJWTFile
 		}
 		kv.auth = newKubernetesAuth(k, kv)
+	case hasAppRole:
+		r := *cfg.AppRole
+		r.RoleID = strings.TrimSpace(r.RoleID)
+		if strings.ContainsAny(r.RoleID, "\r\n") {
+			return nil, errors.New("openbao approle role_id must be a single line")
+		}
+		r.MountPath = strings.Trim(strings.TrimSpace(r.MountPath), "/")
+		if r.MountPath == "" {
+			r.MountPath = DefaultAppRoleMountPath
+		}
+		if err := vault.ValidatePath(r.MountPath); err != nil {
+			return nil, fmt.Errorf("openbao approle mount_path: %w", err)
+		}
+		if strings.TrimSpace(r.SecretIDFile) == "" {
+			return nil, errors.New("openbao approle requires secret_id_file")
+		}
+		kv.auth = newAppRoleAuth(r, kv)
 	default:
-		return nil, errors.New("openbao auth requires token_file or kubernetes.role")
+		return nil, errors.New("openbao auth requires token_file, kubernetes.role or approle.role_id")
 	}
 
 	if cfg.TLSSkipVerify {
@@ -258,9 +286,11 @@ func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 	return value, nil
 }
 
-// call sends one authenticated request. A 403 means the token expired, was
+// call sends one authenticated request. A 403 can mean the token expired, was
 // revoked or rotated on disk, so the token is dropped and the request retried
-// once with a fresh one. It returns the final HTTP status.
+// once with a fresh one. For a method that logs in, the token is first looked
+// up: if it is still valid the 403 is a policy denial and is returned as is,
+// so a denied read does not cost a login. It returns the final HTTP status.
 func (k *KV) call(ctx context.Context, method, path string, query url.Values, out any) (int, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := k.auth.token(ctx)
@@ -272,6 +302,9 @@ func (k *KV) call(ctx context.Context, method, path string, query url.Values, ou
 			return 0, err
 		}
 		if status == http.StatusForbidden && attempt == 0 {
+			if k.auth.logsIn() && k.tokenValid(ctx, token) {
+				return status, nil
+			}
 			k.logger.Debug("OpenBao returned 403; refreshing credentials and retrying",
 				slog.String("resolver", k.name), slog.String("auth", k.auth.method()))
 			k.auth.invalidate(token)
@@ -279,6 +312,24 @@ func (k *KV) call(ctx context.Context, method, path string, query url.Values, ou
 		}
 		return status, nil
 	}
+}
+
+// tokenValid reports whether the server still accepts tok, through
+// auth/token/lookup-self (granted by OpenBao's default policy). Any other
+// answer, including a lookup the token's policies deny, counts as invalid.
+func (k *KV) tokenValid(ctx context.Context, tok string) bool {
+	status, err := k.do(ctx, http.MethodGet, "auth/token/lookup-self", nil, nil, tok, nil)
+	return err == nil && status == http.StatusOK
+}
+
+func countTrue(bs ...bool) int {
+	n := 0
+	for _, b := range bs {
+		if b {
+			n++
+		}
+	}
+	return n
 }
 
 // do sends one request and decodes out only on 200. Response bodies are never
