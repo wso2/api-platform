@@ -54,7 +54,7 @@ Feature: A failure after the response has started
       | spec.displayName         | ${CTX:apiName}                                                                                                                                                         |
       | spec.version             | ${CTX:apiVersion}                                                                                                                                                      |
       | spec.context             | ${CTX:apiContext}/$version                                                                                                                                             |
-      | spec.upstreamDefinitions | [{"name":"primary","upstreams":[{"url":"http://testbench:3027"}]},{"name":"alive","basePath":"/stream-fallback","upstreams":[{"url":"http://testbench:3000"}]}]        |
+      | spec.upstreamDefinitions | [{"name":"primary","upstreams":[{"url":"http://testbench:3030"}]},{"name":"alive","basePath":"/stream-fallback","upstreams":[{"url":"http://testbench:3000"}]}]        |
       | spec.upstream.main.ref   | primary                                                                                                                                                                |
       | spec.resilience          | {"timeout":"2s"}                                                                                                                                                       |
       | spec.operations          | [{"method":"GET","path":"/before","policies":[{"name":"model-failover","version":"v0","params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"claude-sonnet-4-5-20250929","provider":"alive"}]}]}}]},{"method":"GET","path":"/after","policies":[{"name":"model-failover","version":"v0","params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"claude-sonnet-4-5-20250929","provider":"alive"}]}]}}]}] |
@@ -96,7 +96,7 @@ Feature: A failure after the response has started
       | version            | ${CTX:truncVersion}             |
       | template           | openai                          |
       | spec.context       | ${CTX:truncContext}             |
-      | spec.upstream.url  | http://testbench:3027/truncate  |
+      | spec.upstream.url  | http://testbench:3030/truncate  |
       | accessControl.mode | allow_all                       |
     Then the response should be successful
 
@@ -183,7 +183,7 @@ Feature: A failure after the response has started
       | version            | ${CTX:wholeVersion}          |
       | template           | openai                       |
       | spec.context       | ${CTX:wholeContext}          |
-      | spec.upstream.url  | http://testbench:3027/whole  |
+      | spec.upstream.url  | http://testbench:3030/whole  |
       | accessControl.mode | allow_all                    |
     Then the response should be successful
 
@@ -263,7 +263,7 @@ Feature: A failure after the response has started
       | version            | ${CTX:mixedVersion}          |
       | template           | openai                       |
       | spec.context       | ${CTX:mixedContext}          |
-      | spec.upstream.url  | http://testbench:3027/mixed  |
+      | spec.upstream.url  | http://testbench:3030/mixed  |
       | accessControl.mode | allow_all                    |
     Then the response should be successful
 

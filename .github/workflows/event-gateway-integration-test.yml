@@ -66,11 +66,23 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # gateway-controller and event-gateway both mount gateway/gateway-controller/listener-certs
+      # for their HTTPS listener. The file is no longer committed (it's generated per install),
+      # so every compose file used below needs it generated before the first `docker compose up`.
+      - name: Generate gateway listener TLS certificate
+        run: |
+          ./gateway/scripts/setup.sh --certs-only
+          # setup.sh restricts the key to UID 10001 (the main gateway's fixed container
+          # UID) via setfacl. event-gateway-runtime runs as a different, non-root UID
+          # ("egw") and reads this same key through the bind mount above, so widen it
+          # here rather than loosening setup.sh's hardening for its primary consumer.
+          chmod 644 gateway/gateway-controller/listener-certs/default-listener.key
 
       - name: Read version
         id: version
