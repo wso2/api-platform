@@ -1677,6 +1677,300 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "GET" request to "/webhook-events/${CTX:missingEventId}" on the managed API Portal
     Then the cloud API response status code should be 404
 
+  # The cloud counterpart of on-premises APIP-015's first scenario. Key managers point at the
+  # scenario's own partition of the testbench OAuth2 mock, whose fixed client is "test-client" /
+  # "test-secret", a mock credential. The on-premises developer is the portal's consumer, who reads
+  # key managers through their metadata: the managed portal answers 403 to the consumer's key-manager
+  # list, so the hidden and shown checks read the metadata. A key manager created without an id is
+  # registered for cleanup under the id the portal gives it.
+  @ID_APIP_PORTAL_087 @layer:inherited @type:security
+  Scenario: The portal administrator manages key managers, reads their discovery metadata and controls their token issuance
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # The portal administrator manages a key manager from creation to deletion
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Orders Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Key Manager |
+    When the portal administrator sends a "GET" request to "/key-managers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:kmId}"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:kmId}" on the managed API Portal with:
+      | displayName | Renamed Key Manager |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Renamed Key Manager |
+    When the portal administrator sends a "DELETE" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A key manager registered without an id gets one, and its provisioning credential is never returned
+    When I generate a portal handle stored as "provisioningPassword"
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | displayName   | Provisioning Key Manager               |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "generatedKmId"
+    And the portal resource "/key-managers/${CTX:generatedKmId}" is registered for cleanup
+    And the cloud API response field "id" should match "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:generatedKmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Provisioning Key Manager |
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the portal administrator sends a "GET" request to "/key-managers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:generatedKmId}"
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    # Discovery reads nothing from a URL without a discovery document, and metadata describes each enabled key manager
+    When I generate a portal handle stored as "metadataPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "metadataKmId" with:
+      | displayName   | Import Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:metadataPassword}"}} |
+    And the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | ${CTX:cloudOAuth2MockURL}/.well-known/openid-configuration |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "apip-testbench-mocks"
+    When the consumer sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | ${CTX:cloudOAuth2MockURL}/.well-known/openid-configuration |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" item with "id" "${CTX:metadataKmId}" should report:
+      | type        | provision          |
+      | keyCreation | provide            |
+      | displayName | Import Key Manager |
+    # The consumer gets a token through an application's key-manager mapping, and only with the right secret
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "tokenKmId" with:
+      | displayName   | Token Key Manager                               |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token?ttl=3600 |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:tokenKmId} |
+      | type        | PRODUCTION       |
+      | consumerKey | test-client      |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | wrong-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "wrong-secret"
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    And the cloud API response should report:
+      | validityTime | 3600        |
+      | tokenScopes  | ["default"] |
+    And the cloud API response body should not contain "test-secret"
+    When the consumer sends a "GET" request to "/applications/${CTX:cloudPortalApplicationID}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "test-secret"
+    # A disabled key manager is hidden and issues no token through its keys, until it is enabled again
+    When I generate a portal handle stored as "switchPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "switchKmId" with:
+      | displayName   | Switchable Key Manager                 |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:switchPassword}"}} |
+    And the consumer imports OAuth2 keys for client "test-client" from key manager "${CTX:switchKmId}" on the managed API Portal stored as "switchKeyId"
+    And the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
+      | enabled | false |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:switchKmId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "mock-token"
+    And the cloud API response body should not contain "test-secret"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
+      | enabled | true |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+
+  # The cloud counterpart of on-premises APIP-015's second scenario. A key manager the scenario expects
+  # to be refused is registered for cleanup before the request, so a portal that stores it anyway
+  # leaves nothing behind; each refusal is followed by an accepted create on the same route.
+  @ID_APIP_PORTAL_088 @layer:inherited @type:security @type:validation
+  Scenario: Invalid key managers and internal addresses are refused, and the consumer cannot register one
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # A key manager with a taken id, no token endpoint or an invalid id is refused, and an unknown one cannot be updated
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Orders Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:kmId}                            |
+      | displayName   | Second Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "stack"
+    When I generate a portal handle stored as "noEndpointKmId"
+    And the portal resource "/key-managers/${CTX:noEndpointKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id          | ${CTX:noEndpointKmId} |
+      | displayName | No Endpoint           |
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:noEndpointKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | Invalid id!                            |
+      | displayName   | Invalid Id                             |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 400
+    When I generate a portal handle stored as "unknownKmId"
+    And the portal administrator sends a "PUT" request to "/key-managers/${CTX:unknownKmId}" on the managed API Portal with:
+      | displayName | Never Created |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Key Manager |
+    # A key manager or discovery URL at the cloud metadata address is refused and nothing is stored
+    When I generate a portal handle stored as "metadataAddressKmId"
+    And the portal resource "/key-managers/${CTX:metadataAddressKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:metadataAddressKmId}               |
+      | displayName   | Denied Endpoint                          |
+      | tokenEndpoint | http://169.254.169.254/latest/meta-data/ |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:metadataAddressKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | http://169.254.169.254/latest/meta-data/ |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "metadataControlKmId" with:
+      | displayName   | Allowed Endpoint                       |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    # A key manager or discovery URL at a local file is refused and nothing is stored
+    When I generate a portal handle stored as "fileKmId"
+    And the portal resource "/key-managers/${CTX:fileKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:fileKmId}    |
+      | displayName   | Denied Endpoint    |
+      | tokenEndpoint | file:///etc/passwd |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:fileKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | file:///etc/passwd |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "fileControlKmId" with:
+      | displayName   | Allowed Endpoint                       |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    # The consumer cannot register a key manager
+    When I generate a portal handle stored as "consumerKmId"
+    And the portal resource "/key-managers/${CTX:consumerKmId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:consumerKmId}                    |
+      | displayName   | Denied Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:consumerKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "allowedKmId" with:
+      | displayName   | Allowed Key Manager                    |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "GET" request to "/key-managers/${CTX:allowedKmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-015's third scenario, which wso2/api-platform#4143 keeps
+  # from passing: the client mapping's token route never checks whether the key manager is enabled.
+  @ID_APIP_PORTAL_089 @layer:inherited @known-issue
+  Scenario: A disabled key manager issues no token through an application's client mapping
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Disabled Mapping Key Manager           |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:kmId} |
+      | type        | PRODUCTION  |
+      | consumerKey | test-client |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:kmId}" on the managed API Portal with:
+      | enabled | false |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "mock-token"
+
+  # The cloud counterpart of on-premises APIP-015's fourth scenario, which wso2/api-platform#3164 keeps
+  # from passing: deleting a key manager an application's client mapping still names answers 500.
+  @ID_APIP_PORTAL_090 @layer:inherited @known-issue
+  Scenario: A deleted key manager issues no more tokens to the applications mapped to it
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Deleted Key Manager                    |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:kmId} |
+      | type        | PRODUCTION  |
+      | consumerKey | test-client |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the portal administrator sends a "DELETE" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "mock-token"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

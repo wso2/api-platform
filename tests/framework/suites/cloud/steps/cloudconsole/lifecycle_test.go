@@ -11909,3 +11909,66 @@ func TestPortalEventStatusWaitsAndAnEventListsItsDeliveries(t *testing.T) {
 	_, err := httpx.Published(ctx)
 	require.Error(t, err, "a refused wait leaves no answer published")
 }
+
+func TestOAuth2MockGivesTheScenarioAPartitionOfItsOwn(t *testing.T) {
+	t.Setenv(oauth2MockEnv, "https://mock.example.test/oauth2/")
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	require.NoError(t, steps.useOAuth2Mock(ctx))
+	partition := optionalValue(ctx, keyOAuth2Partition)
+	require.True(t, strings.HasPrefix(partition, "syn-oauth"), partition)
+	require.Equal(t, "https://mock.example.test/oauth2/"+partition, optionalValue(ctx, keyOAuth2MockURL))
+	t.Setenv(oauth2MockEnv, "http://mock.example.test/oauth2")
+	require.ErrorContains(t, steps.useOAuth2Mock(ctx), "must be an https URL")
+}
+
+func TestImportConsumerOAuth2KeysRegistersTheKeysAndKeepsTheirID(t *testing.T) {
+	_, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, steps.importConsumerOAuth2Keys(ctx, "test-client", "thunder", "switchKeyId"))
+	id := optionalValue(ctx, "switchKeyId")
+	require.NotEmpty(t, id)
+	require.Contains(t, pendingOf(registry, kindConsumerOAuth2Key), id)
+	require.Len(t, pendingOf(registry, kindConsumerOAuth2KeysNamed), 1, "the client is registered by name before the create")
+	require.Error(t, steps.importConsumerOAuth2Keys(ctx, "test-client", "unknown-km", "other"), "a refused import fails the step")
+	require.ErrorContains(t, steps.importConsumerOAuth2Keys(ctx, "", "thunder", "other"), "for a client from a key manager")
+}
+
+func TestKeyMappingIsRegisteredUnderItsApplication(t *testing.T) {
+	steps, ctx, _, registry := cloudSteps(t, nil)
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "map-1"), keyConsumerApplicationID)
+	require.NoError(t, tcontext.Set(ctx, keyConsumerApplicationID, "app-1"))
+	require.NoError(t, steps.registerConsumerKeyMapping(ctx, "map-1"))
+	require.Equal(t, []string{"app-1/map-1"}, pendingOf(registry, kindConsumerKeyMapping))
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "a/b"), "named by its id")
+	path, err := keyMappingPath("app-1/map 1")
+	require.NoError(t, err)
+	require.Equal(t, "/applications/app-1/oauth-keys/map%201", path)
+	_, err = keyMappingPath("app-1")
+	require.ErrorContains(t, err, "names no application and mapping")
+}
+
+func TestListItemStepsFindTheItemByAField(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"km-1","type":"provision","n":3},{"id":"km-2"}]}`)
+	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-1"))
+	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-3"))
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-3"), "holds no item")
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-1"), "holds an item")
+	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "provision"}, []string{"n", "3"})))
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "import"})), "type is provision, want import")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-2", valuesTable(t, []string{"type", "provision"})), "type is <nil>")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-9", valuesTable(t, []string{"type", "provision"})), "holds no item")
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "items", "should", "id", "km-1"), `has no list "items"`)
+	publishedResponse(t, steps, ctx, http.StatusOK, `not json`)
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-1"), "not JSON")
+}
+
+func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1}`)
+	uuid := "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+	require.NoError(t, steps.assertFieldMatches(ctx, "id", uuid))
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "has no text n")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text missing")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
+}

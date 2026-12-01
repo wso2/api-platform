@@ -785,3 +785,45 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Every delivery's outcome is recorded, and only the portal administrator can read an event"
+  - id: ID_APIP_PORTAL_087
+    title: "The portal administrator creates, renames and deletes a key manager; one created without an id gets one and never returns its provisioning credential; discovery refuses a URL without a discovery document; the metadata describes each enabled key manager; the consumer gets a token through an application's mapping only with the right secret; and a disabled key manager is hidden and issues no token until it is enabled again."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages key managers, reads their discovery metadata and controls their token issuance"
+  - id: ID_APIP_PORTAL_088
+    title: "A key manager with a taken id, no token endpoint or an invalid id is refused, an unknown one cannot be updated, a key manager or discovery URL at the cloud metadata address or a local file is refused and stores nothing, and the consumer cannot register a key manager."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid key managers and internal addresses are refused, and the consumer cannot register one"
+  - id: ID_APIP_PORTAL_089
+    title: "A disabled key manager issues no token through an application's client mapping."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's third scenario.
+      status: known-issue
+      issue: https://github.com/wso2/api-platform/issues/4143
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A disabled key manager issues no token through an application's client mapping"
+  - id: ID_APIP_PORTAL_090
+    title: "A deleted key manager issues no more tokens to the applications mapped to it."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's fourth scenario.
+      status: known-issue
+      issue: https://github.com/wso2/api-platform/issues/3164
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A deleted key manager issues no more tokens to the applications mapped to it"

@@ -1083,6 +1083,9 @@ func registerConsumerDeleters(reg *cleanup.Registry, signIn func(ctx context.Con
 		kindConsumerOAuth2KeysNamed: func(ctx context.Context, resource cleanup.Resource) error {
 			return session.removeOAuth2Keys(ctx, resource.ID)
 		},
+		kindConsumerKeyMapping: func(ctx context.Context, resource cleanup.Resource) error {
+			return session.deleteKeyMapping(ctx, resource.ID)
+		},
 		kindConsumerApplication: func(ctx context.Context, resource cleanup.Resource) error {
 			return session.deleteApplication(ctx, resource.ID)
 		},
