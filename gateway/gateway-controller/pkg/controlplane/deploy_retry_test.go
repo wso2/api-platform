@@ -220,3 +220,74 @@ func TestRetryDeployOnOutage_DeleteDuringDeployDoesNotRecreate(t *testing.T) {
 	assert.Equal(t, int32(1), deploys.Load(), "no retry attempt runs after the delete")
 	assert.Empty(t, rec.acks)
 }
+
+// lockedStorage guards the deletion mock, which retry goroutines read while the
+// test deletes from it.
+type lockedStorage struct {
+	*mockStorageForDeletion
+	mu sync.Mutex
+}
+
+func (l *lockedStorage) GetConfig(id string) (*models.StoredConfig, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.mockStorageForDeletion.GetConfig(id)
+}
+
+func (l *lockedStorage) GetConfigByCPArtifactID(id string) (*models.StoredConfig, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.mockStorageForDeletion.GetConfigByCPArtifactID(id)
+}
+
+func (l *lockedStorage) remove(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.configs, id)
+}
+
+// A delete on another replica sends this replica no delete event. A retry for
+// an artifact that existed when the retry began stops once its row is gone.
+func TestRetryDeployOnOutage_StopsWhenExistingArtifactIsDeletedElsewhere(t *testing.T) {
+	fastDeployRetries(t, 50)
+	db := &lockedStorage{mockStorageForDeletion: newMockStorageForDeletion()}
+	db.configs["agent-1"] = &models.StoredConfig{UUID: "agent-1"}
+	c, rec := retryTestClient(t), newAckRecorder()
+	c.db = db
+
+	var deploys atomic.Int32
+	firstAttempt := make(chan struct{})
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+		if deploys.Add(1) == 1 {
+			close(firstAttempt)
+		}
+		return false, errOutage
+	}, rec.ack, code))
+
+	<-firstAttempt
+	db.remove("agent-1") // deleted through another replica's management API
+	time.Sleep(50 * time.Millisecond)
+	n := deploys.Load()
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, n, deploys.Load(), "the retry stops once the artifact is gone")
+	assert.LessOrEqual(t, n, int32(2), "at most the attempt already past its check runs")
+	assert.Empty(t, rec.acks)
+}
+
+// A first deployment has no row yet, so a missing row must not stop it.
+func TestRetryDeployOnOutage_FirstDeploymentStillRetries(t *testing.T) {
+	fastDeployRetries(t, 5)
+	db := &lockedStorage{mockStorageForDeletion: newMockStorageForDeletion()}
+	c, rec := retryTestClient(t), newAckRecorder()
+	c.db = db
+	calls := 0
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-new", time.Now(), func() (bool, error) {
+		calls++
+		if calls < 3 {
+			return false, errOutage
+		}
+		return false, nil
+	}, rec.ack, code))
+	<-rec.done
+	assert.Equal(t, []string{"success:"}, rec.acks)
+}

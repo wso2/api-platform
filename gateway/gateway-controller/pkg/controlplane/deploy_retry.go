@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
@@ -44,7 +45,9 @@ var (
 //   - a stale result means another replica applied it (or a newer deployment
 //     superseded it), so this replica sends nothing, as for any stale event;
 //   - a delete event for artifactID ends the retry with no ack, so an older
-//     deployment never recreates a deleted artifact;
+//     deployment never recreates a deleted artifact. The same holds when the
+//     artifact existed as the retry began and is gone at a later attempt,
+//     which also catches a delete made on another replica;
 //   - any other error, or still unavailable when the budget runs out, sends the
 //     failure ack this replica would have sent, unless the stored artifact
 //     shows the deployment (or a newer one) committed by another replica. A
@@ -63,6 +66,7 @@ func (c *Client) retryDeployOnOutage(
 	c.logger.Warn("Secret store unavailable while deploying; retrying before sending an ack",
 		slog.String("artifact_id", artifactID), slog.Any("error", err))
 	retry, release := c.deployRetries.track(artifactID)
+	existedAtStart := c.artifactExists(artifactID) == existsYes
 	delay, maxDelay, attempts := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts
 	go func() {
 		defer release()
@@ -95,6 +99,12 @@ func (c *Client) retryDeployOnOutage(
 					slog.String("artifact_id", artifactID))
 				return
 			}
+			if existedAtStart && c.artifactExists(artifactID) == existsNo {
+				retry.mu.Unlock()
+				c.logger.Info("Artifact deleted while its deployment was waiting on the secret store; dropping the retry",
+					slog.String("artifact_id", artifactID))
+				return
+			}
 			stale, err := deploy()
 			retry.mu.Unlock()
 
@@ -115,6 +125,31 @@ func (c *Client) retryDeployOnOutage(
 		fail(lastErr)
 	}()
 	return true
+}
+
+type existence int
+
+const (
+	existsUnknown existence = iota
+	existsYes
+	existsNo
+)
+
+// artifactExists reports whether a stored artifact answers to artifactID. A
+// storage error is existsUnknown, so it neither starts nor stops a retry.
+func (c *Client) artifactExists(artifactID string) existence {
+	if c.db == nil {
+		return existsUnknown
+	}
+	_, err := c.findAPIConfig(artifactID)
+	switch {
+	case err == nil:
+		return existsYes
+	case storage.IsNotFoundError(err):
+		return existsNo
+	default:
+		return existsUnknown
+	}
 }
 
 // deploymentCommitted reports whether the stored artifact carries this
