@@ -33,6 +33,7 @@ const roleScopeMap = require('./roleScopeMap');
 require('../keymanagers/drivers'); // fills the driver registry before `type` is checked
 const { validateKeyManagerConfig } = require('./keyManagerConfig');
 const { assertDialable } = require('../keymanagers/core/httpClient');
+const { compileAccessControl, setAccessControl } = require('../utils/destinationGuard');
 // utils/constants.js imports nothing from this project, so pulling the route constants in here
 // cannot create a cycle back through the config loader.
 const routeConstants = require('../utils/constants');
@@ -889,6 +890,24 @@ function validateIdpConfig(cfg) {
 validateIdpConfig(config);
 
 /**
+ * Compiles [api_portal.server.network_security.access_control] and installs it for
+ * every outbound call to a tenant- or user-supplied destination (see
+ * utils/destinationGuard.js). An invalid section — an unknown mode, allow mode with no
+ * hostnames, or a pattern that is not valid RE2 — refuses startup.
+ */
+function validateAccessControlConfig(cfg) {
+    try {
+        setAccessControl(compileAccessControl(cfg.server && cfg.server.networkSecurity
+            ? cfg.server.networkSecurity.accessControl
+            : undefined));
+    } catch (err) {
+        fatalConfig(`server.network_security.access_control: ${err.message}`);
+    }
+}
+
+validateAccessControlConfig(config);
+
+/**
  * Normalizes multi_organization.enabled to a boolean and refuses anything that isn't
  * one — a misspelt value silently reading as "off" (or "on") would change which
  * organizations this portal serves. Warns when it is set outside IDP mode, where it has
@@ -1015,9 +1034,9 @@ function validateArtifactConfig(artifacts) {
 validateArtifactConfig(config.artifacts);
 
 /**
- * Fail-closed startup check: monetization.disabled must be true or false, the billing settings
- * below must be whole numbers of at least 1, and the Moesif keys set in config must come as a pair,
- * for one Moesif application, and only outside multi-organization mode.
+ * Fail-closed startup check: monetization.disabled must be true or false, and the billing settings
+ * below must be whole numbers of at least 1. Moesif keys set in config that can't be used are
+ * ignored with a warning (see moesifKeysProblem); the portal starts without them.
  */
 function validateBillingConfig(cfg) {
     const disabled = cfg.monetization?.disabled;
@@ -1041,49 +1060,51 @@ function validateBillingConfig(cfg) {
     }
 
     const moesif = billing.moesif;
+    const problem = moesifKeysProblem(cfg, moesif);
+    if (problem) {
+        process.stderr.write(`[WARN] ${problem} The portal starts without the Moesif keys set in config.\n`);
+        moesif.collectorApplicationId = '';
+        moesif.managementKey = '';
+    }
+}
+
+/**
+ * Why the Moesif keys set in config can't be used, or '' when they can or none are set. The keys
+ * must be strings, come as a pair, be for one Moesif application, and be set only outside
+ * multi-organization mode. Trims them.
+ */
+function moesifKeysProblem(cfg, moesif) {
     const keys = {
         'billing.moesif.collector_application_id': 'collectorApplicationId',
         'billing.moesif.management_key': 'managementKey',
     };
     for (const [name, field] of Object.entries(keys)) {
         if (typeof moesif[field] !== 'string') {
-            process.stderr.write(`[FATAL] ${name} must be a string.\n`);
-            process.exit(1);
+            return `${name} must be a string.`;
         }
         moesif[field] = moesif[field].trim();
     }
     const set = Object.keys(keys).filter((name) => moesif[keys[name]] !== '');
+    if (set.length === 0) {
+        return '';
+    }
     if (set.length === 1) {
-        process.stderr.write(
-            '[FATAL] billing.moesif.collector_application_id and billing.moesif.management_key ' +
-            'must be set together.\n'
-        );
-        process.exit(1);
+        return 'billing.moesif.collector_application_id and billing.moesif.management_key must be set together.';
     }
-    if (set.length === 2 && cfg.multiOrganization.enabled && cfg.auth?.mode === 'idp') {
-        process.stderr.write(
-            '[FATAL] billing.moesif.collector_application_id and billing.moesif.management_key are not ' +
-            'allowed in multi-organization mode. Each organization enters its own in Settings › Billing.\n'
-        );
-        process.exit(1);
+    if (cfg.multiOrganization.enabled && cfg.auth?.mode === 'idp') {
+        return 'billing.moesif.collector_application_id and billing.moesif.management_key are not allowed in ' +
+            'multi-organization mode. Each organization enters its own in Settings › Billing.';
     }
-    if (set.length === 2) {
-        const { collectorApplication, keyForOtherApplication } = require('../billing/connectors/moesif/application');
-        const application = collectorApplication(moesif.collectorApplicationId);
-        if (!application) {
-            process.stderr.write(
-                '[FATAL] billing.moesif.collector_application_id is not a Moesif Collector Application Id.\n'
-            );
-            process.exit(1);
-        }
-        if (keyForOtherApplication(moesif.managementKey, application)) {
-            process.stderr.write(
-                '[FATAL] billing.moesif.management_key is for a different Moesif application than ' +
-                'billing.moesif.collector_application_id.\n'
-            );
-            process.exit(1);
-        }
+    const { collectorApplication, keyForOtherApplication } = require('../billing/connectors/moesif/application');
+    const application = collectorApplication(moesif.collectorApplicationId);
+    if (!application) {
+        return 'billing.moesif.collector_application_id is not a Moesif Collector Application Id.';
     }
+    if (keyForOtherApplication(moesif.managementKey, application)) {
+        return 'billing.moesif.management_key is for a different Moesif application than ' +
+            'billing.moesif.collector_application_id.';
+    }
+    return '';
 }
 
 validateBillingConfig(config);
@@ -1306,5 +1327,20 @@ function warnWebhookDeliveryTlsSkip(cfg) {
 }
 
 warnWebhookDeliveryTlsSkip(config);
+
+/**
+ * Surfaces auth.local.tls_skip_verify in the startup log whenever it is on. Local auth is
+ * the first-run mode; skipping certificate checks for the Platform API is for that setup only.
+ */
+function warnLocalAuthTlsSkip(cfg) {
+    if (cfg.auth?.mode === 'local' && cfg.auth?.local?.tlsSkipVerify === true) {
+        process.stderr.write(
+            '[WARN] auth.local.tls_skip_verify = true: logins do not verify the Platform ' +
+            "API's TLS certificate. First-run / development only.\n"
+        );
+    }
+}
+
+warnLocalAuthTlsSkip(config);
 
 module.exports = { config, KNOWN_ARTIFACT_TYPES, AUTHORIZATION_MODES, ORG_HANDLE_PATTERN, RESERVED_ORG_HANDLES };
