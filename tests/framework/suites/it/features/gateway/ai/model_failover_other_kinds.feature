@@ -70,3 +70,74 @@ Feature: Failover on a kind that is not an LlmProxy
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
+
+  Scenario: A model-less request on a RestApi is re-attempted onto the fallback's own resource
+    # FR-030b says a policy that cannot steer a request must be inert. Only half of that holds,
+    # and this scenario measures the other half on a RestApi. FR-060 makes the POLICY publish
+    # nothing for a body that names no model, but the ROUTE still carries the cluster specifier
+    # and the retry policy, so the request is re-attempted anyway. model_failover_chain.feature
+    # measures that on an LlmProxy, where attempt 2 is byte-identical to attempt 1 and the
+    # re-attempt therefore reads as a rescue.
+    #
+    # On a RestApi it is NOT byte-identical, which is why the measurement has to exist for this
+    # kind separately. The engine re-points every attempt at the serving cluster's own basePath
+    # before that attempt's chain runs, whether or not any policy asked for it, so the fallback
+    # answers on ITS resource and not the primary's. A request that named no model is served a
+    # DIFFERENT resource than the one it addressed - ungraded, with no suspension and no
+    # exhaustion error, because the policy stayed inert throughout.
+    #
+    # Pinned rather than fixed, for the reason the LlmProxy scenario records: the same re-attempt
+    # also rescues a request whose primary is merely down, and the one lever that would stop the
+    # fan-out, x-envoy-max-retries: 0, would remove both at once.
+    Given I generate a unique resource name from "rest-modelless" and store it as "mlName"
+    And I generate a unique API version from "rest-modelless" and store it as "mlVersion"
+    And I generate a unique API context from "/rest-modelless" and store it as "mlContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion}                                                                                                                                              |
+      | name                     | ${CTX:mlName}                                                                                                                                                          |
+      | spec.displayName         | ${CTX:mlName}                                                                                                                                                          |
+      | spec.version             | ${CTX:mlVersion}                                                                                                                                                       |
+      | spec.context             | ${CTX:mlContext}/$version                                                                                                                                              |
+      | spec.upstreamDefinitions | [{"name":"primary","basePath":"/rest-dead-upstream","upstreams":[{"url":"http://testbench:9998"}]},{"name":"alive","basePath":"/rest-alive-upstream","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream.main.ref   | primary                                                                                                                                                                |
+      | spec.operations          | [{"method":"POST","path":"/chat/completions","policies":[{"name":"model-failover","version":"v0","params":{"suspendDuration":0,"targets":[{"model":"gpt-4o","fallbacks":[{"model":"claude-sonnet-4-5-20250929","provider":"alive"}]}]}}]}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:mlContext}/${CTX:mlVersion}/chat/completions" until status 200 with body:
+      """
+      {"prompt": "no model key at all"}
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-attempt-count" should be "2"
+    And the response body should contain "/rest-alive-upstream"
+
+    When I delete the API "${CTX:mlName}"
+    Then the response should be successful
+
+    # CONTROL. The same two definitions and the same request with NO failover policy attached.
+    # This is what "behaves the same as without failover" would have to mean, and it does not.
+    Given I generate a unique resource name from "rest-nofailover" and store it as "nfName"
+    And I generate a unique API version from "rest-nofailover" and store it as "nfVersion"
+    And I generate a unique API context from "/rest-nofailover" and store it as "nfContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion}                                                                                                                                              |
+      | name                     | ${CTX:nfName}                                                                                                                                                          |
+      | spec.displayName         | ${CTX:nfName}                                                                                                                                                          |
+      | spec.version             | ${CTX:nfVersion}                                                                                                                                                       |
+      | spec.context             | ${CTX:nfContext}/$version                                                                                                                                              |
+      | spec.upstreamDefinitions | [{"name":"primary","basePath":"/rest-dead-upstream","upstreams":[{"url":"http://testbench:9998"}]},{"name":"alive","basePath":"/rest-alive-upstream","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream.main.ref   | primary                                                                                                                                                                |
+      | spec.operations          | [{"method":"POST","path":"/chat/completions"}]                                                                                                                         |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:nfContext}/${CTX:nfVersion}/chat/completions" until status 503 with body:
+      """
+      {"prompt": "no model key at all"}
+      """
+    Then the response status code should be 503
+    And the response should report one upstream attempt
+
+    When I delete the API "${CTX:nfName}"
+    Then the response should be successful
