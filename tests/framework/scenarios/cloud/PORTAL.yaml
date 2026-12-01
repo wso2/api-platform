@@ -827,3 +827,24 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "A deleted key manager issues no more tokens to the applications mapped to it"
+  - id: ID_APIP_PORTAL_091
+    title: "The portal administrator uploads an API's content, replaces its image and removes it; the content gives the API's page its icon and its documents their sections; and a second upload through PUT replaces everything the API held."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-009's first scenario, for an API; its MCP server half
+      # is left out with the portal's MCP servers (an AI portal feature, dropped for now).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator uploads, replaces and removes an API's content, and the consumer sees its icon and documents"
+  - id: ID_APIP_PORTAL_092
+    title: "A content upload holding files the portal does not serve, a request that names no type or file, and a repeated upload are refused and change nothing; only the portal administrator can change an API's content; and only its images are read without a session."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-009's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Unsafe or repeated content is refused, and only the portal administrator can change content"

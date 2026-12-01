@@ -138,6 +138,26 @@ func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, bod
 	return b.sendWith(ctx, method, target.String(), raw, headers)
 }
 
+// apiRawRequest is apiRequest for a body that is not JSON: it is sent as it is, with its type.
+func (b *portalBrowser) apiRawRequest(ctx context.Context, method, path string, body []byte, contentType string) (*httpx.Response, error) {
+	target, err := b.portal.Parse(portalAPIBasePath + path)
+	if err != nil {
+		return nil, fmt.Errorf("the portal API path %q does not parse: %w", path, err)
+	}
+	if !sameOrigin(target, b.portal) {
+		return nil, fmt.Errorf("the portal API request would leave the portal for %s", target.Redacted())
+	}
+	headers := map[string]string{"Accept": "application/json", "Content-Type": contentType}
+	if method != http.MethodGet {
+		token := b.cookie(target, portalCSRFCookie)
+		if token == "" {
+			return nil, errNoConsumerSession
+		}
+		headers[portalCSRFHeader] = token
+	}
+	return b.sendWith(ctx, method, target.String(), body, headers)
+}
+
 // cookie returns the value of the named cookie the browser holds for target, or "".
 func (b *portalBrowser) cookie(target *url.URL, name string) string {
 	for _, cookie := range b.jar.Cookies(target) {

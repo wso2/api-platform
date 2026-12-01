@@ -17,6 +17,7 @@
 package cloudconsole
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/aes"
@@ -12035,4 +12036,42 @@ func TestNamedPortalResourcesAreRegisteredByCollectionAndName(t *testing.T) {
 	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/", "x"), "a collection such as /views")
 	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/a/b", "x"), "a collection such as /views")
 	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/views", " "), "a display name")
+}
+
+func TestContentZipBuildsEachVariantInOneWrapperFolder(t *testing.T) {
+	names := func(variant string) []string {
+		archive, err := contentZip(variant)
+		require.NoError(t, err, variant)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, variant)
+		out := []string{}
+		for _, file := range reader.File {
+			out = append(out, file.Name)
+		}
+		return out
+	}
+	require.Equal(t, []string{"bundle/web/api-content.hbs", "bundle/web/api-icon.png"}, names("default"))
+	require.Equal(t, []string{"bundle/web/api-content.hbs", "bundle/web/api-icon.png", "bundle/docs/HowTo/setup.md", "bundle/docs/overview.md"}, names("with-docs"))
+	require.Equal(t, []string{"bundle/readme.txt"}, names("no-content-dirs"))
+	require.Equal(t, []string{"bundle/web/api-icon.png", "bundle/docs/HowTo/extra.md"}, names("replace-and-add"))
+	require.Contains(t, names("skips"), "bundle/web/run.sh")
+	require.Len(t, names("alternate"), 2)
+	_, err := contentZip("oversized")
+	require.ErrorContains(t, err, "unknown API content variant")
+}
+
+func TestBodyComparisonStepsCompareExactBytes(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	icon, err := hex.DecodeString(contentIconPNG)
+	require.NoError(t, err)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: icon}))
+	require.NoError(t, steps.assertBodyHex(ctx, contentIconPNG))
+	require.ErrorContains(t, steps.assertBodyHex(ctx, contentAlternateIconPNG), "differ")
+	require.NoError(t, steps.storeResponseBody(ctx, "originalImage"))
+	require.NoError(t, steps.assertBodyStored(ctx, "originalImage"))
+	alternate, err := hex.DecodeString(contentAlternateIconPNG)
+	require.NoError(t, err)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: alternate}))
+	require.ErrorContains(t, steps.assertBodyStored(ctx, "originalImage"), "differ")
+	require.ErrorContains(t, steps.assertBodyStored(ctx, "missing"), "missing")
 }

@@ -116,7 +116,12 @@ func (b *portalBrowser) sendWith(ctx context.Context, method, target string, bod
 	}
 	request := httpx.Request{Method: method, URL: parsed.String(), Headers: headers, Body: body, TLS: portalTLS(parsed)}
 	if body != nil {
+		// A body is JSON unless the caller names another type (a multipart upload, say).
 		request.ContentType = "application/json"
+		if contentType := headers["Content-Type"]; contentType != "" {
+			request.ContentType = contentType
+			delete(headers, "Content-Type")
+		}
 		headers["Accept"] = "application/json"
 	}
 	resp, err := b.client.Do(ctx, request, 0, 0)

@@ -1974,6 +1974,173 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be a client error
     And the cloud API response body should not contain "mock-token"
 
+  # The cloud counterpart of on-premises APIP-009's first scenario, for an API. Its MCP server half
+  # is left out with the portal's MCP servers (an AI portal feature, dropped for now). A managed
+  # portal has no publisher role, so the portal administrator, who holds dp:api_content:manage,
+  # changes the content; the on-premises developer is the consumer, and an API's page, which sends
+  # a visitor without a session to sign in, is read by the signed-in consumer. Each block publishes
+  # an API of its own, as on-premises each block creates one.
+  @ID_APIP_PORTAL_091 @layer:inherited
+  Scenario: The portal administrator uploads, replaces and removes an API's content, and the consumer sees its icon and documents
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    And I create a synthetic subscription plan
+    # The portal administrator uploads an API's content, replaces its image and removes it
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "API Portal content"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image"
+    When the portal administrator PUTs API content "alternate" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001aabbccdd0000000049454e44ae426082"
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # An API's content gives its page an icon and its documents their sections
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "with-docs" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "api-icon.png"
+    And the cloud API response body should not contain "aov-api-avatar"
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_HowTo&fileName=setup.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "Setup guide"
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_Other&fileName=overview.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "This API answers ping requests."
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/HowTo/setup.md" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/HowTo/missing.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "aov-api-avatar"
+    # A second upload through PUT replaces everything the API held
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator PUTs API content "replace-and-add" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001aabbccdd0000000049454e44ae426082"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_HowTo&fileName=extra.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "Added by a later upload."
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 404
+
+  # The cloud counterpart of on-premises APIP-009's second scenario. The publisher's changes are the
+  # portal administrator's and the developer's refused changes the consumer's; an image is read
+  # without a session through the portal's REST API, as on-premises.
+  @ID_APIP_PORTAL_092 @layer:inherited @type:negative @type:security
+  Scenario: Unsafe or repeated content is refused, and only the portal administrator can change content
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I create a synthetic subscription plan
+    # A content upload holding files the portal does not serve is refused and stores nothing
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "no-content-dirs" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "unknown top-level entry"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=readme.txt" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs API content "skips" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "web/ holds only"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=deep.md" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=run.sh" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Content requests that name nothing, or repeat an upload, are refused
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And I generate a portal handle stored as "missingApiId"
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=missing.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=missing.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:missingApiId}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Only the portal administrator can change an API's content, and only its images are public
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    And the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    And I store the cloud API response body as "originalImage"
+    When the consumer POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer PUTs API content "alternate" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal the stored "originalImage"
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image"
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png&orgId=00000000-0000-0000-0000-000000000000" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
