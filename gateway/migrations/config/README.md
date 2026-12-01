@@ -308,7 +308,7 @@ That stamps `next.yaml` as `2026.11.0.yaml`, gives it a release header, appends
 the release to `RELEASES` if the migrations promote has not already, and leaves
 a fresh `next.yaml` whose `previous:` is the release just cut.
 
-Unlike the schema steps, a release that changed no config still gets a file -
+Like the schema steps, a release that changed no config still gets a file -
 `next.yaml` with `changes: {}`, promoted as it stands. "Nothing changed" is a
 fact an operator wants stated, and a missing file cannot be told apart from one
 nobody wrote.

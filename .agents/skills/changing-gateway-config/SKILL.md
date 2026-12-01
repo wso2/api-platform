@@ -284,8 +284,9 @@ release to `gateway/RELEASES` if the migrations promote has not already, and
 leaves a fresh `next.yaml` whose `previous:` is the release just cut.
 
 A release that changed no config still gets a file: `next.yaml` with
-`changes: {}`, promoted as it stands. "Nothing changed" is a fact worth
-stating, and a missing file cannot be told apart from one nobody wrote.
+`changes: {}`, promoted as it stands - and the schema side does the same, with
+a directory of header-only files. "Nothing changed" is a fact worth stating,
+and a missing entry cannot be told apart from one nobody wrote.
 
 A released changelog is frozen from then on - the PR check rejects an edit to
 one. Operators may already have acted on it; correct a later release instead.

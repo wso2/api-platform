@@ -66,8 +66,9 @@ the only place the order is recorded.
 It is maintained by hand because the tags cannot be sorted - `1.2.0` against
 `1.10.0` needs semver, and a date tag does not order against semver at all.
 `config/` here is keyed by the same list, and a test fails the build if either
-drifts from it. A release appears in `../RELEASES` if it changed either one, so
-a release may have a config changelog and no directory here, or the reverse.
+drifts from it. Every release in `../RELEASES` has an entry in both: a release
+that changed no schema still gets a `storage/` directory of header-only files,
+and one that changed no config still gets a `config/` file of `changes: {}`.
 
 ## Adding a change
 
@@ -99,8 +100,15 @@ The three files always exist, each with a header comment. Append your statements
 below it. Several changes in one release share the file, in the order they must
 run, each with a one-line comment of its own.
 
-A release whose `storage/next/` files still hold only their headers creates no
-directory - that is how "this release changed no schema" is expressed.
+A release whose `storage/next/` files still hold only their headers is promoted
+anyway, into a directory carrying those headers and nothing else. That is how
+"this release changed no schema" is stated.
+
+Stated, rather than left to an absent directory, for two reasons. An operator
+reading the chain cannot tell a release that changed nothing from one whose
+promotion someone forgot. And a missing directory leaves the promote script
+without a marker: it once re-promoted `next/` into an already-released version
+because the directory it checks for was never created.
 
 | Change | Step carries |
 |---|---|
@@ -163,8 +171,7 @@ Same shape as `storage/` - `config/next.yaml` accumulates, and a promotion
 names it for the release - and the same freeze: a released file is never
 edited. `config/README.md` has the schema.
 
-One difference. A release that changed no schema creates no directory under
-`storage/`, but a release that changed no config still gets a file:
-`changes: {}`. "Nothing changed" is a fact an operator wants stated, and for a
-file they are reading by hand, a missing one cannot be told apart from one
-nobody wrote.
+Both promote unconditionally. A release that changed no schema gets a
+`storage/` directory of header-only files; one that changed no config gets a
+`config/` file of `changes: {}`. "Nothing changed" is a fact an operator wants
+stated, and a missing entry cannot be told apart from one nobody wrote.

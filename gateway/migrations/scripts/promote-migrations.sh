@@ -6,7 +6,8 @@
 #   promote-migrations.sh 1.2.0
 #
 # Accepts "1.2.0", "v1.2.0" or "gateway/v1.2.0" and always creates "1.2.0".
-# A release that changed no schema leaves next/ empty and creates nothing.
+# Every release gets a directory, even one that changed no schema - it then
+# holds the three header-only files. See the block around "already_promoted".
 set -euo pipefail
 
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations/storage}"
@@ -46,31 +47,40 @@ written=false
 for f in $steps; do
   if has_sql "$f"; then written=true; fi
 done
+target="$MIGRATIONS_DIR/$release"
+
+# Two independent markers that this release has already been promoted: its step
+# directory, and its line in the manifest. Both are checked because neither is
+# complete on its own - a release promoted before directories were created
+# unconditionally has a manifest line and no directory.
+already_promoted=false
+if [ -e "$target" ]; then already_promoted=true; fi
+if grep -qxF "$release" "$MANIFEST" 2>/dev/null; then already_promoted=true; fi
+
+if $already_promoted; then
+  # A rerun is a normal thing to want: the commit can land while the upstream
+  # sync fails, and rerunning the workflow is the only way to retry it. With
+  # next/ back at its headers there is nothing to redo, so let the rest of the
+  # run proceed.
+  if [ "$written" = false ]; then
+    echo "$release was already promoted and next/ is empty - nothing to do"
+    exit 0
+  fi
+  # Statements in next/ after the release shipped belong to a LATER release.
+  # Promoting them here would fold them into a released directory and reset
+  # next/, losing their home.
+  echo "error: $release was already promoted, and next/ holds new statements." >&2
+  echo "       Those belong to a later release; promote them under its own name." >&2
+  exit 1
+fi
+
+# A release that changed no schema still gets a directory, holding the three
+# header-only files. Stating "no change" beats inferring it from an absence:
+# an absent directory reads as a promotion someone forgot, and it leaves the
+# markers above incomplete. The config changelog promotes unconditionally for
+# the same reason.
 if [ "$written" = false ]; then
   echo "next/ holds no statements - $release introduces no schema change"
-  exit 0
-fi
-
-# A release listed in the manifest has already been promoted. Its step
-# directory is NOT a reliable marker of that: a release that changed no schema
-# creates none, so the target check below cannot see it. Without this, a rerun
-# after such a release promotes whatever next/ now holds - work meant for a
-# LATER release - into the released one, and resets next/, losing its home.
-#
-# next/ being empty is handled above and exits 0, so reaching here with the
-# release already listed means there is genuinely new work aimed at the wrong
-# release.
-if grep -qxF "$release" "$MANIFEST" 2>/dev/null; then
-  echo "error: $release is already in $MANIFEST - it was already promoted," >&2
-  echo "       and next/ holds new statements. Those belong to a later" >&2
-  echo "       release; promote them under its own name." >&2
-  exit 1
-fi
-
-target="$MIGRATIONS_DIR/$release"
-if [ -e "$target" ]; then
-  echo "error: $target already exists - $release was already promoted" >&2
-  exit 1
 fi
 
 in_git=false

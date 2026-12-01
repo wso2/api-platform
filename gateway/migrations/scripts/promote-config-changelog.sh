@@ -12,7 +12,8 @@
 # registries are keyed by RELEASES, and a release that appears in one and not
 # the other is drift nothing else sees.
 #
-# Unlike the schema steps, a release that changed no config still gets a file.
+# A release that changed no config still gets a file, the same way a release
+# that changed no schema still gets a directory of header-only steps.
 # "Nothing changed" is a fact an operator wants stated; a missing file cannot be
 # told apart from one nobody wrote.
 set -euo pipefail
