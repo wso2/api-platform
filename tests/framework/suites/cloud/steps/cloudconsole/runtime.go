@@ -80,7 +80,9 @@ func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string,
 }
 
 // sendUntilHeader sends a data-plane request until the answer carries a header with the value, so a
-// scenario can wait for a route that only its own operation serves.
+// scenario can wait for a route that only its own operation serves. An empty value waits for the
+// header to be gone from a successful answer: a transient error answer carries no header either,
+// so it does not end the wait.
 func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value string) error {
 	want, err := expandCloudValue(ctx, value)
 	if err != nil {
@@ -88,7 +90,7 @@ func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value
 	}
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
 		got, _ := headerValue(response.Headers, name)
-		return got == want
+		return got == want && (want != "" || response.Succeeded())
 	}, fmt.Sprintf("to answer with %s: %s", name, want))
 }
 
