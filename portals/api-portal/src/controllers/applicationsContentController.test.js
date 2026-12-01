@@ -43,6 +43,7 @@ const local = (relative) => path.resolve(__dirname, relative);
 let keyRecords;   // every key the caller created
 let keyToApp;     // keyId -> application uuid
 let captured;     // the model handed to the template
+let apiKeys = [];  // the caller's API keys, as apiKeyService.list returns them
 
 const THIS_APP = 'uuid-this-app';
 const OTHER_APP = 'uuid-other-app';
@@ -68,7 +69,10 @@ stub(local('../dao/applicationDao.js'), {
 });
 stub(local('../dao/keyManagerDao.js'), { get: async () => ({ handle: 'km' }), listEnabled: async () => [] });
 stub(local('../services/adminService.js'), { getApplicationKeyMap: async () => ({ appKeyMappings: [] }) });
-stub(local('../services/apiKeyService.js'), {});
+stub(local('../services/apiKeyService.js'), {
+    // `attached` marks a key already on the application being rendered.
+    list: async (_orgId, opts) => apiKeys.filter((k) => Boolean(k.attached) === Boolean(opts.appId)),
+});
 stub(local('../utils/sampleApiLoader.js'), {});
 stub(local('../services/keyManagerRegistry.js'), { list: async () => [] });
 stub(local('../dao/oauth2ConsumerKeyDao.js'), { listByCreator: async () => keyRecords });
@@ -194,4 +198,24 @@ test('a key on this application is not counted as elsewhere', async () => {
     });
 
     assert.equal(captured.oauth2KeysElsewhere, 0);
+});
+
+test('each API key is managed through its own family\'s routes', async () => {
+    const meta = (handle, type) => ({ handle, name: handle, version: 'v1', type });
+    apiKeys = [
+        { uuid: 'k-api', handle: 'key-api', display_name: 'API key', api_metadata: meta('orders', 'REST') },
+        { uuid: 'k-mcp', handle: 'key-mcp', display_name: 'MCP key', api_metadata: meta('tools', 'Mcp') },
+        { uuid: 'k-agent', handle: 'key-agent', display_name: 'Agent key', api_metadata: meta('triage', 'Agent') },
+        { uuid: 'k-on', handle: 'key-on', display_name: 'Attached', status: 'ACTIVE',
+            api_metadata: meta('triage', 'Agent'), attached: true },
+    ];
+    try {
+        await offeredKeyIds({ keys: [], mappings: {} });
+    } finally {
+        apiKeys = [];
+    }
+
+    const bases = Object.fromEntries(captured.availableKeysByApi.map((e) => [e.apiId, e.resourceBase]));
+    assert.deepEqual(bases, { orders: '/apis/', tools: '/mcp-servers/', triage: '/agents/' });
+    assert.deepEqual(captured.associatedApiKeys.map((k) => [k.id, k.resourceBase]), [['key-on', '/agents/']]);
 });

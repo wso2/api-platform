@@ -40,7 +40,10 @@ const loadAPIApiKeys = async (req, res, next) => {
         }
         // View-scoped: the per-API keys page hangs off a view URL, so it answers 404 for
         // an artifact that view doesn't include (apiDao.getIdInView).
-        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+        const isAgentRoute = /\/views\/[^/]+\/agent\//.test(req.originalUrl);
+        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, isAgentRoute
+            ? { type: constants.API_TYPE.AGENT }
+            : { excludeType: constants.API_TYPE.AGENT });
         if (!apiId) {
             const err = new Error('API not found');
             err.status = 404;
@@ -59,7 +62,11 @@ const loadAPIApiKeys = async (req, res, next) => {
             metaData = null;
         }
 
-        const showApiKeysNav = apiUsesApiKeySecurity(metaData);
+        const agentHasPlans = (metaData?.subscriptionPlans || []).length > 0;
+        // An agent's keys stay reachable after its plans are removed; only new keys need plans.
+        const showApiKeysNav = isAgentRoute
+            ? Boolean(metaData) && (agentHasPlans || await apiKeyService.hasKey(orgId, apiId, resolveActor(req)))
+            : apiUsesApiKeySecurity(metaData);
         if (!showApiKeysNav) {
             const err = new Error('API Keys not available for this API');
             err.status = 404;
@@ -131,6 +138,8 @@ const loadAPIApiKeys = async (req, res, next) => {
             apiMetadata: metaData,
             apiHandle: apiHandle,
             showApiKeysNav,
+            // An agent whose plans were removed keeps its keys but takes no new ones.
+            noNewKeys: isAgentRoute && !agentHasPlans,
             csrfToken: getSessionCsrfToken(req),
         };
 

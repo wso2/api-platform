@@ -992,7 +992,7 @@ normalizeIdpAudience(config);
 
 // Every artifact type this portal knows how to serve. `artifacts.enabled_types`
 // is an allowlist drawn from this set.
-const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows'];
+const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows', 'agents'];
 
 /**
  * Validates artifacts.enabledTypes against KNOWN_ARTIFACT_TYPES and aborts on
@@ -1268,6 +1268,7 @@ function validateKeyManagers(cfg) {
             ['registration_endpoint', km.registrationEndpoint],
             ['token_endpoint', km.tokenEndpoint],
             ['authorize_endpoint', km.authorizeEndpoint],
+            ['settings.agent_registration_endpoint', km.agentRegistrationEndpoint],
             /*
              * The fourth URL. `auth.token_endpoint` overrides where the portal
              * fetches its OWN provisioning token, and that request is the one

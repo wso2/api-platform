@@ -71,6 +71,7 @@ const { getFactory } = require('../keymanagers');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 const kmRegistry = require('./keyManagerRegistry');
 const keyAppMappingDao = require('../dao/oauth2KeyAppMappingDao');
+const agentKeys = require('./agentKeys');
 const { KeyManagerCallError } = require('../keymanagers/core/keyManager');
 
 // ---------------------------------------------------------------------------
@@ -84,7 +85,7 @@ const { KeyManagerCallError } = require('../keymanagers/core/keyManager');
  * an API response.
  */
 
-function _toDetailDto(record, km, { secret = '', properties = {}, application } = {}) {
+function _toDetailDto(record, km, { secret = '', properties = {}, application, agent } = {}) {
     const dto = {
         keyId: record.keyId,
         // Stored at creation rather than read back, because the key manager is not
@@ -117,10 +118,10 @@ function _toDetailDto(record, km, { secret = '', properties = {}, application } 
     // a real state, not missing data. Assigned conditionally so it is omitted
     // rather than sent as null.
     if (application) dto.application = application;
-    return dto;
+    return agentKeys.markSubject(dto, agent, km);
 }
 
-function _toListItemDto(record, km, application) {
+function _toListItemDto(record, km, application, agent) {
     const dto = {
         keyId: record.keyId,
         name: record.name || '',
@@ -134,7 +135,7 @@ function _toListItemDto(record, km, application) {
         updatedAt: record.updatedAt,
     };
     if (application) dto.application = application;
-    return dto;
+    return agentKeys.markSubject(dto, agent, km);
 }
 
 /**
@@ -199,6 +200,7 @@ const REASON_TO_STATUS = Object.freeze({
     rejected: 400,
     client_not_found: 404,
     conflict: 409,
+    managed_elsewhere: 409,
     // The developer's own consumer secret or requested scope was refused. Theirs
     // to fix, so it is a 4xx and says what happened.
     token_request_rejected: 400,
@@ -231,6 +233,8 @@ const CALLER_FACING_MESSAGE = Object.freeze({
     rejected: 'The key manager rejected the supplied client metadata.',
     client_not_found: constants.ERROR_MESSAGE.OAUTH2_KEY_NOT_FOUND,
     conflict: 'The key manager reported a conflict with an existing client.',
+    managed_elsewhere: 'This client is managed by another system at the key manager and can\'t be changed or '
+        + 'deleted from the portal.',
     token_request_rejected: 'The key manager refused these credentials. Check the consumer secret, '
         + 'and that this client is allowed the scopes requested.',
     unsupported_operation: constants.ERROR_MESSAGE.OAUTH2_KEY_OPERATION_UNSUPPORTED,
@@ -378,7 +382,7 @@ async function _effectiveMetadata(orgId, km, keyManagerId) {
         const cfg = await kmConfigDao.get(orgId, entry.uuid);
         return _applyKeyManagerSettings(km.metadata(), cfg, entry);
     }
-    return _applyKeyManagerSettings(km.metadata(), null, entry);
+    return _applyKeyManagerSettings(km.metadata(), { supportedGrantTypes: km.supportedGrantTypes }, entry);
 }
 
 /**
@@ -407,6 +411,13 @@ function _applyKeyManagerSettings(meta, cfg, entry) {
         keyType: (entry && entry.key_type) || constants.KEY_TYPE.PRODUCTION,
     };
     const allowed = (cfg && cfg.supportedGrantTypes) || [];
+    if (allowed.length && result.agentKeys && Array.isArray(result.agentKeys.grantTypes)) {
+        // Only grants the admin could pick are narrowed; the agent's own client_credentials always stays.
+        const grantProp = (Array.isArray(result.properties) ? result.properties : []).find((p) => p.name === 'grant_types');
+        const pickable = (grantProp && Array.isArray(grantProp.options) ? grantProp.options : []).map((o) => o.value);
+        result.agentKeys = { ...result.agentKeys, grantTypes: result.agentKeys.grantTypes.filter((g) =>
+            g.value === 'client_credentials' || allowed.includes(g.value) || !pickable.includes(g.value)) };
+    }
     if (!allowed.length || !Array.isArray(result.properties)) return result;
 
     result.properties = result.properties.map((p) => {
@@ -434,19 +445,10 @@ const getKeyManagerMetadata = async (req, res) => {
     try {
         const orgId = req.orgId;
         const factory = await getFactory();
-        /*
-         * Config-declared key managers. Their grant types are not restrictable —
-         * the restriction lives in `key_manager_configurations`, which a config
-         * entry has no row in — so only keyType is attached here. An operator who
-         * wants a narrower set on a config entry edits the file.
-         */
-        const configKeyTypes = new Map(
-            factory.all().map((km) => [km.id, km.keyType || constants.KEY_TYPE.PRODUCTION])
-        );
-        const metadata = factory.allMetadata().map((m) => ({
-            ...m,
-            keyType: configKeyTypes.get(m.id) || constants.KEY_TYPE.PRODUCTION,
-        }));
+        // Config-declared key managers carry their grant restriction on the instance (no configuration row).
+        const metadata = factory.all().map((km) => _applyKeyManagerSettings(
+            km.metadata(), { supportedGrantTypes: km.supportedGrantTypes }, { key_type: km.keyType, handle: km.id }
+        ));
 
         // Every API-created key manager appears here, whichever kind it is. The
         // endpoint answers "where can I get a key", and both kinds are an answer:
@@ -485,9 +487,15 @@ const getKeyManagerMetadata = async (req, res) => {
         }
         metadata.sort((a, b) => a.id.localeCompare(b.id));
 
+        // subjectType=AGENT: key managers marked "Supports AI agents" that make or link agent keys.
+        const wantAgents = req.query && req.query.subjectType === agentKeys.SUBJECT.AGENT;
+        const listed = wantAgents
+            ? metadata.filter((m) => Boolean(m.agentKeys) || (m.supportsAgents === true && m.keyCreation === 'provide'))
+            : metadata;
+
         // No key manager configured is an empty list, not an error — the caller
         // renders "no key manager available" from a 200.
-        return res.status(200).json(util.toPaginatedList(metadata, req));
+        return res.status(200).json(util.toPaginatedList(listed, req));
     } catch (error) {
         logger.error(constants.ERROR_MESSAGE.KEY_MANAGER_RETRIEVE_ERROR, { error });
         return util.sendError(res, 500, constants.ERROR_MESSAGE.KEY_MANAGER_RETRIEVE_ERROR);
@@ -702,18 +710,28 @@ const listOAuth2Keys = async (req, res) => {
         // Associations for the whole page in one query, then the applications they
         // point at in a second — rather than two lookups per row.
         const appByKey = await keyAppMappingDao.getByKeys(records.map((r) => r.keyId));
+        const agentByKey = await agentKeys.findByKeys(records.map((r) => r.keyId));
         const apps = new Map();
         for (const appUuid of new Set(appByKey.values())) {
             const app = await applicationDao.get(orgId, appUuid, actor);
             if (app) apps.set(appUuid, _toApplicationDto(app));
         }
+        const linking = await agentKeys.linkKeyManagerIds(orgId,
+            records.filter((r) => agentByKey.has(r.keyId)).map((r) => r.keyManagerId));
+        const { subjectType } = req.query;
         const list = [];
         for (const record of records) {
+            if (subjectType && subjectType !== (agentByKey.has(record.keyId)
+                ? agentKeys.SUBJECT.AGENT : agentKeys.SUBJECT.APPLICATION)) continue;
             const name = names.get(record.keyManagerId);
             list.push(_toListItemDto(
                 record,
-                name ? { displayName: name } : null,
-                apps.get(appByKey.get(record.keyId))
+                name || linking.has(record.keyManagerId)
+                    ? { displayName: name || record.keyManagerId,
+                        keyCreation: linking.has(record.keyManagerId) ? 'provide' : undefined }
+                    : null,
+                apps.get(appByKey.get(record.keyId)),
+                agentByKey.get(record.keyId)
             ));
         }
         return res.status(200).json(util.toPaginatedList(list, req));
@@ -744,14 +762,15 @@ const getOAuth2Key = async (req, res) => {
         // A key already issued stays readable even if its key manager was disabled;
             // the list shows it, so opening it must not 409.
         const km = await _resolveKeyManager(orgId, record.keyManagerId, { allowDisabled: true });
+        const agent = await agentKeys.findByKey(keyId);
         // The metadata lives at the key manager, so it is read from there. Two
         // cases yield an empty set instead of failing: a key manager removed
         // from config since the key was issued, and one whose driver implements
         // no read. Any other failure is real and propagates.
-        let properties = {};
+        let properties = agent ? agentKeys.clientProperties(record) : {};
         if (km) {
             try {
-                const fresh = await _withRegistration(
+                const fresh = agent ? await km.getAgent(agent.agentId) : await _withRegistration(
                     { orgId, keyId, actor },
                     (registration) => km.getKey(record.consumerKey, registration)
                 );
@@ -767,7 +786,7 @@ const getOAuth2Key = async (req, res) => {
         const application = appUuid
             ? _toApplicationDto(await applicationDao.get(orgId, appUuid, actor))
             : undefined;
-        return res.status(200).json(_toDetailDto(record, km, { properties, application }));
+        return res.status(200).json(_toDetailDto(record, km, { properties, application, agent }));
     } catch (error) {
         if (_sendKeyManagerError(res, error, constants.ERROR_MESSAGE.OAUTH2_KEY_RETRIEVE_ERROR,
             { orgId, keyId, operation: 'getKey' })) {
@@ -896,12 +915,21 @@ const deleteOAuth2Key = async (req, res) => {
         }
 
         // Upstream first: dropping the row before the key manager confirms would
-        // leave a live OAuth client that nothing here can reach or delete.
+        // leave a live OAuth client that nothing here can reach or delete. A linked
+        // agent is not the portal's, so only its record goes.
+        const agent = await agentKeys.findByKey(keyId);
+        if (agent && !agentKeys.isLinkKeyManager(km) && !km.agentKeysEnabled()) {
+            return util.sendError(res, 409, constants.ERROR_MESSAGE.AGENT_KEYS_TURNED_OFF);
+        }
         try {
-            await _withRegistration(
-                { orgId, keyId, actor },
-                (registration) => km.deleteKey(record.consumerKey, registration)
-            );
+            if (agent) {
+                if (!agentKeys.isLinkKeyManager(km)) await km.deleteAgent(agent.agentId);
+            } else {
+                await _withRegistration(
+                    { orgId, keyId, actor },
+                    (registration) => km.deleteKey(record.consumerKey, registration)
+                );
+            }
         } catch (error) {
             /*
              * The client is already gone from the key manager — deleted there
@@ -925,6 +953,7 @@ const deleteOAuth2Key = async (req, res) => {
             orgId,
             keyId,
             keyManagerId: km.id,
+            ...(agent ? { subjectType: agentKeys.SUBJECT.AGENT, agentId: agent.agentId } : {}),
             resourceUuid: keyId,
             resourceType: 'oauth2_key',
         });
@@ -1033,12 +1062,17 @@ const generateOAuth2KeyToken = async (req, res) => {
          * absence falls through to client_secret_basic, which is what a server
          * assumes when a registration does not say otherwise.
          */
+        const agent = await agentKeys.findByKey(keyId);
+
         let clientMeta = {};
         try {
-            const current = await _withRegistration(
-                { orgId, keyId, actor },
-                (registration) => km.getKey(record.consumerKey, registration)
-            );
+            // The portal fixes an agent key's client auth: client_secret_basic.
+            const current = agent
+                ? { properties: { ...agentKeys.clientProperties(record), token_endpoint_auth_method: 'client_secret_basic' } }
+                : await _withRegistration(
+                    { orgId, keyId, actor },
+                    (registration) => km.getKey(record.consumerKey, registration)
+                );
             clientMeta = (current && current.properties) || {};
         } catch (readError) {
             logger.debug('Could not read the client back before issuing a token', {
@@ -1237,6 +1271,9 @@ module.exports = {
     // they are worth asserting directly rather than only through a route.
     _validateProperties,
     _applyKeyManagerSettings,
+    forAgentKeys: Object.freeze({
+        toDetailDto: _toDetailDto, sendKeyManagerError: _sendKeyManagerError, effectiveMetadata: _effectiveMetadata,
+    }),
     getKeyManagerMetadata,
     createOAuth2Key,
     listOAuth2Keys,

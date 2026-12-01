@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"math"
 	"net/textproto"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -236,7 +237,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the response body should be:$`, b.responseBodyIs)
 	sc.Step(`^the response body should contain "([^"]*)"$`, b.responseContains)
 	sc.Step(`^the response body should not contain "([^"]*)"$`, b.responseNotContains)
-	sc.Step(`^the response body should match pattern "([^"]*)"$`, b.responseMatchesPattern)
+	sc.Step(`^the response body should (match|not match) pattern "([^"]*)"$`, b.responseMatchesPattern)
 	sc.Step(`^the response should have arrived within (\d+(?:\.\d+)?) seconds$`, b.responseArrivedWithin)
 	sc.Step(`^the response should contain Prometheus metrics$`, b.responseContainsPrometheusMetrics)
 	sc.Step(`^the response should contain metric "([^"]*)"$`, b.responseContainsMetric)
@@ -280,6 +281,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		})
 	sc.Step(`^I store the JSON response field "([^"]*)" as "([^"]*)"$`,
 		b.storeJSONField)
+	sc.Step(`^the JSON response field "([^"]*)" should equal stored "([^"]*)"$`,
+		b.jsonFieldEqualsStored)
 	sc.Step(`^I store the response body as "([^"]*)"$`, b.storeResponseBody)
 	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, b.storeResponseHeader)
 	sc.Step(`^the JSON response array "([^"]*)" should (contain|not contain) an item with "([^"]*)" equal to "([^"]*)"$`,
@@ -1097,13 +1100,14 @@ func (b *Base) jsonFieldIsNull(ctx context.Context, field string) error {
 	return nil
 }
 
-// responseMatchesPattern asserts the body matches a regular expression.
-//
-// Kept for SET MEMBERSHIP, which no other step expresses: the failover scenarios assert the
-// request landed on one of several backups, and which one is genuinely non-deterministic. A
-// prefix substring would accept any name sharing the stem, so it is weaker, not equivalent.
-func (b *Base) responseMatchesPattern(ctx context.Context, pattern string) error {
+// responseMatchesPattern asserts the body matches, or does not match, a regular expression. Context
+// values in the pattern are expanded before it is compiled.
+func (b *Base) responseMatchesPattern(ctx context.Context, mode, pattern string) error {
 	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	pattern, err = stepscommon.Expand(ctx, pattern)
 	if err != nil {
 		return err
 	}
@@ -1111,8 +1115,12 @@ func (b *Base) responseMatchesPattern(ctx context.Context, pattern string) error
 	if err != nil {
 		return fmt.Errorf("the expected pattern %q is not a valid regular expression: %w", pattern, err)
 	}
-	if !re.MatchString(resp.Text()) {
+	matched := re.MatchString(resp.Text())
+	if mode == "match" && !matched {
 		return fmt.Errorf("expected the body to match %q, got %s", pattern, resp.Describe())
+	}
+	if mode == "not match" && matched {
+		return fmt.Errorf("expected the body NOT to match %q, got %s", pattern, resp.Describe())
 	}
 	return nil
 }
@@ -1673,7 +1681,8 @@ func (b *Base) jsonFieldIsBool(ctx context.Context, field, want string) error {
 	return nil
 }
 
-// storeJSONField stores a string field from the published JSON response in runner-local context.
+// storeJSONField stores a field from the published JSON response in runner-local context: a
+// string as itself, which must not be empty, and any other value as its JSON encoding.
 func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	resp, err := httpx.Published(ctx)
 	if err != nil {
@@ -1682,7 +1691,7 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("cannot store a JSON field with an empty key")
 	}
-	textValue, err := jsonStringField(resp.Body, field)
+	textValue, isString, err := jsonFieldText(resp.Body, field)
 	if err != nil {
 		return fmt.Errorf("reading JSON field %q: %w (%s)", field, err, resp.Describe())
 	}
@@ -1691,8 +1700,14 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 		return fmt.Errorf("cannot store JSON field %q without runner context", field)
 	}
 	local.Set(key, textValue)
+	local.Set(storedJSONKey(key), !isString)
 	return nil
 }
+
+// storedJSONKey is the context key recording whether the value stored under key is a JSON
+// encoding rather than a string, so a string and a JSON value with the same text never compare
+// equal.
+func storedJSONKey(key string) string { return "storedJSONField:" + key }
 
 // storeResponseBody stores the published response body, byte for byte, in runner-local context,
 // so a later response can be compared with it exactly through "the response body should be:".
@@ -1897,6 +1912,74 @@ func (b *Base) jsonArrayItemFieldAbsent(ctx context.Context, field, key, keyValu
 	if got, ok := traverseJSON(item, itemField); ok {
 		return fmt.Errorf("the selected item of %q should not have field %q, but it holds %v: %s",
 			field, itemField, got, resp.Describe())
+	}
+	return nil
+}
+
+// jsonFieldText reads a field of a JSON object body as text: a string as itself, which must not
+// be empty, and any other value as its JSON encoding. It reports whether the field is a string.
+func jsonFieldText(body []byte, field string) (string, bool, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return "", false, fmt.Errorf("response is not a JSON object: %w", err)
+	}
+	value, present := traverseJSON(doc, field)
+	if !present {
+		return "", false, fmt.Errorf("JSON field %q is absent", field)
+	}
+	if text, ok := value.(string); ok {
+		if strings.TrimSpace(text) == "" {
+			return "", true, fmt.Errorf("JSON field %q is an empty string", field)
+		}
+		return text, true, nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", false, fmt.Errorf("encoding JSON field %q: %w", field, err)
+	}
+	return string(encoded), false, nil
+}
+
+// jsonFieldEqualsStored asserts a field of the published JSON response equals a value stored by
+// "I store the JSON response field": a string as text, any other value compared as JSON, and
+// never a string against a stored JSON value or the reverse.
+func (b *Base) jsonFieldEqualsStored(ctx context.Context, field, key string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := tcontext.ResolveString(ctx, key)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	storedJSON, _ := tcontext.Get(ctx, storedJSONKey(key))
+	if text, ok := got.(string); ok {
+		if storedJSON == true {
+			return fmt.Errorf("JSON field %q is the string %q, want the stored JSON %s", field, text, stored)
+		}
+		if text != stored {
+			return fmt.Errorf("JSON field %q is %q, want the stored %q", field, text, stored)
+		}
+		return nil
+	}
+	if storedJSON != true {
+		return fmt.Errorf("JSON field %q is not a string, want the stored string %q", field, stored)
+	}
+	var want any
+	if err := json.Unmarshal([]byte(stored), &want); err != nil {
+		return fmt.Errorf("stored value %q is not JSON: %w", key, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		encoded, _ := json.Marshal(got)
+		return fmt.Errorf("JSON field %q is %s, want the stored %s", field, encoded, stored)
 	}
 	return nil
 }

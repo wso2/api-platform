@@ -306,6 +306,13 @@ async function list(orgId, filters, transaction) {
     return apiKeyDao.list(orgId, filters, transaction);
 }
 
+// Revoked keys count too, so the page that revoked the last one still opens to show it.
+async function hasKey(orgId, apiId, createdBy) {
+    if (!createdBy) return false;
+    const keys = await apiKeyDao.list(orgId, { apiId, createdBy, limit: 1 });
+    return Boolean(keys && keys.length);
+}
+
 /**
  * Associate (or re-associate) an existing key with an app. Optional, analytics-only —
  * does not affect the key's validity. Publishes one apikey.application_updated event
@@ -359,7 +366,7 @@ async function removeApplicationAssociation({ orgId, apiId, keyId, actor }) {
 }
 
 module.exports = {
-    generate, regenerate, revoke, list,
+    generate, regenerate, revoke, list, hasKey,
     associateApplication, removeApplicationAssociation,
     publishKeyApplicationUpdated
 };

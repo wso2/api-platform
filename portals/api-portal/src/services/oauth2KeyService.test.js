@@ -267,6 +267,18 @@ test('_applyKeyManagerSettings narrows grant_types to the admin-permitted set', 
     assert.deepEqual(result, ['client_credentials', 'refresh_token']);
 });
 
+test('_applyKeyManagerSettings narrows agent key grants the admin could pick, keeping client_credentials', () => {
+    const result = runProbe(`
+        const meta = { ...${metaLiteral}, agentKeys: { grantTypes: [
+            { value: 'client_credentials' }, { value: 'authorization_code' }, { value: 'refresh_token' },
+            { value: 'urn:ietf:params:oauth:grant-type:token-exchange' }] } };
+        const out = svc._applyKeyManagerSettings(meta, { supportedGrantTypes: ['authorization_code'] }, { handle: 'km-1' });
+        emit(out.agentKeys.grantTypes.map((g) => g.value));
+    `);
+    // refresh_token is pickable and not allowed; token exchange is not pickable, so it stays.
+    assert.deepEqual(result, ['client_credentials', 'authorization_code', 'urn:ietf:params:oauth:grant-type:token-exchange']);
+});
+
 test('_applyKeyManagerSettings leaves other properties untouched while narrowing', () => {
     const result = runProbe(`
         const out = svc._applyKeyManagerSettings(

@@ -171,6 +171,74 @@ const base = {
     }));
     out.deleteWithKeys = await call(svc.deleteKeyManager, as({ params: { kmId: 'primary' } }));
 
+    // --- "Supports AI agents": one key manager for app and agent keys ---
+    const provisioning = (extra) => Object.assign({
+        type: 'thunderid',
+        registrationEndpoint: 'https://idp.example.com/oauth2/dcr/register',
+        auth: { method: 'client_credentials', clientId: 'cid', clientSecret: 'secret' },
+    }, extra || {});
+    const agentsBody = (extra) => ({ ...base, id: 'thunder', displayName: 'Thunder',
+        provisioning: provisioning(extra) });
+    const AGENTS_URL = 'https://idp.example.com/agents';
+    // The switch and the endpoint go together.
+    out.agentsNoEndpoint = await call(svc.createKeyManager, as({
+        body: { ...agentsBody(), id: 'thunder-x', supportsAgents: true },
+    }));
+    out.agentsEndpointOnly = await call(svc.createKeyManager, as({
+        body: { ...agentsBody({ agentRegistrationEndpoint: AGENTS_URL }), id: 'thunder-y' },
+    }));
+    out.agentsNotBoolean = await call(svc.createKeyManager, as({
+        body: { ...agentsBody({ agentRegistrationEndpoint: AGENTS_URL }), id: 'thunder-z', supportsAgents: 'yes' },
+    }));
+    out.agentsCreated = await call(svc.createKeyManager, as({
+        body: { ...agentsBody({ agentRegistrationEndpoint: AGENTS_URL }), supportsAgents: true },
+    }));
+    out.agentsGet = await call(svc.getKeyManager, as({ params: { kmId: 'thunder' } }));
+    out.agentsList = await call(svc.getKeyManagers, as({ user: { sub: ${JSON.stringify(ADMIN)}, isAdmin: true } }));
+    // No agent keys yet: it can be switched off (with the endpoint), and on again.
+    out.agentsCleared = await call(svc.updateKeyManager, as({
+        params: { kmId: 'thunder' }, body: { ...agentsBody(), supportsAgents: false },
+    }));
+    out.agentsSetAgain = await call(svc.updateKeyManager, as({
+        params: { kmId: 'thunder' }, body: { ...agentsBody({ agentRegistrationEndpoint: AGENTS_URL }), supportsAgents: true },
+    }));
+    // An agent key on it: removing the endpoint is refused; changing it is not.
+    const seedDb = new (require('node:sqlite').DatabaseSync)(${JSON.stringify('DB_FILE')});
+    seedDb.prepare(
+        \`INSERT INTO oauth2_consumer_keys
+         (uuid, org_uuid, portal_id, key_manager_id, consumer_key, name, key_type, status, created_by, updated_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?)\`
+    ).run('agent-key-1', ${JSON.stringify(ORG)}, 'test-portal', 'thunder', 'agent-ck', 'bot',
+          'PRODUCTION', 'ACTIVE', 'dev', 'dev');
+    seedDb.prepare(
+        \`INSERT INTO oauth2_consumer_key_agent_mappings (key_uuid, portal_id, agent_id, created_by)
+         VALUES (?,?,?,?)\`
+    ).run('agent-key-1', 'test-portal', 'agent-1', 'dev');
+    out.agentsClearInUse = await call(svc.updateKeyManager, as({
+        params: { kmId: 'thunder' }, body: { ...agentsBody(), supportsAgents: false },
+    }));
+    // Only the switch sent: still the keys that stop it, not the stored endpoint.
+    out.agentsOffOnlyInUse = await call(svc.updateKeyManager, as({
+        params: { kmId: 'thunder' }, body: { supportsAgents: false },
+    }));
+    // Switch kept (omitted), endpoint removed: the endpoint is required with it.
+    out.agentsDropEndpoint = await call(svc.updateKeyManager, as({ params: { kmId: 'thunder' }, body: agentsBody() }));
+    out.agentsMoved = await call(svc.updateKeyManager, as({
+        params: { kmId: 'thunder' }, body: agentsBody({ agentRegistrationEndpoint: 'https://idp2.example.com/agents' }),
+    }));
+    out.agentsWrongType = await call(svc.createKeyManager, as({
+        body: { ...base, id: 'wso2', displayName: 'IS', supportsAgents: true, provisioning: provisioning({
+            type: 'wso2is', agentRegistrationEndpoint: AGENTS_URL }) },
+    }));
+    // A key manager whose applications are created in the identity server: the switch alone.
+    out.linkKmCreated = await call(svc.createKeyManager, as({
+        body: { ...base, id: 'linker', displayName: 'Linker', supportsAgents: true },
+    }));
+    out.linkKmOff = await call(svc.updateKeyManager, as({
+        params: { kmId: 'linker' }, body: { ...base, displayName: 'Linker', supportsAgents: false },
+    }));
+    out.linkKmGet = await call(svc.getKeyManager, as({ params: { kmId: 'linker' } }));
+
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
 })();
@@ -199,7 +267,7 @@ function results() {
     const cfgFile = path.join(tmpDir, 'config.toml');
     fs.writeFileSync(cfgFile, CONFIG(dbFile));
     const runner = path.join(tmpDir, 'probe.js');
-    fs.writeFileSync(runner, PROBE.replace(JSON.stringify('DB_FILE'), JSON.stringify(dbFile)));
+    fs.writeFileSync(runner, PROBE.replaceAll(JSON.stringify('DB_FILE'), JSON.stringify(dbFile)));
 
     const run = spawnSync(process.execPath, [runner, '--config', cfgFile], {
         cwd: PROJECT_ROOT,
@@ -346,4 +414,63 @@ test('a key manager with keys cannot be deleted', () => {
     const r = results().deleteWithKeys;
     assert.equal(r.status, 409);
     assert.match(JSON.stringify(r.body), /still has 1 key/);
+});
+
+// ---------------------------------------------------------------------------
+// agent registration endpoint
+// ---------------------------------------------------------------------------
+
+test('"Supports AI agents" on a key manager that registers clients needs its agent registration endpoint', () => {
+    const r = results();
+    assert.equal(r.agentsNoEndpoint.status, 400);
+    assert.match(JSON.stringify(r.agentsNoEndpoint.body), /agentRegistrationEndpoint is required when supportsAgents is on/);
+    assert.equal(r.agentsEndpointOnly.status, 400);
+    assert.match(JSON.stringify(r.agentsEndpointOnly.body), /used only when supportsAgents is on/);
+    assert.equal(r.agentsNotBoolean.status, 400);
+    assert.match(JSON.stringify(r.agentsNotBoolean.body), /supportsAgents must be true or false/);
+});
+
+test('a key manager stores "Supports AI agents" and its agent registration endpoint and shows them', () => {
+    const r = results();
+    assert.equal(r.agentsCreated.status, 201, JSON.stringify(r.agentsCreated.body));
+    assert.equal(r.agentsCreated.body.supportsAgents, true);
+    assert.equal(r.agentsGet.body.supportsAgents, true);
+    assert.equal(r.agentsGet.body.provisioning.agentRegistrationEndpoint, 'https://idp.example.com/agents');
+    const listed = r.agentsList.body.list.find((km) => km.id === 'thunder');
+    assert.equal(listed.supportsAgents, true);
+});
+
+test('"Supports AI agents" can be turned off while no agent keys use it', () => {
+    const r = results();
+    assert.equal(r.agentsCleared.status, 200, JSON.stringify(r.agentsCleared.body));
+    assert.equal(r.agentsCleared.body.supportsAgents, false);
+    assert.equal(r.agentsCleared.body.provisioning.agentRegistrationEndpoint, undefined);
+    assert.equal(r.agentsSetAgain.status, 200, JSON.stringify(r.agentsSetAgain.body));
+    assert.equal(r.agentsSetAgain.body.supportsAgents, true);
+});
+
+test('"Supports AI agents" cannot be turned off while agent keys use it; the endpoint can change', () => {
+    const r = results();
+    assert.equal(r.agentsClearInUse.status, 409);
+    assert.match(JSON.stringify(r.agentsClearInUse.body), /must keep supporting AI agents/);
+    assert.equal(r.agentsOffOnlyInUse.status, 409, JSON.stringify(r.agentsOffOnlyInUse.body));
+    assert.equal(r.agentsDropEndpoint.status, 400);
+    assert.equal(r.agentsMoved.status, 200, JSON.stringify(r.agentsMoved.body));
+    assert.equal(r.agentsMoved.body.supportsAgents, true);
+    assert.equal(r.agentsMoved.body.provisioning.agentRegistrationEndpoint, 'https://idp2.example.com/agents');
+});
+
+test('a key manager whose applications are created in the identity server takes "Supports AI agents" alone', () => {
+    const r = results();
+    assert.equal(r.linkKmCreated.status, 201, JSON.stringify(r.linkKmCreated.body));
+    assert.equal(r.linkKmCreated.body.supportsAgents, true);
+    assert.equal(r.linkKmCreated.body.type, 'provision');
+    assert.equal(r.linkKmOff.status, 200, JSON.stringify(r.linkKmOff.body));
+    assert.equal(r.linkKmGet.body.supportsAgents, false);
+});
+
+test('a key manager type that cannot make agent keys refuses an agent registration endpoint', () => {
+    const r = results().agentsWrongType;
+    assert.equal(r.status, 400);
+    assert.match(JSON.stringify(r.body), /not available for this key manager type/);
 });

@@ -18,6 +18,7 @@
  */
 const constants = require('../utils/constants');
 const { applyAudit } = require('./dtoUtils');
+const { parseJsonColumn } = require('../db/rows');
 
 class APIDTO {
     constructor(api, audit) {
@@ -71,6 +72,9 @@ class APIInfo {
         }
         if (apiInfo.labels) {
             this.labels = apiInfo.labels.map(label => label.handle);
+        }
+        if (apiInfo.type === constants.API_TYPE.AGENT) {
+            this.agent = parseJsonColumn(apiInfo.metadata_search)?.agent || {};
         }
     }
 }

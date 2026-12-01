@@ -45,6 +45,9 @@ tags:
   - name: MCP Servers
   - name: MCP Server Content
   - name: MCP Server Keys
+  - name: Agents
+  - name: Agent Content
+  - name: Agent Keys
   - name: Subscription Plans
   - name: Labels
   - name: Applications
@@ -2312,6 +2315,262 @@ paths:
         - OAuth2Security:
             - dp:mcp_server_content:delete
             - dp:mcp_server_content:manage
+  /agents:
+    post:
+      tags:
+        - Agents
+      summary: Onboard an agent
+      description: >-
+        Creates an agent from a `kind: Agent` document (apiVersion
+        `api-portal.api-platform.wso2.com/v1alpha1`), sent as a `metadata` JSON string, a `metadata`
+        file (`agent.yaml`), or an `artifact` ZIP. An agent has at most one interface per type (A2A, REST,
+        EVENT). Definition files are uploaded beside the document, one field per kind (see the
+        request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document
+        for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself
+        (required there). Unknown fields are rejected and every problem is listed in
+        `errors`, naming the field. As for APIs and MCP servers, `spec.subscriptionPlans` decides
+        whether developers can subscribe and get keys (allowed only when `spec.types` includes API).
+        Answers 404 when agents are not enabled on the portal.
+      operationId: createAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:create
+            - dp:agent:manage
+    get:
+      tags:
+        - Agents
+      summary: List agents
+      description: >-
+        Lists the organization's agents as lightweight items, without definition content.
+      operationId: getAllAgentsForOrganization
+      parameters:
+        - $ref: "#/components/parameters/searchQuery"
+        - $ref: "#/components/parameters/nameQuery"
+        - $ref: "#/components/parameters/versionQuery"
+        - $ref: "#/components/parameters/tagsQuery"
+        - $ref: "#/components/parameters/viewQuery"
+        - $ref: "#/components/parameters/agentTypeQuery"
+        - $ref: "#/components/parameters/agentProtocolQuery"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+  /agents/{agentId}:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    get:
+      tags:
+        - Agents
+      summary: Get an agent
+      description: >-
+        Retrieves an agent: its metadata, the `kind: Agent` document as written (`document`, for
+        GET -> edit -> PUT), and, on each A2A and REST interface, whether its definition file is stored
+        (`interfaces[].hasDefinition`).
+      operationId: getAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+    put:
+      tags:
+        - Agents
+      summary: Update an agent
+      description: >-
+        Replaces an agent's document, in the same formats as create. `metadata.name` must be the
+        agent's handle. A definition field not sent keeps the stored file; removing an interface
+        (or LOCAL) removes its file.
+      operationId: updateAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:update
+            - dp:agent:manage
+    delete:
+      tags:
+        - Agents
+      summary: Delete an agent
+      description: Deletes an agent that has no subscriptions or active API keys.
+      operationId: deleteAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/TextMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:delete
+            - dp:agent:manage
+  /agents/{agentId}/assets:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Content
+      summary: Upload agent content
+      description: >-
+        Uploads the static content package (docs, landing page, images) for an agent. Mirrors the
+        MCP server operation.
+      operationId: createAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:create
+            - dp:agent_content:manage
+    put:
+      tags:
+        - Agent Content
+      summary: Replace agent content
+      description: >-
+        Replaces all of an agent's content (documents, landing page, images) with the ZIP's. The
+        definition files are never changed. Returns `201` when the agent had no content and the
+        upload adds some, and `200` otherwise. Mirrors the MCP server operation.
+      operationId: replaceAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/MessageResponse"
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:update
+            - dp:agent_content:manage
+    get:
+      tags:
+        - Agent Content
+      summary: Get an agent content file
+      description: >-
+        Retrieves one stored agent content file. Image files (`type=IMAGE`) are publicly readable, as
+        for `GET /apis/{apiId}/assets`, so an agent's icon renders on the public listing and agent
+        pages; every other type requires a session. The definition files are read by type alone
+        (one per agent): `AGENT_CARD`, `API_DEFINITION` (OpenAPI), `AGENT_EVENT_DEFINITION`
+        (AsyncAPI) and `AGENT_LOCAL_DEFINITION` (Markdown), exactly as uploaded, with
+        `X-Content-Type-Options: nosniff`.
+      operationId: getAgentContentFile
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - name: fileName
+          in: query
+          required: false
+          schema:
+            type: string
+            example: getting-started.md
+          description: The stored file name. Required except for the definition types.
+        - name: orgId
+          in: query
+          required: false
+          deprecated: true
+          schema:
+            type: string
+          description: Ignored, as on `GET /apis/{apiId}/assets`; accepted because the portal's image URLs carry it.
+      responses:
+        "200":
+          $ref: "#/components/responses/ContentAssetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/TextMessageResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    delete:
+      tags:
+        - Agent Content
+      summary: Delete agent content files
+      description: Deletes stored agent content.
+      operationId: deleteAgentContentFile
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - $ref: "#/components/parameters/fileNameQuery"
+      responses:
+        "204":
+          description: Agent content deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:delete
+            - dp:agent_content:manage
   /mcp-servers/{mcpServerId}/api-keys/generate:
     parameters:
       - $ref: "#/components/parameters/mcpServerId"
@@ -2513,6 +2772,211 @@ paths:
         - OAuth2Security:
             - dp:mcp_server_key:update
             - dp:mcp_server_key:manage
+  /agents/{agentId}/api-keys/generate:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Keys
+      operationId: generateAgentApiKey
+      summary: Generate an agent API key
+      description: >-
+        Generates an API key for an agent. Agents with subscription plans only; an agent without plans answers
+        409 (its existing keys can still be listed, regenerated and revoked). Mirrors
+        `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/generate`.
+      requestBody:
+        $ref: "#/components/requestBodies/ApiKeyBody"
+      responses:
+        "201":
+          description: Generated API key. The plaintext `key` is returned exactly once.
+          headers:
+            Location:
+              description: URL of the generated API key resource.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:create
+            - dp:agent_key:manage
+  /agents/{agentId}/api-keys:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    get:
+      tags:
+        - Agent Keys
+      operationId: listAgentApiKeys
+      summary: List agent API keys
+      description: Lists API keys for the given agent. Mirrors `GET /api-portal/api/v0.9/apis/{apiId}/api-keys`.
+      parameters:
+        - $ref: "#/components/parameters/appIdQueryOptional"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/ApiKeyListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:read
+            - dp:agent_key:manage
+  /agents/{agentId}/api-keys/regenerate:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Keys
+      operationId: regenerateAgentApiKey
+      summary: Regenerate an agent API key
+      description: >-
+        Regenerates the secret for an existing agent API key identified by `keyId` in the request body. Mirrors
+        `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/regenerate`.
+      requestBody:
+        $ref: "#/components/requestBodies/ApiKeyRegenerateBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/ApiKeyGenerateResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The key has already been revoked and cannot be regenerated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                status: error
+                code: CONFLICT
+                message: Cannot regenerate a revoked key
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:update
+            - dp:agent_key:manage
+  /agents/{agentId}/api-keys/revoke:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Keys
+      operationId: revokeAgentApiKey
+      summary: Revoke an agent API key
+      description: >-
+        Revokes an existing agent API key identified by `keyId` in the request body. Mirrors
+        `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/revoke`.
+      requestBody:
+        $ref: "#/components/requestBodies/ApiKeyRevokeBody"
+      responses:
+        "204":
+          description: API key revoked successfully.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The key has already been revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                status: error
+                code: CONFLICT
+                message: Key already revoked or not found
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:revoke
+            - dp:agent_key:manage
+  /agents/{agentId}/api-keys/associate:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Keys
+      operationId: associateAgentApiKeyApplication
+      summary: Associate an agent API key with an application
+      description: >-
+        Associates (or re-associates) an existing agent API key with an application, for analytics attribution
+        only. Mirrors `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/associate`.
+      requestBody:
+        $ref: "#/components/requestBodies/ApiKeyAssociateBody"
+      responses:
+        "200":
+          description: Association updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyApplicationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The key has already been revoked and cannot be associated with an application.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                status: error
+                code: CONFLICT
+                message: Cannot associate a revoked key
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:update
+            - dp:agent_key:manage
+  /agents/{agentId}/api-keys/dissociate:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Keys
+      operationId: removeAgentApiKeyApplication
+      summary: Remove an agent API key's application association
+      description: >-
+        Removes the application association from an agent API key identified by `keyId` in the request body, if
+        any. Mirrors `POST /api-portal/api/v0.9/apis/{apiId}/api-keys/dissociate`.
+      requestBody:
+        $ref: "#/components/requestBodies/ApiKeyDissociateBody"
+      responses:
+        "204":
+          description: Association removed (or none existed).
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_key:update
+            - dp:agent_key:manage
   /applications/{applicationId}/api-keys:
     parameters:
       - $ref: "#/components/parameters/applicationId"
@@ -2947,6 +3411,16 @@ paths:
         manager configured.
       operationId: getKeyManagerMetadata
       parameters:
+        - name: subjectType
+          in: query
+          required: false
+          description: >-
+            `AGENT`: only the key managers marked "Supports AI agents", which the Agent Keys page uses: those that
+            make AI agent keys (they carry `agentKeys`) and those that record existing clients (`keyCreation:
+            provide`), where existing agents are linked. Omitted or `APPLICATION`: every key manager.
+          schema:
+            type: string
+            enum: [APPLICATION, AGENT]
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
@@ -3161,6 +3635,14 @@ paths:
       operationId: listOAuth2Keys
       parameters:
         - $ref: "#/components/parameters/keyManagerIdQueryOptional"
+        - name: subjectType
+          in: query
+          required: false
+          description: >-
+            Only keys for applications (`APPLICATION`) or only keys for AI agents (`AGENT`). Omitted, both.
+          schema:
+            type: string
+            enum: [APPLICATION, AGENT]
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
@@ -3216,6 +3698,11 @@ paths:
 
         `keyManagerId` is immutable and is not accepted here; to move a key to another key manager, delete it and
         generate a new one.
+
+
+        An AI agent key (`subjectType: AGENT`) takes `grant_types` and `redirect_uris` under the same rules as
+        create; `client_name` is the agent's name and can't change (`400`). The agent ID, consumer key and secret
+        stay. A linked agent, or a key manager whose `agentKeys.update` is not `true`, is answered with `409`.
       operationId: updateOAuth2Key
       requestBody:
         $ref: "#/components/requestBodies/OAuth2KeyUpdateBody"
@@ -3256,6 +3743,33 @@ paths:
       security:
         - OAuth2Security:
             - dp:oauth2_key:delete
+            - dp:oauth2_key:manage
+  /oauth2-keys/{keyId}/rotate-secret:
+    parameters:
+      - $ref: "#/components/parameters/keyId"
+    post:
+      tags:
+        - OAuth2 Keys
+      summary: Rotate an AI agent key's secret
+      description: >-
+        AI agent keys only (`subjectType: AGENT`). Sets a new client secret on the agent in the identity server and
+        returns it once, in `consumerSecret`; the old secret stops working at once. Any other key, a linked agent,
+        or a key manager whose `agentKeys.rotate` is not `true` is answered with `409`.
+      operationId: rotateOAuth2KeySecret
+      responses:
+        "200":
+          $ref: "#/components/responses/OAuth2KeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:oauth2_key:update
             - dp:oauth2_key:manage
   /oauth2-keys/{keyId}/generate-token:
     parameters:
@@ -3671,11 +4185,26 @@ components:
             dp:mcp_server_content:update: Update MCP server content.
             dp:mcp_server_content:delete: Delete MCP server content.
             dp:mcp_server_content:manage: Manage MCP server content.
+            dp:agent:read: Read agent metadata.
+            dp:agent:create: Create agent metadata.
+            dp:agent:update: Update agent metadata.
+            dp:agent:delete: Delete agent metadata.
+            dp:agent:manage: Manage agent metadata.
+            dp:agent_content:read: Read agent content.
+            dp:agent_content:create: Create agent content.
+            dp:agent_content:update: Update agent content.
+            dp:agent_content:delete: Delete agent content.
+            dp:agent_content:manage: Manage agent content (definitions, documents, images).
             dp:mcp_server_key:read: Read MCP server API keys.
             dp:mcp_server_key:create: Generate MCP server API keys.
             dp:mcp_server_key:update: Regenerate MCP server API keys.
             dp:mcp_server_key:revoke: Revoke MCP server API keys.
             dp:mcp_server_key:manage: Manage MCP server API keys.
+            dp:agent_key:read: Read agent API keys.
+            dp:agent_key:create: Generate agent API keys.
+            dp:agent_key:update: Regenerate agent API keys.
+            dp:agent_key:revoke: Revoke agent API keys.
+            dp:agent_key:manage: Manage agent API keys.
             dp:subscription_plan:read: Read subscription plans.
             dp:subscription_plan:create: Create subscription plans.
             dp:subscription_plan:update: Update subscription plans.
@@ -3771,6 +4300,31 @@ components:
         type: string
         example: weather-api-v1
       description: The API's handle (unique per org). Resolves only to REST/SOAP/WS/WebSub/GraphQL APIs — MCP servers are addressed via `/mcp-servers`.
+    agentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 255
+        example: invoice-triage-agent
+      description: The agent's handle (`metadata.name`), unique per org.
+    agentTypeQuery:
+      name: type
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [API, EVENT, LOCAL, A2A, REST]
+      description: Only agents with this use type (API, EVENT, LOCAL) or interface type (A2A, REST; EVENT matches both).
+    agentProtocolQuery:
+      name: protocol
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 64
+      description: Only agents with a REST interface of this protocol label (matched case-insensitively).
     mcpServerId:
       name: mcpServerId
       in: path
@@ -4529,6 +5083,62 @@ components:
                   "status":"PUBLISHED","tags":["weather"],"labels":["default"],"endPoints":{
                   "productionURL":"https://api.example.com/weather",
                   "sandboxURL":"https://sandbox.example.com/weather"},"subscriptionPlans":[{"id":"Gold"}]}
+    AgentMultipartBody:
+      required: true
+      description: >-
+        Agent upload, in exactly one form: a `metadata` JSON string (the `kind: Agent` document as
+        JSON); a `metadata` file (`agent.yaml`, `agent.yml`, `metadata.yaml`); or an `artifact` ZIP
+        holding `agent.yaml`, the definition files at the ZIP root under fixed names
+        (`agent-card.json`, `openapi.yaml|yml|json`, `asyncapi.yaml|yml|json`, `run-locally.md`), and
+        optional `docs/` and `web/` folders. With the first two forms, send each
+        definition file in the field for its kind; every interface needs its file: `a2aDefinition`
+        (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with a REST interface),
+        `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition` (Markdown, when
+        `spec.types` has LOCAL). A file needs its
+        interface (or LOCAL). On update, a field not sent keeps the stored file; removing an
+        interface removes its file. Optional `docs` parts (Markdown) add documents or replace them
+        by file name; `docs` is left undeclared, as on the API body.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            properties:
+              artifact:
+                type: string
+                format: binary
+                description: Full agent ZIP artifact.
+              metadata:
+                type: string
+                description: "The `kind: Agent` document, as a JSON string or an uploaded YAML/JSON file."
+              a2aDefinition:
+                type: string
+                format: binary
+                description: The A2A interface's Agent Card (JSON). Required with an A2A interface.
+              restDefinition:
+                type: string
+                format: binary
+                description: The REST interface's OpenAPI document (YAML or JSON). Required with a REST interface.
+              eventDefinition:
+                type: string
+                format: binary
+                description: The EVENT interface's AsyncAPI 2 or 3 document (YAML or JSON).
+              localDefinition:
+                type: string
+                format: binary
+                description: The Markdown file that says how to run the agent yourself (LOCAL).
+              docsToRemove:
+                type: string
+                description: On update, a JSON list of document file names to remove, e.g. `["overview.md"]`.
+              thumbnail:
+                type: string
+                format: binary
+                description: >-
+                  The agent's thumbnail, PNG or JPEG, as for MCP servers: stored as `api-icon.png` or `api-icon.jpg`
+                  and replacing the current one. At most one part. Cannot be sent with `removeThumbnail: true`.
+              removeThumbnail:
+                type: string
+                enum: ["true", "false"]
+                description: On update, `true` deletes the thumbnail.
     McpServerMultipartBody:
       required: true
       description: >-
@@ -4853,8 +5463,17 @@ components:
     ContentAssetResponse:
       description: >-
         Stored API content asset. The concrete media type depends on the stored file extension or whether the content is
-        an external document link.
+        an external document link. An agent's definition files come as `application/json` (Agent Card, JSON
+        OpenAPI/AsyncAPI), `application/x-yaml` (YAML OpenAPI/AsyncAPI) or `text/markdown` (run-it-yourself guide).
       content:
+        text/markdown:
+          schema:
+            type: string
+          example: "# Run it yourself"
+        application/x-yaml:
+          schema:
+            type: string
+          example: "openapi: 3.1.0"
         text/css:
           schema:
             type: string
@@ -5146,6 +5765,33 @@ components:
               total: 1
               limit: 20
               offset: 0
+    AgentResponse:
+      description: An agent, in the agent shape (also returned by create and update).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AgentMetadata"
+    AgentListResponse:
+      description: A page of agents, as lightweight items.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AgentListItem"
+              count:
+                type: integer
+              pagination:
+                $ref: "#/components/schemas/Pagination"
+    PayloadTooLarge:
+      description: An uploaded file or document is larger than the portal accepts.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     McpServerCreateResponse:
       description: Created MCP server metadata payload returned by the service. Always typed `MCP`.
       headers:
@@ -5850,6 +6496,107 @@ components:
               id: my-weather-app
               displayName: Weather App
   schemas:
+    AgentListItem:
+      type: object
+      description: The lightweight agent shape used in listings. Never carries definition content.
+      properties:
+        id:
+          type: string
+          description: The agent's handle.
+        displayName:
+          type: string
+        version:
+          type: string
+        description:
+          type: string
+          nullable: true
+        types:
+          type: array
+          description: How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).
+          items:
+            type: string
+            enum: [API, EVENT, LOCAL]
+        interfaceTypes:
+          type: array
+          description: The kinds of interface the agent offers, in document order.
+          items:
+            type: string
+            enum: [A2A, REST, EVENT]
+        protocols:
+          type: array
+          description: The REST interfaces' protocol labels (free text).
+          items:
+            type: string
+        status:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        agentVisibility:
+          type: string
+    AgentMetadata:
+      description: An agent's metadata and document, without definition file content.
+      allOf:
+        - $ref: "#/components/schemas/AgentListItem"
+        - type: object
+          properties:
+            labels:
+              type: array
+              items:
+                type: string
+            subscriptionPlans:
+              type: array
+              items:
+                type: string
+            referenceId:
+              type: string
+              description: The publishing system's ID (`spec.referenceId`); absent for agents added in the portal.
+            agentId:
+              type: string
+              description: The agent's own ID in its identity provider (`spec.agentId`). Shown only.
+            annotations:
+              type: object
+              additionalProperties:
+                type: string
+            provider:
+              type: object
+            models:
+              type: array
+              items:
+                type: object
+            skills:
+              type: array
+              items:
+                type: object
+            skillIds:
+              type: object
+              description: A stable portal UUID per skill id, kept across updates.
+              additionalProperties:
+                type: string
+            interfaces:
+              type: array
+              description: >-
+                `spec.interfaces`, at most one per type. Every interface needs its definition file
+                (A2A its Agent Card, REST its OpenAPI, EVENT its AsyncAPI). Each A2A and REST
+                interface carries `hasDefinition`: whether that file is stored (read it with
+                `GET /agents/{agentId}/assets?type=AGENT_CARD` or `API_DEFINITION`).
+              items:
+                type: object
+                properties:
+                  type:
+                    type: string
+                    enum: [A2A, REST, EVENT]
+                  hasDefinition:
+                    type: boolean
+                additionalProperties: true
+            businessInformation:
+              type: object
+            document:
+              type: object
+              description: >-
+                The `kind: Agent` document as written (apiVersion, kind, metadata, spec), for GET ->
+                edit -> PUT. Listing fields filled from the Agent Card are left out.
     Pagination:
       type: object
       description: Standard pagination metadata returned with collection responses.
@@ -6856,6 +7603,17 @@ components:
             key manager. On its own it is all the portal needs to proxy token requests for an OAuth application
             created out of band; `provisioning` is what additionally lets the portal create those applications.
           example: https://api.asgardeo.io/t/myorg/oauth2/token
+        supportsAgents:
+          type: boolean
+          default: false
+          description: >-
+            "Supports AI agents": developers see this key manager on Keys → Agent Keys (`subjectType=AGENT` on
+            `GET /key-managers/metadata`). On a key manager whose applications are created in the identity server
+            (no `provisioning`), developers link existing agents there. On one that registers clients, the type must
+            be able to make AI agent keys (ThunderID) and `provisioning.agentRegistrationEndpoint` is required with
+            it, and accepted only with it; otherwise `400`. Turning it off while developers hold agent keys here is
+            `409`.
+          example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningRequest"
       additionalProperties: false
@@ -6887,6 +7645,11 @@ components:
           type: string
           format: uri
           example: https://api.asgardeo.io/t/myorg/oauth2/token
+        supportsAgents:
+          type: boolean
+          description: >-
+            "Supports AI agents"; omitted keeps the stored value. See `supportsAgents` on `KeyManagerRequest`.
+          example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningRequest"
       additionalProperties: false
@@ -6946,6 +7709,12 @@ components:
             key manager is usable for token requests against an application created elsewhere, but the portal
             cannot create one for you. Equivalent to `type` being anything other than `provision`; retained
             because it states the consequence directly.
+          example: true
+        supportsAgents:
+          type: boolean
+          description: >-
+            "Supports AI agents": developers see this key manager on Keys → Agent Keys, to get agent keys made here
+            or, where applications are created in the identity server, to link existing agents.
           example: true
         provisioning:
           $ref: "#/components/schemas/KeyManagerProvisioningResponse"
@@ -8338,6 +9107,42 @@ components:
             - register
             - provide
           example: register
+        supportsAgents:
+          type: boolean
+          description: >-
+            Present (`true`) when an administrator marked this key manager "Supports AI agents": developers get agent
+            keys made here (`agentKeys`) or, with `keyCreation: provide`, link existing agents.
+          example: true
+        agentKeys:
+          type: object
+          description: >-
+            Present when this key manager makes AI agent keys ("Supports AI agents", with its agent registration
+            endpoint): what an AI agent key here may be (`subjectType: AGENT` on `POST /oauth2-keys`).
+          properties:
+            grantTypes:
+              type: array
+              description: >-
+                The grants an agent key here may hold (`client_credentials` always). `forUsers` marks a grant that
+                lets the agent act on behalf of a user.
+              items:
+                type: object
+                required: [value, label, forUsers]
+                properties:
+                  value: { type: string, example: authorization_code }
+                  label: { type: string, example: Authorization code }
+                  forUsers: { type: boolean, example: true }
+            rotate:
+              type: boolean
+              description: The key manager can give an existing agent key a new secret (`rotate-secret`).
+            update:
+              type: boolean
+              description: The key manager can change an existing agent key's grants and callback URLs (`PUT`).
+          example:
+            rotate: true
+            update: true
+            grantTypes:
+              - { value: client_credentials, label: Client credentials, forUsers: false }
+              - { value: urn:ietf:params:oauth:grant-type:token-exchange, label: Token exchange, forUsers: true }
         description:
           type: string
           description: One-line explanation shown under the display name.
@@ -8494,6 +9299,16 @@ components:
             `POST`/`PUT /oauth2-keys`, since a dropdown narrowed in the browser would not restrain a request sent by
             hand. A value the driver does not declare is rejected with `400`, listing the ones it does.
           example: ["client_credentials"]
+        agentRegistrationEndpoint:
+          type: string
+          format: uri
+          maxLength: 255
+          description: >-
+            Where AI agents are registered (ThunderID: its `/agents` URL), for agent keys made here (Keys → Agent
+            Keys; `subjectType: AGENT` on `POST /oauth2-keys`), sharing the token endpoint and credential. Required
+            with the top-level `supportsAgents` and accepted only with it (`400` otherwise); accepted only for a type
+            that can make agent keys.
+          example: https://thunder.example.com/agents
         auth:
           $ref: "#/components/schemas/KeyManagerProvisioningAuth"
       additionalProperties: false
@@ -8607,6 +9422,11 @@ components:
             The configured restriction, when one is set. Omitted entirely when there is none — an empty array would
             read as "no grant type is permitted".
           example: ["client_credentials"]
+        agentRegistrationEndpoint:
+          type: string
+          format: uri
+          description: Where AI agents are registered. Present only when this key manager makes AI agent keys.
+          example: https://thunder.example.com/agents
         authMethod:
           type: string
           enum:
@@ -8800,6 +9620,8 @@ components:
               - password
               - urn:ietf:params:oauth:grant-type:jwt-bearer
               - urn:ietf:params:oauth:grant-type:device_code
+              # RFC 8693 token exchange: offered for AI agent keys that act on behalf of users.
+              - urn:ietf:params:oauth:grant-type:token-exchange
           uniqueItems: true
           example:
             - authorization_code
@@ -8915,6 +9737,35 @@ components:
           example: asgardeo-prod
         properties:
           $ref: "#/components/schemas/OAuth2KeyProperties"
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          default: APPLICATION
+          description: >-
+            `AGENT` generates a key for an AI agent: the portal creates an agent in the identity server (on a
+            key manager marked "Supports AI agents" that carries `agentKeys`) instead of registering an application, named with the
+            key name (as DCR names a client). `properties` then takes `client_name` (letters, digits, `.`, `_`,
+            `-`; up to 63), `grant_types` (from `agentKeys.grantTypes`; `client_credentials` is always included)
+            and, with `authorization_code`, `redirect_uris` (required then, refused otherwise; absolute http(s)
+            URLs, up to 10). A grant marked `forUsers` lets the agent act on behalf of users. The response
+            carries the secret once and the `agentId`.
+          example: APPLICATION
+        link:
+          type: object
+          description: >-
+            `subjectType: AGENT` only: link an agent that already exists in the identity server instead of creating
+            one, exactly as an existing application is imported: on a key manager that records existing clients
+            (`keyCreation: provide`) and is marked "Supports AI agents" (`400` otherwise), the agent's client ID is
+            recorded and nothing is checked or created upstream.
+            `properties` then takes only `client_name`, any name of up to 255 characters (a portal label, as for an
+            imported application). Get token asks for the secret, as for an imported
+            application. A client the portal created an agent for, or one the caller already linked, is `409`.
+            Deleting the key later only unlinks it, and its secret can't be rotated here. A linked key has no
+            `agentId`.
+          required: [clientId]
+          properties:
+            clientId: { type: string, maxLength: 255 }
+          additionalProperties: false
       additionalProperties: false
     OAuth2KeyUpdateRequest:
       type: object
@@ -9002,6 +9853,33 @@ components:
             Empty together with `token_endpoint_auth_method: none` means the key is a public client and never had a
             secret. Empty with any other auth method means a secret exists but cannot be read back.
           example: ""
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          description: >-
+            Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
+            created on a key manager marked "Supports AI agents". Its secret is rotated with
+            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+          example: APPLICATION
+        agentId:
+          type: string
+          description: >-
+            For an AI agent key the portal created, the agent's ID in the identity server (the `sub` of its tokens).
+            Omitted for a linked agent, which is managed elsewhere.
+          example: 01a1ab1a-ad1e-7ddc-85c6-589d488b3754
+        actsForUsers:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key whose agent may act on behalf of users (it holds a grant marked
+            `forUsers`; which ones are in `properties.grant_types`). Omitted otherwise.
+          example: true
+        linked:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key that links an agent managed elsewhere (it lives on a key manager that
+            records existing clients): deleting it only unlinks it, and its secret can't be rotated here. Omitted
+            for an agent the portal created.
+          example: true
         application:
           allOf:
             - $ref: "#/components/schemas/OAuth2KeyApplication"
@@ -9066,6 +9944,30 @@ components:
             Always an empty string on list items. See `OAuth2KeyResponseSchema.consumerSecret` for how to tell a
             public client from a secret that cannot be read back.
           example: ""
+        subjectType:
+          type: string
+          enum: [APPLICATION, AGENT]
+          description: >-
+            Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
+            created on a key manager marked "Supports AI agents". Its secret is rotated with
+            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+          example: APPLICATION
+        agentId:
+          type: string
+          description: >-
+            For an AI agent key the portal created, the agent's ID in the identity server (the `sub` of its tokens).
+            Omitted for a linked agent, which is managed elsewhere.
+          example: 01a1ab1a-ad1e-7ddc-85c6-589d488b3754
+        actsForUsers:
+          type: boolean
+          description: >-
+            Present (true) on an AI agent key whose agent may act on behalf of users (it holds a grant marked
+            `forUsers`). Omitted otherwise.
+          example: true
+        linked:
+          type: boolean
+          description: Present (true) on an AI agent key that links an agent managed elsewhere.
+          example: true
         application:
           allOf:
             - $ref: "#/components/schemas/OAuth2KeyApplication"

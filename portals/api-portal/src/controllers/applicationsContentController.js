@@ -385,6 +385,16 @@ async function loadApplicationOAuth2KeysData(orgId, applicationId, userId) {
     return { associatedOAuth2Keys, availableOAuth2Keys, oauth2KeysElsewhere };
 }
 
+/*
+ * Where an API key's REST operations live: each artifact family has its own key
+ * routes, and /apis does not match MCP servers or agents.
+ */
+function apiKeysResourceBase(apiMetadata) {
+    if (apiMetadata?.type === constants.API_TYPE.MCP) return '/mcp-servers/';
+    if (apiMetadata?.type === constants.API_TYPE.AGENT) return '/agents/';
+    return '/apis/';
+}
+
 async function loadApplicationApiKeysData(orgId, applicationId, userId) {
     let associatedApiKeys = [];
     let availableKeysByApi = [];
@@ -396,7 +406,8 @@ async function loadApplicationApiKeysData(orgId, applicationId, userId) {
             displayName: k.display_name,
             status: String(k.status || 'ACTIVE').toLowerCase(),
             apiId: k.api_metadata?.handle,
-            apiName: formatApiDisplayName(k.api_metadata, k.api_uuid)
+            apiName: formatApiDisplayName(k.api_metadata, k.api_uuid),
+            resourceBase: apiKeysResourceBase(k.api_metadata)
         }));
 
         // Capped — this just populates a UI picker of the caller's own keys, not a full export of the org's keys.
@@ -406,7 +417,7 @@ async function loadApplicationApiKeysData(orgId, applicationId, userId) {
             if (k.api_key_app_mapping?.app_uuid === applicationId) return;
             const apiId = k.api_metadata?.handle || k.api_uuid;
             const apiName = formatApiDisplayName(k.api_metadata, apiId);
-            if (!byApi.has(apiId)) byApi.set(apiId, { apiId, apiName, keys: [] });
+            if (!byApi.has(apiId)) byApi.set(apiId, { apiId, apiName, resourceBase: apiKeysResourceBase(k.api_metadata), keys: [] });
             byApi.get(apiId).keys.push({ keyId: k.uuid, id: k.handle, displayName: k.display_name });
         });
         availableKeysByApi = Array.from(byApi.values());

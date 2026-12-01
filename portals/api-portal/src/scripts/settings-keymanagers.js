@@ -66,6 +66,7 @@
     document.getElementById('cfg-km-modal-save').textContent  = mode === 'edit' ? 'Save changes' : 'Add key manager';
     sv('km-display',        mode === 'edit' ? data.displayName    : '');
     sv('km-token-endpoint', mode === 'edit' ? data.tokenEndpoint  : '');
+    el('km-supports-agents').checked = mode === 'edit' && data.supportsAgents === true;
     fillProvisioning(mode === 'edit' ? data.provisioning : null, mode === 'edit');
     resetDiscovery(mode === 'edit');
     /*
@@ -140,6 +141,7 @@
     setHidden('km-creation-field', !(editing && importing));
     setHidden('km-type-field', importing);
     setHidden('km-dcr-only', importing);
+    syncAgentEndpointField();
     syncKmSave();
   }
 
@@ -243,6 +245,8 @@
         selectDefaultType();
     }
     renderGrantTypes(on && Array.isArray(p.supportedGrantTypes) ? p.supportedGrantTypes : []);
+    sv('km-agent-registration-endpoint', on ? (p.agentRegistrationEndpoint || '') : '');
+    syncAgentEndpointField();
     sv('km-registration-endpoint', on ? p.registrationEndpoint : '');
     sv('km-authorize-endpoint', on ? (p.authorizeEndpoint || '') : '');
     el('km-auth-method').value = on ? (p.authMethod || 'client_credentials') : 'client_credentials';
@@ -337,12 +341,41 @@
     // restriction" — which is what no boxes ticked means.
     var grants = selectedGrantTypes();
     if (grants.length) provisioning.supportedGrantTypes = grants;
+    // Always sent for such a type (empty when off): an update replaces the settings.
+    if (typeDeclaresAgentKeys()) {
+      var agentsOn = el('km-supports-agents').checked;
+      if (agentsOn && !v('km-agent-registration-endpoint')) {
+        return { error: 'Agent registration endpoint is required when the key manager supports AI agents.' };
+      }
+      provisioning.agentRegistrationEndpoint = agentsOn ? v('km-agent-registration-endpoint') : '';
+    }
     return { provisioning: provisioning };
   }
 
+  function typeDeclaresAgentKeys() {
+    var sel = el('km-type');
+    var opt = sel && sel.options[sel.selectedIndex];
+    return Boolean(opt && opt.getAttribute('data-agent-keys') === 'true');
+  }
+  function agentsSwitchOffered() {
+    return isImportMode() || typeDeclaresAgentKeys();
+  }
+  function syncAgentEndpointField() {
+    var importing = isImportMode();
+    // Managed: after the registration endpoint. Import: under the token endpoint.
+    var card = el('km-agents-field');
+    var anchor = importing ? el('km-dcr-only') : el('km-registration-endpoint').closest('.cfg-form-group');
+    if (card && anchor && anchor.nextElementSibling !== card) anchor.after(card);
+    setHidden('km-agents-field', !agentsSwitchOffered());
+    setHidden('km-agents-hint-import', !importing);
+    setHidden('km-agents-hint-register', importing);
+    setHidden('km-agent-endpoint-field', importing || !typeDeclaresAgentKeys() || !el('km-supports-agents').checked);
+  }
+  el('km-supports-agents').addEventListener('change', syncAgentEndpointField);
+
   // Switching driver changes which grants exist, so the group is rebuilt — keeping
   // any still-valid choice rather than silently clearing the admin's selection.
-  el('km-type').addEventListener('change', function () { renderGrantTypes(selectedGrantTypes()); });
+  el('km-type').addEventListener('change', function () { renderGrantTypes(selectedGrantTypes()); syncAgentEndpointField(); });
 
   el('km-auth-method').addEventListener('change', syncAuthMethod);
   el('km-mode-register').addEventListener('change', syncKmMode);
@@ -480,6 +513,7 @@
     // a payload the schema rejects, and sending nothing on edit is what leaves an
     // existing configuration untouched.
     if (provisioning.provisioning) body.provisioning = provisioning.provisioning;
+    body.supportsAgents = agentsSwitchOffered() && el('km-supports-agents').checked;
 
     var url    = editKmId
       ? window.apiPortalApi.root('/key-managers/' + encodeURIComponent(editKmId))

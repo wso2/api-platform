@@ -46,6 +46,8 @@ const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
 const util = require('../utils/util');
 const { renderGivenTemplate, loadLayoutFromAPI } = require('../utils/util');
+const { parseJsonColumn } = require('../db/rows');
+const { kindBadges } = require('./agentViewModel');
 const { getSessionCsrfToken } = require('../middlewares/csrfProtection');
 const { config } = require('../config/configLoader');
 const constants = require('../utils/constants');
@@ -154,8 +156,26 @@ const loadSettingsPage = async (req, res) => {
         // MCP servers get their own admin tab; keep REST/WS/GraphQL/SOAP/WebSub in the APIs tab.
         // orgAllAPIs backs the client-side apiMap (edit/drawer lookups) shared by both tables.
         templateContent.orgAllAPIs = mappedAPIs;
-        templateContent.orgAPIs = mappedAPIs.filter(api => api.apiType !== constants.API_TYPE.MCP);
+        templateContent.orgAPIs = mappedAPIs.filter(api => !constants.DEDICATED_FAMILY_TYPES.includes(api.apiType));
         templateContent.orgMCPs = mappedAPIs.filter(api => api.apiType === constants.API_TYPE.MCP);
+        // Newest first, as on the agents listing.
+        templateContent.orgAgents = allAPIs.filter(api => api.type === constants.API_TYPE.AGENT)
+            .sort((x, y) => new Date(y.created_at || 0) - new Date(x.created_at || 0)).map((api) => {
+            const agent = parseJsonColumn(api.metadata_search)?.agent || {};
+            return {
+                apiId: api.handle,
+                apiName: api.name,
+                apiHandle: api.handle,
+                apiVersion: api.version,
+                apiStatus: api.status,
+                kinds: kindBadges(agent).map((badge) => badge.label).join(' + '),
+                existingDocs: docNamesByApiId[api.uuid] || [],
+                thumbnailFileName: thumbnailByApiId[api.uuid] || '',
+                thumbnailUrl: thumbnailByApiId[api.uuid]
+                    ? util.apiImageUrl(orgId, { id: api.handle, type: api.type }, thumbnailByApiId[api.uuid])
+                    : '',
+            };
+        });
 
         let orgLabels = [];
         try {

@@ -250,16 +250,14 @@ document.addEventListener("DOMContentLoaded", function () {
             apisLink?.classList.remove('has-active-submenu');
         } else if (firstSegment === 'api-workflows') {
             document.getElementById('api-workflows')?.classList.add('active');
-        } else if (firstSegment === 'api-keys' || firstSegment === 'oauth2-keys') {
-            // Both live under "Keys": API keys the portal issues itself, OAuth2 keys it
-            // has an identity server issue. Either arrival opens the section and marks
-            // the parent, then the entry that matches.
+        } else if (firstSegment === 'api-keys' || firstSegment === 'oauth2-keys' || firstSegment === 'agent-keys') {
+            // All live under "Keys": opening the section marks the parent, then the matching entry.
             // Distinct from the per-API /api/:id/api-keys submenu item, which is matched
             // by the 'api' branch below.
             keysSubmenu?.classList.add('show');
             keysLink?.classList.add('active');
             keysLink?.classList.add('has-active-submenu');
-            const keysEntry = firstSegment === 'api-keys' ? 'api-keys' : 'oauth2-keys-nav';
+            const keysEntry = firstSegment === 'api-keys' ? 'api-keys' : `${firstSegment}-nav`;
             document.getElementById(keysEntry)?.classList.add('active');
         } else if (firstSegment === 'api') {
             apiSubmenu?.classList.add('show');
@@ -323,6 +321,23 @@ document.addEventListener("DOMContentLoaded", function () {
             document.getElementById('mcps')?.classList.add('active');
             mcpSubmenu?.classList.remove('show');
             mcpLink?.classList.remove('has-active-submenu');
+        } else if (firstSegment === 'agent') {
+            const agentLink = document.getElementById('agents');
+            agentLink?.classList.add('active', 'has-active-submenu');
+            document.getElementById('agent-submenu')?.classList.add('show');
+            const handle = currentPath.match(/\/agent\/([^/]+)/);
+            const overview = document.getElementById('agent-overview');
+            if (handle && overview) overview.href = `${basePath}/agent/${handle[1]}`;
+            const docs = document.getElementById('agent-docs-nav');
+            if (handle && docs) docs.href = `${basePath}/agent/${handle[1]}/docs/specification`;
+            const apiKeys = document.getElementById('agent-api-keys-nav');
+            if (handle && apiKeys && !apiKeys.hasAttribute('aria-disabled')) apiKeys.href = `${basePath}/agent/${handle[1]}/api-keys`;
+            const active = currentPath.includes('/api-keys') ? 'agent-api-keys-nav'
+                : currentPath.includes('/docs/') ? 'agent-docs-nav' : 'agent-overview';
+            document.getElementById(active)?.classList.add('active');
+        } else if (firstSegment === 'agents') {
+            document.getElementById('agents')?.classList.add('active');
+            document.getElementById('agent-submenu')?.classList.remove('show');
         } else if (firstSegment === 'subscriptions') {
             document.getElementById('subscriptions')?.classList.add('active');
         } else if (firstSegment === 'billing' || firstSegment === 'usage') {

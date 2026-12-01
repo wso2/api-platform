@@ -34,6 +34,8 @@ const usageContent = require('./routes/pages/usageContentRoute');
 const billingContent = require('./routes/pages/billingContentRoute');
 const apiKeysOverviewContent = require('./routes/pages/apiKeysOverviewRoute');
 const oauth2KeysContent = require('./routes/pages/oauth2KeysRoute');
+const agentKeysContent = require('./routes/pages/agentKeysRoute');
+const { loadArdManifest } = require('./controllers/agentContentController');
 const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
 const { config } = require('./config/configLoader');
 const Handlebars = require('handlebars');
@@ -130,10 +132,13 @@ registerHealthRoutes(app, {
 // of its own, and deliberately gets none — see the sessionMiddleware note above.
 app.get('/', (req, res) => res.redirect(constants.ROUTE.BASE_PATH + '/'));
 
+const ARD_MANIFEST_PATH = `${constants.ROUTE.BASE_PATH}/.well-known/ard.json`;
+
 app.get('/robots.txt', (req, res) => {
     res.type('text/plain').send(
         'User-agent: *\nAllow: /\n\n' +
-        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n`
+        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n` +
+        (util.artifactTypeEnabled('agents') ? `# Agent discovery (ARD): ${ARD_MANIFEST_PATH}\n` : '')
     );
 });
 
@@ -152,8 +157,25 @@ app.get('/llms.txt', (req, res) => {
         `view-specific index:\n\n` +
         `  ${baseUrl}${constants.ROUTE.BASE_PATH}/${orgHandle}/views/{viewName}/llms.txt\n\n` +
         `If the user has provided a URL that contains the view name, extract it from there.\n` +
-        `If the view name is not specified, use \`default\`.\n`
+        `If the view name is not specified, use \`default\`.\n` +
+        (util.artifactTypeEnabled('agents')
+            ? `\n## Discovering agents\n\nThe ARD manifest (Agentic Resource Discovery) lists every published agent:\n\n` +
+              `  ${baseUrl}${ARD_MANIFEST_PATH}\n`
+            : '')
     );
+});
+
+// ARD looks for its manifest at the domain root; an ingress that forwards only BASE_PATH
+// never routes the root here, so a copy is also served under BASE_PATH and linked with rel="ard".
+const ardManifestGate = (req, res, next) => (util.artifactTypeEnabled('agents')
+    ? next() : res.status(404).json({ error: 'not_found' }));
+app.get('/.well-known/ard.json', ardManifestGate, loadArdManifest);
+app.get(ARD_MANIFEST_PATH, ardManifestGate, loadArdManifest);
+app.use(constants.ROUTE.BASE_PATH, (req, res, next) => {
+    if (req.method === 'GET' && util.artifactTypeEnabled('agents')) {
+        res.append('Link', `<${ARD_MANIFEST_PATH}>; rel="ard"; type="application/json"`);
+    }
+    next();
 });
 
 // Bound JSON/urlencoded body size (config-sourced).
@@ -289,6 +311,7 @@ if (config.designMode?.enabled) {
     portal.use(constants.ROUTE.DEFAULT, billingContent);
     portal.use(constants.ROUTE.DEFAULT, apiKeysOverviewContent);
     portal.use(constants.ROUTE.DEFAULT, oauth2KeysContent);
+    portal.use(constants.ROUTE.DEFAULT, agentKeysContent);
     // customContent is the catch-all page router and must stay last.
     portal.use(constants.ROUTE.DEFAULT, customContent);
 }

@@ -48,6 +48,7 @@ const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
+const constants = require('../utils/constants');
 const apiMetadataService = require('./apiMetadataService');
 const {
     createGuardedLookup,
@@ -144,7 +145,11 @@ function getClient() {
  */
 async function resolveAllowedEndpoints(orgName, apiHandle) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getId(orgId, apiHandle);
+    // Agents have no try-it console, so their endpoints are never proxied.
+    const apiId = await apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.AGENT);
+    if (!apiId) {
+        return [];
+    }
     const metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
     if (!metaData) {
         return [];

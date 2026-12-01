@@ -96,8 +96,12 @@ const registerPartials = async (req, res, next) => {
           // organization up again on every page render.
           const orgId = req.orgId || await orgDao.getId(req.params.orgName);
           await registerPartialsFromAPI(req, orgId);
+          // Agent controllers register their own content.
+          const isAgentPage = /\/views\/[^/]+\/agents?(\/|$)/.test(req.originalUrl.split('?')[0]);
           //register doc page partials
-          if (req.originalUrl.includes(constants.ROUTE.API_DOCS_PATH) && req.params.docType && req.params.docName) {
+          if (isAgentPage) {
+            // nothing to register here
+          } else if (req.originalUrl.includes(constants.ROUTE.API_DOCS_PATH) && req.params.docType && req.params.docName) {
             await registerDocsPageContent(req, orgId, {});
           } else if (req.originalUrl.includes(constants.ROUTE.API_LANDING_PAGE_PATH)) {
             await registerAPILandingContent(req, orgId, {});
@@ -173,6 +177,8 @@ const registerAllPartialsFromFile = async (baseURL, req, filePrefix) => {
   await registerPartialsFromFile(baseURL, base("pages", "docs", "partials"), req);
   await registerPartialsFromFile(baseURL, base("pages", "mcp", "partials"), req);
   await registerPartialsFromFile(baseURL, base("pages", "mcp-landing", "partials"), req);
+  await registerPartialsFromFile(baseURL, base("pages", "agents", "partials"), req);
+  await registerPartialsFromFile(baseURL, base("pages", "agent-landing", "partials"), req);
   await registerPartialsFromFile(baseURL, base("pages", "api-workflows", "partials"), req);
   await registerPartialsFromFile(baseURL, base("pages", "api-workflows", "detail", "partials"), req);
 }
@@ -205,7 +211,7 @@ async function registerAPILandingContent(req, orgId, partialObject) {
   // Scoped to the view in the URL, matching the controllers that render these partials:
   // otherwise this middleware would happily register the landing content of an artifact
   // the view excludes, before the controller's own check ran.
-  const apiId = await apiDao.getIdInView(orgId, apiHandle, req.params.viewName);
+  const apiId = await apiDao.getIdInView(orgId, apiHandle, req.params.viewName, { excludeType: constants.API_TYPE.AGENT });
   if (apiId === undefined || apiId === null) {
     throw new Error("API not found");
   }
@@ -243,7 +249,7 @@ async function registerAPILandingContent(req, orgId, partialObject) {
 async function registerDocsPageContent(req, orgId, partialObject) {
 
   const { orgName, apiHandle, viewName, docType, docName } = req.params;
-  const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+  const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
   let markdownHtml = "";
   const docContentResponse = await apiFileDao.getDocByName(constants.DOC_TYPES.DOC_ID + docType, docName + ".md", orgId, apiId);
   if (docContentResponse !== null) {

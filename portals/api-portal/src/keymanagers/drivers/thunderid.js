@@ -29,12 +29,14 @@ const { register } = require('../core/registry');
 const {
     KeyManager, prop, opt, toDcrBody, toKey,
 } = require('../core/keyManager');
+const { AGENT_KEYS, withAgentOperations } = require('./thunderidAgents');
 
 class ThunderIdKeyManager extends KeyManager {
     constructor(cfg, authRequest) {
         super(cfg);
         this.type = 'thunderid';
         this.authRequest = authRequest;
+        this.agentKeys = AGENT_KEYS;
     }
 
     /*
@@ -155,6 +157,8 @@ class ThunderIdKeyManager extends KeyManager {
         return properties;
     }
 }
+
+withAgentOperations(ThunderIdKeyManager);
 
 register('thunderid', (cfg, authRequest) => new ThunderIdKeyManager(cfg, authRequest), 'ThunderID');
 

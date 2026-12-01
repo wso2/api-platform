@@ -33,6 +33,7 @@
  * `unsupported_operation`, which the REST layer answers as 409. Capability is
  * therefore whatever the driver actually overrode — there is nothing to declare,
  * and so nothing that can claim an operation it cannot do.
+ * The exception is `agentKeys`, declared so the form knows an agent key's grants.
  */
 
 /**
@@ -87,6 +88,20 @@ class KeyManager {
          * is the fact a caller actually needs; `type` is an implementation detail.
          */
         this.keyCreation = 'register';
+        // Set by a driver that can make agent keys: { grantTypes: [{ value, label, forUsers }] }.
+        this.agentKeys = null;
+        this.supportsAgents = cfg.supportsAgents === true;
+        this.agentRegistrationEndpoint = cfg.agentRegistrationEndpoint || '';
+        // Config-file entries only; a stored key manager keeps this in its configuration row.
+        this.supportedGrantTypes = Array.isArray(cfg.supportedGrantTypes) ? cfg.supportedGrantTypes : [];
+    }
+
+    agentKeysEnabled() {
+        return Boolean(this.supportsAgents && this.agentKeys && this.agentRegistrationEndpoint);
+    }
+
+    agentLinksEnabled() {
+        return Boolean(this.supportsAgents && this.keyCreation === 'provide');
     }
 
     /** @returns {object} one KeyManagerMetadataResponseSchema entry */
@@ -120,6 +135,29 @@ class KeyManager {
     }
     async deleteKey(_consumerKey, _registration) {
         throw this._unsupported('deleteKey');
+    }
+
+    /**
+     * @param {{name: string, description?: string, grantTypes: string[], redirectUris?: string[]}} _agent
+     * @returns {Promise<{agentId: string, consumerKey: string, consumerSecret: string}>}
+     */
+    async createAgent(_agent) {
+        throw this._unsupported('createAgent');
+    }
+    /** @returns {Promise<{clientId: string, properties: object}>} properties shaped as getKey's */
+    async getAgent(_agentId) {
+        throw this._unsupported('getAgent');
+    }
+    /** @returns {Promise<{consumerSecret: string, properties?: object}>} a new secret; the old one stops working */
+    async rotateAgentSecret(_agentId) {
+        throw this._unsupported('rotateAgentSecret');
+    }
+    /** @returns {Promise<{properties: object}>} the agent's client after the change; its secret is kept */
+    async updateAgent(_agentId, _agent) {
+        throw this._unsupported('updateAgent');
+    }
+    async deleteAgent(_agentId) {
+        throw this._unsupported('deleteAgent');
     }
 
     /**
@@ -293,6 +331,11 @@ class KeyManager {
         // key manager with no interactive grant simply has no authorizeEndpoint.
         if (this.description) meta.description = this.description;
         if (this.authorizeEndpoint) meta.authorizeEndpoint = this.authorizeEndpoint;
+        if (this.supportsAgents) meta.supportsAgents = true;
+        if (this.agentKeysEnabled()) {
+            meta.agentKeys = { ...this.agentKeys };
+            if (this.agentKeys.grantTypes) meta.agentKeys.grantTypes = this.agentKeys.grantTypes.map((g) => ({ ...g }));
+        }
         return meta;
     }
 
