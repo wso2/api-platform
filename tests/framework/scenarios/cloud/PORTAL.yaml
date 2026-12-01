@@ -754,3 +754,13 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Application and API key events reach only the webhook subscribers that asked for them"
+  - id: ID_APIP_PORTAL_084
+    title: "A subscription's creation, plan change, suspension and resumption, token regeneration and deletion are each delivered to a webhook subscriber without the token, and a refused plan change sends nothing and leaves the subscription unchanged."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-052's subscription scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A subscription's life is delivered in turn to a webhook subscriber, and a refused plan change sends nothing"

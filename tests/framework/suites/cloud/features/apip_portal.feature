@@ -1422,6 +1422,92 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 204
     And the webhook receiver should get no "apikey.application_updated" event containing "${CTX:cloudPortalAPIKeyID}"
 
+  # The cloud counterpart of on-premises APIP-052's subscription scenario. Each block subscribes the
+  # consumer afresh to the same published API, the block before having unsubscribed, and the
+  # previous block's events are cleared from the scenario's own receiver before the next.
+  @ID_APIP_PORTAL_084 @layer:inherited @type:negative
+  Scenario: A subscription's life is delivered in turn to a webhook subscriber, and a refused plan change sends nothing
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Subscription subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL}  |
+      | events      | ["subscription.*"]      |
+    And I create a synthetic subscription plan
+    And I create another synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | subscriptionPlanIds | ["${CTX:cloudSubscriptionPlanID}", "${CTX:cloudSecondSubscriptionPlanID}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    # A subscription's whole life is delivered, without its token, to a subscriber that has no secret
+    When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+      | encrypted_fields     | []                               |
+    And the cloud API response should not report "data.token"
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.created" delivery that is "DELIVERED"
+    When the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report "data.previous_plan"
+    And the cloud API response should report "data.subscription_plan"
+    When the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.status | INACTIVE |
+    When the consumer regenerates the token of the synthetic subscription on the managed API Portal
+    And the webhook receiver should get a "subscription.token_regenerated" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should not report "data.token"
+    When the consumer unsubscribes from the synthetic REST API on the managed API Portal
+    And the webhook receiver should get a "subscription.deleted" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+    # A refused plan change sends no event and leaves the subscription unchanged
+    When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the webhook receiver's deliveries are cleared
+    And the consumer moves the synthetic subscription to a missing synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the webhook receiver should get no "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response should report:
+      | subscriptionPlanName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+    When the consumer unsubscribes from the synthetic REST API on the managed API Portal
+    # A resumed subscription is delivered as updated to ACTIVE, and a plan change names the previous plan
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.subscription_id    | ${CTX:cloudPortalSubscriptionID}         |
+      | data.previous_plan.name | Synthetic ${CTX:cloudSubscriptionPlanID} |
+    And the cloud API response should report "data.subscription_plan"
+    When the webhook receiver's deliveries are cleared
+    And the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+      | data.status          | INACTIVE                         |
+    When the webhook receiver's deliveries are cleared
+    And the consumer sets the synthetic subscription ACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.status | ACTIVE |
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.updated" delivery that is "DELIVERED"
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response should report:
+      | status | ACTIVE |
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
