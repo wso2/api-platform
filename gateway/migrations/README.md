@@ -1,7 +1,7 @@
 # Gateway upgrade path
 
 What an operator has to do, or has done for them, to move a gateway from one
-release to the next. Two registries, both keyed by `../RELEASES`:
+release to the next. Two registries, both keyed by `migration.yaml` beside them:
 
 | | Holds | Who applies it |
 |---|---|---|
@@ -11,8 +11,8 @@ release to the next. Two registries, both keyed by `../RELEASES`:
 
 `scripts/` lives here rather than in `gateway/scripts/` because nothing in the
 gateway's own build or dev setup calls it. It is the tooling for these two
-directories, invoked by the **Gateway Migrations Check**, **Gateway Migrations
-Promote** and **Gateway Migration Tests** workflows - so it belongs with what
+directories, invoked by the migration jobs of the **Platform Tests** workflow and
+by **Gateway Migrations Promote** - so it belongs with what
 it operates on. (`gateway/scripts/` keeps `setup.sh`/`setup.ps1`, which are
 developer setup and unrelated.)
 
@@ -59,14 +59,14 @@ this plan; its step files exist for parity and for the equivalence check.
 Start at any release, apply every later one in order, and you end up with what
 the current schema file declares. That is the whole contract.
 
-The order lives in `../RELEASES`, beside `VERSION`, one release per line, oldest
+The order lives in `migration.yaml`, one entry per release under `release_order`, oldest
 first. The file order is the chain: steps are applied top to bottom, and that is
 the only place the order is recorded.
 
 It is maintained by hand because the tags cannot be sorted - `1.2.0` against
 `1.10.0` needs semver, and a date tag does not order against semver at all.
 `config/` here is keyed by the same list, and a test fails the build if either
-drifts from it. Every release in `../RELEASES` has an entry in both: a release
+drifts from it. Every release in `migration.yaml` has an entry in both: a release
 that changed no schema still gets a `storage/` directory of header-only files,
 and one that changed no config still gets a `config/` file of `changes: {}`.
 
@@ -80,12 +80,14 @@ Two edits, same PR:
    shape.
 
 Never touch a release directory under `storage/`, never create one, and never
-edit `../RELEASES` by hand. All three happen in the **Gateway Migrations Promote** workflow, run
-after a release has been cut.
+edit `migration.yaml` by hand. All three happen in the **Gateway Migrations Promote** workflow,
+which **Gateway Release** calls as its last job when `promote_migrations` is ticked (it is by
+default). Untick it to cut a release without promoting, and dispatch **Gateway Migrations
+Promote** by hand later - the same workflow, the same job, naming the release to promote into.
 
-That is a separate workflow from the release on purpose: a release does not
-always change the schema, the promotion should be reviewable on its own, and a
-failed promotion must not fail a release that already shipped.
+It stays its own workflow rather than steps inside the release: the promotion runs only after
+the release has shipped, so a failed promotion leaves the tags and images standing and is
+rerun on its own.
 
 **If you fix a schema bug on a release branch, forward-port the step into
 `next/` on the main line too.** Otherwise the chain forks and someone upgrading

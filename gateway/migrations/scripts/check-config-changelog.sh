@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# --------------------------------------------------------------------
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License. You may obtain a copy of the
+# License at http://www.apache.org/licenses/LICENSE-2.0
+# --------------------------------------------------------------------
 #
 # Fail a change that moves a gateway config key without declaring it, or that
 # edits a changelog already released.
@@ -29,6 +37,9 @@ base="${1:-origin/main}"
 TEMPLATE="gateway/configs/config-template.toml"
 CHANGELOG="gateway/migrations/config"
 NEXT="$CHANGELOG/next.yaml"
+# The shape reference beside README.md. Not a changelog: no release, in no
+# chain, and never frozen - it is meant to be edited when the schema grows.
+TEMPLATE_YAML="$CHANGELOG/template.yaml"
 
 if ! changed=$(git diff --name-only "$base"...HEAD 2>&1); then
   echo "FAIL  cannot diff against '$base': $changed" >&2
@@ -41,7 +52,7 @@ fail=0
 while IFS= read -r path; do
   [ -z "${path:-}" ] && continue
   case "$path" in
-    "$NEXT") continue ;;
+    "$NEXT"|"$TEMPLATE_YAML") continue ;;
     "$CHANGELOG"/*.yaml)
       # A file absent from the base is a new release: that is a promotion.
       if git cat-file -e "$base:$path" 2>/dev/null; then
@@ -53,6 +64,44 @@ while IFS= read -r path; do
       ;;
   esac
 done <<< "$changed"
+
+# --- rule 3: every action opens with one of the four verbs -------------------
+# action is one field now - the verb, why, and the block to paste - so the
+# check reads its first word. A closed verb set is the point: a release report
+# can group by it, and "none" across a whole release is a fact an operator can
+# act on without reading further.
+while IFS= read -r file; do
+  [ -e "$file" ] || continue
+  bad=$(awk -v f="$file" '
+    function first_word(s) {
+      gsub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]].*$/, "", s)
+      gsub(/[.,:;]+$/, "", s)
+      return s
+    }
+    function check(v, line) {
+      if (v != "none" && v != "set" && v != "delete" && v != "rename") {
+        print f ":" line ": " v
+      }
+    }
+    # A block scalar: the verb is the first word of the first body line.
+    /^[[:space:]]*action:[[:space:]]*[|>][-+]?[[:space:]]*$/ { want = NR; next }
+    want && /[^[:space:]]/ { check(first_word($0), want); want = 0; next }
+    /^[[:space:]]*action:[[:space:]]*[^[:space:]]/ {
+      v = $0
+      sub(/^[[:space:]]*action:[[:space:]]*/, "", v)
+      check(first_word(v), NR)
+    }
+  ' "$file")
+  if [ -n "$bad" ]; then
+    echo "FAIL  an action must open with one of: none, set, delete, rename"
+    echo "$bad" | sed 's/^/        /'
+    echo "      The verb comes first, then why, then the block to paste."
+    fail=1
+  fi
+done <<EOF
+$(ls "$CHANGELOG"/*.yaml 2>/dev/null)
+EOF
 
 # --- rule 1: a moved key is a declared key -----------------------------------
 case "$changed" in
@@ -157,16 +206,24 @@ if [ -n "$undeclared" ]; then
   echo "$undeclared" | sed 's/^/        /'
   echo
   echo "      Every one of them is something an operator has to read about."
-  echo "      Add each to the section that says what kind of change it is:"
-  echo "        behaviour-reversal  the gateway behaves differently on upgrade"
-  echo "        added-required      startup fails until they set it"
-  echo "        removed             gone, nothing replaces it"
-  echo "        renamed             old name stops working"
-  echo "        deprecated          old name still read, warns"
-  echo "        added-optional      default is what the gateway already did"
-  echo "        default             new default, no behaviour change"
+  echo "      File each under two headings - what happened to the key, then"
+  echo "      what it costs:"
   echo
-  echo "      See the README beside changelog/, or the changing-gateway-config skill."
+  echo "        added | removed | renamed | retyped | redefaulted"
+  echo
+  echo "          breaking    upgrade without acting and the gateway behaves"
+  echo "                      differently, or refuses to start"
+  echo "          deprecated  old name still read, warns; breaks later"
+  echo "          compatible  a gateway that does nothing is unaffected"
+  echo
+  echo "      The first is a fact: diff the template against the previous"
+  echo "      release and it answers itself. The second is judged for an"
+  echo "      operator who does nothing, against the config they have today;"
+  echo "      if you are unsure between breaking and compatible, it is"
+  echo "      breaking."
+  echo
+  echo "      See the README and template.yaml beside the changelogs, or the"
+  echo "      changing-gateway-config skill."
   fail=1
 else
   echo "ok    $(echo "$moved" | wc -l | tr -d ' ') moved key(s), all declared in next.yaml"

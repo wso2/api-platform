@@ -29,15 +29,19 @@ import (
 
 const (
 	migrationsDir = "../../../migrations/storage"
-	// RELEASES sits beside VERSION: the chain is a gateway-wide fact, and both
-	// the schema steps and the config changelog are keyed by it.
-	releasesFile = "../../../RELEASES"
+	// migration.yaml sits beside the two registries it orders: the schema
+	// steps in storage/ and the config changelog in config/ are both keyed
+	// by its release_order.
+	releasesFile = "../../../migrations/migration.yaml"
 	changelogDir = "../../../migrations/config"
 )
 
-// releaseChain reads gateway/RELEASES, the declared order in which release
-// steps are applied. Order is declared rather than sorted: release tags cannot
-// be compared.
+// releaseChain reads gateway/migrations/migration.yaml, the declared order in
+// which release steps are applied. Order is declared rather than sorted:
+// release tags cannot be compared.
+//
+// Scanned for list items rather than unmarshalled: the file is a flat list of
+// strings, and the scripts that write it read it the same way.
 func releaseChain(t *testing.T) []string {
 	t.Helper()
 	b, err := os.ReadFile(releasesFile)
@@ -45,23 +49,26 @@ func releaseChain(t *testing.T) []string {
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			out = append(out, line)
+		if !strings.HasPrefix(line, "- ") {
+			continue // comment, blank line, or the release_order: header
+		}
+		if name := strings.TrimSpace(strings.TrimPrefix(line, "- ")); name != "" {
+			out = append(out, name)
 		}
 	}
 	return out
 }
 
-// TestReleaseChainMatchesDirectories keeps RELEASES and the step directories in
+// TestReleaseChainMatchesDirectories keeps migration.yaml and the step directories in
 // agreement. A release promoted without being listed is skipped on upgrade; a
 // release listed without a directory applies nothing. Both fail silently.
 func TestReleaseChainMatchesDirectories(t *testing.T) {
 	chain := releaseChain(t)
-	assert.Assert(t, len(chain) > 0, "RELEASES is empty")
+	assert.Assert(t, len(chain) > 0, "migration.yaml lists no releases")
 
 	seen := map[string]bool{}
 	for _, r := range chain {
-		assert.Assert(t, !seen[r], "%s listed twice in RELEASES", r)
+		assert.Assert(t, !seen[r], "%s listed twice in migration.yaml", r)
 		seen[r] = true
 	}
 
@@ -77,7 +84,7 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 		}
 	}
 
-	// RELEASES is the gateway's release order, not the schema's. A release can
+	// migration.yaml is the gateway's release order, not the schema's. A release can
 	// change config and not the schema, or the schema and not config, so a
 	// listed release with no migrations directory is a release that changed no
 	// schema - which is what migrations/README.md has always said storage/next/ holding
@@ -90,7 +97,7 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 		}
 	}
 	sort.Strings(extra)
-	assert.Assert(t, len(extra) == 0, "migration directories missing from RELEASES: %v", extra)
+	assert.Assert(t, len(extra) == 0, "migration directories missing from migration.yaml: %v", extra)
 }
 
 // TestEveryReleaseHasEveryDialect catches a dialect forgotten in a release:
@@ -145,13 +152,17 @@ func TestConfigChangelogMatchesTheChain(t *testing.T) {
 			continue
 		}
 		// next.yaml is the release being built, the same role storage/next
-		// plays above. It is not in RELEASES until it is promoted.
-		if name := strings.TrimSuffix(n, ".yaml"); name != "next" {
+		// plays above. It is not in migration.yaml until it is promoted.
+		// template.yaml is the shape reference beside README.md - no release,
+		// nothing reads it, and it is never promoted.
+		switch name := strings.TrimSuffix(n, ".yaml"); name {
+		case "next", "template":
+		default:
 			onDisk[name] = true
 		}
 	}
 	assert.Assert(t, len(onDisk) > 0,
-		"config changelog directory exists but holds no .yaml - every release in RELEASES needs one")
+		"config changelog directory exists but holds no .yaml - every release in migration.yaml needs one")
 
 	inChain := map[string]bool{}
 	for _, r := range chain {
@@ -164,11 +175,11 @@ func TestConfigChangelogMatchesTheChain(t *testing.T) {
 		}
 	}
 	sort.Strings(extra)
-	assert.Assert(t, len(extra) == 0, "config changelog files for releases not in RELEASES: %v", extra)
+	assert.Assert(t, len(extra) == 0, "config changelog files for releases not in migration.yaml: %v", extra)
 
 	// The baseline has no changelog: nothing changed on the way to it.
 	for _, r := range chain[1:] {
-		assert.Assert(t, onDisk[r], "%s is in RELEASES but has no config changelog", r)
+		assert.Assert(t, onDisk[r], "%s is in migration.yaml but has no config changelog", r)
 	}
 
 	// next.yaml always exists, even when it holds no entries. A release that

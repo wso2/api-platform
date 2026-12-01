@@ -4,7 +4,7 @@ name: Gateway Migrations Promote
 #
 # It moves whatever is in gateway/migrations/storage/next/ into a directory named
 # for the release, promotes gateway/migrations/config/next.yaml to a file named
-# for it, records the release in gateway/RELEASES, and resets both next slots
+# for it, records the release in gateway/migrations/migration.yaml, and resets both next slots
 # for the following cycle.
 #
 # When run from a private fork, set sync_upstream to the public repo
@@ -12,11 +12,33 @@ name: Gateway Migrations Promote
 # chain would skip the release and an operator upgrading past it would have no
 # steps to apply.
 #
-# Deliberately separate from the release workflow: a release does not always
-# change the schema, the promotion has to be reviewable on its own, and a failed
-# promotion must not fail a release that already shipped.
+# Still its own workflow, not steps inside the release: the promotion runs after
+# the release has already shipped, so a failed promotion leaves the release
+# standing and is rerun on its own. Gateway Release calls it as a job (ticking
+# "promote_migrations" there), and it stays dispatchable by hand for a release
+# whose promotion was skipped, or to retry the upstream sync.
 
 on:
+  # Called by Gateway Release. The inputs are the same ones the manual dispatch
+  # below takes, so both entry points run exactly the same job.
+  workflow_call:
+    inputs:
+      release:
+        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        required: true
+        type: string
+      branch:
+        description: 'Branch to commit the promotion to'
+        required: true
+        type: string
+      sync_upstream:
+        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        required: false
+        default: ''
+        type: string
+    secrets:
+      API_PLATFORM_BOT_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       release:
@@ -48,11 +70,11 @@ jobs:
         run: |
           make -C gateway migrations-promote VERSION="${{ inputs.release }}"
 
-      # The config changelog is keyed by the same RELEASES list, so it is
+      # The config changelog is keyed by the same release_order list, so it is
       # promoted in the same run. It always has a file to promote, even when
       # the release changed no config: "nothing changed" is a fact an operator
       # wants stated, and a missing file cannot be told apart from one nobody
-      # wrote. Whichever promote runs first appends the release to RELEASES;
+      # wrote. Whichever promote runs first appends the release to migration.yaml;
       # the other finds it already listed.
       - name: Promote the config changelog into ${{ inputs.release }}
         run: |
@@ -60,15 +82,15 @@ jobs:
 
       - name: Show what changed
         run: |
-          git --no-pager status --short gateway/migrations gateway/RELEASES
-          echo "--- RELEASES ---"
-          grep -v '^#' gateway/RELEASES | grep -v '^$'
+          git --no-pager status --short gateway/migrations
+          echo "--- release chain ---"
+          grep -E '^[[:space:]]*-[[:space:]]' gateway/migrations/migration.yaml
 
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A gateway/migrations gateway/RELEASES
+          git add -A gateway/migrations
           # Both registries promote unconditionally, so a first promotion
           # always stages something. Reaching here means every promote step
           # no-opped: the release was already promoted and this is a rerun,

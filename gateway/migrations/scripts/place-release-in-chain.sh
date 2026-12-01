@@ -6,8 +6,9 @@
 #   place-release-in-chain.sh <local-manifest> <upstream-manifest> <release>
 #
 # Writes the new upstream manifest to stdout. Exits 1 with a reason when the
-# position is not knowable - that is a case for a human, not a guess. Comments
-# and blank lines in the upstream file are preserved.
+# position is not knowable - that is a case for a human, not a guess. Comments,
+# blank lines and the release_order: header in the upstream file are preserved,
+# and the inserted entry is written in the same list form as its neighbours.
 set -uo pipefail
 
 local_manifest="${1:-}"
@@ -22,11 +23,15 @@ fi
 # file is rewritten with the release inserted in the right place.
 awk -v release="$release" '
 function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-function is_entry(s) { s = trim(s); return (s != "" && substr(s, 1, 1) != "#") }
+# An entry is a YAML list item. The release_order: header, comments and blank
+# lines are not, so they pass through untouched.
+function is_entry(s) { s = trim(s); return (substr(s, 1, 2) == "- ") }
+function name_of(s) { s = trim(s); sub(/^-[[:space:]]*/, "", s); return s }
+function as_entry(r) { return "  - " r }
 
 # First file: the local chain, order only.
 NR == FNR {
-  if (is_entry($0)) { local[++nlocal] = trim($0) }
+  if (is_entry($0)) { local[++nlocal] = name_of($0) }
   next
 }
 
@@ -46,7 +51,7 @@ END {
   lo = 0; hi = 0
   for (i = 1; i <= nline; i++) {
     if (!is_entry(line[i])) { continue }
-    name = trim(line[i])
+    name = name_of(line[i])
     if (name == release) { for (j = 1; j <= nline; j++) print line[j]; exit 0 }
     nentry++
     entry[nentry] = name
@@ -76,9 +81,9 @@ END {
 
   insert_at = (hi <= nentry) ? entry_line[hi] : nline + 1
   for (i = 1; i <= nline; i++) {
-    if (i == insert_at) { print release }
+    if (i == insert_at) { print as_entry(release) }
     print line[i]
   }
-  if (insert_at == nline + 1) { print release }
+  if (insert_at == nline + 1) { print as_entry(release) }
 }
 ' "$local_manifest" "$up_manifest"

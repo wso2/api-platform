@@ -94,7 +94,7 @@ in the entry.
 ### 2. Add the field
 
 ```go
-// migrate:1.3.0 behaviour-reversal
+// migrate:1.3.0 added/breaking
 //   Below 1.3.0 the gateway appended /mcp to the MCP backend upstream.
 //   This key preserves that. 1.4.0 will default it to false; set it
 //   explicitly now if you rely on either behaviour.
@@ -148,34 +148,71 @@ effective default had never moved - see **Pick the section** below.
 ### 4. Write the entry in `next.yaml`
 
 Entries are grouped by what kind of change they are. Pick the section; that IS
-the classification, and nothing on the entry repeats it:
+the classification, and nothing on the entry repeats it.
+
+**The shape is in `gateway/migrations/config/template.yaml`** - every section
+and every field, once, with a worked entry under each. Open it beside
+`next.yaml` and copy the piece you need; do not reconstruct the shape from
+memory. `README.md` beside it carries the prose rules - how to file a change, and why
+a released file is frozen.
+
+Filing is two questions, and the nesting is the two answers:
 
 ```yaml
-changes:
-  added-optional:
-    - key: router.http_listener.allow_path_case_variants
-      type: boolean
-      default: false
-      action: None. False is the existing behaviour.
+  changes:
+    added:                  # 1. what happened to the key?
+      compatible:           # 2. what does it cost?
+        - keys:
+            - key: router.http_listener.allow_path_case_variants
+              type: boolean
+              default: false
+          action: >
+            none - false is the existing behaviour.
 ```
 
-The seven sections, in the order they appear in the file:
+**Question 1, the fact** - diff the template against the previous release and
+it answers itself: `added`, `removed`, `renamed` (carries `renames`),
+`retyped` (carries `was_type`), `redefaulted` (carries `was`). A rename that
+also retypes is one `renamed` entry with a `was_type`, not two.
 
-| Section | Use it when |
-|---|---|
-| `behaviour-reversal` | the gateway behaves differently on upgrade - only possible for a key the previous template did NOT carry |
-| `added-required` | startup fails until the operator sets it |
-| `removed` | the key is gone and nothing replaces it |
-| `renamed` | renamed with **no** shim - the old name stops working |
-| `deprecated` | renamed **with** a shim - the old name still reads and warns |
-| `added-optional` | new, and the default is what the gateway already did |
-| `default` | the shipped default moved; a file that pins the old value is unaffected |
+**Question 2, the cost**, judged for an operator who does *nothing* on
+upgrade, against the config they have *today*:
 
-Only `behaviour-reversal` needs a `change:` field, because it is the one section
-that covers two verbs - a key can behave differently because it was added, or
-because it was re-defaulted. Everywhere else the section implies it.
+- `breaking` - upgrade without acting and the gateway behaves differently, or
+  refuses to start. Requires a `detail`.
+- `deprecated` - the old name is still read and warns; it breaks in a later
+  release. In practice this appears only under `renamed`.
+- `compatible` - a gateway that does nothing is unaffected.
 
-**Keep version numbers out of `detail`.** `release:` and `previous:` already
+Unsure between `breaking` and `compatible`? It is `breaking`. Being told
+nothing is needed, about work you then have to do, is the only failure here
+that hurts; the reverse costs a sentence of reading.
+
+The `version`/`spec` envelope and the two release fields are already in the
+file - you add entries under `spec.changes`, and never touch `spec.release` or
+`spec.previous`, which the promotion stamps.
+
+`action` is one field: the verb, a line or two of why, and the block to
+paste. It **opens with one of four words** - `none`, `set`, `delete`,
+`rename` - and `check-config-changelog.sh` rejects any other. The verb must
+never under-state: "nothing to do *unless* you run SQL Server" is `set`, not
+`none`.
+
+After the verb, write it the way you would tell a colleague. Indent a TOML
+block two spaces, then name the Helm route on one line. A `delete` names what
+to remove rather than what to paste; where the verb says everything, the verb
+is the whole field.
+
+Check the key against the chart's `values.yaml` before writing the Helm line.
+Most config keys are not modelled under `gateway.config` and have to go
+through `gateway.config_toml` as raw TOML, and a key whose table the chart
+already writes cannot use the passthrough at all - say so rather than printing
+a snippet that will not render.
+
+`detail` stays a separate field: `action` is what to do, `detail` is why it
+matters, and a `breaking` entry still requires one.
+
+**Keep version numbers out of `detail`.** `spec.release` and `spec.previous` already
 carry them, and these files get concatenated into one report spanning several
 releases - an operator jumping 1.0.0 straight to the newest should not have to
 read a tour of the intermediate ones. Write "beforehand" and "this release",
@@ -186,12 +223,12 @@ Give every entry a `type` - `boolean`, `int`, `float`, `string`, `duration`,
 `list`, `map`. It is inferred from the default when you leave it out, but
 declaring it is what lets a *change* of type be expressed at all.
 
-**Choosing the section is the whole job.** Picture the reader: their
+**Judging the cost is the whole job.** Picture the reader: their
 `config.toml` is the previous release's `config-template.toml`. A key their
 file carries is pinned, so moving its shipped default changes nothing for them
-- that is `default`, not `behaviour-reversal`, however alarming the diff looks.
-Only a key their file does NOT carry can change behaviour, because only then do
-they inherit the new Go default.
+- `redefaulted` / `compatible`, however alarming the diff looks. Only a key
+their file does NOT carry can change behaviour, because only then do they
+inherit the new Go default.
 
 **Read the effective default out of `pkg/config/config.go`, not the template.**
 The template is documentation. A value that moves there alone moves nothing:
@@ -209,8 +246,8 @@ by eye for the key you touched - step 3. A template that disagrees with the
 code produces a changelog entry describing a change that never happened.
 
 It diffs `config-template.toml` against the base ref and fails if a key moved
-without an entry in `next.yaml`. The same script runs in CI as the `config-changelog` job of
-**Gateway Migrations Check**, on every PR that touches the config surface.
+without an entry in `next.yaml`. The same script runs in CI as the `migration-config-changelog` job of
+**Platform Tests**, on every PR that touches the config surface.
 
 There is no baseline file to re-record: the base ref is the baseline, so there
 is nothing you can regenerate to make a failure go away. Write the entry.
@@ -245,8 +282,9 @@ moved. One key, one meaning, for its whole life.
 stops parsing, and nothing about the key looks different in a diff. If you
 cannot avoid one, declare both ends - `type:` and `was_type:` - and it renders
 as `(renamed & retyped)` in the breaking section. The schema test rejects a
-retype filed as optional: put it in `renamed`/`deprecated` when the name moved
-too, and in `behaviour-reversal` when it did not.
+retype filed as costing nothing: it goes under `renamed` when the name moved
+too and under `retyped` when it did not, and its cost is `breaking` unless
+every value that parsed before still parses.
 
 ```yaml
   renamed:
@@ -255,7 +293,8 @@ too, and in `behaviour-reversal` when it did not.
       renames:
         - from: auth.session_timeout_ms
           to: auth.session_ttl
-      action: Update your config and deployment manifests before deploying.
+      action: >
+        rename - update your config and deployment manifests before deploying.
 ```
 
 A rename needs a compatibility shim: read the old name, warn, and fail if both
@@ -273,14 +312,14 @@ and `controller.auth.basic.users` in 1.2.0 is the case it came from.
 ## At release time
 
 Not part of a normal change. **Gateway Migrations Promote** does it, promoting
-both registries in one run because both are keyed by `RELEASES`:
+both registries in one run because both are keyed by `migration.yaml`:
 
 ```bash
 make -C gateway config-changelog-promote VERSION=2026.11.0
 ```
 
 That stamps `next.yaml` as `2026.11.0.yaml` with a release header, appends the
-release to `gateway/RELEASES` if the migrations promote has not already, and
+release to `gateway/migrations/migration.yaml` if the migrations promote has not already, and
 leaves a fresh `next.yaml` whose `previous:` is the release just cut.
 
 A release that changed no config still gets a file: `next.yaml` with

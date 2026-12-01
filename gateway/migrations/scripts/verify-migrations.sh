@@ -22,12 +22,25 @@ current="$root/gateway-controller/pkg/storage/gateway-controller-db.postgres.sql
 # them; a fresh install never creates them. Not a difference to "fix".
 MOVED_OUT="websub_apis webbroker_apis webhook_secrets"
 
-# RELEASES is the chain, oldest first. Its line order is the order steps are
-# applied in - nothing here sorts or reorders it.
+# migrations/migration.yaml holds the chain, oldest first. Its entry order is
+# the order steps are applied in - nothing here sorts or reorders it.
 SOURCE_RELEASE="1.0.0"
-chain=$(grep -v '^#' "$root/RELEASES" | grep -v '^[[:space:]]*$')
+# The release chain, oldest first. One entry per line under release_order:.
+# Read with awk rather than a YAML parser: the file is a flat list of strings,
+# and a dependency on yq would have to hold for every runner this script runs on.
+chain_entries() {
+  awk '''
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^[[:space:]]*-[[:space:]]/ {
+      line = trim($0)
+      sub(/^-[[:space:]]*/, "", line)
+      if (line != "") { print line }
+    }
+  ''' "$1"
+}
+chain=$(chain_entries "$migrations/../migration.yaml")
 if ! printf '%s\n' "$chain" | grep -qx "$SOURCE_RELEASE"; then
-  echo "FAIL  $SOURCE_RELEASE is not in RELEASES" >&2
+  echo "FAIL  $SOURCE_RELEASE is not in migrations/migration.yaml" >&2
   exit 2
 fi
 
@@ -87,7 +100,7 @@ if ! db_apply chain "$source_schema"; then
 fi
 echo "built  $SOURCE_RELEASE"
 
-# Walk the chain in RELEASES order, applying the steps for every release after
+# Walk the chain in release_order order, applying the steps for every release after
 # the source. Releases at or before it are already in the source schema; the
 # past=0 gate says so explicitly rather than relying on those directories
 # happening not to exist.

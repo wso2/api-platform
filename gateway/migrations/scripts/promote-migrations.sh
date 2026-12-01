@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Promote gateway-controller migration steps from next/ into a release
-# directory, and record the release in gateway/RELEASES.
+# directory, and record the release in migrations/migration.yaml.
 #
 #   promote-migrations.sh 1.2.0
 #
@@ -11,7 +11,22 @@
 set -euo pipefail
 
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations/storage}"
-MANIFEST="${MANIFEST:-RELEASES}"
+MANIFEST="${MANIFEST:-migrations/migration.yaml}"
+
+# The release chain, oldest first. One entry per line under release_order:.
+# Read with awk rather than a YAML parser: the file is a flat list of strings,
+# and a dependency on yq would have to hold for every runner this script runs on.
+chain_entries() {
+  awk '''
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    /^[[:space:]]*-[[:space:]]/ {
+      line = trim($0)
+      sub(/^-[[:space:]]*/, "", line)
+      if (line != "") { print line }
+    }
+  ''' "$1"
+}
+
 
 raw="${1:-}"
 if [ -z "$raw" ]; then
@@ -55,7 +70,7 @@ target="$MIGRATIONS_DIR/$release"
 # unconditionally has a manifest line and no directory.
 already_promoted=false
 if [ -e "$target" ]; then already_promoted=true; fi
-if grep -qxF "$release" "$MANIFEST" 2>/dev/null; then already_promoted=true; fi
+if chain_entries "$MANIFEST" 2>/dev/null | grep -qxF "$release"; then already_promoted=true; fi
 
 if $already_promoted; then
   # A rerun is a normal thing to want: the commit can land while the upstream
@@ -96,10 +111,10 @@ done <<< "$steps"
 
 # Record the order. The chain is a declared list, not something derivable from
 # directory names or dates, so appending here is part of the promotion.
-if grep -qxF "$release" "$MANIFEST" 2>/dev/null; then
+if chain_entries "$MANIFEST" 2>/dev/null | grep -qxF "$release"; then
   echo "warning: $release already listed in $MANIFEST" >&2
 else
-  printf '%s\n' "$release" >> "$MANIFEST"
+  printf '  - %s\n' "$release" >> "$MANIFEST"
   echo "appended $release to $MANIFEST"
 fi
 

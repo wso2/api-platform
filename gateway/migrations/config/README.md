@@ -17,23 +17,23 @@ field.
 ```
 gateway/migrations/
   storage/                 the other registry: per-dialect schema steps
-  config/1.1.0.yaml        one file per release, keyed by ../../RELEASES
+  config/1.1.0.yaml        one file per release, keyed by ../migration.yaml
   config/1.2.0.yaml
   config/2026.10.0.yaml
   config/next.yaml         the release being built; promoted on release
 ```
 
-`config/` is keyed by `gateway/RELEASES`, the same list the schema steps in
+`config/` is keyed by `gateway/migrations/migration.yaml`, the same list the schema steps in
 `gateway/migrations/` are keyed by - one place, one order, because release tags
 cannot be sorted (`1.2.0` against `1.10.0` needs semver, a date tag does not
-order against semver at all). A release appears in `RELEASES` if it changed
+order against semver at all). A release appears in `release_order` if it changed
 either registry, so a release may have a changelog here and no migrations
 directory, or the reverse.
 
-The first entry in `RELEASES` is the baseline. Nothing upgrades to it, so it has
+The first entry in `release_order` is the baseline. Nothing upgrades to it, so it has
 no changelog, exactly as it has no migrations directory.
 
-`next.yaml` is not a release and is not in `RELEASES`. It is the accumulating
+`next.yaml` is not a release and is not in `release_order`. It is the accumulating
 entry for the release being built, the same role `storage/next/` plays for
 the schema.
 
@@ -43,19 +43,18 @@ the schema.
 `config-template.toml`.** Every entry answers one question for them: *given my
 file, what changes when I upgrade?*
 
-That premise decides the classification, so get it right before picking a
-section:
+That premise decides the cost, so get it right before filing:
 
 - **A key their file carries is pinned.** The shipped default can move
-  underneath it and their gateway goes on doing exactly what it did. That is a
-  `default` entry - advisory, "the recommended value is now X" - never a
-  behaviour change, however alarming the diff looks.
-- **A key their file does not carry is inherited.** They silently take whatever
-  the Go default is. If that default encodes new behaviour, *this* is the
-  `behaviour-reversal`.
+  underneath it and their gateway goes on doing exactly what it did. That is
+  `redefaulted` / `compatible` - advisory, "the recommended value is now
+  X" - however alarming the diff looks.
+- **A key their file does not carry is inherited.** They silently take
+  whatever the Go default is. If that default encodes new behaviour, it is
+  `breaking`.
 
-So the test for `behaviour-reversal` is mechanical: was the key absent from the
-previous release's template, and does its Go default differ from what the
+So the test for `breaking` on a new key is mechanical: was the key absent from
+the previous release's template, and does its Go default differ from what the
 gateway did before? `mcp.append_resource_path_to_backend` in 1.2.0 is the
 worked example - absent from the 1.1.0 template, Go default `false`, and the
 gateway used to append `/mcp`.
@@ -102,68 +101,179 @@ so they can tell whether they need the replacement.
 
 ## Schema
 
-A changelog groups its entries by **what kind of change each is**. The section
-is the classification - an entry does not carry a `class` field, it sits under
-one. That is the whole shape:
+**`template.yaml` beside this file is the shape** - every heading, every
+field, one worked entry each. It is in no release chain and the checks skip it;
+copy from it rather than reconstructing an entry by hand. What follows is why
+the shape is what it is.
+
+
+Every file carries a `version` and puts everything else under `spec`, so a later
+change to the shape can be made by adding `v2` beside `v1` rather than by
+rewriting files an operator already reads. `version` is the schema's version,
+not the gateway's - `spec.release` is the gateway release.
+
+Within `spec.changes`, entries are grouped by **what kind of change each is**.
+The section is the classification - an entry does not carry a `class` field, it
+sits under one. That is the whole shape:
 
 ```yaml
-release: "1.2.0"
-previous: "1.1.0"
+version: v1
+spec:
+  release: "1.2.0"
+  previous: "1.1.0"
 
-changes:
+  changes:
 
-  # Changes what a running gateway does. Decide before upgrading.
-  behaviour-reversal:
-    - key: mcp.append_resource_path_to_backend
-      change: added
-      type: boolean
-      default: false
-      action: Set it to true to keep pre-1.2.0 routing for MCP APIs.
-      detail: >
-        Below 1.2.0 the gateway appended the resource path to the MCP
-        backend upstream.
+    # Keys that did not exist before.
+    added:
 
-  # Delete these. Nothing replaces them.
-  removed:
-    - key: analytics.grpc_event_server.server_port
-      action: Drop it. collector.server listens on a Unix socket.
+      # Upgrade without acting and the gateway behaves differently.
+      breaking:
+        - keys:
+            - key: mcp.append_resource_path_to_backend
+              type: boolean
+              default: false
+          action: |
+            set - true keeps pre-1.2.0 routing for MCP APIs.
 
-  # New. Every default is what the gateway already did.
-  added-optional:
-    - key: router.http_listener.allow_path_case_variants
-      type: boolean
-      default: false
-      action: None. False is the existing behaviour.
+              [mcp]
+              append_resource_path_to_backend = true
+
+            Helm: gateway.config.mcp.append_resource_path_to_backend
+          detail: >
+            Below 1.2.0 the gateway appended the resource path to the MCP
+            backend upstream.
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: router.http_listener.allow_path_case_variants
+              type: boolean
+              default: false
+          action: >
+            none - false is the existing behaviour.
+
+    # Keys that existed and are gone. Nothing replaces them.
+    removed:
+      breaking:
+        - keys:
+            - key: analytics.grpc_event_server.server_port
+          action: |
+            delete - collector.server listens on a Unix socket instead.
+
+            Drop server_port from [analytics.grpc_event_server].
 ```
 
-### The seven sections
+### `action` is one field
 
-In the order they are read, and the order they appear in the file. The order is
-declared once, in the table below, and the file follows it.
+`action` is the whole answer for an operator: the verb, a line or two of why,
+and the block to paste. One field rather than three, because that is how it
+gets read - nobody reads a `description` and then hunts for the `apply` that
+belongs to it.
 
-| Section | Costs the operator | Rendered under |
-|---|---|---|
-| `behaviour-reversal` | a decision; the gateway behaves differently on upgrade. Only possible for a key absent from the previous template | Breaking Changes |
-| `added-required` | a decision; startup fails until they make it | Breaking Changes |
-| `removed` | delete the key, nothing replaces it. A leftover does not stop the gateway - see below | Breaking Changes |
-| `renamed` | rename it; the old name is **not** read | Breaking Changes |
-| `deprecated` | rename it eventually; the old name still works and warns | Deprecations |
-| `added-optional` | nothing - the default is what the gateway already did | New Options |
-| `default` | nothing - their file pins the old value; the shipped default moved | New Options |
+It **opens with one of four words**, the machine-readable half: a release
+report groups by it, and `none` across a whole release is a fact an operator
+can act on without reading a sentence. `check-config-changelog.sh` reads that
+first word and rejects anything else.
 
-`added-optional` and `default` are the two that mean "read no further". Putting
-a behaviour change in either is the one failure this registry cannot catch for
-you. Everything else it checks.
+| Verb | Means |
+|---|---|
+| `none` | no edit to their file is required, in any configuration |
+| `set` | set or change a value - possibly only when a stated condition holds |
+| `delete` | remove the key from their file |
+| `rename` | move the key or section to its new name |
 
-The difference between `renamed` and `deprecated` is whether a compatibility
-shim reads the old name. With one, the operator has until the shim is removed;
-without one, their gateway cannot read its own config. `common/configcompat` is
-where the shims live - `MigrateDestinationGuard` is the worked example.
+A verb must never under-state. An entry that is "nothing to do *unless* you
+run SQL Server" is `set`, not `none`: being told `none` about something you
+then have to do is the one failure that matters here, and the reverse costs a
+sentence of reading.
+
+After the verb, write it the way you would tell a colleague. Indent a TOML
+block two spaces so it reads as a block, and name the Helm route on one line
+after it. A `delete` names what to remove rather than what to paste. Where the
+verb says everything, the verb is the whole field.
+
+The Helm line is not mechanical: the chart models only part of `config.toml`
+under `gateway.config`, everything else goes through the `gateway.config_toml`
+raw-TOML passthrough, and a key whose table the chart already emits cannot use
+the passthrough at all (duplicate table). Check the chart's `values.yaml`
+before writing it, and say plainly when a key cannot be set through the chart
+at all.
+
+`detail` stays separate: `action` is what to do, `detail` is why it matters,
+and a `breaking` entry still requires one.
+
+| Field | Is |
+|---|---|
+| `version` | the schema version of this file. `v1` is the only one. |
+| `spec.release` | the release this file describes upgrading **into**. `next` until it is promoted. |
+| `spec.previous` | the release it describes upgrading **from** - the previous entry in `../migration.yaml`. |
+| `spec.changes` | the entries, nested change-then-cost as below. `{}` when the release changed no config. |
+
+### Filing an entry: two questions
+
+An entry is nested under two headings, and each has a single right answer:
+
+```
+changes:
+  <what happened to the key>:    added | removed | renamed | retyped | redefaulted
+    <what it costs>:             breaking | deprecated | compatible
+      - keys: ...
+```
+
+Earlier versions had one flat list of seven sections, which tangled the two: a
+key that was *added* could land in `added-optional`, `added-required` or
+`behaviour-reversal` depending on a judgment, and a moved default in either
+`default` or `behaviour-reversal`. There was no single question whose answer
+picked the section. Now there are two, asked separately.
+
+**Question 1 - what happened to the key?** A fact. Diff this release's
+`config-template.toml` against the previous one and it answers itself.
+
+| | |
+|---|---|
+| `added` | the key did not exist before |
+| `removed` | it existed and is gone; nothing replaces it |
+| `renamed` | it moved to a new name. Carries `renames`, not `keys` |
+| `retyped` | it kept its name and changed shape. Carries `was_type` |
+| `redefaulted` | it kept its name; the shipped default moved. Carries `was` |
+
+A rename that also retypes is one `renamed` entry with a `was_type` on it, not
+two entries.
+
+**Question 2 - what does it cost?** Judged for an operator who does *nothing*
+on upgrade, against the config they have *today*.
+
+| | |
+|---|---|
+| `breaking` | upgrade without acting and the gateway behaves differently, or refuses to start. Requires a `detail`. |
+| `deprecated` | the old name is still read and warns; it breaks in a later release. In practice this appears only under `renamed`. |
+| `compatible` | a gateway that does nothing is unaffected. Most entries land here, and that is the point. |
+
+If you are unsure between `breaking` and `compatible`, it is `breaking`: being
+told nothing is needed, about something you then have to do, is the only
+failure here that hurts, and the reverse costs a sentence of reading. Filing
+real work under `compatible` is the one mistake no tooling can catch.
+
+An operator looking for work searches for `breaking:`. It can appear under any
+change, which is the cost of grouping by what happened first - in exchange,
+everything about a rename, or about a moved default, sits in one place.
+
+Three things that used to be separate headings are not any more, because they
+were answers to the *other* question. "Startup fails until they set it" and
+"the gateway silently behaves differently" are both `added` / `breaking` -
+which kind of breakage belongs in `action` and `detail`, not in the shape of
+the file. And `deprecated` is no longer a kind of change: it is `renamed` with
+a compatibility shim behind it, which is the only thing that ever
+distinguished it from a plain rename. `common/configcompat` is where the shims
+live - `MigrateDestinationGuard` is the worked example.
 
 ### Naming the keys
 
-`key` names one. `keys` is a list of them, for siblings that share an action -
-a whole new section added at once.
+**Every entry carries `keys`, a list, even when there is one key in it.** One
+shape for every entry means a reader - and a renderer - never has to handle two,
+and an entry that grows a second key is an added line rather than a restructure.
+There is no bare `key:` directly under an entry.
 
 **Every key carries its own `default` and `was`**, whether alone or in a list.
 A grouped entry is a shared *explanation*, never a shared value: an operator
@@ -171,29 +281,34 @@ looking up `controller.server.tls.ciphers` needs to see that its default is
 `""`, not a prose summary of the section it belongs to.
 
 ```yaml
-  added-optional:
-    - keys:
-        - key: controller.server.tls.enabled
-          type: boolean
-          default: false
-        - key: controller.server.tls.port
-          type: int
-          default: 9093
-        - key: controller.server.tls.ciphers
-          type: string
-          default: '""'
-      action: >
-        None. Off by default and no certificate is provisioned.
+    added:
+      compatible:
+        - keys:
+            - key: controller.server.tls.enabled
+              type: boolean
+              default: false
+            - key: controller.server.tls.port
+              type: int
+              default: 9093
+            - key: controller.server.tls.ciphers
+              type: string
+              default: '""'
+          action: >
+            none - off by default, and no certificate is provisioned.
 ```
 
 A rename uses neither, carrying `renames` - a list of `from`/`to` pairs:
 
 ```yaml
-  deprecated:
-    - renames:
-        - from: controller.http_client.ssrf.preset
-          to: controller.http_client.destination_guard.preset
-      action: Rename the section. Each key keeps its name and value.
+    renamed:
+      deprecated:
+        - renames:
+            - from: controller.http_client.ssrf.preset
+              to: controller.http_client.destination_guard.preset
+          action: |
+            rename - each key keeps its name and value.
+
+            Helm: the same section, renamed, under gateway.config_toml.
 ```
 
 Both halves are named because both are checked: `from` had to exist before and
@@ -207,18 +322,14 @@ whether a `was:` is a key or a value.
 
 ### Fields
 
-Field names are the same on a `keys:` item as on a bare entry.
-
 | Field | Where | Meaning |
 |---|---|---|
-| `key` / `keys` / `renames` | entry | what moved |
+| `keys` / `renames` | entry | what moved. `keys` is always a list, even of one |
 | `type` | key | the shape to write: `boolean`, `int`, `float`, `string`, `duration`, `list`, `map` |
 | `default` | key | the effective default after this release |
 | `was` | key | the previous default. Only where it changed |
 | `was_type` | key | the previous shape. Only where it changed - see Retypes |
-| `change` | entry, `behaviour-reversal` only | `added` or `default` - the one case the section cannot imply |
-| `required` | entry | only written when `true`; `added-required` implies it |
-| `action` | entry | what the operator does. `None.` is a real answer |
+| `action` | entry | the verb, why, and the block to paste - one field |
 | `detail` | entry | why, and what changes if they do nothing. No version numbers - see below |
 
 Everything derivable is left out. There is no `class` field - the section is
@@ -232,19 +343,23 @@ meaning and its default, because the value already in the operator's file stops
 parsing. Declare both ends:
 
 ```yaml
-  renamed:
-    - type: duration
-      was_type: int
-      renames:
-        - from: auth.session_timeout_ms
-          to: auth.session_ttl
-      action: Update your config and deployment manifests before deploying.
+    renamed:
+      breaking:
+        - type: duration
+          was_type: int
+          renames:
+            - from: auth.session_timeout_ms
+              to: auth.session_ttl
+          action: >
+            rename - update your config and deployment manifests before
+            deploying.
 ```
 
 That renders as `(renamed & retyped)` with a `Type: int → duration` line.
-A retype belongs in `renamed`/`deprecated` when the name moved too, and in
-`behaviour-reversal` when it did not. Never in `added-optional` or `default` -
-there is no shape of this change that costs the operator nothing.
+A retype goes under `renamed` when the name moved too, and under `retyped`
+when it did not. Its cost is `breaking` unless every value that parsed before
+still parses - a widening that absorbs the old spelling can be `compatible`,
+a narrowing never is.
 
 A `type` with no `was_type` is just an annotation, and most entries carry one.
 It is inferred from the default when absent, so an entry that omits it still
@@ -261,7 +376,7 @@ renders a type; declaring it is what makes a *change* of type expressible.
 | `type` | any | the shape to write: `boolean`, `int`, `float`, `string`, `duration`, `list`, `map` |
 | `was_type` | a retype | the previous shape. Set it only when it changed |
 | `action` | always | what the operator does. `none` is a real answer |
-| `detail` | `default`, `behaviour-reversal` | why, and what changes if they do nothing |
+| `detail` | required on `breaking` | why, and what changes if they do nothing |
 
 ## What is checked
 
@@ -275,7 +390,7 @@ bash gateway/migrations/scripts/check-config-changelog.sh origin/main
 
 | Rule | Where |
 |---|---|
-| a key added, removed or re-defaulted in `config-template.toml` appears in `next.yaml` | `check-config-changelog.sh`, run by the `config-changelog` job of **Gateway Migrations Check**, on every PR touching the config surface |
+| a key added, removed or re-defaulted in `config-template.toml` appears in `next.yaml` | `check-config-changelog.sh`, run by the `migration-config-changelog` job of **Platform Tests**, on every PR touching the config surface |
 | a released changelog is never edited | same script, same workflow |
 | one file per release, and `next.yaml` always present | `TestConfigChangelogMatchesTheChain` in `gateway-controller/pkg/storage` - the chain test, which reads this directory from the other side |
 
@@ -290,22 +405,23 @@ which is the usual way a check like this gets silently disabled.
 
 ### What the check cannot do for you
 
-It knows a key moved. It does not know whether you put it in the right section,
-and that is the entire judgement: `added-optional` and `default` mean "read no
-further", and filing a behaviour change under either is the one failure no
-tooling catches. The `changing-gateway-config` skill is what gets that right.
+It knows a key moved, and it knows the `action` opens with a real verb. It
+does not know whether you judged the cost right - `compatible` means "read no
+further", and filing real work under it is the one failure no tooling
+catches. What happened to the key it could in principle check; what it costs
+an operator it cannot. The `changing-gateway-config` skill is what gets that right.
 
 ## At release time
 
 **Gateway Migrations Promote** runs both promotions in one job, because both
-registries are keyed by `RELEASES`:
+registries are keyed by `migration.yaml`:
 
 ```
 make -C gateway config-changelog-promote VERSION=2026.11.0
 ```
 
 That stamps `next.yaml` as `2026.11.0.yaml`, gives it a release header, appends
-the release to `RELEASES` if the migrations promote has not already, and leaves
+the release to `migration.yaml` if the migrations promote has not already, and leaves
 a fresh `next.yaml` whose `previous:` is the release just cut.
 
 Like the schema steps, a release that changed no config still gets a file -

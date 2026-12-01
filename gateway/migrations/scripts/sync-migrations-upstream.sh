@@ -19,7 +19,7 @@ UPSTREAM_REPO="${UPSTREAM_REPO:-wso2/api-platform}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
 MIGRATIONS_REL="gateway/migrations/storage"
 CONFIG_REL="gateway/migrations/config"
-MANIFEST_REL="gateway/RELEASES"
+MANIFEST_REL="gateway/migrations/migration.yaml"
 
 raw="${1:-}"
 if [ -z "$raw" ]; then

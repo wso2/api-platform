@@ -1,150 +1,161 @@
 # Config changes an operator upgrading 1.0.0 -> 1.1.0 has to make.
 # Schema: ../README.md
-release: 1.1.0
-previous: 1.0.0
+version: v1
+spec:
+  release: 1.1.0
+  previous: 1.0.0
 
-changes:
+  changes:
 
-  # Delete these. Nothing replaces them.
-  # A leftover key here does NOT stop the gateway: unknown keys are ignored
-  # everywhere except controller.health, controller.health.database and
-  # router.health, which reject them. So the risk is the quieter one - the
-  # value sits in your file looking active and is never read.
-  removed:
-    - keys:
-        - key: router.access_logs.json_fields.response_flags_long
-          type: string
-          was: '"%RESPONSE_FLAGS_LONG%"'
-        - key: router.access_logs.json_fields.upstream_cluster
-          type: string
-          was: '"%UPSTREAM_CLUSTER%"'
-      action: >
-        None required - they left the default set, but json_fields is a merged
-        map, so a copy in your own file keeps emitting exactly as before.
-        Delete them only if you no longer want the fields; nothing replaces
-        them, and the Envoy operator both map to is unchanged.
+    # Keys that did not exist before.
+    added:
 
-  # New. Every default is what the gateway already did.
-  added-optional:
-    - keys:
-        - key: router.access_logs.json_fields.connTrmDtl
-          type: string
-          default: '"%CONNECTION_TERMINATION_DETAILS%"'
-        - key: router.access_logs.json_fields.reqDur
-          type: string
-          default: '"%REQUEST_DURATION%"'
-        - key: router.access_logs.json_fields.reqTxDur
-          type: string
-          default: '"%REQUEST_TX_DURATION%"'
-        - key: router.access_logs.json_fields.respCdDtl
-          type: string
-          default: '"%RESPONSE_CODE_DETAILS%"'
-        - key: router.access_logs.json_fields.respDur
-          type: string
-          default: '"%RESPONSE_DURATION%"'
-        - key: router.access_logs.json_fields.respTxDur
-          type: string
-          default: '"%RESPONSE_TX_DURATION%"'
-        - key: router.access_logs.json_fields.upPath
-          type: string
-          default: '"%REQ(:PATH)%"'
-        - key: router.access_logs.json_fields.upProto
-          type: string
-          default: '"%UPSTREAM_PROTOCOL%"'
-      action: >
-        None. New fields in the default set - connection termination detail, the
-        four request/response duration breakdowns, response-code detail,
-        upstream path and protocol. Present only if you do not override
-        json_fields yourself.
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: router.access_logs.json_fields.connTrmDtl
+              type: string
+              default: '"%CONNECTION_TERMINATION_DETAILS%"'
+            - key: router.access_logs.json_fields.reqDur
+              type: string
+              default: '"%REQUEST_DURATION%"'
+            - key: router.access_logs.json_fields.reqTxDur
+              type: string
+              default: '"%REQUEST_TX_DURATION%"'
+            - key: router.access_logs.json_fields.respCdDtl
+              type: string
+              default: '"%RESPONSE_CODE_DETAILS%"'
+            - key: router.access_logs.json_fields.respDur
+              type: string
+              default: '"%RESPONSE_DURATION%"'
+            - key: router.access_logs.json_fields.respTxDur
+              type: string
+              default: '"%RESPONSE_TX_DURATION%"'
+            - key: router.access_logs.json_fields.upPath
+              type: string
+              default: '"%REQ(:PATH)%"'
+            - key: router.access_logs.json_fields.upProto
+              type: string
+              default: '"%UPSTREAM_PROTOCOL%"'
+          action: |
+            none - new fields in the default set: connection termination, the duration
+            breakdowns, response-code detail, upstream path and protocol. You get them
+            unless you override json_fields yourself.
+        - keys:
+            - key: immutable_gateway.enabled
+              type: boolean
+              default: false
+          action: |
+            none - off keeps 1.0.0 behaviour: artifacts come from the control plane or
+            the management API and stay mutable.
+        - keys:
+            - key: immutable_gateway.artifacts_dir
+              type: string
+              default: '"/etc/api-platform-gateway/immutable_gateway/artifacts"'
+          action: |
+            set - only if immutable_gateway.enabled is true. Point it at the mount
+            holding this gateway's artifacts.
 
-    - key: immutable_gateway.enabled
-      type: boolean
-      default: false
-      action: >
-        None. Off preserves 1.0.0 behaviour - artifacts come from the control
-        plane or the management API and stay mutable.
+              [immutable_gateway]
+              artifacts_dir = "/mnt/gateway-artifacts"
 
-    - key: immutable_gateway.artifacts_dir
-      type: string
-      default: '"/etc/api-platform-gateway/immutable_gateway/artifacts"'
-      action: >
-        None unless immutable_gateway.enabled is true, in which case point it at
-        the mount holding the artifacts this gateway serves.
+            Helm: gateway.config.immutable_gateway.artifacts_dir
 
-  # Same key, same meaning, new default. Your own file pins the old value, so
-  # nothing changes until you choose to follow.
-  default:
-    - keys:
-        - key: router.access_logs.json_fields.authority
-        - key: router.access_logs.json_fields.bytes_received
-        - key: router.access_logs.json_fields.bytes_sent
-        - key: router.access_logs.json_fields.duration
-        - key: router.access_logs.json_fields.method
-        - key: router.access_logs.json_fields.protocol
-        - key: router.access_logs.json_fields.request_id
-        - key: router.access_logs.json_fields.response_code
-        - key: router.access_logs.json_fields.response_flags
-        - key: router.access_logs.json_fields.start_time
-        - key: router.access_logs.json_fields.upstream_host
-        - key: router.access_logs.json_fields.upstream_service_time
-        - key: router.access_logs.json_fields.user_agent
-        - key: router.access_logs.json_fields.x_forwarded_for
-        - key: router.access_logs.json_fields.host
-        - key: router.access_logs.json_fields.bytesRx
-        - key: router.access_logs.json_fields.bytesTx
-        - key: router.access_logs.json_fields.dur
-        - key: router.access_logs.json_fields.meth
-        - key: router.access_logs.json_fields.proto
-        - key: router.access_logs.json_fields.reqId
-        - key: router.access_logs.json_fields.respCd
-        - key: router.access_logs.json_fields.respFlg
-        - key: router.access_logs.json_fields.t
-        - key: router.access_logs.json_fields.upHost
-        - key: router.access_logs.json_fields.upSvcT
-        - key: router.access_logs.json_fields.ua
-        - key: router.access_logs.json_fields.xff
-      action: >
-        Delete the old names from your json_fields, or your log lines carry
-        every value twice. The map merges into the default set rather than
-        replacing it: your own keys are kept, a key with the same name as a
-        default overrides that default's value, and a default you leave out
-        comes back - omitting a name cannot remove a field. So deleting
-        authority drops it, while deleting host does not. The pairs are
-        authority/host, bytes_received/bytesRx, bytes_sent/bytesTx,
-        duration/dur, method/meth, protocol/proto, request_id/reqId,
-        response_code/respCd, response_flags/respFlg, start_time/t,
-        upstream_host/upHost, upstream_service_time/upSvcT, user_agent/ua and
-        x_forwarded_for/xff - same Envoy operator either side, only the label
-        differs.
+    # Keys that existed and are gone. Nothing replaces them.
+    removed:
 
-    - keys:
-        - key: controller.logging.format
-          type: string
-          was: '"json"'
-          default: '"text"'
-        - key: policy_engine.logging.format
-          type: string
-          was: '"json"'
-          default: '"text"'
-        - key: router.access_logs.format
-          type: string
-          was: '"json"'
-          default: '"text"'
-      action: >
-        None. Your config pins "json" and keeps emitting JSON on all three.
-        1.1.0 ships "text" instead, chosen for a first-run console experience.
-        Follow it only if you want human-readable logs; a deployment that ships
-        its logs anywhere wants to stay on "json".
-      detail: >
-        The code default was already "text" beforehand - what moved is the value
-        the shipped template carries, so this reaches you only if you adopt the
-        new template or delete the key from your own.
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: router.access_logs.json_fields.response_flags_long
+              type: string
+              was: '"%RESPONSE_FLAGS_LONG%"'
+            - key: router.access_logs.json_fields.upstream_cluster
+              type: string
+              was: '"%UPSTREAM_CLUSTER%"'
+          action: |
+            none - the default set still emits them, and json_fields merges, so your own
+            copy keeps working. Delete them only if you want the fields gone.
 
-    - key: policy_configurations.llm_cost_v1.pricing_file
-      type: string
-      was: '"/home/wso2/conf/llm-pricing/model_prices.json"'
-      default: '"/etc/policy-engine/llm-pricing/model_prices.json"'
-      action: >
-        None, unless you mounted your own pricing file at the old path - then
-        either move it or set the key to where it already is. The file ships in
-        the image at the new path.
+    # Keys that kept their name; the shipped default moved.
+    redefaulted:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: router.access_logs.json_fields.authority
+            - key: router.access_logs.json_fields.bytes_received
+            - key: router.access_logs.json_fields.bytes_sent
+            - key: router.access_logs.json_fields.duration
+            - key: router.access_logs.json_fields.method
+            - key: router.access_logs.json_fields.protocol
+            - key: router.access_logs.json_fields.request_id
+            - key: router.access_logs.json_fields.response_code
+            - key: router.access_logs.json_fields.response_flags
+            - key: router.access_logs.json_fields.start_time
+            - key: router.access_logs.json_fields.upstream_host
+            - key: router.access_logs.json_fields.upstream_service_time
+            - key: router.access_logs.json_fields.user_agent
+            - key: router.access_logs.json_fields.x_forwarded_for
+            - key: router.access_logs.json_fields.host
+            - key: router.access_logs.json_fields.bytesRx
+            - key: router.access_logs.json_fields.bytesTx
+            - key: router.access_logs.json_fields.dur
+            - key: router.access_logs.json_fields.meth
+            - key: router.access_logs.json_fields.proto
+            - key: router.access_logs.json_fields.reqId
+            - key: router.access_logs.json_fields.respCd
+            - key: router.access_logs.json_fields.respFlg
+            - key: router.access_logs.json_fields.t
+            - key: router.access_logs.json_fields.upHost
+            - key: router.access_logs.json_fields.upSvcT
+            - key: router.access_logs.json_fields.ua
+            - key: router.access_logs.json_fields.xff
+          action: |
+            delete - the old long names, or every value is logged twice. json_fields
+            merges into the default set, so leaving authority in keeps it alongside host.
+            The pairs are authority/host, bytes_received/bytesRx, bytes_sent/bytesTx,
+            duration/dur, method/meth, protocol/proto, request_id/reqId,
+            response_code/respCd, response_flags/respFlg, start_time/t,
+            upstream_host/upHost, upstream_service_time/upSvcT, user_agent/ua,
+            x_forwarded_for/xff - same Envoy operator, shorter label.
+
+            Drop the left-hand name of each pair from [router.access_logs.json_fields],
+            in config.toml or under gateway.config.router.access_logs.json_fields.
+        - keys:
+            - key: policy_configurations.llm_cost_v1.pricing_file
+              type: string
+              was: '"/home/wso2/conf/llm-pricing/model_prices.json"'
+              default: '"/etc/policy-engine/llm-pricing/model_prices.json"'
+          action: |
+            set - only if you mounted your own pricing file at the old path. Move it, or
+            point the key at where it already is; the shipped file moved.
+
+              [policy_configurations.llm_cost_v1]
+              pricing_file = "/home/wso2/conf/llm-pricing/model_prices.json"
+
+            Helm: the same block under gateway.config_toml.
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: controller.logging.format
+              type: string
+              was: '"json"'
+              default: '"text"'
+            - key: policy_engine.logging.format
+              type: string
+              was: '"json"'
+              default: '"text"'
+            - key: router.access_logs.format
+              type: string
+              was: '"json"'
+              default: '"text"'
+          action: |
+            none - your file pins "json" and keeps emitting JSON. 1.1.0 ships "text" for
+            a nicer first run; stay on "json" if you ship logs anywhere.
+          detail: >
+            The code default was already "text" beforehand - what moved is the value
+            the shipped template carries, so this reaches you only if you adopt the
+            new template or delete the key from your own.
