@@ -223,9 +223,10 @@ func (c *Client) deployModelKind(lane modelLane, id, deploymentID string, perfor
 		slog.String("correlation_id", correlationID),
 	)
 
-	failWith := func(code string) {
-		c.sendDeploymentAck(deploymentID, id, lane.ackType, "deploy", "failed", performedAt, code)
+	failWithMessage := func(code, message string) {
+		c.sendDeploymentAckWithMessage(deploymentID, id, lane.ackType, "deploy", "failed", performedAt, code, message)
 	}
+	failWith := func(code string) { failWithMessage(code, "") }
 	fail := func() { failWith(ackCodeGatewayProcessingError) }
 
 	if c.llmDeploymentService == nil || c.apiUtilsService == nil {
@@ -281,7 +282,9 @@ func (c *Client) deployModelKind(lane modelLane, id, deploymentID string, perfor
 			slog.String(lane.idAttr, id),
 			slog.Any("error", err),
 		)
-		failWith(lane.failureCode(err))
+		// The ack carries the validation errors, which name the endpoint, target and provider, so the control
+		// plane can say what to fix without the gateway's log.
+		failWithMessage(lane.failureCode(err), err.Error())
 		return
 	}
 

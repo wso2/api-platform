@@ -143,6 +143,7 @@ type Client struct {
 	wg                          sync.WaitGroup
 	writeMu                     sync.Mutex // serializes writes to the WebSocket connection
 	store                       *storage.ConfigStore
+	modelServing                ModelServingSource // where Models are served; nil until main wires the compiler
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
 	parser                      *config.Parser
@@ -616,6 +617,7 @@ func (c *Client) Connect() error {
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
+			c.resendModelServing()
 		}(gatewayID)
 	})
 
@@ -641,6 +643,7 @@ func (c *Client) Connect() error {
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
 			c.syncBudgets()
+			c.resendModelServing()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -848,6 +851,15 @@ func (c *Client) sendMessage(message []byte) error {
 
 // sendDeploymentAck sends a deployment acknowledgement message back to the control plane
 func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, action, status string, performedAt time.Time, errorCode string) {
+	c.sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status, performedAt, errorCode, "")
+}
+
+// maxAckErrorMessage bounds the detail a failed ack carries.
+const maxAckErrorMessage = 2000
+
+// sendDeploymentAckWithMessage is sendDeploymentAck with the failure's detail.
+func (c *Client) sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status string,
+	performedAt time.Time, errorCode, errorMessage string) {
 	// Skip ack if control plane is not configured — no connection will be active.
 	if c.config.Host == "" {
 		return
@@ -862,6 +874,7 @@ func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, actio
 			Status:       status,
 			PerformedAt:  performedAt,
 			ErrorCode:    errorCode,
+			ErrorMessage: truncateRunes(errorMessage, maxAckErrorMessage),
 		},
 	}
 
@@ -5053,4 +5066,13 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 		slog.String("gateway_id", gatewayID),
 		slog.Int("policy_count", len(policies)),
 	)
+}
+
+// truncateRunes cuts s to at most n runes, marking the cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }

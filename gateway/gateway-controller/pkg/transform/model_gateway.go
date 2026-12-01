@@ -83,6 +83,37 @@ type ModelGatewayCompiler struct {
 	// handle, then Model handle.
 	mu         sync.Mutex
 	lastStatus map[string]map[string]ModelCompileStatus
+
+	// servingObserver, when set, is told the handles of the Models whose serving on some endpoint changed: one
+	// newly left out, one served again, or one whose reason changed. It is called outside mu.
+	servingObserver func(modelHandles []string)
+}
+
+// ModelNotServed is one endpoint a Model names but is not served on, and why.
+type ModelNotServed struct {
+	Endpoint string `json:"endpoint"`
+	Reason   string `json:"reason"`
+}
+
+// SetServingObserver sets who is told when a Model starts or stops being served on an endpoint.
+func (c *ModelGatewayCompiler) SetServingObserver(fn func(modelHandles []string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.servingObserver = fn
+}
+
+// NotServed returns the endpoints among endpoints that last compiled without the Model, with the reason, in the
+// order given. An endpoint not compiled yet is left out: nothing is known about it.
+func (c *ModelGatewayCompiler) NotServed(modelHandle string, endpoints []string) []ModelNotServed {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []ModelNotServed{}
+	for _, e := range endpoints {
+		if s, ok := c.lastStatus[e][modelHandle]; ok && !s.Served {
+			out = append(out, ModelNotServed{Endpoint: e, Reason: s.Reason})
+		}
+	}
+	return out
 }
 
 // NewModelGatewayCompiler creates the model endpoint compiler.
@@ -735,14 +766,28 @@ func (c *ModelGatewayCompiler) maxRequestBodyBytes() int64 {
 // endpoint, or whose warning changed, once, rather than on every snapshot that
 // recompiles the endpoint.
 func (c *ModelGatewayCompiler) logStatusChanges(endpoint string, statuses []ModelCompileStatus) {
+	var changed []string
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	observer := c.servingObserver
+	defer func() {
+		c.mu.Unlock()
+		if observer != nil && len(changed) > 0 {
+			observer(changed)
+		}
+	}()
 	previous := c.lastStatus[endpoint]
 	current := make(map[string]ModelCompileStatus, len(statuses))
 	for _, s := range statuses {
 		current[s.Handle] = s
-		if prev, seen := previous[s.Handle]; seen && prev == s {
+		prev, seen := previous[s.Handle]
+		if seen && prev == s {
 			continue
+		}
+		// A served Model seen for the first time is the normal case and changes nothing to report.
+		if seen || !s.Served {
+			if !seen || prev.Served != s.Served || prev.Reason != s.Reason {
+				changed = append(changed, s.Handle)
+			}
 		}
 		switch {
 		case !s.Served:
@@ -754,6 +799,12 @@ func (c *ModelGatewayCompiler) logStatusChanges(endpoint string, statuses []Mode
 		default:
 			slog.Info("Model is served on this model endpoint", slog.String("endpoint", endpoint),
 				slog.String("model", s.Handle))
+		}
+	}
+	// A Model left out before that no longer names the endpoint (or was undeployed) is no longer left out here.
+	for handle, prev := range previous {
+		if _, still := current[handle]; !still && !prev.Served {
+			changed = append(changed, handle)
 		}
 	}
 	c.lastStatus[endpoint] = current
