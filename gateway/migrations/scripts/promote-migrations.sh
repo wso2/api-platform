@@ -51,6 +51,22 @@ if [ "$written" = false ]; then
   exit 0
 fi
 
+# A release listed in the manifest has already been promoted. Its step
+# directory is NOT a reliable marker of that: a release that changed no schema
+# creates none, so the target check below cannot see it. Without this, a rerun
+# after such a release promotes whatever next/ now holds - work meant for a
+# LATER release - into the released one, and resets next/, losing its home.
+#
+# next/ being empty is handled above and exits 0, so reaching here with the
+# release already listed means there is genuinely new work aimed at the wrong
+# release.
+if grep -qxF "$release" "$MANIFEST" 2>/dev/null; then
+  echo "error: $release is already in $MANIFEST - it was already promoted," >&2
+  echo "       and next/ holds new statements. Those belong to a later" >&2
+  echo "       release; promote them under its own name." >&2
+  exit 1
+fi
+
 target="$MIGRATIONS_DIR/$release"
 if [ -e "$target" ]; then
   echo "error: $target already exists - $release was already promoted" >&2

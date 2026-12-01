@@ -19,9 +19,10 @@ changes:
           type: string
           was: '"%UPSTREAM_CLUSTER%"'
       action: >
-        Drop them. They are not in the 1.1.0 default field set and nothing
-        replaces them. Re-add either by hand under json_fields if you need it -
-        the Envoy operator both map to is unchanged.
+        None required - they left the default set, but json_fields is a merged
+        map, so a copy in your own file keeps emitting exactly as before.
+        Delete them only if you no longer want the fields; nothing replaces
+        them, and the Envoy operator both map to is unchanged.
 
   # New. Every default is what the gateway already did.
   added-optional:
@@ -104,9 +105,11 @@ changes:
         - key: router.access_logs.json_fields.xff
       action: >
         Delete the old names from your json_fields, or your log lines carry
-        every value twice. json_fields is a free-form map: your keys are still
-        read, and 1.1.0's renamed defaults merge in alongside them, so
-        authority and host both emit %REQ(:AUTHORITY)%. The pairs are
+        every value twice. The map merges into the default set rather than
+        replacing it: your own keys are kept, a key with the same name as a
+        default overrides that default's value, and a default you leave out
+        comes back - omitting a name cannot remove a field. So deleting
+        authority drops it, while deleting host does not. The pairs are
         authority/host, bytes_received/bytesRx, bytes_sent/bytesTx,
         duration/dur, method/meth, protocol/proto, request_id/reqId,
         response_code/respCd, response_flags/respFlg, start_time/t,

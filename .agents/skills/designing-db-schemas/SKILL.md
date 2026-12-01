@@ -112,6 +112,8 @@ All three dialect files exist even when one is a no-op. Several changes in one r
 
 Guard every statement (`ADD COLUMN IF NOT EXISTS`, `COL_LENGTH`) so a re-run is a no-op. A step is several statements: unguarded, a failure partway leaves the first few applied and the retry dies on statement one, stranding the database half-migrated.
 
+The exception is SQLite `ADD COLUMN`, which takes no `IF NOT EXISTS` - the statement cannot be guarded, and the `next/sqlite.sql` header says so. Nothing is lost: SQLite steps are never hand-applied, and `PRAGMA user_version` decides whether `initSchema` re-runs them. SQLite `CREATE TABLE`/`CREATE INDEX` do take `IF NOT EXISTS` and still must use it.
+
 **Nothing applies steps automatically yet.** An operator applies them, in release order, against the database they provisioned. Say in the PR how the change reaches existing databases.
 
 Never leave a missing step behind a `-- TODO`. A comment does not create a column on a customer's database.
