@@ -116,8 +116,9 @@ func (r *Receiver) handleSubscriptionPlanUpserted(ctx context.Context, env *Enve
 	return err
 }
 
-// handleSubscriptionPlanDeleted follows a plan deleted in the API Portal: the plan is removed from
-// what offers or uses it here and deleted. A plan that is not here answers 200.
+// handleSubscriptionPlanDeleted follows a plan deprecated in the API Portal (its DELETE deprecates):
+// the plan is deprecated here too, and keeps its API offers and subscriptions. A plan that is not
+// here, or an event older than the plan's last change, answers 200 and changes nothing.
 func (r *Receiver) handleSubscriptionPlanDeleted(ctx context.Context, env *Envelope) error {
 	var d subscriptionPlanData
 	if err := env.decodeData(&d); err != nil {
