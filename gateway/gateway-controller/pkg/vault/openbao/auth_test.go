@@ -308,3 +308,28 @@ func TestKubernetes_PolicyDenialDoesNotLogIn(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), f.logins.Load())
 }
+
+// A login that fails after the lease ended must not hand out the expired token,
+// even though the lease was still valid when the refresh began.
+func TestAppRole_FailedLoginPastLeaseEndIsUnavailable(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, _, clock, _ := appRoleKV(t, f)
+	start := *clock
+	_, err := get(t, kv)
+	require.NoError(t, err)
+
+	f.renewDown.Store(true)
+	f.loginDown.Store(true)
+	auth := kv.auth.(*appRoleAuth)
+	calls := 0
+	auth.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return start.Add(81 * time.Second)
+		}
+		return start.Add(101 * time.Second)
+	}
+	tok, err := auth.token(context.Background())
+	assert.Error(t, err, "the expired token is not handed out")
+	assert.Empty(t, tok)
+}

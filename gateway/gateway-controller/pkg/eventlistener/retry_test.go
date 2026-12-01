@@ -193,3 +193,49 @@ func TestRecordingResolver_OnlyKeepsUnavailableReferences(t *testing.T) {
 	_, _ = listener.renderResolver().Resolve(`kv://bao/b`)
 	assert.Empty(t, listener.retries.takeUnavailable())
 }
+
+// downRefs is unavailable for the references in down and answers for the rest.
+type downRefs map[string]bool
+
+func (d downRefs) Resolve(ref string) (string, error) {
+	if d[ref] {
+		return "", fmt.Errorf("%w: request to openbao failed", vault.ErrUnavailable)
+	}
+	return "https://backend.example.com", nil
+}
+
+func awaitReplay(t *testing.T, l *EventListener, why string) {
+	t.Helper()
+	select {
+	case <-l.retries.ch:
+	case <-time.After(time.Second):
+		t.Fatal(why)
+	}
+}
+
+// A retry cleared by a successful event must not block the retry a later
+// failure schedules for the same entity.
+func TestScheduleRetry_ClearedTimerDoesNotSuppressANewRetry(t *testing.T) {
+	listener := newRetryingListener(t, nil, nil, &flakyResolver{})
+	listener.retries.base, listener.retries.max = 50*time.Millisecond, 50*time.Millisecond
+	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "a"}
+
+	listener.scheduleRetry(event, nil, "first failure", vault.ErrUnavailable)
+	listener.clearRetry(event) // a live update applied the entity
+	listener.scheduleRetry(event, nil, "a later failure", vault.ErrUnavailable)
+
+	awaitReplay(t, listener, "the later failure's retry was suppressed by the cleared timer")
+}
+
+// When a newer revision fails on other references, the pending retry must wait
+// on those, not on the earlier revision's.
+func TestScheduleRetry_ProbesTheLatestRevisionsReferences(t *testing.T) {
+	listener := newRetryingListener(t, nil, nil, nil)
+	listener.secretResolver = downRefs{"kv://bao/a": true}
+	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "a"}
+
+	listener.scheduleRetry(event, []string{"kv://bao/a"}, "revision 1 failed", vault.ErrUnavailable)
+	listener.scheduleRetry(event, []string{"kv://bao/b"}, "revision 2 failed", vault.ErrUnavailable)
+
+	awaitReplay(t, listener, "the retry kept probing the earlier revision's reference")
+}

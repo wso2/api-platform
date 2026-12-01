@@ -1677,7 +1677,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
-		if c.retryDeployOnOutage(err, apiID, performedAt,
+		if c.retryDeployOnOutage(err, apiID, deployedEvent.Payload.DeploymentID, performedAt,
 			func() (bool, error) {
 				r, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 				if err != nil {
@@ -1745,11 +1745,11 @@ func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("GraphQL API ID is empty in undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(apiID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(apiID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing GraphQL API undeployment",
 		slog.String("api_id", apiID),
@@ -1973,7 +1973,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
-		if c.retryDeployOnOutage(err, apiID, performedAt,
+		if c.retryDeployOnOutage(err, apiID, deployedEvent.Payload.DeploymentID, performedAt,
 			func() (bool, error) {
 				r, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 				if err != nil {
@@ -2043,11 +2043,11 @@ func (c *Client) handleAPIUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("API ID is empty in undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(apiID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(apiID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing API undeployment",
 		slog.String("api_id", apiID),
@@ -2521,7 +2521,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err, proxyID, llmProxyPerformedAt,
+		if c.retryDeployOnOutage(err, proxyID, deployedEvent.Payload.DeploymentID, llmProxyPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateLLMProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &llmProxyPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
 				if err != nil {
@@ -2648,7 +2648,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.String("provider_id", providerID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err, providerID, llmProviderPerformedAt,
+		if c.retryDeployOnOutage(err, providerID, deployedEvent.Payload.DeploymentID, llmProviderPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, deployProviderID, deployedEvent.Payload.DeploymentID, &llmProviderPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
 				if err != nil {
@@ -2716,11 +2716,11 @@ func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) 
 		c.logger.Error("Provider ID is empty in LLM provider undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(providerID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(providerID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing LLM provider undeployment",
 		slog.String("provider_id", providerID),
@@ -2842,11 +2842,11 @@ func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("Proxy ID is empty in LLM proxy undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(proxyID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(proxyID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing LLM proxy undeployment",
 		slog.String("proxy_id", proxyID),
@@ -3215,7 +3215,7 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err, proxyID, mcpPerformedAt,
+		if c.retryDeployOnOutage(err, proxyID, deployedEvent.Payload.DeploymentID, mcpPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateMCPProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &mcpPerformedAt, deployedEvent.CorrelationID, c.mcpDeploymentService)
 				if err != nil {
@@ -3283,11 +3283,11 @@ func (c *Client) handleMCPProxyUndeploymentEvent(event map[string]any) {
 		c.logger.Error("Proxy ID is empty in MCP proxy undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(proxyID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(proxyID, undeployedEvent.Payload.DeploymentID)
 
 	if c.mcpDeploymentService == nil {
 		c.logger.Error("MCP deployment service not available",
@@ -3616,7 +3616,7 @@ func (c *Client) handleAgentDeployedEvent(event map[string]any) {
 			slog.String("agent_id", agentID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err, agentID, agentPerformedAt,
+		if c.retryDeployOnOutage(err, agentID, deployedEvent.Payload.DeploymentID, agentPerformedAt,
 			func() (bool, error) {
 				r, err := c.agentService.CreateFromYAML(yamlData, deployAgentID,
 					deployedEvent.Payload.DeploymentID, &agentPerformedAt, deployedEvent.CorrelationID, c.logger)
@@ -3685,11 +3685,11 @@ func (c *Client) handleAgentUndeployedEvent(event map[string]any) {
 		c.logger.Error("Agent ID is empty in agent undeployment event")
 		return
 	}
-	// Stop any deployment of this artifact still retrying after a secret
-	// store outage, so an older deployment never goes live after this
-	// undeploy. This waits for a deploy in progress, so the undeploy below
-	// sees whatever it wrote.
-	c.deployRetries.cancel(agentID)
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(agentID, undeployedEvent.Payload.DeploymentID)
 
 	if c.agentService == nil {
 		c.logger.Error("Agent service not available",

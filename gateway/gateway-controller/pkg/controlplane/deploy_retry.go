@@ -62,7 +62,7 @@ var (
 //     failure must not replace that replica's success for the same deployment.
 func (c *Client) retryDeployOnOutage(
 	err error,
-	artifactID string,
+	artifactID, deploymentID string,
 	performedAt time.Time,
 	deploy func() (stale bool, err error),
 	ack func(status, code string),
@@ -73,10 +73,16 @@ func (c *Client) retryDeployOnOutage(
 	}
 	c.logger.Warn("Secret store unavailable while deploying; retrying before sending an ack",
 		slog.String("artifact_id", artifactID), slog.Any("error", err))
-	retry, release := c.deployRetries.track(artifactID)
+	retry, release := c.deployRetries.track(artifactID, deploymentID)
 	existedAtStart := c.artifactExists(artifactID) == existsYes
 	delay, maxDelay, attempts := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts
-	deadline := time.Now().Add(deployRetryWindow)
+	// The platform's timeout runs from when it performed the deployment, so
+	// the window does too. A performedAt ahead of this clock counts from now.
+	start := time.Now()
+	if !performedAt.IsZero() && performedAt.Before(start) {
+		start = performedAt
+	}
+	deadline := start.Add(deployRetryWindow)
 	go func() {
 		defer release()
 		fail := func(cause error) {
@@ -184,11 +190,12 @@ type deployRetryRegistry struct {
 	pending map[string]map[*deployRetry]struct{}
 }
 
-// deployRetry is one pending retry. mu is held while the retry deploys, so
-// cancel waits for a deploy in progress instead of racing it.
+// deployRetry is one pending retry of deploymentID. mu is held while the
+// retry deploys, so cancel waits for a deploy in progress instead of racing it.
 type deployRetry struct {
-	mu      sync.Mutex
-	deleted bool
+	deploymentID string
+	mu           sync.Mutex
+	deleted      bool
 }
 
 func (d *deployRetry) isDeleted() bool {
@@ -198,8 +205,8 @@ func (d *deployRetry) isDeleted() bool {
 }
 
 // track registers a retry for artifactID; release unregisters it.
-func (r *deployRetryRegistry) track(artifactID string) (*deployRetry, func()) {
-	retry := &deployRetry{}
+func (r *deployRetryRegistry) track(artifactID, deploymentID string) (*deployRetry, func()) {
+	retry := &deployRetry{deploymentID: deploymentID}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pending == nil {
@@ -223,10 +230,25 @@ func (r *deployRetryRegistry) track(artifactID string) (*deployRetry, func()) {
 // after any deploy those retries have in progress has finished, so a delete
 // that follows removes what that deploy wrote, and no later attempt runs.
 func (r *deployRetryRegistry) cancel(artifactID string) {
+	r.cancelMatching(artifactID, func(*deployRetry) bool { return true })
+}
+
+// cancelDeployment cancels, as cancel does, only the retries of deploymentID:
+// an undeploy stops the deployment it targets, not a newer one. An empty ID on
+// either side cannot be told apart, so it matches.
+func (r *deployRetryRegistry) cancelDeployment(artifactID, deploymentID string) {
+	r.cancelMatching(artifactID, func(retry *deployRetry) bool {
+		return deploymentID == "" || retry.deploymentID == "" || retry.deploymentID == deploymentID
+	})
+}
+
+func (r *deployRetryRegistry) cancelMatching(artifactID string, match func(*deployRetry) bool) {
 	r.mu.Lock()
 	retries := make([]*deployRetry, 0, len(r.pending[artifactID]))
 	for retry := range r.pending[artifactID] {
-		retries = append(retries, retry)
+		if match(retry) {
+			retries = append(retries, retry)
+		}
 	}
 	r.mu.Unlock()
 	for _, retry := range retries {

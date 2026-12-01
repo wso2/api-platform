@@ -50,10 +50,17 @@ const (
 type renderRetries struct {
 	mu       sync.Mutex
 	attempts map[string]int
-	queued   map[string]bool
-	ch       chan eventhub.Event
-	base     time.Duration
-	max      time.Duration
+	// queued holds the generation of each entity's pending timer. A timer
+	// whose generation is no longer current was cleared or replaced, and
+	// leaves the entity's state alone.
+	queued  map[string]uint64
+	nextGen uint64
+	// refs holds, per entity, the references that the latest failed render
+	// could not read. The pending timer probes these.
+	refs map[string][]string
+	ch   chan eventhub.Event
+	base time.Duration
+	max  time.Duration
 
 	// unavailable collects the references the event being handled could not
 	// read because their store was unavailable. Only the listener loop renders,
@@ -64,7 +71,8 @@ type renderRetries struct {
 func newRenderRetries() *renderRetries {
 	return &renderRetries{
 		attempts: map[string]int{},
-		queued:   map[string]bool{},
+		queued:   map[string]uint64{},
+		refs:     map[string][]string{},
 		ch:       make(chan eventhub.Event, 64),
 		base:     retryBaseDelay,
 		max:      retryMaxDelay,
@@ -154,19 +162,25 @@ func (l *EventListener) retryIfLoadFailed(event eventhub.Event, err error) bool 
 }
 
 // scheduleRetry replays event after a backoff, unless a replay for the same
-// entity is already pending. refs are the references that were unavailable;
-// the replay waits until they can be read.
+// entity is already pending. refs are the references the latest render could
+// not read; they replace any recorded earlier, so a pending timer waits on the
+// latest revision's references. nil keeps the recorded ones.
 func (l *EventListener) scheduleRetry(event eventhub.Event, refs []string, msg string, err error) {
 	key := retryKey(event)
 	r := l.retries
 	r.mu.Lock()
-	if r.queued[key] {
+	if refs != nil {
+		r.refs[key] = refs
+	}
+	if r.queued[key] != 0 {
 		r.mu.Unlock()
 		return
 	}
 	r.attempts[key]++
 	attempt := r.attempts[key]
-	r.queued[key] = true
+	r.nextGen++
+	gen := r.nextGen
+	r.queued[key] = gen
 	r.mu.Unlock()
 
 	delay := r.delay(attempt)
@@ -183,29 +197,38 @@ func (l *EventListener) scheduleRetry(event eventhub.Event, refs []string, msg s
 		EntityID:  event.EntityID,
 		EventID:   event.EventID,
 	}
-	time.AfterFunc(delay, func() { l.fireRetry(key, replay, refs) })
+	time.AfterFunc(delay, func() { l.fireRetry(key, replay, gen) })
 }
 
 // fireRetry runs on the retry timer, off the listener loop. It queues the
 // replay once the references that were unavailable can be read again, and
 // otherwise backs off again without touching the loop. A replay whose entity
-// was applied or deleted in the meantime is dropped.
-func (l *EventListener) fireRetry(key string, replay eventhub.Event, refs []string) {
+// was applied or deleted in the meantime is dropped: clearing it retired this
+// timer's generation.
+func (l *EventListener) fireRetry(key string, replay eventhub.Event, gen uint64) {
 	r := l.retries
 	if l.ctx.Err() != nil {
 		return
 	}
+	r.mu.Lock()
+	if r.queued[key] != gen {
+		r.mu.Unlock()
+		return
+	}
+	refs := r.refs[key]
+	r.mu.Unlock()
+
 	probeErr := l.probeReferences(refs)
 
 	r.mu.Lock()
-	delete(r.queued, key)
-	pending := r.attempts[key] > 0
-	r.mu.Unlock()
-	if !pending {
+	if r.queued[key] != gen {
+		r.mu.Unlock()
 		return
 	}
+	delete(r.queued, key)
+	r.mu.Unlock()
 	if probeErr != nil {
-		l.scheduleRetry(replay, refs, "Secret store still unavailable; will retry the event", probeErr)
+		l.scheduleRetry(replay, nil, "Secret store still unavailable; will retry the event", probeErr)
 		return
 	}
 	select {
@@ -235,8 +258,11 @@ func (l *EventListener) clearRetry(event eventhub.Event) {
 	if l.retries == nil {
 		return
 	}
+	key := retryKey(event)
 	l.retries.mu.Lock()
-	delete(l.retries.attempts, retryKey(event))
+	delete(l.retries.attempts, key)
+	delete(l.retries.queued, key) // retires the pending timer, if any
+	delete(l.retries.refs, key)
 	l.retries.mu.Unlock()
 }
 

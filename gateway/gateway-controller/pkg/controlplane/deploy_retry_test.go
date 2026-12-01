@@ -74,7 +74,7 @@ func TestRetryDeployOnOutage_SuccessAfterRecoveryAcksSuccessOnly(t *testing.T) {
 	fastDeployRetries(t, 5)
 	c, rec := retryTestClient(t), newAckRecorder()
 	calls := 0
-	handled := c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
+	handled := c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now(), func() (bool, error) {
 		calls++
 		if calls < 3 {
 			return false, errOutage
@@ -91,7 +91,7 @@ func TestRetryDeployOnOutage_StaleMeansAnotherReplicaAppliedIt(t *testing.T) {
 	fastDeployRetries(t, 5)
 	c, rec := retryTestClient(t), newAckRecorder()
 	finished := make(chan struct{})
-	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now(), func() (bool, error) {
 		defer close(finished)
 		return true, nil
 	}, rec.ack, code))
@@ -104,19 +104,19 @@ func TestRetryDeployOnOutage_StaleMeansAnotherReplicaAppliedIt(t *testing.T) {
 func TestRetryDeployOnOutage_FailsAfterBudgetOrOnRealError(t *testing.T) {
 	fastDeployRetries(t, 3)
 	c, rec := retryTestClient(t), newAckRecorder()
-	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) { return false, errOutage }, rec.ack, code))
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now(), func() (bool, error) { return false, errOutage }, rec.ack, code))
 	<-rec.done
 	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec.acks)
 
 	rec2 := newAckRecorder()
-	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) { return false, errors.New("bad spec") }, rec2.ack, code))
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now(), func() (bool, error) { return false, errors.New("bad spec") }, rec2.ack, code))
 	<-rec2.done
 	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec2.acks)
 }
 
 func TestRetryDeployOnOutage_IgnoresOtherErrors(t *testing.T) {
 	c := retryTestClient(t)
-	assert.False(t, c.retryDeployOnOutage(errors.New("bad spec"), "a1", time.Now(), nil, nil, code))
+	assert.False(t, c.retryDeployOnOutage(errors.New("bad spec"), "a1", "dep-1", time.Now(), nil, nil, code))
 }
 
 func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *testing.T) {
@@ -132,7 +132,7 @@ func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *test
 	c.db = db
 	finished := make(chan struct{})
 	attempts := 0
-	require.True(t, c.retryDeployOnOutage(errOutage, "a1", performedAt, func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", performedAt, func() (bool, error) {
 		attempts++
 		if attempts == 3 {
 			defer close(finished)
@@ -146,7 +146,7 @@ func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *test
 
 	// An older stored deployment still gets the failure ack.
 	rec2 := newAckRecorder()
-	require.True(t, c.retryDeployOnOutage(errOutage, "a2", performedAt, func() (bool, error) { return false, errOutage }, rec2.ack, code))
+	require.True(t, c.retryDeployOnOutage(errOutage, "a2", "dep-1", performedAt, func() (bool, error) { return false, errOutage }, rec2.ack, code))
 	<-rec2.done
 	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec2.acks)
 }
@@ -156,7 +156,7 @@ func TestRetryDeployOnOutage_DeleteCancelsPendingRetry(t *testing.T) {
 	c, rec := retryTestClient(t), newAckRecorder()
 	var deploys atomic.Int32
 	firstAttempt := make(chan struct{})
-	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", "dep-1", time.Now(), func() (bool, error) {
 		if deploys.Add(1) == 1 {
 			close(firstAttempt)
 		}
@@ -186,7 +186,7 @@ func TestRetryDeployOnOutage_DeleteDuringDeployDoesNotRecreate(t *testing.T) {
 	writing := make(chan struct{})
 	resume := make(chan struct{})
 	var deploys atomic.Int32
-	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", "dep-1", time.Now(), func() (bool, error) {
 		if deploys.Add(1) == 1 {
 			close(writing)
 			<-resume // paused just before its database write
@@ -260,7 +260,7 @@ func TestRetryDeployOnOutage_StopsWhenExistingArtifactIsDeletedElsewhere(t *test
 
 	var deploys atomic.Int32
 	firstAttempt := make(chan struct{})
-	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", "dep-1", time.Now(), func() (bool, error) {
 		if deploys.Add(1) == 1 {
 			close(firstAttempt)
 		}
@@ -284,7 +284,7 @@ func TestRetryDeployOnOutage_FirstDeploymentStillRetries(t *testing.T) {
 	c, rec := retryTestClient(t), newAckRecorder()
 	c.db = db
 	calls := 0
-	require.True(t, c.retryDeployOnOutage(errOutage, "agent-new", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-new", "dep-1", time.Now(), func() (bool, error) {
 		calls++
 		if calls < 3 {
 			return false, errOutage
@@ -304,7 +304,7 @@ func TestRetryDeployOnOutage_UndeployCancelsPendingRetry(t *testing.T) {
 	rec := newAckRecorder()
 	var deploys atomic.Int32
 	firstAttempt := make(chan struct{})
-	require.True(t, client.retryDeployOnOutage(errOutage, "api-retry", time.Now(), func() (bool, error) {
+	require.True(t, client.retryDeployOnOutage(errOutage, "api-retry", "dep-1", time.Now(), func() (bool, error) {
 		if deploys.Add(1) == 1 {
 			close(firstAttempt)
 		}
@@ -335,7 +335,7 @@ func TestRetryDeployOnOutage_StopsAtTheRetryWindow(t *testing.T) {
 	deployRetryWindow = 30 * time.Millisecond
 	c, rec := retryTestClient(t), newAckRecorder()
 	start := time.Now()
-	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now(), func() (bool, error) {
 		return false, errOutage
 	}, rec.ack, code))
 
@@ -356,4 +356,64 @@ func TestDeployRetryWindow_EndsBeforePlatformTimeout(t *testing.T) {
 	const platformDefaultTimeout = 60 * time.Second
 	const lastAttemptBudget = 10 * time.Second // OpenBao's default request timeout
 	assert.LessOrEqual(t, deployRetryWindow+lastAttemptBudget, platformDefaultTimeout)
+}
+
+// An undeploy for an older deployment is stale and is rejected, so it must not
+// stop the retry of a newer deployment of the same API.
+func TestRetryDeployOnOutage_StaleUndeployKeepsNewerRetry(t *testing.T) {
+	fastDeployRetries(t, 50)
+	client, _, _, _ := createDeletionTestClient()
+	rec := newAckRecorder()
+	var deploys atomic.Int32
+	firstAttempt := make(chan struct{})
+	require.True(t, client.retryDeployOnOutage(errOutage, "api-retry", "dep-2", time.Now(), func() (bool, error) {
+		if deploys.Add(1) == 1 {
+			close(firstAttempt)
+			return false, errOutage
+		}
+		return false, nil
+	}, rec.ack, code))
+
+	<-firstAttempt
+	client.handleAPIUndeployedEvent(map[string]interface{}{
+		"type": "api.undeployed",
+		"payload": map[string]interface{}{
+			"apiId":        "api-retry",
+			"deploymentId": "dep-1",
+			"performedAt":  time.Now().Format(time.RFC3339Nano),
+		},
+		"correlationId": "corr-stale-undeploy",
+	})
+
+	select {
+	case <-rec.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the newer deployment's retry was stopped by a stale undeploy")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, []string{"success:"}, rec.acks)
+}
+
+// The platform's timeout runs from when it performed the deployment, so time
+// spent before the retry began counts against the window.
+func TestRetryDeployOnOutage_WindowRunsFromPerformedAt(t *testing.T) {
+	fastDeployRetries(t, 50)
+	deployRetryWindow = time.Second
+	c, rec := retryTestClient(t), newAckRecorder()
+	var deploys atomic.Int32
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", "dep-1", time.Now().Add(-time.Minute), func() (bool, error) {
+		deploys.Add(1)
+		return false, nil
+	}, rec.ack, code))
+
+	select {
+	case <-rec.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no ack once the window had passed")
+	}
+	assert.Zero(t, deploys.Load(), "no attempt starts after the platform's window")
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec.acks)
 }

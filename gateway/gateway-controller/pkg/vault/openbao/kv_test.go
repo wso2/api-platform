@@ -388,6 +388,17 @@ func TestKV_KubernetesKeepsValidTokenWhenRefreshFails(t *testing.T) {
 	assert.Equal(t, "sk", got)
 	assert.Equal(t, int32(2), f.logins.Load(), "the refresh was attempted")
 
+	// The refresh is not retried on every read.
+	clock = start.Add(85 * time.Second)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), f.logins.Load(), "no retry inside the backoff")
+
+	clock = start.Add(92 * time.Second)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), f.logins.Load(), "retried after the backoff")
+
 	// Once the lease has ended there is no valid token to fall back to.
 	clock = start.Add(101 * time.Second)
 	_, err = kv.Get(context.Background(), ref("a", "value", 0))
@@ -587,4 +598,33 @@ func TestNew_ValidatesConfig(t *testing.T) {
 	assert.Equal(t, Type, kv.Type())
 	assert.Equal(t, DefaultMount, kv.mount)
 	assert.Equal(t, DefaultRequestTimeout, kv.timeout)
+}
+
+// A login that fails after the lease ended must not hand out the expired token,
+// even though the lease was still valid when the refresh began.
+func TestKV_KubernetesFailedLoginPastLeaseEndIsUnavailable(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+	start := time.Now()
+	auth.now = func() time.Time { return start }
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+
+	// The refresh starts at second 81 and fails at second 101, after the lease.
+	f.loginDown.Store(true)
+	calls := 0
+	auth.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return start.Add(81 * time.Second)
+		}
+		return start.Add(101 * time.Second)
+	}
+	tok, err := auth.token(context.Background())
+	assert.Error(t, err, "the expired token is not handed out")
+	assert.Empty(t, tok)
 }

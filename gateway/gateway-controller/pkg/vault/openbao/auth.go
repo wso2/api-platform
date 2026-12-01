@@ -128,11 +128,19 @@ func (a *kubernetesAuth) token(ctx context.Context) (string, error) {
 	}
 	tok, err := a.login(loginCtx)
 	if err != nil && stillValid {
-		a.kv.logger.Warn("OpenBao kubernetes login failed; using the cached token until its lease ends",
-			slog.String("resolver", a.kv.name),
-			slog.Time("lease_ends", a.expiresAt),
-			slog.Any("error", err))
-		return a.cached, nil
+		// The login may have taken a while, so check the lease against the
+		// current time.
+		now = a.now()
+		if now.Before(a.expiresAt) {
+			a.kv.logger.Warn("OpenBao kubernetes login failed; using the cached token until its lease ends",
+				slog.String("resolver", a.kv.name),
+				slog.Time("lease_ends", a.expiresAt),
+				slog.Any("error", err))
+			// Wait before the next attempt, so a store that is down is not
+			// asked to log in again on every read.
+			a.refreshAt = now.Add(min(retryAfterFailedRefresh, a.expiresAt.Sub(now)/2))
+			return a.cached, nil
+		}
 	}
 	return tok, err
 }
@@ -193,7 +201,7 @@ func (a *kubernetesAuth) login(ctx context.Context) (string, error) {
 	return a.cached, nil
 }
 
-// retryAfterFailedRefresh is how long an AppRole token keeps serving after an
+// retryAfterFailedRefresh is how long a token keeps serving after an
 // early renewal and login both failed, before they are tried again.
 const retryAfterFailedRefresh = 10 * time.Second
 
@@ -257,7 +265,9 @@ func (a *appRoleAuth) token(ctx context.Context) (string, error) {
 	if err == nil {
 		return a.cached, nil
 	}
-	// A short renewal may have moved the lease end, so check it again.
+	// A short renewal may have moved the lease end, and the attempts may have
+	// taken a while, so check the lease again against the current time.
+	now = a.now()
 	stillValid = a.cached != "" && now.Before(a.expiresAt)
 	if stillValid {
 		a.kv.logger.Warn("OpenBao approle login failed; using the cached token until its lease ends",
