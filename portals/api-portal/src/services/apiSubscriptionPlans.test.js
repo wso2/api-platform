@@ -64,16 +64,14 @@ test('empty array: no mappings, no lookups', async () => {
     assert.equal(lookups.length, 0);
 });
 
-test('one unknown plan: ValidationError (not NotFoundError) naming it and the ids-not-names hint', async () => {
+test('one unknown plan: ValidationError (not NotFoundError) naming it', async () => {
     const { resolve } = load(EXISTING);
     await assert.rejects(
         () => resolve('org-1', 'api-1', [{ id: 'small' }], null),
         (err) => {
             assert.ok(err instanceof ValidationError);
             assert.ok(!(err instanceof NotFoundError));
-            assert.match(err.message, /Subscription plans not found: small\./);
-            assert.match(err.message, /plan IDs \(not display names\)/);
-            assert.match(err.message, /GET \/subscription-plans/);
+            assert.equal(err.message, 'Subscription plans not found: small.');
             return true;
         }
     );

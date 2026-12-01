@@ -507,7 +507,6 @@ Feature: REST APIs are managed through the API Portal REST API
     Then the response status code should be 400
     And the JSON response field "code" should be "COMMON_VALIDATION_ERROR"
     And the response body should contain "Subscription plans not found: ${CTX:missingPlanId}"
-    And the response body should contain "plan IDs (not display names)"
     And the response body should not contain "stack"
     When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
     Then the response status code should be 404

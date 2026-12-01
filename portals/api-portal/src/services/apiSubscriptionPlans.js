@@ -65,8 +65,7 @@ async function resolveApiSubscriptionPlans(orgId, apiId, apiSubscriptionPlans, t
     }
     if (missing.length > 0) {
         throw new ValidationError(
-            `Subscription plans not found: ${missing.join(', ')}. ` +
-            "subscriptionPlans takes plan IDs (not display names); see GET /subscription-plans."
+            `Subscription plans not found: ${missing.join(', ')}.`
         );
     }
     return mappings;

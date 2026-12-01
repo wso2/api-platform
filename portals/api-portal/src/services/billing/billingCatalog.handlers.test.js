@@ -655,9 +655,8 @@ test('an update that lists an unknown plan is refused before anything is created
     const r = results().unknownPlan;
     assert.equal(r.status, 400, JSON.stringify(r.body));
     assert.equal(r.body.code, 'COMMON_VALIDATION_ERROR');
-    // The answer names the unknown plan, and says plan ids (not display names) are expected.
-    assert.match(r.body.errors[0].message, /Subscription plans not found: no-such-plan\./);
-    assert.match(r.body.errors[0].message, /plan IDs \(not display names\)/);
+    // The answer names the unknown plan.
+    assert.equal(r.body.errors[0].message, 'Subscription plans not found: no-such-plan.');
     assert.deepEqual(results().unknownPlanCalls, []);
 });
 
