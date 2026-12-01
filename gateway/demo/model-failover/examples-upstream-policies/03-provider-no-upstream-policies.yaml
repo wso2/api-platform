@@ -1,0 +1,96 @@
+# AN LlmProvider CANNOT CARRY UPSTREAM POLICIES.
+#
+# There is no field for them. `upstreamDefinitions[]` has only name, basePath,
+# timeout, upstreams and tls — no `policies`, no `transformer`, no `auth`. Those
+# three exist solely on an LlmProxy's `providers[]` entry.
+#
+# So a provider's per-attempt chain contains ONLY what the controller generates:
+# the failover policy's own per-attempt instance (model substitution), plus the
+# engine-side re-point that rewrites the path to this upstream's basePath. Nothing
+# authored can be added to it.
+#
+# THIS FILE IS A COUNTER-EXAMPLE. The commented block below is what you might
+# reach for; it is not valid and would be ignored.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProvider
+metadata:
+  name: demo-prov-same
+spec:
+  displayName: Demo Provider Same Vendor
+  version: v1.0
+  template: openai
+  context: /demo/prov-same
+  upstreamDefinitions:
+    - name: primary
+      basePath: /v1
+      upstreams:
+        - url: http://openai-primary:9080
+      # NOT SUPPORTED — there is no `policies` field on an upstream definition:
+      #
+      # policies:
+      #   - name: set-headers
+      #     version: v1
+      #     params:
+      #       request:
+      #         headers:
+      #           - name: X-Attempt-Provider
+      #             value: openai
+  upstream:
+    ref: primary
+    # NOT SUPPORTED EITHER — `upstream.policies` is the position FR-036 names for
+    # this kind, and it is unbuilt (T113):
+    #
+    # policies:
+    #   - name: set-headers
+    #     version: v1
+    #     params:
+    #       request:
+    #         headers:
+    #           - name: X-Attempt-Upstream
+    #             value: primary
+    #
+    # Note the two positions are NOT interchangeable. `upstream` is the PRIMARY's
+    # slot; a failover fallback resolves through `upstreamDefinitions[]` above and
+    # never reads this one. FR-036's list covers only the former, so building it
+    # exactly as written would still leave every fallback attempt unauthorable.
+  accessControl:
+    mode: allow_all
+
+  # These run ONCE PER CLIENT REQUEST, on the downstream chain — not per attempt.
+  # A retry does not re-enter this chain, so anything set here is identical on
+  # every attempt.
+  operationPolicies:
+    - name: set-headers
+      version: v1
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            request:
+              headers:
+                - name: X-Cost-Center
+                  value: ml-platform
+
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              # Both members name the definition explicitly, which reads better
+              # in a demo — but as of 2026-11-18 they no longer have to. Omitting
+              # `provider` resolves to this API's own main upstream, and an API
+              # that attaches failover now gets an API-scoped twin of that cluster
+              # carrying the per-attempt filter (FR-012j). Before that fix the
+              # shape silently did nothing. See the demo README.
+              - model: gpt-4o
+                provider: primary
+                fallbacks:
+                  - model: gpt-4o-mini
+                    provider: primary
+
+# NEED PER-ATTEMPT POLICIES, OR A CROSS-VENDOR FALLBACK? Use an LlmProxy. Attach
+# this provider as one entry in `providers[]`, where `policies`, `transformer` and
+# `auth` all exist. See 02-proxy-cross-vendor.yaml.

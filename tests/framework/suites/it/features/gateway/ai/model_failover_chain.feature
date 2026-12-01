@@ -444,7 +444,7 @@ Feature: Walking a failover chain
     Given I generate a unique resource name from "verdict-script" and store it as "scriptId"
     When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:scriptId}" with body:
       """
-      {"forwardPort": 3027, "steps": [{"status": 503}]}
+      {"forwardPort": 3030, "steps": [{"status": 503}]}
       """
     Then the response should be successful
     And I resolve the "fault-injection" service path at "/${CTX:scriptId}" and store it as "verdictPath"

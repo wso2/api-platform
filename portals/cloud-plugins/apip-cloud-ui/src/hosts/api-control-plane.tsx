@@ -19,8 +19,9 @@ import {
   PORTAL_OPERATIONS,
 } from '@wso2-enterprise/apip-cloud-ui-managed-portals';
 import { MarketingConsentGate } from '@wso2-enterprise/apip-cloud-ui-marketing-consent';
-import { AppSwitcherButton } from '@wso2-enterprise/apip-cloud-ui-app-switcher';
-import { SettingsButton } from '@wso2-enterprise/apip-cloud-ui-settings';
+import { TrackingGate } from '@wso2-enterprise/apip-cloud-ui-tracking';
+// TODO: add SettingsButton back to this import when the header settings icon returns.
+import { ManageProjectButton } from '@wso2-enterprise/apip-cloud-ui-settings';
 import { nameFromPort } from '@wso2-enterprise/apip-cloud-ui-user-profile';
 import {
   EntitlementsGate,
@@ -28,27 +29,34 @@ import {
 } from '@wso2-enterprise/apip-cloud-ui-entitlements';
 import type { BrandLogo } from '../../../../api-control-plane/src/branding/BrandLogoProvider';
 import { AppPage } from '../../../../api-control-plane/src/components/AppPage';
+import { GatewayPoliciesPanel } from '../../../../api-control-plane/src/pages/appShell/appShellPages/gateways/components/GatewayPoliciesPanel';
 import {
   APP_GATE_SLOT,
   HEADER_ACTIONS_SLOT,
-  HEADER_START_SLOT,
   HOME_GREETING_SLOT,
   PAGE_API_DEPLOY_SLOT,
   PAGE_GRAPHQL_API_DEPLOY_SLOT,
   PAGE_GATEWAYS_SLOT,
+  PROJECT_HEADER_ACTIONS_SLOT,
   type ApiControlPlaneCloudEntry,
   type ApiControlPlaneExtension,
 } from '../../../../api-control-plane/src/extensions';
 import type { CloudHostPort } from '../../../../api-control-plane/src/hostPort';
 import { isFeatureDisabled } from '../../../../api-control-plane/src/config/features';
 import { runtimeConfig } from '../../../../api-control-plane/src/config/runtime';
-import { routes } from '../../../../api-control-plane/src/routes/paths';
+import {
+  apiScopedPaths,
+  projectScopedPaths,
+  routes,
+  type ApiPathBuilder,
+  type ProjectPathBuilder,
+} from '../../../../api-control-plane/src/routes/paths';
 import { useConsoleScope } from '../../../../api-control-plane/src/scope/ConsoleScopeContext';
 import { ScopeGate } from '../../../../api-control-plane/src/scope/ScopeGate';
 import { defineCloudPlugin, getCloudExtensions, type CloudPluginFeature } from '../plugin';
 import { filterExtensionsForRuntime } from '../runtimeFlags';
-import cloudLogoDark from '../assets/logos/apiplatform_white.svg';
-import cloudLogoLight from '../assets/logos/apiplatform_black.svg';
+import cloudLogoDark from '../assets/logos/choreo-api-management-white.svg';
+import cloudLogoLight from '../assets/logos/choreo-api-management-dark.svg';
 
 /**
  * Scopes the cloud Deploy page deploys under (apip-cloud-ui-deploy
@@ -65,6 +73,14 @@ const CLOUD_DEPLOY_SCOPES = [
   'ap:graphql_api:manage',
 ] as const;
 
+/**
+ * Scopes that change a project (the accepted list of UpdateProject): one of them
+ * is needed for the project's Settings button, as the WSO2 Cloud console shows its
+ * own Manage button only to someone who may change the project. Project delete
+ * is left out: WSO2 Cloud's roles do not grant it.
+ */
+const MANAGE_PROJECT_SCOPES = ['ap:project:update', 'ap:project:manage'] as const;
+
 /** Cloud console branding used by the host header and login page. */
 export const cloudBrandLogo: BrandLogo = {
   dark: cloudLogoDark,
@@ -76,6 +92,51 @@ export const cloudBrandLogo: BrandLogo = {
  * use site: the gateways feature asks the server for exactly these kinds, and a
  * fresh array on every render would make that request repeat.
  */
+// Every route pattern the console serves, read from its route table so a new route is
+// covered without a list to keep in sync. Each builder is called the way `AppRoutes`
+// registers it: with its `:param` defaults, and with the project and API left out for the
+// scope-selection aliases (`/organizations/:orgHandle/select-scope/...`). Patterns a
+// builder could not have produced (a `null` or `undefined` segment from an argument that
+// is not a scope) are dropped.
+const CONSOLE_ROUTE_PATTERNS: string[] = (() => {
+  const patterns = new Set<string>(['/']);
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && !/\/(null|undefined)(\/|$)/.test(value)) patterns.add(value);
+  };
+  for (const route of Object.values(routes)) {
+    if (typeof route === 'string') {
+      add(route);
+    } else if (typeof route === 'function') {
+      const build = route as unknown as ApiPathBuilder & ProjectPathBuilder;
+      for (const produce of [
+        () => (route as unknown as () => unknown)(),
+        () => projectScopedPaths(build),
+        () => apiScopedPaths(build),
+      ]) {
+        try {
+          const produced = produce();
+          (Array.isArray(produced) ? produced : [produced]).forEach(add);
+        } catch {
+          // A builder that needs arguments we cannot guess contributes nothing here.
+        }
+      }
+    }
+  }
+  return [...patterns];
+})();
+
+// Routes that are not pages of their own, so they are not counted: the ones that only
+// redirect (to the user's organization, on to a project, and, because this host replaces
+// the Gateways page with one self-contained flow, from a gateway's `new` and detail URLs
+// back to the index). The page they land on is the page view.
+const NON_PAGE_PATTERNS: string[] = [
+  '/',
+  routes.organizations,
+  routes.organizationLanding(),
+  routes.newGateway(),
+  routes.gateway(),
+];
+
 const API_GATEWAY_TYPES: GatewayType[] = ['regular', 'event'];
 
 /**
@@ -122,7 +183,8 @@ function CloudDeployPage({ port }: { port: CloudHostPort }) {
  * sidebar item — the native nav entry and route stay in place; only what renders
  * there changes. Data flows through `apiFetch` to `/managed-gateways`. This
  * console manages API and event gateways; AI gateways belong to the AI
- * workspace host, which registers the same feature with only that type.
+ * workspace host, which registers the same feature with only that type. The
+ * Policies tab shows the console's own `GatewayPoliciesPanel`.
  *
  * `deploy` overrides the built-in API Deploy page via the `page.apiDeploy` slot,
  * and the GraphQL API Deploy page via `page.graphqlApiDeploy` with the same feature,
@@ -160,7 +222,9 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
         id: 'trial-status',
         slot: HEADER_ACTIONS_SLOT,
         order: 10,
-        render: (port) => <TrialStatusFeature port={port} />,
+        render: (port) => (
+          <TrialStatusFeature consoleUrl={runtimeConfig.cloudConsoleUrl} port={port} />
+        ),
       },
       {
         // Headless: supplies the organization's creation limits and read-only
@@ -170,27 +234,8 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
         id: 'entitlements-gate',
         slot: APP_GATE_SLOT,
         order: 10,
-        render: (port) => <EntitlementsGate port={port} />,
-      },
-    ],
-  }),
-  defineCloudPlugin({
-    // The WSO2 Cloud platform switcher (Oxygen AppSwitcher), fed by the
-    // deployment's `cloudShell` / `cloudConsoleUrl` runtime config. Console-only.
-    // Takes over the header's sidebar-collapse toggle spot at the far left —
-    // the sidebar's own `Sidebar.CollapseToggle` still collapses it.
-    id: 'app-switcher',
-    version: '0.1.0',
-    extensions: [
-      {
-        id: 'app-switcher',
-        slot: HEADER_START_SLOT,
-        order: 0,
-        render: () => (
-          <AppSwitcherButton
-            cloudShell={runtimeConfig.cloudShell}
-            cloudConsoleUrl={runtimeConfig.cloudConsoleUrl}
-          />
+        render: (port) => (
+          <EntitlementsGate consoleUrl={runtimeConfig.cloudConsoleUrl} port={port} />
         ),
       },
     ],
@@ -215,19 +260,55 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
     ],
   }),
   defineCloudPlugin({
-    // The header's settings icon, which opens the WSO2 Cloud console's organization
-    // pages. Console-only: it is registered in this host and not in the AI Workspace
-    // one, so that portal's header is unchanged. Ordered after the trial badge, and
-    // the header lays its action slot out ahead of the theme switcher, so the icon
-    // sits between them.
-    id: 'settings',
+    // WSO2 Cloud's one CookiePro account and one Google Tag Manager container (GA4 and
+    // Clarity are set up inside it). Headless `app.gate` entry: loads CookiePro and GTM
+    // when the deployment's runtime config sets `cookieProDomainScript` and
+    // `gtmContainerId`, and reports one `virtual_page_view` per route change carrying the
+    // route pattern, never the real path. Does nothing when they are not set.
+    // Console-only; the AI Workspace host registers nothing.
+    id: 'tracking',
     version: '0.1.0',
     extensions: [
       {
-        id: 'settings-button',
-        slot: HEADER_ACTIONS_SLOT,
-        order: 20,
-        render: () => <SettingsButton />,
+        id: 'tracking-gate',
+        slot: APP_GATE_SLOT,
+        order: 30,
+        render: () => <TrackingGate routePatterns={CONSOLE_ROUTE_PATTERNS} nonPagePatterns={NON_PAGE_PATTERNS} />,
+      },
+    ],
+  }),
+  defineCloudPlugin({
+    // (The header settings icon is currently hidden; see the TODO below.) It opens the
+    // WSO2 Cloud console's organization pages. Console-only: it is registered in this host and not in the AI Workspace
+    // one, so that portal's header is unchanged. Ordered after the trial badge, and
+    // the header lays its action slot out ahead of the theme switcher, so the icon
+    // sits between them.
+    //
+    // The project overview's Settings button, which opens the WSO2 Cloud
+    // console's manage page for the project, where it is edited and deleted. Shown
+    // with a project in scope and to someone who may change it (MANAGE_PROJECT_SCOPES).
+    id: 'settings',
+    version: '0.1.0',
+    extensions: [
+      // TODO: the header settings icon is hidden for now. Restore this entry (and the
+      // SettingsButton import, and un-skip SettingsButton.test.tsx) once it is reviewed.
+      // {
+      //   id: 'settings-button',
+      //   slot: HEADER_ACTIONS_SLOT,
+      //   order: 20,
+      //   render: () => <SettingsButton />,
+      // },
+      {
+        id: 'manage-project-button',
+        slot: PROJECT_HEADER_ACTIONS_SLOT,
+        order: 10,
+        render: (port) =>
+          port.projectHandle && port.permissions.canAny(MANAGE_PROJECT_SCOPES) ? (
+            <ManageProjectButton
+              consoleUrl={runtimeConfig.cloudConsoleUrl}
+              projectHandle={port.projectHandle}
+            />
+          ) : null,
       },
     ],
   }),
@@ -275,6 +356,9 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
         render: (port) => (
           <GatewaysFeature
             gatewayTypes={API_GATEWAY_TYPES}
+            renderPolicies={(gatewayId) => (
+              <GatewayPoliciesPanel gatewayId={gatewayId} variant="embedded" />
+            )}
             // Map the environment-specific gateway host expected by the plugin.
             port={{
               ...port,

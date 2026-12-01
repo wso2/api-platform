@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/aws"
 	"io"
 	"log"
 	"log/slog"
@@ -461,4 +462,10 @@ func TestResponseRecorderHijackRefusesAnUnhijackableWriter(t *testing.T) {
 	require.Nil(t, conn)
 	require.Nil(t, buf)
 	require.Contains(t, err.Error(), "does not support hijacking")
+}
+
+// Bedrock answers a request it holds as unresponsive before the write timeout closes the
+// connection, so the caller gets the documented 503.
+func TestBedrockAnswersAnUnresponsiveRequestBeforeTheWriteTimeout(t *testing.T) {
+	require.Less(t, aws.BedrockUnresponsiveHold, writeTimeout)
 }

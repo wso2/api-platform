@@ -1,0 +1,66 @@
+# CROSS-VENDOR proxy (apis/02) with upstream policies added.
+#
+# This is where per-attempt policies earn their place: the two attempts go to
+# different vendors and each needs different request shaping. An operation policy
+# could not do this — it runs once, before any target is chosen, so it would have to
+# guess, and either guess breaks one of the two attempts.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-cross-vendor
+spec:
+  displayName: Demo Cross Vendor
+  version: v1.0
+  context: /demo/cross-vendor
+  providers:
+    - id: demo-openai
+      isPrimary: true
+      policies:
+        - name: set-headers
+          version: v1
+          params:
+            request:
+              headers:
+                - name: X-Attempt-Provider
+                  value: openai
+                # OpenAI-specific; Anthropic rejects an unknown beta header.
+                - name: OpenAI-Beta
+                  value: assistants=v2
+
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      # Runs ONLY on an attempt routed to Anthropic — so the primary never carries
+      # these headers, and this provider never carries OpenAI's.
+      policies:
+        - name: set-headers
+          version: v1
+          params:
+            request:
+              headers:
+                - name: X-Attempt-Provider
+                  value: anthropic
+                - name: anthropic-version
+                  value: "2023-06-01"
+      # Appended AFTER the policies above, in this order.
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

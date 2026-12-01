@@ -1,0 +1,154 @@
+# A RestApi CAN FAIL OVER. It CANNOT CARRY UPSTREAM POLICIES.
+#
+# Those are two separate statements and both are easy to get wrong, so this file
+# shows the working half in full and the missing half as commented counter-examples.
+#
+# WHY FAILOVER WORKS HERE AT ALL. Applicability is decided by whether a target
+# RESOLVES, not by a list of permitted kinds. On an LlmProxy a target's `provider:`
+# names an entry in `providers[]`; here it names an `upstreamDefinitions[]` entry.
+# Name them the same and the policy block is byte-for-byte identical across the two
+# kinds — only the wrapper around it differs, because that is each kind's own
+# attachment schema and not part of the failover configuration.
+#
+# Measured, not reasoned: `model_failover_other_kinds.feature` in the integration
+# suite deploys this exact shape and asserts the outcome.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: demo-rest-failover
+spec:
+  displayName: Demo RestApi Failover
+  version: v1.0
+  context: /demo/rest-failover/$version
+
+  upstreamDefinitions:
+    # The two definitions carry DIFFERENT basePaths deliberately. Selecting the
+    # fallback CLUSTER and sending it the fallback's own BASE PATH are separate
+    # mechanisms: the first is Envoy's priority_group, which was always
+    # kind-agnostic; the second runs in the per-attempt upstream filter chain.
+    # That chain used to be built for an LlmProxy only, so a RestApi fallback was
+    # reached but served on the PRIMARY's base path — a 200 from the wrong
+    # resource, with no error anywhere. Give both definitions the same basePath and
+    # a test of this passes either way, which is exactly why they differ here.
+    #
+    # The demo's mock backend echoes the path it was asked for, so the base path in
+    # the response body is how you tell WHICH definition answered.
+    - name: primary
+      basePath: /v1
+      upstreams:
+        - url: http://openai-primary:9080
+
+    - name: alive
+      basePath: /backup/v1
+      upstreams:
+        - url: http://openai-secondary:9080
+
+  upstream:
+    main:
+      ref: primary
+
+  operations:
+    - method: POST
+      path: /chat/completions
+      # On a RestApi the policy attaches HERE, in the operation's own `policies`
+      # list — there is no `operationPolicies` block with `paths:` as on the LLM
+      # kinds. Same policy, same parameters, different envelope.
+      policies:
+        - name: model-failover
+          version: v0
+          params:
+            # Suspension off so every run starts from the same state.
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                provider: primary
+                fallbacks:
+                  - model: gpt-4o-mini
+                    provider: alive
+
+# ---------------------------------------------------------------------------
+# THREE THINGS THAT SURPRISE PEOPLE ON THIS KIND
+# ---------------------------------------------------------------------------
+#
+# 1. THE CHAIN STILL KEYS ON `model` IN THE JSON BODY. A RestApi has no notion of
+#    a model, but the policy does not change behaviour by kind: it reads the
+#    `model` string out of the request body and matches it against `targets`. If
+#    your RestApi's payload has no such field, see point 3.
+#
+# 2. USE A BACKEND THAT REFUSES, NOT ONE THAT DOES NOT RESOLVE. A RestApi has no
+#    loopback hop. Envoy answers an unresolvable host LOCALLY with
+#    `no_healthy_upstream`, which is not an attempt and therefore not retriable —
+#    terminal, no failover. On an LlmProxy the same name fails on the provider's
+#    inner route and comes back as a retriable 503. A refused connection is
+#    retriable on both, which is what lets one configuration be compared across
+#    kinds at all.
+#
+# 3. A BODY WITH NO `model` MAKES THE POLICY INERT — BUT NOT THE ROUTE.
+#    Measured 2026-11-18. FR-060 makes the POLICY publish nothing for a body that
+#    names no model: no chain, no grading, no suspension, no exhaustion error. The
+#    ROUTE still carries the cluster specifier and the retry policy, so the request
+#    is re-attempted anyway. On an LlmProxy attempt 2 is byte-identical and that
+#    reads as a rescue. On a RestApi it is NOT: the engine re-points every attempt
+#    at the serving cluster's own basePath before that attempt's chain runs,
+#    whether or not any policy asked for it, so the fallback answers on ITS
+#    resource. A request that named no model is served a DIFFERENT resource than
+#    the one it addressed — 200 on attempt 2, where the same API without the policy
+#    returns 503 on one attempt — ungraded, with no suspension and no exhaustion
+#    error, because the policy stayed inert throughout.
+#
+#    Kept rather than fixed: the same re-attempt is also what rescues a model-less
+#    request whose primary is merely down, and the one lever that would stop the
+#    fan-out, `x-envoy-max-retries: 0`, would remove both at once.
+#
+# ---------------------------------------------------------------------------
+# WHAT YOU CANNOT WRITE — two positions, both unbuilt
+# ---------------------------------------------------------------------------
+#
+# FR-036 says upstream policies must be attachable on every kind that has an
+# upstream. Only `LlmProxy` `providers[].policies` is built. On this kind the
+# controller DOES compile a per-attempt chain for every resolved target, but it
+# holds exactly one policy — the controller's own per-attempt `model-failover`
+# instance — and the same list for every target. There is no field feeding it.
+#
+# (a) THE POSITION FR-036 NAMES — the API's own main/sandbox upstream:
+#
+#     upstream:
+#       main:
+#         ref: primary
+#         # NOT SUPPORTED — there is no `policies` field on `upstream.main`:
+#         # policies:
+#         #   - name: set-headers
+#         #     version: v1
+#         #     params:
+#         #       request:
+#         #         headers:
+#         #           - name: X-Attempt-Upstream
+#         #             value: primary
+#
+# (b) THE POSITION FR-036 FORGOT — the definitions a FALLBACK resolves through:
+#
+#     upstreamDefinitions:
+#       - name: alive
+#         basePath: /backup/v1
+#         upstreams:
+#           - url: http://openai-secondary:9080
+#         # NOT SUPPORTED, and not in FR-036's list either. An UpstreamDefinition
+#         # carries name, basePath, timeout, upstreams and tls — no `policies`, no
+#         # `auth`, no `transformer`.
+#         # policies:
+#         #   - name: set-headers
+#         #     version: v1
+#         #     params:
+#         #       request:
+#         #         headers:
+#         #           - name: X-Attempt-Upstream
+#         #             value: alive
+#
+# (a) and (b) are not interchangeable. (a) is the PRIMARY's slot; a failover
+# fallback never resolves through it. Building FR-036 exactly as written would
+# give the primary attempt an authoring surface and leave every fallback attempt
+# without one — the case the requirement exists for. Both are T113.
+#
+# NEED PER-ATTEMPT POLICIES TODAY? Use an LlmProxy, where `policies`, `transformer`
+# and `auth` all exist per provider entry. See 01-proxy-same-vendor.yaml and
+# 02-proxy-cross-vendor.yaml.

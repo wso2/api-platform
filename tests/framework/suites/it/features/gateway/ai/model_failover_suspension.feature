@@ -411,7 +411,7 @@ Feature: Taking a failing target out of rotation, and putting it back
       | version            | ${CTX:flakyVersion}            |
       | template           | openai                         |
       | spec.context       | ${CTX:flakyContext}            |
-      | spec.upstream.url  | http://testbench:3027/flaky    |
+      | spec.upstream.url  | http://testbench:3030/flaky    |
       | accessControl.mode | allow_all                      |
     Then the response should be successful
 
@@ -532,7 +532,7 @@ Feature: Taking a failing target out of rotation, and putting it back
       | version            | ${CTX:flakyVersion}            |
       | template           | openai                         |
       | spec.context       | ${CTX:flakyContext}            |
-      | spec.upstream.url  | http://testbench:3027/rebase   |
+      | spec.upstream.url  | http://testbench:3030/rebase   |
       | accessControl.mode | allow_all                      |
     Then the response should be successful
 
@@ -655,7 +655,7 @@ Feature: Taking a failing target out of rotation, and putting it back
       | version            | ${CTX:flakyVersion}           |
       | template           | openai                        |
       | spec.context       | ${CTX:flakyContext}           |
-      | spec.upstream.url  | http://testbench:3027/recover |
+      | spec.upstream.url  | http://testbench:3030/recover |
       | accessControl.mode | allow_all                     |
     Then the response should be successful
 

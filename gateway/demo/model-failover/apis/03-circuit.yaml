@@ -1,0 +1,49 @@
+# SUSPENSION and RECOVERY — the circuit breaker.
+#
+# Two consecutive failures suspend a target for 30 seconds. While it is suspended
+# the chain is SHORTER: the policy drops it before publishing, so the request goes
+# straight to the fallback and the dead provider is not dialled at all. That is the
+# visible difference between "failing over" and "already learned".
+#
+# When the window ends the target does NOT return to full traffic. It is admitted
+# one request at a time until two succeed in a row — the half-open state.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-circuit
+spec:
+  displayName: Demo Circuit Breaker
+  version: v1.0
+  context: /demo/circuit
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendAfterFailures: 2
+            suspendDuration: 30
+            recoverAfterSuccesses: 2
+            # The windowed rules are switched off so the demo shows ONE criterion
+            # at a time. Error rate and p95 each get their own moment if wanted.
+            errorRatePercent: 0
+            p95LatencyMs: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

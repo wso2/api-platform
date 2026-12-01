@@ -39,7 +39,7 @@ import (
 )
 
 // Port is the container port used by the testbench.
-const Port = 3027
+const Port = 3030
 
 // ModeHeader names the response shape to serve. An absent or unknown value serves ModeWhole,
 // so a request that reaches this service by accident gets an ordinary complete response.

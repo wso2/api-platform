@@ -34,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/tests/framework/testbench/services/contentsafety"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/echo"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/embeddings"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/entra"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/faultinjection"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/graphqlbackend"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/guardian"
@@ -122,6 +123,9 @@ func Testbench() *components.Definition {
 			{Name: "jwks", Port: jwks.Port, Scheme: "http", AwaitListening: true},
 			{Name: "echo", Port: echo.Port, Scheme: "http", AwaitListening: true},
 			{Name: "interceptor", Port: interceptor.Port, Scheme: "http", AwaitListening: true},
+			// The same interceptor service over HTTPS with shared.JevTLS, which the gateway runtime
+			// trusts, at https://testbench:3027.
+			{Name: "interceptor-tls", Port: interceptor.TLSPort, Scheme: "https", AwaitListening: true},
 			{Name: "bedrock", Port: aws.BedrockPort, Scheme: "http", AwaitListening: true},
 			{Name: "openai", Port: openai.Port, Scheme: "http", AwaitListening: true},
 			{Name: "mcp", Port: mcp.Port, Scheme: "http", AwaitListening: true},
@@ -187,6 +191,15 @@ func Testbench() *components.Definition {
 			// slow drip. The shape is named in a request header, so one URL serves them all.
 			// See testbench/services/streamfault.
 			{Name: "stream-fault", Port: streamfault.Port, Scheme: "http", AwaitListening: true},
+			// entra is STATEFUL: a Microsoft Entra ID token endpoint and two token-protected
+			// resources, addressed as http://testbench:3028/<tenant>/..., where the tenant a
+			// scenario names is its partition, and a managed identity endpoint, as Azure Container
+			// Apps serves one, under the block's partition, /<block>/msi/token. See
+			// testbench/services/entra.
+			{Name: "entra", Port: entra.Port, Scheme: "http", AwaitListening: true},
+			// The same entra service over HTTPS with shared.JevTLS, which the gateway runtime
+			// trusts: the authority host the runtime is given, https://testbench:3029/.
+			{Name: "entra-tls", Port: entra.TLSPort, Scheme: "https", AwaitListening: true},
 		},
 		Env: map[string]string{
 			oidc.EnvTLSCert:  string(shared.IdentityProviderTLS().CertPEM),
@@ -196,6 +209,10 @@ func Testbench() *components.Definition {
 			jev.EnvTLSKey:    string(shared.JevTLS().PrivateKeyPEM),
 			specs.EnvTLSCert: string(shared.SpecsTLS().CertPEM),
 			specs.EnvTLSKey:  string(shared.SpecsTLS().PrivateKeyPEM),
+			// The Entra mock serves the certificate the gateway runtime already trusts for the
+			// host testbench, so the azure-authentication policy's https authority is trusted.
+			entra.EnvTLSCert: string(shared.JevTLS().CertPEM),
+			entra.EnvTLSKey:  string(shared.JevTLS().PrivateKeyPEM),
 		},
 		// Every service answers the same health path on its own port, so gating on one is
 		// gating on the process. AwaitListening above already proves each port is bound.

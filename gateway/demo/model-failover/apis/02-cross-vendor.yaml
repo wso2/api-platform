@@ -1,0 +1,43 @@
+# CROSS-VENDOR failover: the fallback is a different vendor.
+#
+# The client speaks OpenAI. The fallback speaks Anthropic. Three things have to
+# change for attempt 2 and only attempt 2:
+#   the model     — substituted by the failover policy at the per-attempt position
+#   the shape     — rewritten by this provider's transformer, and rewritten BACK on
+#                   the response by the unwind
+#   the credential— appended last to this provider's own per-attempt chain, so no
+#                   author policy ever observes it
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-cross-vendor
+spec:
+  displayName: Demo Cross Vendor
+  version: v1.0
+  context: /demo/cross-vendor
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

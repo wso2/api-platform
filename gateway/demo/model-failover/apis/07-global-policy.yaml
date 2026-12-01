@@ -1,0 +1,46 @@
+# FAILOVER AS A GLOBAL POLICY.
+#
+# globalPolicies apply across EVERY operation as one shared scope, evaluated before
+# operation-level policies — so one declaration covers /chat/completions and
+# /embeddings alike, with no per-path block.
+#
+# Worth watching in the health store: a global attachment is still scoped per
+# (API, route), so the two operations keep SEPARATE circuits even though they share
+# one policy declaration.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-global
+spec:
+  displayName: Demo Global Policy
+  version: v1.0
+  context: /demo/global
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+  globalPolicies:
+    - name: model-failover
+      version: v0
+      params:
+        suspendDuration: 0
+        targets:
+          - model: gpt-4o
+            fallbacks:
+              - model: claude-sonnet-4-5-20250929
+                provider: anthropic
+          - model: "*"
+            fallbacks:
+              # On the OTHER vendor, so /embeddings is rescued rather than
+              # exhausted when the primary is down.
+              - model: claude-sonnet-4-5-20250929
+                provider: anthropic

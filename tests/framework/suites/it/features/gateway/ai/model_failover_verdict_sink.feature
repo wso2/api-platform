@@ -48,7 +48,7 @@ Feature: Grading a post-commitment failure without the collector
       | version            | ${CTX:vendorVersion}                 |
       | template           | openai                               |
       | spec.context       | ${CTX:vendorContext}                 |
-      | spec.upstream.url  | http://testbench:3027/sink-upstream  |
+      | spec.upstream.url  | http://testbench:3030/sink-upstream  |
       | accessControl.mode | allow_all                            |
     Then the response should be successful
 
