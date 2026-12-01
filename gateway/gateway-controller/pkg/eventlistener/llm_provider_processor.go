@@ -69,6 +69,9 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	// from the database so every replica rebuilds from the same canonical payload.
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM provider configuration from database",
 			slog.String("provider_id", entityID),
 			slog.Any("error", err))
@@ -163,6 +166,9 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM proxy configuration from database",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))

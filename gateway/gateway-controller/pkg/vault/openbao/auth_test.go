@@ -216,6 +216,84 @@ func TestAppRole_LoginWaitHonorsDeadline(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+func TestAppRole_StalledRefreshLeavesTimeForTheRead(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, _, clock, _ := appRoleKV(t, f)
+	start := *clock
+	_, err := get(t, kv)
+	require.NoError(t, err)
+
+	f.renewDown.Store(true)
+	f.stallLogin.Store(true)
+	*clock = start.Add(81 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	got, err := kv.Get(ctx, ref("a", "value", 0))
+	require.NoError(t, err, "a stalled refresh must not use up the deadline of the read")
+	assert.Equal(t, "sk", got)
+}
+
+func TestAppRole_ShortRenewalMovesTheLeaseEnd(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, auth, clock, _ := appRoleKV(t, f)
+	start := *clock
+	_, err := get(t, kv)
+	require.NoError(t, err)
+
+	// Renewal grants 40s, under half the 100s login lease, and login is down.
+	f.set(func(f *fakeKV) { f.renewLease = 40 })
+	f.loginDown.Store(true)
+	*clock = start.Add(81 * time.Second)
+	_, err = get(t, kv)
+	require.NoError(t, err)
+	assert.Equal(t, start.Add(121*time.Second), auth.expiresAt, "the renewed lease sets the fallback expiry")
+
+	// Past the login lease but inside the renewed one, the token still serves.
+	*clock = start.Add(115 * time.Second)
+	got, err := get(t, kv)
+	require.NoError(t, err)
+	assert.Equal(t, "sk", got)
+}
+
+func TestAppRole_InvalidateWaitHonorsDeadline(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, auth, _, _ := appRoleKV(t, f)
+	_, err := get(t, kv)
+	require.NoError(t, err)
+
+	auth.lock <- struct{}{} // another caller is mid-login
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	auth.invalidate(ctx, "ar-token")
+	<-auth.lock
+	assert.Equal(t, "ar-token", auth.cached, "a canceled invalidation drops nothing")
+
+	auth.invalidate(context.Background(), "ar-token")
+	assert.Empty(t, auth.cached)
+}
+
+func TestAppRole_FailedLookupKeepsTheToken(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, auth, _, _ := appRoleKV(t, f)
+	_, err := get(t, kv)
+	require.NoError(t, err)
+
+	f.set(func(f *fakeKV) { f.denied["a"] = true })
+	f.lookupDown.Store(true)
+	_, err = get(t, kv)
+	require.ErrorIs(t, err, vault.ErrUnavailable)
+	assert.Equal(t, int32(1), f.logins.Load(), "an inconclusive lookup does not log in again")
+	assert.Equal(t, "ar-token", auth.cached, "an inconclusive lookup keeps the token")
+
+	// A confirmed rejection still drops the token.
+	f.lookupDown.Store(false)
+	f.set(func(f *fakeKV) { f.token = "ar-token-2"; delete(f.denied, "a") })
+	got, err := get(t, kv)
+	require.NoError(t, err)
+	assert.Equal(t, "sk", got)
+	assert.Equal(t, int32(2), f.logins.Load())
+}
+
 func TestKubernetes_PolicyDenialDoesNotLogIn(t *testing.T) {
 	f := newFakeKV("k8s-token")
 	f.put("a", map[string]any{"value": "sk"})

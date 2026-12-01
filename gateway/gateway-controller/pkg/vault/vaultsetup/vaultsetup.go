@@ -16,7 +16,9 @@
  * under the License.
  */
 
-package main
+// Package vaultsetup builds the gateway secret vault from configuration, for
+// every controller binary that renders artifacts.
+package vaultsetup
 
 import (
 	"fmt"
@@ -28,10 +30,10 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/openbao"
 )
 
-// buildSecretVault wraps the encrypted secret store as the default DB adapter
-// and adds one adapter per configured external resolver. secretsService may be
-// nil when no encryption provider is configured.
-func buildSecretVault(cfg config.VaultConfig, secretsService *secrets.SecretService, log *slog.Logger) (*vault.Vault, error) {
+// Build wraps the encrypted secret store as the default DB adapter and adds one
+// adapter per configured external resolver. secretsService may be nil when no
+// encryption provider is configured.
+func Build(cfg config.VaultConfig, secretsService *secrets.SecretService, log *slog.Logger) (*vault.Vault, error) {
 	var local *vault.DBAdapter
 	if secretsService != nil {
 		local = vault.NewDBAdapter(secretsService)

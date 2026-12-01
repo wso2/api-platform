@@ -103,7 +103,10 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
 	}
 
-	if check := postRenderCheck.Load(); check != nil {
+	// The post-render check guards destinations a route will dial. An
+	// undeployed artifact gets no route, and its secret-derived fields hold
+	// only the placeholder.
+	if check := postRenderCheck.Load(); check != nil && cfg.DesiredState != models.StateUndeployed {
 		if err := (*check)(cfg.Kind, renderResult.Config); err != nil {
 			return &RenderError{Cause: fmt.Errorf("config %q (kind=%s) was refused: %w", cfg.Handle, cfg.Kind, err)}
 		}
@@ -227,8 +230,10 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 }
 
 // UndeployedSecretPlaceholder stands in for every {{ secret }} value while an
-// artifact is rendered in the undeployed state.
-const UndeployedSecretPlaceholder = "undeployed-secret-not-resolved"
+// artifact is rendered in the undeployed state. It is an http URL on the
+// reserved .invalid domain, so an undeployed artifact whose upstream URL comes
+// from a secret still passes the scheme and host checks of the validators.
+const UndeployedSecretPlaceholder = "http://undeployed-secret-not-resolved.invalid"
 
 type undeployedSecretResolver struct{}
 

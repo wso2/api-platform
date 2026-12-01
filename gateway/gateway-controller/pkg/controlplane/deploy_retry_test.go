@@ -24,11 +24,13 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
@@ -69,7 +71,7 @@ func TestRetryDeployOnOutage_SuccessAfterRecoveryAcksSuccessOnly(t *testing.T) {
 	fastDeployRetries(t, 5)
 	c, rec := retryTestClient(t), newAckRecorder()
 	calls := 0
-	handled := c.retryDeployOnOutage(errOutage, func() (bool, error) {
+	handled := c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
 		calls++
 		if calls < 3 {
 			return false, errOutage
@@ -86,7 +88,7 @@ func TestRetryDeployOnOutage_StaleMeansAnotherReplicaAppliedIt(t *testing.T) {
 	fastDeployRetries(t, 5)
 	c, rec := retryTestClient(t), newAckRecorder()
 	finished := make(chan struct{})
-	require.True(t, c.retryDeployOnOutage(errOutage, func() (bool, error) {
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
 		defer close(finished)
 		return true, nil
 	}, rec.ack, code))
@@ -99,17 +101,73 @@ func TestRetryDeployOnOutage_StaleMeansAnotherReplicaAppliedIt(t *testing.T) {
 func TestRetryDeployOnOutage_FailsAfterBudgetOrOnRealError(t *testing.T) {
 	fastDeployRetries(t, 3)
 	c, rec := retryTestClient(t), newAckRecorder()
-	require.True(t, c.retryDeployOnOutage(errOutage, func() (bool, error) { return false, errOutage }, rec.ack, code))
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) { return false, errOutage }, rec.ack, code))
 	<-rec.done
 	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec.acks)
 
 	rec2 := newAckRecorder()
-	require.True(t, c.retryDeployOnOutage(errOutage, func() (bool, error) { return false, errors.New("bad spec") }, rec2.ack, code))
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) { return false, errors.New("bad spec") }, rec2.ack, code))
 	<-rec2.done
 	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec2.acks)
 }
 
 func TestRetryDeployOnOutage_IgnoresOtherErrors(t *testing.T) {
 	c := retryTestClient(t)
-	assert.False(t, c.retryDeployOnOutage(errors.New("bad spec"), nil, nil, code))
+	assert.False(t, c.retryDeployOnOutage(errors.New("bad spec"), "a1", time.Now(), nil, nil, code))
+}
+
+func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *testing.T) {
+	fastDeployRetries(t, 3)
+	performedAt := time.Now().Truncate(time.Millisecond)
+	db := newMockStorageForDeletion()
+	// Another replica committed this deployment while this one could not read
+	// the secret store.
+	db.configs["a1"] = &models.StoredConfig{UUID: "a1", DeployedAt: &performedAt}
+	c, rec := retryTestClient(t), newAckRecorder()
+	c.db = db
+	finished := make(chan struct{})
+	attempts := 0
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", performedAt, func() (bool, error) {
+		attempts++
+		if attempts == 3 {
+			defer close(finished)
+		}
+		return false, errOutage
+	}, rec.ack, code))
+
+	<-finished
+	time.Sleep(20 * time.Millisecond)
+	assert.Empty(t, rec.acks, "a failure ack must not replace the committed deployment")
+
+	// An older stored deployment still gets the failure ack.
+	older := performedAt.Add(-time.Minute)
+	db.configs["a2"] = &models.StoredConfig{UUID: "a2", DeployedAt: &older}
+	rec2 := newAckRecorder()
+	require.True(t, c.retryDeployOnOutage(errOutage, "a2", performedAt, func() (bool, error) { return false, errOutage }, rec2.ack, code))
+	<-rec2.done
+	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec2.acks)
+}
+
+func TestRetryDeployOnOutage_DeleteCancelsPendingRetry(t *testing.T) {
+	fastDeployRetries(t, 50)
+	c, rec := retryTestClient(t), newAckRecorder()
+	var deploys atomic.Int32
+	firstAttempt := make(chan struct{})
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+		if deploys.Add(1) == 1 {
+			close(firstAttempt)
+		}
+		return false, errOutage
+	}, rec.ack, code))
+
+	<-firstAttempt
+	c.deployRetries.cancel("agent-1")
+	n := deploys.Load()
+	time.Sleep(50 * time.Millisecond)
+	assert.LessOrEqual(t, deploys.Load(), n+1, "no deploy runs after the artifact is deleted")
+	assert.Empty(t, rec.acks, "a deleted artifact gets no ack from the dropped retry")
+
+	c.deployRetries.mu.Lock()
+	defer c.deployRetries.mu.Unlock()
+	assert.Empty(t, c.deployRetries.pending, "finished retries are released")
 }

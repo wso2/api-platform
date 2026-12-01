@@ -19,8 +19,10 @@
 package templateengine
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	neturl "net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -257,4 +259,37 @@ func TestRenderSpec_UndeployedArtifactDoesNotReadSecrets(t *testing.T) {
 	require.NoError(t, RenderSpec(cfg, resolver, slog.Default()), "undeploying must not depend on the secret")
 	rendered := cfg.Configuration.(testConfig)
 	assert.Equal(t, UndeployedSecretPlaceholder, *rendered.Spec.Upstream.APIKey)
+}
+
+func TestRenderSpec_UndeployedSecretURLPassesUpstreamChecks(t *testing.T) {
+	// The API, Agent, MCP and LLM validators require an http(s) scheme and a
+	// host on upstream URLs, so a URL taken from a secret must still have both
+	// once the placeholder stands in for the secret.
+	for _, tmpl := range []string{`{{ secret "kv://bao/backend" }}`, `https://{{ secret "kv://bao/host" }}/v1`} {
+		url := tmpl
+		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: url}}}
+		cfg := &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c,
+			DesiredState: models.StateUndeployed}
+		require.NoError(t, RenderSpec(cfg, &mockResolver{secrets: map[string]string{}}, slog.Default()))
+
+		parsed, err := neturl.Parse(cfg.Configuration.(testConfig).Spec.Upstream.URL)
+		require.NoError(t, err, tmpl)
+		assert.Contains(t, []string{"http", "https"}, parsed.Scheme, tmpl)
+		assert.NotEmpty(t, parsed.Host, tmpl)
+	}
+}
+
+func TestRenderSpec_UndeployedSkipsPostRenderCheck(t *testing.T) {
+	calls := 0
+	SetPostRenderCheck(func(string, any) error { calls++; return errors.New("refused") })
+	t.Cleanup(func() { SetPostRenderCheck(nil) })
+
+	c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+		Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: `{{ secret "kv://bao/backend" }}`}}}
+	cfg := &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c,
+		DesiredState: models.StateUndeployed}
+	require.NoError(t, RenderSpec(cfg, &mockResolver{secrets: map[string]string{}}, slog.Default()),
+		"an undeployed artifact gets no route, so nothing is checked")
+	assert.Zero(t, calls)
 }

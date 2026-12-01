@@ -24,6 +24,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 func hydrateStoredConfigsFromDatabaseOnStartup(
@@ -122,6 +124,7 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	log *slog.Logger,
 	skipInvalidDeployments bool,
 	onEnvRefused func(*models.StoredConfig) error,
+	onUnavailable func(*models.StoredConfig),
 ) (int, error) {
 	if runtimeStore == nil || transformer == nil {
 		return 0, nil
@@ -139,6 +142,17 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 				// the env access allow list is undeployed; other artifacts keep loading.
 				if funcs.IsEnvAccessError(err) {
 					utils.UndeployEnvRefusedAtStartup(apiConfig, onEnvRefused, log)
+					continue
+				}
+				// A secret store outage is not a bad config: hold the artifact
+				// back and let the caller retry it once the store recovers.
+				if onUnavailable != nil && errors.Is(err, vault.ErrUnavailable) {
+					if log != nil {
+						log.Warn("Secret store unavailable during startup load; deferring the artifact",
+							slog.String("api_id", apiConfig.UUID),
+							slog.Any("error", err))
+					}
+					onUnavailable(apiConfig)
 					continue
 				}
 				if log != nil {

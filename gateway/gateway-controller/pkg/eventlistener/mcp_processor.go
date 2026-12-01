@@ -53,6 +53,9 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch MCP proxy configuration from database",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))

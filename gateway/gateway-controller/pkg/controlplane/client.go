@@ -181,6 +181,10 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// deployRetries tracks deployments retried after a secret store outage,
+	// so a delete event can cancel them.
+	deployRetries deployRetryRegistry
 }
 
 // NewClient creates a new control plane client
@@ -1673,7 +1677,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, apiID, performedAt,
 			func() (bool, error) {
 				r, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 				if err != nil {
@@ -1859,6 +1863,9 @@ func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("GraphQL API ID is empty in deletion event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing GraphQL API deletion",
 		slog.String("api_id", apiID),
@@ -1960,7 +1967,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, apiID, performedAt,
 			func() (bool, error) {
 				r, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 				if err != nil {
@@ -2381,6 +2388,9 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("API ID is empty in deletion event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing API deletion",
 		slog.String("api_id", apiID),
@@ -2499,7 +2509,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, proxyID, llmProxyPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateLLMProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &llmProxyPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
 				if err != nil {
@@ -2626,7 +2636,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.String("provider_id", providerID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, providerID, llmProviderPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, deployProviderID, deployedEvent.Payload.DeploymentID, &llmProviderPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
 				if err != nil {
@@ -2934,6 +2944,9 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Provider ID is empty in LLM provider deletion event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(providerID)
 
 	if c.llmDeploymentService == nil {
 		c.logger.Error("LLM deployment service not available",
@@ -3025,6 +3038,9 @@ func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Proxy ID is empty in LLM proxy deletion event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(proxyID)
 
 	if c.llmDeploymentService == nil {
 		c.logger.Error("LLM deployment service not available",
@@ -3175,7 +3191,7 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, proxyID, mcpPerformedAt,
 			func() (bool, error) {
 				r, err := c.apiUtilsService.CreateMCPProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &mcpPerformedAt, deployedEvent.CorrelationID, c.mcpDeploymentService)
 				if err != nil {
@@ -3332,6 +3348,9 @@ func (c *Client) handleMCPProxyDeletedEvent(event map[string]any) {
 		c.logger.Error("Proxy ID is empty in MCP proxy deleted event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(proxyID)
 
 	// Check if MCP proxy exists on this gateway
 	mcpConfig, err := c.findAPIConfig(proxyID)
@@ -3567,7 +3586,7 @@ func (c *Client) handleAgentDeployedEvent(event map[string]any) {
 			slog.String("agent_id", agentID),
 			slog.Any("error", err),
 		)
-		if c.retryDeployOnOutage(err,
+		if c.retryDeployOnOutage(err, agentID, agentPerformedAt,
 			func() (bool, error) {
 				r, err := c.agentService.CreateFromYAML(yamlData, deployAgentID,
 					deployedEvent.Payload.DeploymentID, &agentPerformedAt, deployedEvent.CorrelationID, c.logger)
@@ -3741,6 +3760,9 @@ func (c *Client) handleAgentDeletedEvent(event map[string]any) {
 		c.logger.Error("Agent ID is empty in agent deleted event")
 		return
 	}
+	// A deployment of this artifact still retrying after a secret store
+	// outage must not recreate it.
+	c.deployRetries.cancel(agentID)
 
 	// Delete is addressed by handle, so the stored config has to be resolved first
 	agentConfig, err := c.findAPIConfig(agentID)

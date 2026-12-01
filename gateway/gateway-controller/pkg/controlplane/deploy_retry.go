@@ -21,6 +21,8 @@ package controlplane
 import (
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
@@ -42,10 +44,16 @@ var (
 //   - success sends a success ack;
 //   - a stale result means another replica applied it (or a newer deployment
 //     superseded it), so this replica sends nothing, as for any stale event;
+//   - a delete event for artifactID ends the retry with no ack, so an older
+//     deployment never recreates a deleted artifact;
 //   - any other error, or still unavailable when the budget runs out, sends the
-//     failure ack this replica would have sent.
+//     failure ack this replica would have sent, unless the stored artifact
+//     shows the deployment (or a newer one) committed by another replica. A
+//     failure must not replace that replica's success for the same deployment.
 func (c *Client) retryDeployOnOutage(
 	err error,
+	artifactID string,
+	performedAt time.Time,
 	deploy func() (stale bool, err error),
 	ack func(status, code string),
 	failureCode func(error) string,
@@ -53,8 +61,22 @@ func (c *Client) retryDeployOnOutage(
 	if !errors.Is(err, vault.ErrUnavailable) {
 		return false
 	}
-	c.logger.Warn("Secret store unavailable while deploying; retrying before sending an ack", slog.Any("error", err))
+	c.logger.Warn("Secret store unavailable while deploying; retrying before sending an ack",
+		slog.String("artifact_id", artifactID), slog.Any("error", err))
+	deleted, release := c.deployRetries.track(artifactID)
 	go func() {
+		defer release()
+		fail := func(cause error) {
+			if deleted.Load() {
+				return
+			}
+			if c.deploymentCommitted(artifactID, performedAt) {
+				c.logger.Info("Deployment committed by another replica; not reporting this replica's failure",
+					slog.String("artifact_id", artifactID), slog.Any("error", cause))
+				return
+			}
+			ack("failed", failureCode(cause))
+		}
 		delay := deployRetryBaseDelay
 		lastErr := err
 		for attempt := 1; attempt <= deployRetryAttempts; attempt++ {
@@ -64,6 +86,11 @@ func (c *Client) retryDeployOnOutage(
 			case <-time.After(delay):
 			}
 			delay = min(delay*2, deployRetryMaxDelay)
+			if deleted.Load() {
+				c.logger.Info("Artifact deleted while its deployment was waiting on the secret store; dropping the retry",
+					slog.String("artifact_id", artifactID))
+				return
+			}
 
 			stale, err := deploy()
 			switch {
@@ -73,13 +100,66 @@ func (c *Client) retryDeployOnOutage(
 				ack("success", "")
 				return
 			case !errors.Is(err, vault.ErrUnavailable):
-				ack("failed", failureCode(err))
+				fail(err)
 				return
 			}
 			lastErr = err
 		}
-		c.logger.Error("Secret store still unavailable; reporting the deployment as failed", slog.Any("error", lastErr))
-		ack("failed", failureCode(lastErr))
+		c.logger.Error("Secret store still unavailable; reporting the deployment as failed",
+			slog.String("artifact_id", artifactID), slog.Any("error", lastErr))
+		fail(lastErr)
 	}()
 	return true
+}
+
+// deploymentCommitted reports whether the stored artifact carries this
+// deployment or a newer one.
+func (c *Client) deploymentCommitted(artifactID string, performedAt time.Time) bool {
+	if c.db == nil {
+		return false
+	}
+	cfg, err := c.findAPIConfig(artifactID)
+	if err != nil || cfg.DeployedAt == nil {
+		return false
+	}
+	return !cfg.DeployedAt.Before(performedAt)
+}
+
+// deployRetryRegistry tracks pending deployment retries per control-plane
+// artifact ID, so a delete event can cancel them. The zero value is ready.
+type deployRetryRegistry struct {
+	mu      sync.Mutex
+	pending map[string]map[*atomic.Bool]struct{}
+}
+
+// track registers a retry for artifactID. The flag is set once the artifact is
+// deleted; release unregisters the retry.
+func (r *deployRetryRegistry) track(artifactID string) (*atomic.Bool, func()) {
+	flag := &atomic.Bool{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pending == nil {
+		r.pending = map[string]map[*atomic.Bool]struct{}{}
+	}
+	if r.pending[artifactID] == nil {
+		r.pending[artifactID] = map[*atomic.Bool]struct{}{}
+	}
+	r.pending[artifactID][flag] = struct{}{}
+	return flag, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.pending[artifactID], flag)
+		if len(r.pending[artifactID]) == 0 {
+			delete(r.pending, artifactID)
+		}
+	}
+}
+
+// cancel marks every pending retry for artifactID as deleted.
+func (r *deployRetryRegistry) cancel(artifactID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for flag := range r.pending[artifactID] {
+		flag.Store(true)
+	}
 }

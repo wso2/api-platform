@@ -70,6 +70,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
 	coreversion "github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	gohttpkit "github.com/wso2/api-platform/httpkit/middleware"
@@ -355,6 +356,15 @@ func main() {
 		}
 	}
 
+	// The vault resolves every {{ secret "..." }} placeholder: plain handles from
+	// the encrypted database and kv:// references from configured resolvers.
+	// secretsService stays the CRUD service behind the management API.
+	secretVault, err := vaultsetup.Build(cfg.Controller.Vault, secretsService, log)
+	if err != nil {
+		log.Error("Failed to initialize the gateway secret vault", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 	policyLoader := utils.NewPolicyLoader(log)
 	policyDir := cfg.Controller.Policies.DefinitionsPath
 	policyDefinitions, err := policyLoader.LoadPoliciesFromDirectory(policyDir)
@@ -516,16 +526,27 @@ func main() {
 		envRefusedUndeployed++
 		return persistEnvRefusedUndeploy(c)
 	}
-	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
+	var deferredConfigs []*models.StoredConfig
+	onUnavailable := func(c *models.StoredConfig) { deferredConfigs = append(deferredConfigs, c) }
+	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretVault, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused, onUnavailable); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
+	}
+	// An artifact whose secrets could not be read is held out of memory, so the
+	// refreshed snapshot below gives it no route, and the event listener applies
+	// it once the secret store recovers. The stored row is untouched.
+	for _, c := range deferredConfigs {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back deferred artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
 	}
 	// The initial router snapshot above was built before the loader undeployed
 	// artifacts that read a refused environment variable; rebuild it so their
 	// routes are dropped along with their policy chains.
-	if envRefusedUndeployed > 0 {
-		log.Info("Refreshing xDS snapshot after undeploying artifacts that read refused environment variables",
-			slog.Int("undeployed", envRefusedUndeployed))
+	if envRefusedUndeployed > 0 || len(deferredConfigs) > 0 {
+		log.Info("Refreshing xDS snapshot after undeploying or deferring artifacts at startup",
+			slog.Int("undeployed", envRefusedUndeployed),
+			slog.Int("deferred_secret_store_unavailable", len(deferredConfigs)))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
 			log.Warn("Failed to refresh xDS snapshot after startup undeploys", slog.Any("error", err))
@@ -587,15 +608,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretsService, httpClient)
-	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretsService, policyVersionResolver)
+	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretVault, httpClient)
+	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretVault, policyVersionResolver)
 	llmSvc := utils.NewLLMDeploymentService(configStore, db, snapshotManager, lazyResourceXDSManager, templateDefinitions, apiSvc, &cfg.Router, policyVersionResolver, policyValidator)
 
 	cpClient := controlplane.NewClient(
 		cfg.Controller.ControlPlane, log, configStore, db, snapshotManager, validator, &cfg.Router,
 		apiKeyXDSManager, apiKeyStore, &cfg.APIKey, policyManager, cfg, policyDefinitions,
 		lazyResourceXDSManager, templateDefinitions, subscriptionSnapshotManager, eventHubInstance,
-		secretsService, webhookSecretStore, webhookSecretSnapshotManager, httpClient,
+		secretVault, webhookSecretStore, webhookSecretSnapshotManager, httpClient,
 	)
 	cpClient.SetControlPlaneEventGatewayHooks(controlplanehooks.Hooks{})
 	if err := cpClient.Start(); err != nil {
@@ -608,7 +629,7 @@ func main() {
 	restAPIService := restapi.NewRestAPIService(
 		configStore, db, snapshotManager, policyManager, apiSvc, apiKeyXDSManager,
 		cpClient, &cfg.Router, cfg, httpClient, coreconfig.NewParser(), validator, log,
-		eventHubInstance, secretsService,
+		eventHubInstance, secretVault,
 	)
 	// Deregister WebSub hub topics on delete.
 	restAPIService.SetWebSubTopicDeregistrar(hubtopic.New(apiSvc, httpClient, eventGatewayCfg).Deregister)
@@ -618,7 +639,7 @@ func main() {
 	agentSvc := agentservice.NewAgentService(
 		configStore, db, coreconfig.NewParser(),
 		coreconfig.NewAgentValidator().WithPolicyValidator(coreconfig.NewPolicyValidator(policyDefinitions, nil)),
-		log, eventHubInstance, secretsService, gatewayID,
+		log, eventHubInstance, secretVault, gatewayID,
 	)
 	agentSvc.SetControlPlanePusher(cpClient, cfg.Controller.ControlPlane.DeploymentSyncEnabled)
 
@@ -647,7 +668,7 @@ func main() {
 	evtListener := coreeventlistener.NewEventListener(
 		eventHubInstance, configStore, db, snapshotManager, subscriptionSnapshotManager,
 		apiKeyXDSManager, lazyResourceXDSManager, clientAuthorities, policyManager, &cfg.Router, log, cfg,
-		policyDefinitions, secretsService, policyVersionResolver,
+		policyDefinitions, secretVault, policyVersionResolver,
 	)
 	if webhookSecretService != nil {
 		evtListener.SetWebhookSecretHandler(eventlistener.NewWebhookSecretHandler(db, encryptionProviderManager, webhookSecretStore, webhookSecretSnapshotManager, log))
@@ -656,11 +677,12 @@ func main() {
 		log.Error("Failed to start event listener", slog.Any("error", err))
 		os.Exit(1)
 	}
+	evtListener.RetryDeferred(deferredConfigs)
 
 	apiServer, err := handlers.NewAPIServer(
 		configStore, db, snapshotManager, policyManager, lazyResourceXDSManager, clientAuthorities, log, cpClient,
 		policyDefinitions, templateDefinitions, validator, apiKeyXDSManager, cfg, eventHubInstance,
-		subscriptionSnapshotManager, secretsService, secretsService, restAPIService, httpClient, agentSvc,
+		subscriptionSnapshotManager, secretsService, secretVault, restAPIService, httpClient, agentSvc,
 	)
 	if err != nil {
 		log.Error("Failed to create API server", slog.Any("error", err))

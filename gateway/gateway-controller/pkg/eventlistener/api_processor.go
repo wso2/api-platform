@@ -71,6 +71,9 @@ func (l *EventListener) handleAPICreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch API configuration from database",
 			slog.String("api_id", entityID),
 			slog.Any("error", err))

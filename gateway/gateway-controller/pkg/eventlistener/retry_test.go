@@ -134,3 +134,28 @@ func TestRetryDeferred_QueuesStartupArtifacts(t *testing.T) {
 	assert.Equal(t, eventhub.EventTypeLLMProvider, replay.EventType)
 	assert.Equal(t, "llm-1", replay.EntityID)
 }
+
+func TestRetryIfLoadFailed_ReschedulesOnlyPendingReplays(t *testing.T) {
+	listener := newRetryingListener(t, nil, nil, &flakyResolver{})
+	event := eventhub.Event{EventType: eventhub.EventTypeAgent, Action: "UPDATE", EntityID: "agent-1"}
+	dbErr := fmt.Errorf("%w: connection refused", storage.ErrDatabaseUnavailable)
+
+	assert.False(t, listener.retryIfLoadFailed(event, dbErr), "an entity with no pending replay is not retried")
+
+	// A secret store outage starts a replay; the replay then hits a database error.
+	require.True(t, listener.retryIfUnavailable(event, vault.ErrUnavailable))
+	replay := <-listener.retries.ch
+	assert.True(t, listener.retryIfLoadFailed(replay, dbErr), "a pending replay survives a database error")
+	select {
+	case <-listener.retries.ch:
+	case <-time.After(time.Second):
+		t.Fatal("no replay after the database error")
+	}
+
+	// A deleted entity ends the retry.
+	assert.False(t, listener.retryIfLoadFailed(replay, storage.ErrNotFound))
+	listener.retries.mu.Lock()
+	defer listener.retries.mu.Unlock()
+	assert.Empty(t, listener.retries.attempts)
+	assert.Empty(t, listener.retries.queued, "fired replays leave no queued entries")
+}

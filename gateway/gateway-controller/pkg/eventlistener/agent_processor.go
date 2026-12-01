@@ -61,6 +61,9 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch Agent configuration from database",
 			slog.String("agent_id", entityID),
 			slog.Any("error", err))

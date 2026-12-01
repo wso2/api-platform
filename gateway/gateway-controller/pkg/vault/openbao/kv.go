@@ -290,7 +290,9 @@ func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 // revoked or rotated on disk, so the token is dropped and the request retried
 // once with a fresh one. For a method that logs in, the token is first looked
 // up: if it is still valid the 403 is a policy denial and is returned as is,
-// so a denied read does not cost a login. It returns the final HTTP status.
+// so a denied read does not cost a login. If the lookup itself fails, the
+// token is kept and the read fails as unavailable. It returns the final HTTP
+// status.
 func (k *KV) call(ctx context.Context, method, path string, query url.Values, out any) (int, error) {
 	for attempt := 0; ; attempt++ {
 		token, err := k.auth.token(ctx)
@@ -302,12 +304,18 @@ func (k *KV) call(ctx context.Context, method, path string, query url.Values, ou
 			return 0, err
 		}
 		if status == http.StatusForbidden && attempt == 0 {
-			if k.auth.logsIn() && k.tokenValid(ctx, token) {
-				return status, nil
+			if k.auth.logsIn() {
+				valid, err := k.tokenValid(ctx, token)
+				if err != nil {
+					return 0, err
+				}
+				if valid {
+					return status, nil
+				}
 			}
 			k.logger.Debug("OpenBao returned 403; refreshing credentials and retrying",
 				slog.String("resolver", k.name), slog.String("auth", k.auth.method()))
-			k.auth.invalidate(token)
+			k.auth.invalidate(ctx, token)
 			continue
 		}
 		return status, nil
@@ -315,11 +323,25 @@ func (k *KV) call(ctx context.Context, method, path string, query url.Values, ou
 }
 
 // tokenValid reports whether the server still accepts tok, through
-// auth/token/lookup-self (granted by OpenBao's default policy). Any other
-// answer, including a lookup the token's policies deny, counts as invalid.
-func (k *KV) tokenValid(ctx context.Context, tok string) bool {
+// auth/token/lookup-self (granted by OpenBao's default policy). Only a 401 or
+// 403 counts as a rejection. A transport failure, a 429 or a server error is
+// inconclusive and returned as an error wrapping vault.ErrUnavailable.
+func (k *KV) tokenValid(ctx context.Context, tok string) (bool, error) {
 	status, err := k.do(ctx, http.MethodGet, "auth/token/lookup-self", nil, nil, tok, nil)
-	return err == nil && status == http.StatusOK
+	if err != nil {
+		return false, fmt.Errorf("checking the openbao token after a 403: %w", err)
+	}
+	switch {
+	case status == http.StatusOK:
+		return true, nil
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return false, nil
+	case status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+		return false, fmt.Errorf("%w: checking the openbao token after a 403: openbao returned HTTP %d",
+			vault.ErrUnavailable, status)
+	default:
+		return false, nil
+	}
 }
 
 func countTrue(bs ...bool) int {

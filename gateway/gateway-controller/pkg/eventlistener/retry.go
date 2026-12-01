@@ -26,6 +26,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
@@ -79,12 +80,44 @@ func (l *EventListener) retryIfUnavailable(event eventhub.Event, err error) bool
 	if l.retries == nil || !errors.Is(err, vault.ErrUnavailable) {
 		return false
 	}
+	l.scheduleRetry(event, "Secret store unavailable; will retry the event", err)
+	return true
+}
+
+// retryIfLoadFailed reschedules a pending replay when reading its stored
+// artifact failed, and reports whether it did. A replay is the only delivery
+// left for that entity, so dropping it on a database error would leave the old
+// config active after the database and the secret store recover. A missing
+// row means the entity was deleted, which ends the retry. Any other read error
+// is treated as transient. Events for entities with no pending replay are left
+// to the caller.
+func (l *EventListener) retryIfLoadFailed(event eventhub.Event, err error) bool {
+	if l.retries == nil {
+		return false
+	}
+	if storage.IsNotFoundError(err) {
+		l.clearRetry(event)
+		return false
+	}
+	l.retries.mu.Lock()
+	pending := l.retries.attempts[retryKey(event)] > 0
+	l.retries.mu.Unlock()
+	if !pending {
+		return false
+	}
+	l.scheduleRetry(event, "Could not read the stored artifact for a replayed event; will retry", err)
+	return true
+}
+
+// scheduleRetry replays event after a backoff, unless a replay for the same
+// entity is already pending.
+func (l *EventListener) scheduleRetry(event eventhub.Event, msg string, err error) {
 	key := retryKey(event)
 	r := l.retries
 	r.mu.Lock()
 	if r.queued[key] {
 		r.mu.Unlock()
-		return true
+		return
 	}
 	r.attempts[key]++
 	attempt := r.attempts[key]
@@ -92,7 +125,7 @@ func (l *EventListener) retryIfUnavailable(event eventhub.Event, err error) bool
 	r.mu.Unlock()
 
 	delay := r.delay(attempt)
-	l.logger.Warn("Secret store unavailable; will retry the event",
+	l.logger.Warn(msg,
 		slog.String("event_type", string(event.EventType)),
 		slog.String("entity_id", event.EntityID),
 		slog.Int("attempt", attempt),
@@ -107,14 +140,13 @@ func (l *EventListener) retryIfUnavailable(event eventhub.Event, err error) bool
 	}
 	time.AfterFunc(delay, func() {
 		r.mu.Lock()
-		r.queued[key] = false
+		delete(r.queued, key)
 		r.mu.Unlock()
 		select {
 		case r.ch <- replay:
 		case <-l.ctx.Done():
 		}
 	})
-	return true
 }
 
 // clearRetry forgets the backoff for an entity once its event was applied or

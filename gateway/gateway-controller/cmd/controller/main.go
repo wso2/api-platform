@@ -43,6 +43,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	"github.com/wso2/api-platform/httpkit/httpclient"
@@ -361,7 +362,7 @@ func main() {
 
 	// The vault resolves every {{ secret "..." }} placeholder: plain handles from the
 	// encrypted database (as before) and kv:// references from configured resolvers.
-	secretVault, err := buildSecretVault(cfg.Controller.Vault, secretsService, log)
+	secretVault, err := vaultsetup.Build(cfg.Controller.Vault, secretsService, log)
 	if err != nil {
 		log.Error("Failed to initialize the gateway secret vault", slog.Any("error", err))
 		os.Exit(1)
