@@ -22,7 +22,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
@@ -63,11 +62,12 @@ func (c *Client) retryDeployOnOutage(
 	}
 	c.logger.Warn("Secret store unavailable while deploying; retrying before sending an ack",
 		slog.String("artifact_id", artifactID), slog.Any("error", err))
-	deleted, release := c.deployRetries.track(artifactID)
+	retry, release := c.deployRetries.track(artifactID)
+	delay, maxDelay, attempts := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts
 	go func() {
 		defer release()
 		fail := func(cause error) {
-			if deleted.Load() {
+			if retry.isDeleted() {
 				return
 			}
 			if c.deploymentCommitted(artifactID, performedAt) {
@@ -77,22 +77,27 @@ func (c *Client) retryDeployOnOutage(
 			}
 			ack("failed", failureCode(cause))
 		}
-		delay := deployRetryBaseDelay
 		lastErr := err
-		for attempt := 1; attempt <= deployRetryAttempts; attempt++ {
+		for attempt := 1; attempt <= attempts; attempt++ {
 			select {
 			case <-c.stopChan:
 				return
 			case <-time.After(delay):
 			}
-			delay = min(delay*2, deployRetryMaxDelay)
-			if deleted.Load() {
+			delay = min(delay*2, maxDelay)
+
+			// Hold the retry's lock across the deploy, so a delete arriving
+			// meanwhile waits for it and then removes whatever it wrote.
+			retry.mu.Lock()
+			if retry.deleted {
+				retry.mu.Unlock()
 				c.logger.Info("Artifact deleted while its deployment was waiting on the secret store; dropping the retry",
 					slog.String("artifact_id", artifactID))
 				return
 			}
-
 			stale, err := deploy()
+			retry.mu.Unlock()
+
 			switch {
 			case err == nil && stale:
 				return
@@ -129,37 +134,57 @@ func (c *Client) deploymentCommitted(artifactID string, performedAt time.Time) b
 // artifact ID, so a delete event can cancel them. The zero value is ready.
 type deployRetryRegistry struct {
 	mu      sync.Mutex
-	pending map[string]map[*atomic.Bool]struct{}
+	pending map[string]map[*deployRetry]struct{}
 }
 
-// track registers a retry for artifactID. The flag is set once the artifact is
-// deleted; release unregisters the retry.
-func (r *deployRetryRegistry) track(artifactID string) (*atomic.Bool, func()) {
-	flag := &atomic.Bool{}
+// deployRetry is one pending retry. mu is held while the retry deploys, so
+// cancel waits for a deploy in progress instead of racing it.
+type deployRetry struct {
+	mu      sync.Mutex
+	deleted bool
+}
+
+func (d *deployRetry) isDeleted() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.deleted
+}
+
+// track registers a retry for artifactID; release unregisters it.
+func (r *deployRetryRegistry) track(artifactID string) (*deployRetry, func()) {
+	retry := &deployRetry{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pending == nil {
-		r.pending = map[string]map[*atomic.Bool]struct{}{}
+		r.pending = map[string]map[*deployRetry]struct{}{}
 	}
 	if r.pending[artifactID] == nil {
-		r.pending[artifactID] = map[*atomic.Bool]struct{}{}
+		r.pending[artifactID] = map[*deployRetry]struct{}{}
 	}
-	r.pending[artifactID][flag] = struct{}{}
-	return flag, func() {
+	r.pending[artifactID][retry] = struct{}{}
+	return retry, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		delete(r.pending[artifactID], flag)
+		delete(r.pending[artifactID], retry)
 		if len(r.pending[artifactID]) == 0 {
 			delete(r.pending, artifactID)
 		}
 	}
 }
 
-// cancel marks every pending retry for artifactID as deleted.
+// cancel marks every pending retry for artifactID as deleted. It returns only
+// after any deploy those retries have in progress has finished, so a delete
+// that follows removes what that deploy wrote, and no later attempt runs.
 func (r *deployRetryRegistry) cancel(artifactID string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for flag := range r.pending[artifactID] {
-		flag.Store(true)
+	retries := make([]*deployRetry, 0, len(r.pending[artifactID]))
+	for retry := range r.pending[artifactID] {
+		retries = append(retries, retry)
+	}
+	r.mu.Unlock()
+	for _, retry := range retries {
+		retry.mu.Lock()
+		retry.deleted = true
+		retry.mu.Unlock()
 	}
 }

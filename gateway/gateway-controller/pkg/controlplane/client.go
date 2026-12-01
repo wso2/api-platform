@@ -1863,8 +1863,9 @@ func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("GraphQL API ID is empty in deletion event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing GraphQL API deletion",
@@ -2388,8 +2389,9 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("API ID is empty in deletion event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing API deletion",
@@ -2944,8 +2946,9 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Provider ID is empty in LLM provider deletion event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(providerID)
 
 	if c.llmDeploymentService == nil {
@@ -3038,8 +3041,9 @@ func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Proxy ID is empty in LLM proxy deletion event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(proxyID)
 
 	if c.llmDeploymentService == nil {
@@ -3348,8 +3352,9 @@ func (c *Client) handleMCPProxyDeletedEvent(event map[string]any) {
 		c.logger.Error("Proxy ID is empty in MCP proxy deleted event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(proxyID)
 
 	// Check if MCP proxy exists on this gateway
@@ -3760,8 +3765,9 @@ func (c *Client) handleAgentDeletedEvent(event map[string]any) {
 		c.logger.Error("Agent ID is empty in agent deleted event")
 		return
 	}
-	// A deployment of this artifact still retrying after a secret store
-	// outage must not recreate it.
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
 	c.deployRetries.cancel(agentID)
 
 	// Delete is addressed by handle, so the stored config has to be resolved first

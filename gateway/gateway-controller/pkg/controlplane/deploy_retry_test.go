@@ -123,6 +123,8 @@ func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *test
 	// Another replica committed this deployment while this one could not read
 	// the secret store.
 	db.configs["a1"] = &models.StoredConfig{UUID: "a1", DeployedAt: &performedAt}
+	older := performedAt.Add(-time.Minute)
+	db.configs["a2"] = &models.StoredConfig{UUID: "a2", DeployedAt: &older}
 	c, rec := retryTestClient(t), newAckRecorder()
 	c.db = db
 	finished := make(chan struct{})
@@ -140,8 +142,6 @@ func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *test
 	assert.Empty(t, rec.acks, "a failure ack must not replace the committed deployment")
 
 	// An older stored deployment still gets the failure ack.
-	older := performedAt.Add(-time.Minute)
-	db.configs["a2"] = &models.StoredConfig{UUID: "a2", DeployedAt: &older}
 	rec2 := newAckRecorder()
 	require.True(t, c.retryDeployOnOutage(errOutage, "a2", performedAt, func() (bool, error) { return false, errOutage }, rec2.ack, code))
 	<-rec2.done
@@ -164,10 +164,59 @@ func TestRetryDeployOnOutage_DeleteCancelsPendingRetry(t *testing.T) {
 	c.deployRetries.cancel("agent-1")
 	n := deploys.Load()
 	time.Sleep(50 * time.Millisecond)
-	assert.LessOrEqual(t, deploys.Load(), n+1, "no deploy runs after the artifact is deleted")
+	assert.Equal(t, n, deploys.Load(), "no deploy starts after cancel returns")
 	assert.Empty(t, rec.acks, "a deleted artifact gets no ack from the dropped retry")
 
 	c.deployRetries.mu.Lock()
 	defer c.deployRetries.mu.Unlock()
 	assert.Empty(t, c.deployRetries.pending, "finished retries are released")
+}
+
+// A delete that arrives while a retry is writing must wait for that write and
+// then remove it: the retry must not recreate the artifact after the delete.
+func TestRetryDeployOnOutage_DeleteDuringDeployDoesNotRecreate(t *testing.T) {
+	fastDeployRetries(t, 50)
+	c, rec := retryTestClient(t), newAckRecorder()
+
+	var mu sync.Mutex
+	rows := map[string]bool{}
+	writing := make(chan struct{})
+	resume := make(chan struct{})
+	var deploys atomic.Int32
+	require.True(t, c.retryDeployOnOutage(errOutage, "agent-1", time.Now(), func() (bool, error) {
+		if deploys.Add(1) == 1 {
+			close(writing)
+			<-resume // paused just before its database write
+		}
+		mu.Lock()
+		rows["agent-1"] = true
+		mu.Unlock()
+		return false, errOutage
+	}, rec.ack, code))
+
+	<-writing
+	// The control-plane delete handler: cancel retries, then delete the row.
+	deleted := make(chan struct{})
+	go func() {
+		c.deployRetries.cancel("agent-1")
+		mu.Lock()
+		delete(rows, "agent-1")
+		mu.Unlock()
+		close(deleted)
+	}()
+
+	select {
+	case <-deleted:
+		t.Fatal("the delete ran while the retry was still writing")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(resume)
+	<-deleted
+
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.False(t, rows["agent-1"], "the retry recreated the deleted artifact")
+	assert.Equal(t, int32(1), deploys.Load(), "no retry attempt runs after the delete")
+	assert.Empty(t, rec.acks)
 }
