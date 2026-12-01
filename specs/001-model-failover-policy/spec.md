@@ -819,6 +819,17 @@ though the routing policy keeps nominating it, and that load spreads across the 
   denylist: it proxies anything, including an LLM backend whose body does carry a model, which is
   exactly the case the no-allowlist rule exists to keep open.
 
+  What a `RestApi` publisher gets in exchange is sharper than the general statement above, and is
+  measured rather than reasoned (2026-11-18, `model_failover_other_kinds.feature`). The re-attempt
+  there is not a repeat of the same request against a second copy of the same resource: the engine
+  re-points every attempt at the serving cluster's own `basePath` before that attempt's chain runs,
+  independently of any policy, so a fallback `upstreamDefinition` answers on ITS path. A request
+  carrying no model is therefore served a DIFFERENT resource than the one it addressed — 200 on
+  attempt 2, where the same API without the policy returns 503 on one attempt — ungraded, with no
+  suspension and no exhaustion error, because the policy stayed inert throughout. Kept rather than
+  fixed on the same balance FR-060 records: that re-attempt is also what rescues a model-less
+  request whose primary is merely down.
+
   `Mcp` is absent too, and for a different reason worth recording, because "carries no model" was
   not sufficient to decide it. An MCP request carries no model either — its primitives are tools,
   prompts and resources — so the first test put it in the denylist. But an MCP proxy has
@@ -1398,6 +1409,36 @@ platform capability; model failover is its first consumer, not its only one.
   - `LlmProxy`: `providers[].policies` (the primary provider and each additional provider)
   - `LlmProvider`: `upstream.policies`
   - `RestApi`: `upstream.main.policies` and `upstream.sandbox.policies`
+
+  **KNOWN LIMITATION, 2026-11-18 — built for one kind of the three (T024a done, T113 open).** Only
+  `LlmProxy` `providers[].policies` exists. On a `RestApi` or an `LlmProvider` the controller does
+  build a per-attempt chain for every resolved target, but it holds exactly one policy — the
+  controller's own per-attempt `model-failover` instance — and the same list for every target.
+  There is no field an author can write, so for those two kinds this requirement is unmet.
+
+  **The list above is the PRIMARY upstream of each kind, and that is deliberate (decided
+  2026-12-01).** A failover fallback on a non-proxy kind does not resolve through these positions:
+  it names an `upstreamDefinitions[]` entry, and an `UpstreamDefinition` carries no `policies` (nor
+  `auth`, nor `transformer`). `UpstreamDefinition.policies` was considered for the list and is
+  **excluded** — so this requirement gives the primary attempt an authoring surface and every
+  failover fallback attempt none, by design. A fallback that needs its own policies, credential or
+  wire format belongs on an `LlmProxy`, where `providers[].policies` already provides all three.
+  T113 carries the work for the three positions above and nothing further.
+
+  This agrees with **FR-030a**, which already states the same thing from the other direction: a
+  single-vendor kind has no counterpart to the proxy's per-provider transformer and credential,
+  because an `UpstreamDefinition` carries no auth field and there is nothing to translate between.
+  It is structural, not an omission. A revision of T113 between 2026-11-18 and 2026-12-01 proposed
+  amending this list to include `UpstreamDefinition.policies` without reconciling it against
+  FR-030a; that proposal is withdrawn and the conflict is recorded in T113.
+
+  **Permanent consequence, not a gap awaiting T113** (measured 2026-11-17, demo stack, scenario
+  `provider-cross`): a cross-provider fallback inside one `LlmProvider` is routed to correctly and
+  its model is substituted correctly, then sent the primary's wire format with no credential.
+  Against a real vendor endpoint that is a 400 that reads as the fallback's fault. Nothing warns:
+  `FAILOVER_TARGET_DROPPED` stays silent because the target does resolve, and
+  `PROXY_PROVIDER_NEEDS_TRANSFORMER` is wired into the proxy handler only. Cross-vendor failover
+  belongs on an `LlmProxy`, before T113 and after it.
 - **FR-037**: An upstream policy MUST observe the same policy interface as a downstream one — the
   engine calls the same `On*` methods — so a policy author writes one kind of policy and chooses
   where it runs.
@@ -1694,6 +1735,42 @@ platform capability; model failover is its first consumer, not its only one.
   **Scope:** this changes a shipped configuration — a multi-provider LlmProxy without failover —
   from downstream to per-attempt placement. It is a behaviour change for those APIs and nothing
   else; single-provider proxies are byte-identical, which the compat goldens assert.
+- **FR-012j** *(added 2026-11-18)*: A failover target that names no `provider` MUST resolve to a
+  cluster **scoped to the API that declared it**, never to the implicit main upstream's own
+  cluster. The cluster an attempt is ROUTED to and the cluster its per-attempt chain is KEYED on
+  MUST be the same name, decided once.
+
+  **The implicit main upstream carries no API identity.** Its key is derived from host, port and
+  scheme alone — `upstream_main_<host>_<port>` — so every API whose main upstream points at the
+  same backend emits a cluster of that name. On an `LlmProxy` this is not an edge case but the
+  norm: the derived main upstream is always the gateway's own loopback, so every proxy on the
+  gateway shares `upstream_main_127.0.0.1_8080`.
+
+  **Sharing is harmless until the cluster also carries per-attempt work.** Two things are then
+  keyed on that name, and both are last-writer-wins across APIs: the Envoy cluster, merged by
+  `clusterMap[c.Name] = c` in `TranslateConfigs`, which decides whether the upstream ext_proc
+  filter is attached at all; and the per-attempt policy chain, published under
+  `UpstreamChainKey(cluster)`. The config list both merges walk comes from a Go map, so the
+  winner is drawn fresh on every snapshot.
+
+  **Measured, 2026-11-18.** An `LlmProvider` with a two-model chain naming no provider got the
+  filter on one snapshot and not on the next. With it absent nothing rewrites the model: the
+  chain publishes two members, Envoy makes two attempts, and both carry the model the client
+  sent — a byte-identical retry to the same upstream. No error, no warning; the only symptom is
+  a 503 the chain should have rescued. The same race can hand one API's per-attempt chain,
+  credential included, to another API's attempt.
+
+  **The twin, not a rename.** Renaming every main cluster would split connection pools and
+  circuit breakers for APIs that share a backend and have nothing to do with failover. Instead an
+  API that attaches failover gets an API-scoped **twin** of its main upstream, copying its
+  endpoints, base path, TLS and connect timeout verbatim, so an attempt routed there is
+  indistinguishable from an ordinary request. An API without failover keeps exactly the clusters
+  it had (FR-043).
+
+  **The primary is then reachable by two names and needs its chain under both.** A target naming
+  no provider routes to the twin; one spelling the primary's own alias out routes to its named
+  definition cluster. Same provider, same credential, two destinations — a chain under only one
+  of them leaves the other running an attempt with neither transformer nor credential.
 - **FR-037h** *(supersedes FR-037a's reasoning, 2026-11-13)*: A provider's response work MUST be
   performed by **unwinding the serving attempt's upstream chain at the head of the downstream
   response chain**, in reverse order, before the route's own response policies run.

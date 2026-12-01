@@ -387,7 +387,103 @@ nothing in Phase 3+ can work without them.
   Regression tests added in `pkg/transform/upstream_chains_test.go` (canonical shape, canonical primary, both-shapes-agree) and `pkg/config/policy_validator_llm_test.go` (FR-040 on both shapes). **Each was run against the pre-fix code and fails there** — the canonical cases report `map[]` and the legacy ones still pass, so the tests discriminate rather than merely pass. Full controller suite green (35 packages).
 
   **Verified at runtime 2026-10-29** — see `poc-results.md` § "Canonical provider shape, end to end". Doing so exposed a THIRD defect the unit tests could not reach: `LLMTransformer.Transform` (`pkg/transform/llm.go:151`) dereferenced `proxy.Spec.Provider.Id`, which is nil in the canonical shape, and `processEventSafely` recovered the panic — so the management API answered `201`, `status.state` read `deployed`, the log said "Artifact deployed successfully", and the gateway served `404 no-api-found`. A canonically-authored proxy could not be deployed at all, silently. Introduced by this feature, in the block that points the empty alias at the primary's API-scoped cluster. Fixed via `PrimaryLLMProxyAttachment`; matching on `EffectiveName()` instead of `Id` additionally closes a latent legacy bug where an aliased primary missed the lookup and left the empty alias on the SHARED main slot — the cross-API credential collision that block exists to prevent. End-to-end result: `200`, `attempt-count: 2`, `/anthropic-upstream/v1/messages`, Anthropic-shaped body, `x-api-key`, `anthropic-version`, and the author's own per-attempt marker header all present on the failover attempt.
-- [~] T024a LlmProxy `additionalProviders[].policies` DONE — added to `api/management-openapi.yaml` and regenerated (the only non-blob change is the new field). REMAINING: `LlmProvider` `upstream.policies` and `RestApi` `upstream.main/sandbox.policies`. Original task: Add the `policies` list to each upstream in the management API schema and generated types: `LlmProxy` `providers[].policies`, `LlmProvider` `upstream.policies`, `RestApi` `upstream.main.policies` and `upstream.sandbox.policies` (FR-036). Note `RestApi` gets this too — upstream policies are not an LLM-only feature
+- [x] T024a **LlmProxy only.** `policies` added to `LLMProxyProviderEntry` (and the legacy `additionalProviders` entry) in `api/management-openapi.yaml` and regenerated; the only non-blob change is the new field. The rest of FR-036 — the two non-proxy kinds — is **not** part of this task any more; it is T113, which is open. Original task: Add the `policies` list to each upstream in the management API schema and generated types: `LlmProxy` `providers[].policies`, `LlmProvider` `upstream.policies`, `RestApi` `upstream.main.policies` and `upstream.sandbox.policies` (FR-036). Note `RestApi` gets this too — upstream policies are not an LLM-only feature
+
+- [ ] T113 **FR-036 is built for one kind of three. Per-upstream policies on `RestApi` and `LlmProvider` (split out of T024a 2026-11-18, previously a footnote on a task marked done).**
+
+  **What exists.** `LlmProxy` `providers[].policies` only (T024a). `buildUpstreamPolicyChains`
+  compiles those into a per-provider chain in the fixed order — author policies, then transformer,
+  then auth last (FR-039) — keyed by cluster name. For every other kind the floor builder in
+  `pkg/transform/restapi.go:409` writes a chain too, but it holds exactly ONE policy, the
+  controller's own per-attempt `model-failover` instance from `perAttemptPolicies`, and writes the
+  SAME list to every resolved target. There is no authoring surface feeding it.
+
+  **What FR-036 asks for, and the one position deliberately left out.** FR-036 names `LlmProvider`
+  `upstream.policies` and `RestApi` `upstream.main.policies`/`upstream.sandbox.policies`. Those are
+  the PRIMARY's slots, and they are the whole of this task. A failover fallback on either kind does
+  not resolve through them — it names an `upstreamDefinitions[]` entry
+  (`FailoverProviderResolvable`, `pkg/transform/failover.go:193`), and `UpstreamDefinition` has no
+  `policies` field, no `auth` and no `transformer`.
+
+  **DECIDED 2026-12-01 — `UpstreamDefinition.policies` is NOT in scope.** An earlier revision of
+  this task argued the opposite: that building FR-036 as written gives the primary attempt an
+  authoring surface and leaves every fallback attempt with none. That consequence is ACCEPTED, not
+  solved. Per-upstream policies on `RestApi` and `LlmProvider` apply to the PRIMARY attempt only,
+  so FR-036's KNOWN LIMITATION note NARROWS when this task lands rather than being removed.
+
+  **The earlier revision was not merely a different call — it contradicted committed spec text,
+  and said so nowhere.** Two passages already in `main` state that a non-proxy kind has no
+  per-attempt authoring surface BY CONSTRUCTION, not by omission:
+
+  - FR-030a (`spec.md`): *"An `LlmProxy` replaces the map with its richer per-provider form, which
+    carries each provider's transformer and credential; those have no counterpart on a
+    single-vendor kind, where an `UpstreamDefinition` carries no auth field and there is nothing to
+    translate between."*
+  - T107, committed 2026-11-16 — two days before this task was written: *"Nothing else belongs in
+    these chains on a non-proxy kind, and that is structural rather than a judgement:
+    `UpstreamDefinition` has no auth field, so there is no per-attempt credential to place, and a
+    single API kind means a single vendor, so there is nothing to translate."*
+
+  **Provenance, for the record.** `UpstreamDefinition.policies` was never in the original design
+  document. Its governing decision (2026-10-09 review minute, quoted in
+  `design-doc-reconciliation.md`) is *"Under `spec.upstream` or `spec.providers` we will add a
+  section called `policies`"*, and the reconciliation's third carried-in detail adds `RestApi`
+  `upstream.main`/`upstream.sandbox`. Three positions, which is exactly FR-036's list.
+  `upstreamDefinitions[]` appears in neither. The scope claim was inferred from the 2026-11-17
+  demo symptom alone and amended the requirement instead of raising the conflict above — which is
+  the thing to avoid repeating, more than the scope call itself.
+
+  **What this task therefore does NOT fix.** Measured on the demo stack 2026-11-17: a cross-provider
+  fallback inside one `LlmProvider` routes correctly and the model is substituted correctly, but the
+  fallback is sent the primary's wire format with no credential, because there is nowhere to author
+  either — and after T113 there still will not be. See the KNOWN LIMITATION note under FR-036 in
+  `spec.md`.
+
+  **Shape of the work** (machinery is in place; this is a schema addition plus feeding the authored
+  list into the existing builder):
+  - `api/management-openapi.yaml`: `policies` on `Upstream` (covers `upstream.main` and
+    `upstream.sandbox`), and regenerate. NOT on `UpstreamDefinition` — decided above.
+  - `pkg/config`: extend the FR-040 refusal (`model-failover` may not appear in an upstream's
+    `policies`) to the new positions, and resolve the new entries' policy names/versions — the
+    T024a0 lesson was that a validator walking one shape silently exempts the other.
+  - `pkg/transform`: feed the authored list into the floor builder for the PRIMARY's cluster in
+    place of its `perAttempt`-only chain, keeping the controller's per-attempt `model-failover`
+    instance in the fixed order. Every other resolved target keeps the `perAttempt`-only chain it
+    has today — per target cluster, never one list for all. `addChain` already enforces that order
+    and `attachUpstreamChainTo` already keys on `hasPolicies`.
+  - Tests: unit coverage per kind that a chain is built for the primary's cluster and NOT for its
+    failover siblings, each mutation-checked against the pre-change code; one IT scenario on a
+    `RestApi` asserting an authored per-upstream policy runs on the primary attempt and NOT on a
+    fallback attempt — the inverse of what this task previously specified.
+
+  **BIGGEST RISK — cluster identity, and it is the T112 bug one step worse.** `upstreamClusterKey`
+  (`pkg/transform/restapi.go:830`) names an API's main and sandbox clusters from the BACKEND alone —
+  host, port, scheme, TLS — so every API pointing at the same backend emits a cluster of the same
+  name, and `TranslateConfigs` merges them last-writer-wins out of a Go map. T112 fixed this for
+  failover by registering an API-scoped twin `upstream_main_<Kind>_<uuid>`, but only for an API that
+  attaches failover, and only for `main`. Hanging an authored `policies` list off the shared key
+  would hand one API's per-upstream policies to another API's requests — the leak
+  `RegisterMainFailoverCluster`'s own comment names ("could hand one API's per-attempt chain,
+  credential included, to another API's attempt"), except reached by ordinary traffic rather than
+  by a snapshot race. So T113 must widen the twin: register it whenever the API authors upstream
+  policies, failover or not, and add the sandbox counterpart. With `UpstreamDefinition.policies`
+  out of scope this is now the WHOLE of the cluster-identity work: the two positions that gain an
+  authored list are exactly the two keyed by backend alone. `upstreamDefinitions[]` clusters are
+  already API-scoped (`upstream_<Kind>_<uuid>_<name>`) and now carry no authored list at all.
+
+  **This makes per-upstream policies work WITHOUT failover, which is the point of FR-035/FR-036.**
+  `attachUpstreamChainTo` (`pkg/xds/failover_specifier.go:440`) already attaches the filter on
+  `hasPolicies` alone, independent of failover, so the xDS half needs no change. The transform half
+  does: the floor builder runs only inside `if perAttempt := perAttemptPolicies(...)` and walks
+  `route.Failover.Targets`, so with no failover attached it writes nothing. Authored policies have
+  to be written outside that guard. FR-043 is not violated — an API that authors an upstream policy
+  is using the feature, and one that authors none still pays nothing.
+
+  **Not in scope.** `UpstreamDefinition.policies` — decided 2026-12-01, above; a failover fallback
+  on a non-proxy kind keeps no authoring surface. `auth` and `transformer` on `UpstreamDefinition`
+  — a credential field is a separate decision with its own secret-handling surface, and
+  cross-vendor translation on a non-proxy kind is what `LlmProxy` exists for. A deploy-time warning
+  for the cross-vendor case is separate and secondary: it would make the gap visible, not fixable.
 - [~] T024z **MEASURED, NOT DOING YET — threshold stated** — hold the post-downstream body in engine memory and replace it from the headers phase (`CONTINUE_AND_REPLACE`) instead of re-sending it per attempt. Both sides measured per REQUEST 2026-10-27 (two attempts, body in both directions): wire costs 48 µs / 67 KB at 10 KB, 573 µs / 482 KB at 100 KB, 2.72 ms / 4.5 MB at 1 MB; memory is FLAT at ~180 µs / 21 KB regardless of size, costing ~10 MB resident per 1000 in-flight 10 KB bodies and ~101 MB at 100 KB. Threshold: not worth it for prompts <= 10 KB; worth taking for >= 100 KB with a material failover rate, and then with a SIZE CEILING so resident memory stays bounded. An earlier single-round-trip measurement understated the wire cost by ~4x and its conclusion is superseded. NOTE: this is NOT blocked by how transformer policies are written; the engine populates `reqCtx.Body` itself, so the source can change without touching a policy. See `poc-results.md` § Measurement
 - [X] T024y Support the request BODY at the upstream position — a transformer rewrites the payload and implements that as `OnRequestBody`, so without a body phase it is never called and a fallback provider receives the request in the PRIMARY's format. The headers phase returns a `mode_override` asking for a BUFFERED body only when `chain.RequiresRequestBody`, so a header-only chain still pays no buffering cost. The body is re-sent per attempt rather than held in memory: that is the price of letting the EXISTING transformer policies work unchanged, since they take the body through the standard policy interface rather than from engine-internal state (Agent Router can avoid it because its translator is called directly, not as a generic policy)
 - [~] T024b BUILDERS DONE, CUT-OVER PENDING — `pkg/transform/upstream_chains.go` compiles a chain per provider alias in the fixed order (author policies → transformer → auth LAST), carried on `RuntimeDeployConfig.UpstreamPolicyChains`. Deliberately NOT yet consumed: the transformer and credential still run downstream gated on the selected provider, exactly as before, because moving them only becomes safe once the runtime dispatches these chains (T024d/T024e) and doing both at once leaves no working state in between. Chains are keyed by CLUSTER NAME, not provider alias, so the runtime looks one up directly from the `xds.cluster_name` Envoy supplies per attempt rather than carrying a translation table; `RuntimeDeployConfig.ProviderClusters` carries the alias-to-cluster mapping, computed once where routes are built. The real transformer/auth builders are now wired: `TransformWithUpstreamPolicies` returns each provider's per-attempt work as a NAMED `ProviderPolicies{Transformer, Auth}` — not a positional list, which would apply a credential-only provider's key as a translator. Gated behind `policy_engine.per_attempt_provider_policies`, OFF by default: when off, behaviour is byte-identical to before (the policies stay downstream); when on, they move to the per-attempt chain and are removed from the downstream one, so they can never run twice. REMAINING: exercise the per-attempt placement at runtime, then flip the default. Original task: Compile per-upstream chains in `gateway/gateway-controller/pkg/transform/` in the controller-fixed order: author policies → transformer → authentication, with authentication LAST so no author-written policy observes the credential (FR-039)
@@ -705,6 +801,116 @@ failure reason, the ranking source and the serving target.
 
 - [x] T111 **DONE 2026-11-17. model-failover was running its RESPONSE half from the upstream position, and an exhausted chain answered with the upstream's error instead of the gateway's (FR-037j).** Found by running `gateway-faultflow` for the first time after T107 — which I should have run as part of T107 and did not. **The mechanism, which is not the one I first assumed.** The unwind executes every policy on the serving attempt's chain, which is how a provider's transformer gets its reverse half; model-failover is in that chain for the request-only job of substituting this attempt's model. Running its response hook there does NOT corrupt health — the per-attempt instance resolves its own store by route name, so the extra grade lands where nothing reads it. What it corrupts is the `graded` marker `OnResponseHeaders` sets and `OnFault` reads, a guard that exists so one request is not recorded twice when a 200 is graded and then rejected by a later response policy. The unwind set that marker before the fault chain ran, `OnFault` returned early, and the exhaustion response never replaced the final upstream's body (FR-014). I had guessed "two invocations each returning modifications collide"; reading `OnFault` showed it was a one-shot marker being consumed, which also explains the observed shape — no edit at all rather than a mangled one. **The fix had to move once I understood it.** My first plan was a positional guard inside the policy, by analogy with the request half's `attemptCluster` check. That cannot work: on the response path the unwind hands the policy the same downstream context the route chain does, and the differing route key goes to the executor, not the policy. The position is undiscoverable from inside, so it is DECLARED — the controller builds the upstream instance with `__perAttempt: true` and the response hook returns immediately when set. Same reasoning `PolicyPositionMetadataKey` already applies to the ext_proc stream. **It predates T107 and T107 is not at fault.** An `LlmProxy` has carried model-failover in its per-attempt chain since per-attempt placement existed, so every proxy with failover has been doing this; T107 extended it to `RestApi` and `LlmProvider`, which is the only reason it reached a test. Proved by building the failing scenario a second time on an LlmProxy with T107 in place: it fails identically. Both scenarios are kept. **Two mutants, two killed:** remove the guard → the per-attempt test fails; apply it unconditionally → the route-instance control fails, which is the test that stops the guard silencing both. A pre-existing transform test asserting the instance is "parameterless" was inverted rather than deleted, with the reason in its comment, because the marker is load-bearing. **The process failure is the real finding.** T107 was measured the right way — failing IT before, passing after — on the wrong surface: the test proved model substitution works and nothing I ran covered what ADDING a chain does to the response path. `gateway-faultflow` is the only block that exercises it, and it was not in my verification loop. It belongs in the standard set for any failover change. `gateway-faultflow` 3/3, controller and policy suites clean.
 
+
+- [x] T112 **DONE 2026-11-18. A failover target naming no `provider` was routed to a cluster shared with every other API on the same backend, and whether it carried the per-attempt filter was decided by Go map order (FR-012j).** **The symptom and why it hid.** An `LlmProvider` with the cheapest possible chain — `gpt-4o` -> `gpt-4o-mini` on one upstream, neither member naming a provider — never substituted the model. The provider log showed `gpt-4o -> 503` twice: attempt 2 was a byte-identical copy of attempt 1 sent to the same place. Everything else looked right. The priority group listed both members, Envoy made two attempts, `x-envoy-attempt-count` said 2, nothing warned, and the only outward sign was a 503 the chain should have rescued. **I had recorded this as "the main cluster never gets the filter" and that was wrong.** Reading alone had left me with `failoverTargetClusters()` as the suspect. A unit reproduction of the transform disproved it in one run: the route target resolved to `upstream_main_openai_9080` and `rdc.UpstreamPolicyChains` held a chain for exactly that key, so both halves of the controller were correct and the filter should have been attached. Only dumping Envoy's own configuration on a running gateway, twice, showed the actual shape — the same cluster came back without the filter on one snapshot and with it on the next, after an unrelated deployment. **The cause is a name collision, not a missing branch.** `upstream_main_<host>_<port>` is derived from the backend alone, so every API pointing there emits a cluster of that name; `TranslateConfigs` merges them with `clusterMap[c.Name] = c`, and the list it walks comes from `ConfigStore.GetAll()`, which ranges a Go map. Last writer wins, and the winner is redrawn every snapshot. The per-attempt CHAIN collides the same way under `UpstreamChainKey(cluster)` — which is the cross-API credential leak the `ProviderClusters[""]` override in the LLM transformer had been papering over for proxies, by moving the chain onto a cluster the route did not send attempts to. One defect, two symptoms, and the existing workaround was half of it. **The fix is an API-scoped twin, not a rename.** Renaming every main cluster would split connection pools and circuit breakers for APIs that merely share a backend, so instead an API that attaches failover registers `upstream_main_<Kind>_<uuid>`, copying the main cluster's endpoints, base path, TLS and connect timeout verbatim. Both `resolveFailoverCluster("")` and `ProviderClusters[""]` read that one key, so route and chain can no longer disagree. The LLM transformer's override is kept for the no-failover case, where no twin exists and the empty alias is still the shared slot, and refused for the failover case, where it would re-open the disagreement in the other direction. The primary gets its chain under both names it is reachable by. An API without failover is unchanged (FR-043). **Verified where the bug lived.** Two transform tests, both mutation-killed by removing the twin registration. Then on a running gateway: the deployed-and-broken provider redeployed against the rebuilt images substituted correctly — `gpt-4o -> 503`, `gpt-4o-mini -> 200`, client 200, two attempts — and Envoy's dump showed one twin per API, each carrying the filter, with the shared slot now carrying none. All nine demo scenarios still pass, and the failover IT features pass across `gateway-core`, `model-failover-collector-off` and `gateway-faultflow`. **The process note from T111 held.** Reading was enough to form a hypothesis and not enough to test one; the unit reproduction is what killed the wrong hypothesis in a minute, and the config dump is what found the right one. I should have written the reproduction before recording a root cause in memory.
+
+- [ ] T114 **The undelivered-verdict fallback logs once per upstream failure on EVERY API sharing the listener, with failover's wording (found 2026-11-18, not yet fixed).**
+
+  **What happens.** `NewPolicyDeliverySink(lookup, fallback)` substitutes `&LoggingSink{}` when
+  `fallback` is nil, and `main.go:388` passes nil. `RecordAttemptVerdict` falls back in three
+  cases, and the broadest is `chain == nil`, whose own comment says *"most routes have no chain at
+  all"*. So every access-log entry carrying an upstream-failure flag, for any route, reaches
+  `LoggingSink` and is logged: `Info` normally, and `Warn` when `CommittedBeforeFailing()`.
+
+  **Why it reaches unrelated APIs.** The sink is a property of the HCM, not of a route, and
+  `needsALSStream()` is `IsCollectorEnabled() || anyRouteHasFailover()`. One API with failover
+  anywhere in the translation and Envoy streams flagged entries for every API on that listener.
+  The response-flag filter bounds the volume to the failure rate, not the request rate — that part
+  is working as designed — but nothing bounds what happens to an entry once it arrives.
+
+  **Three distinct problems, in increasing order of how wrong they are.**
+  - **Unbounded.** No rate limit, no sampling, no de-duplication, no level gate in the sink. One
+    line per flagged entry.
+  - **Mislabelled.** The text is `failover attempt failed upstream`, and for a committed response
+    `failover attempt failed after its response was committed; the policy cannot see this from
+    response headers`. On a route with no failover policy both sentences are false. An operator
+    debugging an unrelated 503 is told about a failover attempt that does not exist.
+  - **Fires for the case it was built to exclude.** The field comment says the fallback exists *"so
+    a misconfiguration surfaces as a log line rather than silence"*. `chain == nil` is not a
+    misconfiguration; it is the ordinary state of most routes. The genuine misconfiguration is the
+    narrow `delivered == 0` case — a route that HAS a chain, and a `model-failover` spec on it,
+    where no instance implements `AttemptCompletionPolicy`.
+
+  **Stale rationale.** `LoggingSink`'s doc still calls it *"the placeholder terminus for verdicts
+  until T030k3 delivers them to the policy"*, and justifies being *"deliberately not silent"* by
+  the delivery hook being unbuilt. T030k3 landed in `c0cac53e0`. The type now has a second job —
+  fallback for undelivered verdicts — that its comment does not describe, and the reason it gives
+  for the noise no longer exists.
+
+  **Fix.** Distinguish the two fallback causes rather than quieting the sink wholesale: silent (or
+  `Debug`) when the route has no chain or no completion policy, and keep a real log line for a
+  route that carries a `model-failover` spec whose instance did not take the verdict — which is the
+  misconfiguration the field comment means. Correct the two message strings so neither claims a
+  failover attempt on a route that has none, and rewrite `LoggingSink`'s doc for the job it now
+  does. Alternative, if the split is judged not worth it: pass a non-logging fallback from
+  `main.go` and keep `LoggingSink` for tests. That is cheaper and loses the misconfiguration
+  signal, so prefer the split.
+
+  **Nothing depends on the current wording**, checked rather than assumed: no step or feature file
+  in `tests/` or `gateway/it/` greps for either string, and `model_failover_verdict_sink.feature`
+  asserts the resulting SUSPENSION, not the log. So the messages can change without touching a
+  test, and the task needs a new unit test per fallback cause instead.
+
+  **Not a correctness defect.** No foreign policy is invoked and no verdict is misattributed —
+  delivery is still a map lookup plus a type assertion per policy, exactly as designed. This is a
+  diagnosability and blast-radius problem: failover makes other teams' logs noisier and, worse,
+  wronger.
+
+- [ ] T115 **Measure the attempt-correlation store under load before deciding whether it needs a bound (opened 2026-11-18, nothing measured yet).**
+
+  **Attribution itself is not in question, and that was checked first.** `attemptCorrelation` keys
+  on `requestID` = `entry.GetRequest().GetRequestId()`, Envoy's `x-request-id`. The generated HCM
+  sets `GenerateRequestId: true` and never sets `preserve_external_request_id`, which defaults to
+  false, so Envoy overwrites a client-supplied id with a fresh UUID on external requests — a
+  client cannot force two concurrent requests to share a key at any load. Selection inside an
+  entry is `chain[AttemptCount-1]` with the cluster as a cross-check (T105), reading only that
+  request's own recorded data, and every map access is under `c.mu`. The LlmProxy loopback's two
+  entries under one request id are separated by ROUTE, which is a different policy instance with a
+  different map. So this task is about cost, not correctness.
+
+  **The one correctness caveat, and it is narrow.** Envoy preserves `x-request-id` for INTERNAL
+  requests whatever that flag says. An internal caller reusing an id across concurrent calls to
+  one route collides, and `Remember` is last-write-wins. Same route means the same configured
+  chain, so the member graded is usually the same — but the ADMISSION (probe receipt) is
+  per-request, so a success could be recorded against a receipt the other request held. Confirm
+  against the listener's `internal_address_config` whether this is reachable in a real deployment
+  before spending anything on it. Note the engine faced the same choice and went the other way:
+  T110 keys the baseline store on a process-unique counter precisely *"because Envoy preserves a
+  client-supplied `x-request-id` so two concurrent requests can share one."* The policy has no
+  such option — the only identity on an access-log entry that ties back to request time is the
+  request id.
+
+  **What to measure, and why it might matter.** Both numbers below are ARITHMETIC FROM THE
+  CONSTANTS, not observations, and that is exactly why this task measures before it fixes.
+  - **Resident entries.** An entry is written on every request that publishes a chain, held for
+    `correlationTTL` (5 minutes), and most are never read — a request that succeeds produces no
+    verdict, so nothing deletes on a "last" event because there is no such event. There is no size
+    cap; the store's own comment says the TTL is the only thing between it and an unbounded leak.
+    At the throughput this repo already measures for a 4-CPU runtime (`gateway/perf/README.md`:
+    ~7.2k–9.5k rps on simple GETs) a failover route at even a fraction of that holds entries in
+    the millions, each carrying the ordered chain, the `byCluster` map and the admissions.
+  - **Sweep latency on the request path.** `sweepLocked` ranges the WHOLE map while holding
+    `c.mu`, and `Remember` takes that same mutex on every request. The `>= 1024 entries` and
+    `>= 30s` guards stop it running per-write — which is the cost its comment reasons about — but
+    they do not bound the scan itself, so a large map means a full O(n) pass under the hot-path
+    lock every 30 seconds. Look for a periodic p99 spike at that period, growing with load.
+
+  **How.** Drive a failover-attached route through `gateway/perf`'s harness at the existing user
+  steps, with a success-only workload (the expensive case: every request writes an entry, none is
+  ever read). Capture policy-engine RSS over at least two TTL windows, and p99 latency bucketed
+  finely enough to see a 30-second period. A run with `suspendDuration: 0` and no failures isolates
+  the store from the rest of the mechanism.
+
+  **Only if the numbers say so**, and in this order: cap the store and evict oldest-first; shard it
+  the way `analytics/correlation.Store` already shards, which also breaks up the lock; or sweep
+  incrementally (a bounded number of keys per write) instead of scanning the whole map. Do not
+  shorten the TTL as the first move — it is sized above route timeout plus access-log flush
+  interval, and cutting it trades a measured cost for silent mis-grading.
+
+  **Related, same goroutine.** `RecordAttemptVerdict` runs inline on the access-log stream with
+  every other route's entries queued behind it, so grading for the whole listener is serialised
+  there — and today each undelivered verdict also does a `slog` call on that goroutine (T114).
+  Measure the two together; fixing T114 may be most of what a high-failure-rate workload needs.
 
 ---
 
