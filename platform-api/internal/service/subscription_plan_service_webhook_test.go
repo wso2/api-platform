@@ -36,15 +36,13 @@ import (
 //   - now dates a created plan that has no CreatedAt, as the repository does with the current time.
 type webhookPlanRepo struct {
 	repository.SubscriptionPlanRepository
-	plans   map[string]*model.SubscriptionPlan
-	pricing *model.SubscriptionPlanPricing
-	usage   model.SubscriptionPlanUsage
-	now     time.Time
+	plans        map[string]*model.SubscriptionPlan
+	pricing      *model.SubscriptionPlanPricing
+	usage        model.SubscriptionPlanUsage
+	now          time.Time
 	creates      int
 	updates      int
 	deprecations int
-	// subscribedGateways are the gateways with active subscriptions on any plan (GatewaysWithActiveSubscriptions).
-	subscribedGateways []string
 }
 
 func (f *webhookPlanRepo) GetByHandleAndOrg(handle, _ string) (*model.SubscriptionPlan, error) {
@@ -101,10 +99,6 @@ func (f *webhookPlanRepo) Deprecate(uuid, _, actor string, at time.Time, sourceC
 		}
 	}
 	return false, nil
-}
-
-func (f *webhookPlanRepo) GatewaysWithActiveSubscriptions(string, string) ([]string, error) {
-	return f.subscribedGateways, nil
 }
 
 var planEventT0 = time.Date(2026, 10, 11, 9, 0, 0, 0, time.UTC)

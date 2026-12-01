@@ -316,8 +316,9 @@ func updatedConditions(existing *model.SubscriptionPlan, update *model.Subscript
 	}
 }
 
-// applyPlanUpdate saves the update with the given conditions and sends the plan to the gateways that serve
-// an API with active subscriptions on it (sendPlanToSubscribedGateways).
+// applyPlanUpdate saves the update with the given conditions. Nothing is sent to gateways: a plan reaches a
+// gateway with its subscriptions (plan_gateway_sync.go), and once it has subscriptions the values a gateway
+// enforces (name, conditions, expiry) are locked.
 func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPlan, orgUUID, actor string, update *model.SubscriptionPlanUpdate, conditions []model.SubscriptionPlanCondition) (*model.SubscriptionPlan, error) {
 	if update.Name != nil {
 		name := strings.TrimSpace(*update.Name)
@@ -355,7 +356,6 @@ func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPl
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.UUID, "subscription_plan", orgUUID, actor)
 	}
-	s.sendPlanToSubscribedGateways(existing, orgUUID)
 	return existing, nil
 }
 
@@ -639,26 +639,4 @@ func (s *SubscriptionPlanService) DeletePlanFromWebhook(orgUUID, handle string, 
 	}
 	changedAt := occurredAt.UTC()
 	return s.deprecate(existing, orgUUID, "", &changedAt)
-}
-
-// sendPlanToSubscribedGateways sends a changed plan to the gateways that serve an API with active
-// subscriptions on it, as subscriptionPlan.created (a gateway stores or replaces it). Other gateways
-// aren't told: a plan reaches a gateway with its subscriptions (plan_gateway_sync.go).
-func (s *SubscriptionPlanService) sendPlanToSubscribedGateways(plan *model.SubscriptionPlan, orgUUID string) {
-	if s.gatewayEvents == nil {
-		return
-	}
-	gatewayIDs, err := s.planRepo.GatewaysWithActiveSubscriptions(plan.UUID, orgUUID)
-	if err != nil {
-		s.slogger.Warn("Failed to find the gateways with subscriptions on a changed subscription plan",
-			"orgId", orgUUID, "plan", plan.Handle, "error", err)
-		return
-	}
-	event := planUpsertEvent(plan)
-	for _, gatewayID := range gatewayIDs {
-		if err := s.gatewayEvents.BroadcastSubscriptionPlanCreatedEvent(gatewayID, event); err != nil {
-			s.slogger.Warn("Failed to send a changed subscription plan to a gateway",
-				"gatewayId", gatewayID, "plan", plan.Handle, "error", err)
-		}
-	}
 }

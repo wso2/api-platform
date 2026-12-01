@@ -758,30 +758,6 @@ func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at tim
 	return n > 0, nil
 }
 
-// GatewaysWithActiveSubscriptions returns the gateways (by UUID) associated with an artifact that has
-// ACTIVE subscriptions on the plan: the gateways a change to the plan is sent to.
-func (r *SubscriptionPlanRepo) GatewaysWithActiveSubscriptions(planUUID, orgUUID string) ([]string, error) {
-	rows, err := r.db.Query(r.db.Rebind(`
-		SELECT DISTINCT m.gateway_uuid
-		FROM subscriptions s
-		JOIN artifact_gateway_mappings m ON m.artifact_uuid = s.artifact_uuid AND m.organization_uuid = s.organization_uuid
-		WHERE s.organization_uuid = ? AND s.subscription_plan_uuid = ? AND s.status = ?
-	`), orgUUID, planUUID, string(model.SubscriptionStatusActive))
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the gateways with subscriptions on the plan: %w", err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
 // SubscribedPlanUUIDsForGateway returns the plans (by UUID) that subscriptions of any status are on, to
 // artifacts associated with the gateway: the plans that gateway pulls when it connects.
 func (r *SubscriptionPlanRepo) SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error) {

@@ -142,9 +142,8 @@ func TestSubscriptionPlanRepo_WithoutLifecycleColumns(t *testing.T) {
 	}
 }
 
-// The gateways a plan change is sent to are those mapped to an artifact with ACTIVE subscriptions on
-// the plan; the plans a gateway pulls are those any subscription to its artifacts is on.
-func TestSubscriptionPlanRepo_SubscribedGatewaysAndPlans(t *testing.T) {
+// The plans a gateway pulls are those any subscription to its artifacts is on.
+func TestSubscriptionPlanRepo_SubscribedPlans(t *testing.T) {
 	db, cleanup := setupTestDBWithoutForeignKeys(t)
 	t.Cleanup(cleanup)
 	repo := NewSubscriptionPlanRepo(db)
@@ -164,15 +163,6 @@ func TestSubscriptionPlanRepo_SubscribedGatewaysAndPlans(t *testing.T) {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
-	}
-
-	gateways, err := repo.GatewaysWithActiveSubscriptions("plan-gold", "org-1")
-	slices.Sort(gateways)
-	if err != nil || !slices.Equal(gateways, []string{"gw-1", "gw-2"}) {
-		t.Fatalf("gateways for gold = %v, %v: want gw-1 and gw-2 (gw-3's subscription is inactive)", gateways, err)
-	}
-	if gateways, err := repo.GatewaysWithActiveSubscriptions("plan-gold", "org-2"); err != nil || len(gateways) != 0 {
-		t.Fatalf("another organization = %v, %v, want none", gateways, err)
 	}
 
 	plans, err := repo.SubscribedPlanUUIDsForGateway("gw-3", "org-1")
