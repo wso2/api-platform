@@ -29,7 +29,9 @@ import (
 
 	"github.com/cucumber/godog"
 
+	corecatalog "github.com/wso2/api-platform/tests/framework/core/catalog/cloudconsole"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
+	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
@@ -343,29 +345,32 @@ func (s *Steps) assertSelfHostedGatewayCreator(ctx context.Context) error {
 }
 
 // assertSelfHostedGatewayListed checks the self-hosted gateway list, which holds every
-// self-hosted gateway of the organisation, names the scenario's gateway.
+// self-hosted gateway of the organisation, names the scenario's gateway. Every page is read: a
+// shared organisation can hold more gateways than one page lists.
 func (s *Steps) assertSelfHostedGatewayListed(ctx context.Context) error {
 	id, err := requiredValue(ctx, keySelfHostedGatewayID)
 	if err != nil {
 		return err
 	}
-	resp, err := s.doAuthenticated(ctx, http.MethodGet, selfHostedGatewaysPath, nil)
+	token, err := bearerToken(ctx)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return responseError(resp)
-	}
-	items, err := listItems(resp)
+	base, err := s.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
 	if err != nil {
-		return fmt.Errorf("decoding self-hosted gateways: %w", err)
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	items, err := listCollection(ctx, s.client, base, token, selfHostedGatewaysPath)
+	if err != nil {
+		return fmt.Errorf("listing self-hosted gateways: %w", err)
 	}
 	for _, item := range items {
 		if got, _ := item["id"].(string); got == id {
 			return nil
 		}
 	}
-	return fmt.Errorf("self-hosted gateway %q is not listed: %s", id, resp.Describe())
+	return fmt.Errorf("self-hosted gateway %q is not among the %d listed", id, len(items))
 }
 
 // checkAwaitingConnection asserts the state of a self-hosted gateway no controller has

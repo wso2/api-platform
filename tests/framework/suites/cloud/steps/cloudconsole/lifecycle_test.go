@@ -7069,6 +7069,8 @@ type selfHostedPlatform struct {
 	minted    int
 	revokes   []string
 	createdBy string
+	// pageSize, when set, makes the list answer in pages of that many gateways, sorted by id.
+	pageSize int
 }
 
 func (p *selfHostedPlatform) handler(t *testing.T) http.HandlerFunc {
@@ -7092,11 +7094,19 @@ func (p *selfHostedPlatform) handler(t *testing.T) http.HandlerFunc {
 			}
 			writeJSON(w, http.StatusCreated, p.gateways[id])
 		case r.Method == http.MethodGet && r.URL.Path == "/self-hosted-gateways":
+			ids := slices.Sorted(maps.Keys(p.gateways))
 			list := []any{}
-			for _, gateway := range p.gateways {
-				list = append(list, gateway)
+			for _, id := range ids {
+				list = append(list, p.gateways[id])
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"list": list})
+			if p.pageSize == 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"list": list})
+				return
+			}
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			end := min(offset+p.pageSize, len(list))
+			writeJSON(w, http.StatusOK, map[string]any{"list": list[min(offset, end):end],
+				"pagination": map[string]any{"total": len(list), "offset": offset, "limit": p.pageSize}})
 		case strings.HasSuffix(r.URL.Path, "/tokens") && r.Method == http.MethodPost:
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/tokens")
 			p.minted++
@@ -7185,6 +7195,20 @@ func TestCreateSelfHostedGatewayWithKeepsTheEndpointsAndProperties(t *testing.T)
 	require.Error(t, steps.assertSelfHostedGatewayCreator(ctx), "the creator must be the console user's name")
 	delete(platform.gateways, id)
 	require.Error(t, steps.assertSelfHostedGatewayListed(ctx))
+}
+
+func TestSelfHostedGatewayListedReadsEveryPage(t *testing.T) {
+	steps, ctx, _, platform := selfHostedSteps(t, map[string]any{"name": "Randil"})
+	require.NoError(t, steps.createSelfHostedGatewayWith(ctx, valuesTable(t, []string{"endpoints", `["http://a.example.com"]`})))
+	id := optionalValue(ctx, keySelfHostedGatewayID)
+	for i := range 3 {
+		other := fmt.Sprintf("a-other-%d", i)
+		platform.gateways[other] = map[string]any{"id": other}
+	}
+	platform.pageSize = 2
+	require.NoError(t, steps.assertSelfHostedGatewayListed(ctx), "the scenario's gateway is on the second page")
+	delete(platform.gateways, id)
+	require.ErrorContains(t, steps.assertSelfHostedGatewayListed(ctx), "is not among the 3 listed")
 
 	for _, rows := range [][][]string{
 		{{"endpoints", `[]`}},
