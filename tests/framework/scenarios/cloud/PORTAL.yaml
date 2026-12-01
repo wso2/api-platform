@@ -764,3 +764,24 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "A subscription's life is delivered in turn to a webhook subscriber, and a refused plan change sends nothing"
+  - id: ID_APIP_PORTAL_085
+    title: "A webhook delivery is signed with its subscriber's secret and never carries it, carries the hash of that secret (and none without one), repeats its event in its headers and envelope, and carries an API key or subscription token only encrypted with the secret."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-051's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Deliveries are signed, carry their event's envelope, and never carry a credential in plain text"
+  - id: ID_APIP_PORTAL_086
+    title: "A delivery the target refuses is recorded as failed with the status it answered, an event every subscriber accepts is recorded as delivered, and only the portal administrator can read an event, while one that does not exist is not found."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-051's second scenario; the publisher's read has no
+      # counterpart, since a managed portal maps only the administrator and subscriber roles.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Every delivery's outcome is recorded, and only the portal administrator can read an event"

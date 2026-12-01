@@ -19,8 +19,14 @@ package cloudconsole
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -47,6 +53,12 @@ const (
 
 	// webhookSignatureHeader carries "t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">".
 	webhookSignatureHeader = "X-Api-Portal-Signature"
+
+	// webhookSecretHashLabel prefixes a subscriber's secret before the SHA3-256 that makes an event's
+	// secret_hash, and webhookFieldKeyInfo is the HKDF info that derives the key an encrypted field
+	// is sealed with. Both are the API Portal's (envelopeCrypto.js), as the on-premises steps pin.
+	webhookSecretHashLabel = "api-portal-webhook-secret-hash-v1:"
+	webhookFieldKeyInfo    = "api-portal-webhook-field-encryption-v1"
 )
 
 // webhookWaitTimeout bounds the wait for a delivery the portal sends asynchronously.
@@ -62,7 +74,14 @@ func (s *Steps) registerPortalWebhookSteps(sc stepRegistrar) {
 	sc.Step(`^the webhook receiver should get no "([^"]*)" event containing "([^"]*)"$`, s.assertNoWebhookEvent)
 	sc.Step(`^the webhook receiver's deliveries are cleared$`, s.clearWebhookReceiver)
 	sc.Step(`^the webhook receiver's "([^"]*)" event containing "([^"]*)" should be signed with "([^"]*)"$`, s.assertWebhookSigned)
-	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery that is "([^"]*)"$`, s.awaitPortalDelivery)
+	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery that is "([^"]*)"(?: with HTTP status (\d+))?$`,
+		s.awaitPortalDeliveryWithStatus)
+	sc.Step(`^I store the webhook secret hash of "([^"]*)" as "([^"]*)"$`, s.storeWebhookSecretHash)
+	sc.Step(`^the webhook receiver's deliveries containing "([^"]*)" should be (\d+), each carrying its event headers and envelope$`,
+		s.assertWebhookEnvelopes)
+	sc.Step(`^the webhook receiver's event field "([^"]*)" should decrypt to "([^"]*)" with "([^"]*)"$`, s.assertWebhookFieldDecrypts)
+	sc.Step(`^the portal webhook event "([^"]*)" should reach status "([^"]*)"$`, s.awaitPortalEventStatus)
+	sc.Step(`^the cloud API response should hold a delivery to "([^"]*)" that is "([^"]*)"$`, s.assertEventDelivery)
 }
 
 // webhookReceiver is the scenario's partition of the webhook mock.
@@ -123,16 +142,9 @@ func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, accept fu
 	}
 	result, err := retry.Until(ctx, retry.Options{Timeout: webhookWaitTimeout, Interval: webhookPollInterval},
 		func(ctx context.Context) (found, error) {
-			resp, err := s.client.Do(ctx, httpx.Request{Method: http.MethodGet, URL: endpoint}, 0, 0)
+			deliveries, err := s.fetchDeliveries(ctx, endpoint)
 			if err != nil {
-				return found{}, retry.Transient(err)
-			}
-			if resp.StatusCode != http.StatusOK {
-				return found{}, retry.Transient(fmt.Errorf("the webhook mock answered %d", resp.StatusCode))
-			}
-			var deliveries []webhookDelivery
-			if err := json.Unmarshal(resp.Body, &deliveries); err != nil {
-				return found{}, fmt.Errorf("decoding the webhook mock's deliveries: %w", err)
+				return found{}, err
 			}
 			for i := len(deliveries) - 1; i >= 0; i-- {
 				if accept(deliveries[i]) {
@@ -148,6 +160,23 @@ func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, accept fu
 		return webhookDelivery{}, fmt.Errorf("no %q delivery matched", eventType)
 	}
 	return result.delivery, nil
+}
+
+// fetchDeliveries reads a list of the webhook mock's deliveries. A failed or refused read is
+// transient, so a wait asks again.
+func (s *Steps) fetchDeliveries(ctx context.Context, endpoint string) ([]webhookDelivery, error) {
+	resp, err := s.client.Do(ctx, httpx.Request{Method: http.MethodGet, URL: endpoint}, 0, 0)
+	if err != nil {
+		return nil, retry.Transient(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, retry.Transient(fmt.Errorf("the webhook mock answered %d", resp.StatusCode))
+	}
+	var deliveries []webhookDelivery
+	if err := json.Unmarshal(resp.Body, &deliveries); err != nil {
+		return nil, fmt.Errorf("decoding the webhook mock's deliveries: %w", err)
+	}
+	return deliveries, nil
 }
 
 // awaitWebhookEvent waits for a delivery of the event type whose body holds the marker, and
@@ -258,6 +287,12 @@ func validWebhookSignature(secret string, body []byte, header string) bool {
 // awaitPortalDelivery asks the portal, as its administrator, for a subscriber's deliveries until
 // one of the event type has the status, and publishes the list.
 func (s *Steps) awaitPortalDelivery(ctx context.Context, subscriber, eventType, status string) error {
+	return s.awaitPortalDeliveryWithStatus(ctx, subscriber, eventType, status, "")
+}
+
+// awaitPortalDeliveryWithStatus is awaitPortalDelivery that, given an HTTP status, also needs the
+// delivery's last answer from its target to have been that status.
+func (s *Steps) awaitPortalDeliveryWithStatus(ctx context.Context, subscriber, eventType, status, httpStatus string) error {
 	subscriber, eventType, err := expandPair(ctx, subscriber, eventType)
 	if err != nil {
 		return err
@@ -275,32 +310,45 @@ func (s *Steps) awaitPortalDelivery(ctx context.Context, subscriber, eventType, 
 				return nil, retry.Transient(err)
 			}
 			return resp, nil
-		}, func(resp *httpx.Response) bool { return resp != nil && hasDelivery(resp, eventType, status) })
+		}, func(resp *httpx.Response) bool {
+			return resp != nil && hasDelivery(resp, eventType, status, httpStatus)
+		})
 	if err != nil {
 		return fmt.Errorf("waiting for subscriber %q's %q delivery to be %s: %w", subscriber, eventType, status, err)
 	}
-	if !hasDelivery(resp, eventType, status) {
-		return fmt.Errorf("subscriber %q has no %q delivery that is %s: %s", subscriber, eventType, status, resp.Describe())
+	if !hasDelivery(resp, eventType, status, httpStatus) {
+		return fmt.Errorf("subscriber %q has no %q delivery that is %s%s: %s", subscriber, eventType, status,
+			withHTTPStatus(httpStatus), resp.Describe())
 	}
 	return s.publishPortalAnswer(ctx, resp)
 }
 
-// hasDelivery reports whether a portal delivery list holds one of the event type with the status.
-func hasDelivery(resp *httpx.Response, eventType, status string) bool {
+func withHTTPStatus(httpStatus string) string {
+	if httpStatus == "" {
+		return ""
+	}
+	return " with HTTP status " + httpStatus
+}
+
+// hasDelivery reports whether a portal delivery list holds one of the event type with the status
+// and, when httpStatus is given, whose last answer from its target was that status.
+func hasDelivery(resp *httpx.Response, eventType, status, httpStatus string) bool {
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
 	var page struct {
 		List []struct {
-			EventType string `json:"eventType"`
-			Status    string `json:"status"`
+			EventType      string      `json:"eventType"`
+			Status         string      `json:"status"`
+			LastHTTPStatus json.Number `json:"lastHttpStatus"`
 		} `json:"list"`
 	}
 	if json.Unmarshal(resp.Body, &page) != nil {
 		return false
 	}
 	for _, delivery := range page.List {
-		if delivery.EventType == eventType && delivery.Status == status {
+		if delivery.EventType == eventType && delivery.Status == status &&
+			(httpStatus == "" || delivery.LastHTTPStatus.String() == httpStatus) {
 			return true
 		}
 	}
@@ -318,4 +366,278 @@ func expandPair(ctx context.Context, first, second string) (string, string, erro
 		return "", "", err
 	}
 	return a, b, nil
+}
+
+// storeWebhookSecretHash keeps the secret_hash an event sent to a subscriber with the secret
+// carries: the hex SHA3-256 of the API Portal's label and the secret.
+func (s *Steps) storeWebhookSecretHash(ctx context.Context, secret, key string) error {
+	secret, err := expandCloudValue(ctx, secret)
+	if err != nil {
+		return err
+	}
+	if secret == "" {
+		return fmt.Errorf("a secret hash is made from a secret")
+	}
+	return tcontext.Set(ctx, strings.TrimSpace(key), webhookSecretHash(secret))
+}
+
+func webhookSecretHash(secret string) string {
+	sum := sha3.Sum256([]byte(webhookSecretHashLabel + secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// assertWebhookEnvelopes waits until the scenario's partition holds want deliveries whose body
+// holds the marker, then checks that there are exactly that many and that each carries its event
+// in its headers and the event envelope in its body.
+func (s *Steps) assertWebhookEnvelopes(ctx context.Context, marker string, want int) error {
+	marker, err := expandCloudValue(ctx, marker)
+	if err != nil {
+		return err
+	}
+	if marker == "" || want <= 0 {
+		return fmt.Errorf("an envelope check needs a marker and a positive count")
+	}
+	base, partition, err := webhookReceiver(ctx)
+	if err != nil {
+		return err
+	}
+	endpoint := base + "/" + url.PathEscape(partition) + "/test/deliveries"
+	matched, err := retry.Until(ctx, retry.Options{Timeout: webhookWaitTimeout, Interval: webhookPollInterval},
+		func(ctx context.Context) ([]webhookDelivery, error) {
+			deliveries, err := s.fetchDeliveries(ctx, endpoint)
+			if err != nil {
+				return nil, err
+			}
+			var matched []webhookDelivery
+			for _, delivery := range deliveries {
+				if bytes.Contains(delivery.Body, []byte(marker)) {
+					matched = append(matched, delivery)
+				}
+			}
+			return matched, nil
+		}, func(matched []webhookDelivery) bool { return len(matched) >= want })
+	if err != nil {
+		return fmt.Errorf("waiting for %d deliveries containing %q: %w", want, marker, err)
+	}
+	if len(matched) != want {
+		return fmt.Errorf("%d deliveries contain %q, want %d", len(matched), marker, want)
+	}
+	return checkWebhookEnvelopes(matched)
+}
+
+// checkWebhookEnvelopes checks that each delivery is a JSON event envelope (event_id, event_type,
+// an RFC 3339 occurred_at, org.ref_id, an encrypted_fields list and a data object) whose event
+// type and id its headers repeat, under a delivery id no other delivery has.
+func checkWebhookEnvelopes(deliveries []webhookDelivery) error {
+	seen := map[string]bool{}
+	for i, delivery := range deliveries {
+		var envelope struct {
+			EventID    string `json:"event_id"`
+			EventType  string `json:"event_type"`
+			OccurredAt string `json:"occurred_at"`
+			Org        struct {
+				RefID string `json:"ref_id"`
+			} `json:"org"`
+			EncryptedFields json.RawMessage `json:"encrypted_fields"`
+			Data            json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(delivery.Body, &envelope); err != nil {
+			return fmt.Errorf("delivery %d is not an event envelope: %w", i+1, err)
+		}
+		if envelope.EventID == "" || envelope.EventType == "" {
+			return fmt.Errorf("delivery %d has no event_id or event_type", i+1)
+		}
+		label := fmt.Sprintf("delivery %d (%s)", i+1, envelope.EventType)
+		if got := delivery.header("Content-Type"); !strings.HasPrefix(got, "application/json") {
+			return fmt.Errorf("%s: Content-Type is %q, want application/json", label, got)
+		}
+		if got := delivery.header("X-Api-Portal-Event"); got != envelope.EventType {
+			return fmt.Errorf("%s: X-Api-Portal-Event is %q, want %q", label, got, envelope.EventType)
+		}
+		if got := delivery.header("X-Api-Portal-Event-Id"); got != envelope.EventID {
+			return fmt.Errorf("%s: X-Api-Portal-Event-Id is %q, want %q", label, got, envelope.EventID)
+		}
+		id := delivery.header("X-Api-Portal-Delivery-Id")
+		if id == "" {
+			return fmt.Errorf("%s: X-Api-Portal-Delivery-Id is missing", label)
+		}
+		if seen[id] {
+			return fmt.Errorf("%s: X-Api-Portal-Delivery-Id %q repeats another delivery's", label, id)
+		}
+		seen[id] = true
+		if _, err := time.Parse(time.RFC3339, envelope.OccurredAt); err != nil {
+			return fmt.Errorf("%s: occurred_at %q is not RFC 3339", label, envelope.OccurredAt)
+		}
+		if strings.TrimSpace(envelope.Org.RefID) == "" {
+			return fmt.Errorf("%s: org.ref_id is missing", label)
+		}
+		var encrypted []string
+		if err := json.Unmarshal(envelope.EncryptedFields, &encrypted); err != nil || encrypted == nil {
+			return fmt.Errorf("%s: encrypted_fields is not a list", label)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(envelope.Data, &data); err != nil || data == nil {
+			return fmt.Errorf("%s: data is not an object", label)
+		}
+	}
+	return nil
+}
+
+// assertWebhookFieldDecrypts opens an encrypted field of the published event with the secret
+// and compares it with the expected value, never reporting either.
+func (s *Steps) assertWebhookFieldDecrypts(ctx context.Context, field, expected, secret string) error {
+	expected, secret, err := expandPair(ctx, expected, secret)
+	if err != nil {
+		return err
+	}
+	if field == "" || secret == "" {
+		return fmt.Errorf("an encrypted field is opened with a secret")
+	}
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the published event is not JSON: %w", err)
+	}
+	value, present := documentPath(document, field)
+	if !present {
+		return fmt.Errorf("the event has no %q", field)
+	}
+	sealed, ok := value.(map[string]any)
+	if !ok {
+		return fmt.Errorf("the event's %q is not an encrypted envelope", field)
+	}
+	plain, err := openWebhookField(secret, sealed)
+	if err != nil {
+		return fmt.Errorf("opening the event's %q: %w", field, err)
+	}
+	if subtle.ConstantTimeCompare([]byte(plain), []byte(expected)) != 1 {
+		return fmt.Errorf("the event's %q does not open to the expected value", field)
+	}
+	return nil
+}
+
+// openWebhookField opens an AES-256-GCM envelope ({iv, tag, ciphertext}, base64) whose key is
+// derived from the subscriber's secret with HKDF-SHA3-256.
+func openWebhookField(secret string, sealed map[string]any) (string, error) {
+	part := func(name string) ([]byte, error) {
+		value, ok := sealed[name].(string)
+		if !ok || value == "" {
+			return nil, fmt.Errorf("the envelope has no %s", name)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return nil, fmt.Errorf("the envelope's %s is not base64", name)
+		}
+		return decoded, nil
+	}
+	iv, err := part("iv")
+	if err != nil {
+		return "", err
+	}
+	tag, err := part("tag")
+	if err != nil {
+		return "", err
+	}
+	ciphertext, err := part("ciphertext")
+	if err != nil {
+		return "", err
+	}
+	if len(iv) != 12 || len(tag) != 16 {
+		return "", fmt.Errorf("the envelope's iv or tag has the wrong length")
+	}
+	key, err := hkdf.Key(sha3.New256, []byte(secret), nil, webhookFieldKeyInfo, 32)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	plain, err := gcm.Open(nil, iv, append(ciphertext, tag...), nil)
+	if err != nil {
+		return "", fmt.Errorf("the envelope does not open with the secret")
+	}
+	return string(plain), nil
+}
+
+// awaitPortalEventStatus asks the portal, as its administrator, for an event until it has the
+// status, and publishes the event. An event that settles on another final status fails at once,
+// since the portal never retries a delivery.
+func (s *Steps) awaitPortalEventStatus(ctx context.Context, eventID, status string) error {
+	eventID, status, err := expandPair(ctx, eventID, status)
+	if err != nil {
+		return err
+	}
+	if eventID == "" || status == "" {
+		return fmt.Errorf("an event's status is awaited by its id")
+	}
+	browser, err := portalAdminBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	var observed string
+	resp, err := retry.Until(ctx, retry.Options{Timeout: webhookWaitTimeout, Interval: webhookPollInterval},
+		func(ctx context.Context) (*httpx.Response, error) {
+			resp, err := browser.apiRequest(ctx, http.MethodGet, "/webhook-events/"+url.PathEscape(eventID), nil)
+			if err != nil {
+				return nil, retry.Transient(err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				return resp, nil
+			}
+			var event struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(resp.Body, &event); err != nil {
+				return nil, fmt.Errorf("decoding event %q: %w", eventID, err)
+			}
+			observed = event.Status
+			if event.Status != status && (event.Status == "ALL_DELIVERED" || event.Status == "FAILED") {
+				return nil, fmt.Errorf("event %q settled on %s, which %s can no longer follow", eventID, event.Status, status)
+			}
+			return resp, nil
+		}, func(resp *httpx.Response) bool { return resp != nil && observed == status })
+	if err != nil {
+		return fmt.Errorf("waiting for event %q to be %s (last seen %q): %w", eventID, status, observed, err)
+	}
+	if observed != status {
+		return fmt.Errorf("event %q is %q, want %s: %s", eventID, observed, status, resp.Describe())
+	}
+	return s.publishPortalAnswer(ctx, resp)
+}
+
+// assertEventDelivery checks that the published event lists a delivery to the target URL with
+// the status. A delivery names its subscriber by an internal id, so the target identifies it.
+func (s *Steps) assertEventDelivery(ctx context.Context, target, status string) error {
+	target, status, err := expandPair(ctx, target, status)
+	if err != nil {
+		return err
+	}
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var event struct {
+		Deliveries []struct {
+			TargetURL string `json:"targetUrl"`
+			Status    string `json:"status"`
+		} `json:"deliveries"`
+	}
+	if err := json.Unmarshal(response.Body, &event); err != nil {
+		return fmt.Errorf("the response is not an event: %w (%s)", err, response.Describe())
+	}
+	for _, delivery := range event.Deliveries {
+		if delivery.TargetURL == target && delivery.Status == status {
+			return nil
+		}
+	}
+	return fmt.Errorf("the event has no delivery to %q that is %s: %s", target, status, response.Describe())
 }

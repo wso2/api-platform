@@ -19,8 +19,12 @@ package cloudconsole
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -7365,6 +7369,10 @@ type fakeConsumerAPI struct {
 	resources map[string]map[string]any
 	// deliveries lists each webhook subscriber's deliveries.
 	deliveries map[string][]any
+	// events holds each webhook event the portal administrator can read, by its id; reads count
+	// how often each one was asked for.
+	events     map[string]map[string]any
+	eventReads map[string]int
 
 	// offered names the plans each API offers, and planNames each plan's display name.
 	offered   map[string][]string
@@ -7505,6 +7513,17 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 			list = []any{}
 		}
 		writeJSON(w, http.StatusOK, fakePage(r, list))
+	case parts[0] == "webhook-events" && len(parts) == 2 && r.Method == http.MethodGet:
+		if api.eventReads == nil {
+			api.eventReads = map[string]int{}
+		}
+		api.eventReads[parts[1]]++
+		event, ok := api.events[parts[1]]
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "event not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, event)
 	case parts[0] == "views" || parts[0] == "labels":
 		api.serveResources(w, r.Method, parts, body)
 	default:
@@ -11722,10 +11741,171 @@ func TestHasDeliveryNeedsTheEventAndTheStatus(t *testing.T) {
 		return &httpx.Response{StatusCode: status, Body: []byte(body)}
 	}
 	list := `{"list":[{"eventType":"application.created","status":"PENDING"},{"eventType":"apikey.generated","status":"DELIVERED"}]}`
-	require.False(t, hasDelivery(answer(200, list), "application.created", "DELIVERED"), "pending is not delivered")
-	require.False(t, hasDelivery(answer(200, list), "application.deleted", "DELIVERED"), "another event")
-	require.True(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED"))
-	require.False(t, hasDelivery(answer(200, `{"list":[]}`), "apikey.generated", "DELIVERED"))
-	require.False(t, hasDelivery(answer(404, list), "apikey.generated", "DELIVERED"), "an error answer lists nothing")
-	require.False(t, hasDelivery(answer(200, `not json`), "apikey.generated", "DELIVERED"))
+	require.False(t, hasDelivery(answer(200, list), "application.created", "DELIVERED", ""), "pending is not delivered")
+	require.False(t, hasDelivery(answer(200, list), "application.deleted", "DELIVERED", ""), "another event")
+	require.True(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(200, `{"list":[]}`), "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(404, list), "apikey.generated", "DELIVERED", ""), "an error answer lists nothing")
+	require.False(t, hasDelivery(answer(200, `not json`), "apikey.generated", "DELIVERED", ""))
+	failed := `{"list":[{"eventType":"application.created","status":"FAILED","lastHttpStatus":500}]}`
+	require.True(t, hasDelivery(answer(200, failed), "application.created", "FAILED", "500"))
+	require.True(t, hasDelivery(answer(200, failed), "application.created", "FAILED", ""), "no status asked for")
+	require.False(t, hasDelivery(answer(200, failed), "application.created", "FAILED", "502"), "another status")
+	require.False(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED", "200"), "a delivery with no status")
+}
+
+func TestWebhookSecretHashIsTheLabelledSHA3OfTheSecret(t *testing.T) {
+	sum := sha3.Sum256([]byte("api-portal-webhook-secret-hash-v1:s3cret"))
+	require.Equal(t, hex.EncodeToString(sum[:]), webhookSecretHash("s3cret"))
+	require.NotEqual(t, webhookSecretHash("s3cret"), webhookSecretHash("other"))
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	require.NoError(t, tcontext.Set(ctx, "secret", "s3cret"))
+	require.NoError(t, steps.storeWebhookSecretHash(ctx, "${CTX:secret}", "expectedHash"))
+	require.Equal(t, webhookSecretHash("s3cret"), optionalValue(ctx, "expectedHash"))
+	require.ErrorContains(t, steps.storeWebhookSecretHash(ctx, "", "k"), "from a secret")
+}
+
+// sealWebhookField seals a value the way the API Portal does, for the tests to open.
+func sealWebhookField(t *testing.T, secret, plain string, iv []byte) map[string]any {
+	t.Helper()
+	key, err := hkdf.Key(sha3.New256, []byte(secret), nil, webhookFieldKeyInfo, 32)
+	require.NoError(t, err)
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	gcm, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+	sealed := gcm.Seal(nil, iv, []byte(plain), nil)
+	cut := len(sealed) - gcm.Overhead()
+	return map[string]any{
+		"iv":         base64.StdEncoding.EncodeToString(iv),
+		"ciphertext": base64.StdEncoding.EncodeToString(sealed[:cut]),
+		"tag":        base64.StdEncoding.EncodeToString(sealed[cut:]),
+	}
+}
+
+func TestEncryptedWebhookFieldOpensOnlyWithItsSecret(t *testing.T) {
+	iv := []byte("twelve-bytes")
+	sealed := sealWebhookField(t, "s3cret", "the-key", iv)
+	plain, err := openWebhookField("s3cret", sealed)
+	require.NoError(t, err)
+	require.Equal(t, "the-key", plain)
+	_, err = openWebhookField("other", sealed)
+	require.ErrorContains(t, err, "does not open")
+	for _, part := range []string{"iv", "tag", "ciphertext"} {
+		broken := maps.Clone(sealed)
+		delete(broken, part)
+		_, err = openWebhookField("s3cret", broken)
+		require.ErrorContains(t, err, "has no "+part)
+	}
+	short := maps.Clone(sealed)
+	short["iv"] = base64.StdEncoding.EncodeToString([]byte("short"))
+	_, err = openWebhookField("s3cret", short)
+	require.ErrorContains(t, err, "wrong length")
+
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	body, err := json.Marshal(map[string]any{"encrypted_fields": []string{"key"}, "data": map[string]any{"key": sealed}})
+	require.NoError(t, err)
+	publishedResponse(t, steps, ctx, http.StatusOK, string(body))
+	require.NoError(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "the-key", "s3cret"))
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "another-key", "s3cret"), "does not open to the expected value")
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.token", "the-key", "s3cret"), `has no "data.token"`)
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "encrypted_fields", "the-key", "s3cret"), "not an encrypted envelope")
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "the-key", ""), "with a secret")
+}
+
+func envelopeDelivery(eventType, eventID, deliveryID string) webhookDelivery {
+	body := fmt.Sprintf(`{"event_id":%q,"event_type":%q,"occurred_at":"2026-12-01T10:00:00Z","org":{"ref_id":"org-1"},"encrypted_fields":[],"data":{"handle":"app-1"}}`,
+		eventID, eventType)
+	return webhookDelivery{Headers: map[string][]string{
+		"Content-Type":             {"application/json"},
+		"X-Api-Portal-Event":       {eventType},
+		"X-Api-Portal-Event-Id":    {eventID},
+		"X-Api-Portal-Delivery-Id": {deliveryID},
+	}, Body: json.RawMessage(body)}
+}
+
+func TestWebhookEnvelopesNeedTheirEventInHeadersAndBody(t *testing.T) {
+	good := []webhookDelivery{envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d2")}
+	require.NoError(t, checkWebhookEnvelopes(good))
+	broken := func(change func(*webhookDelivery)) []webhookDelivery {
+		d := envelopeDelivery("application.created", "e1", "d1")
+		d.Headers = maps.Clone(d.Headers)
+		change(&d)
+		return []webhookDelivery{d}
+	}
+	cases := map[string]func(*webhookDelivery){
+		"Content-Type":             func(d *webhookDelivery) { d.Headers["Content-Type"] = []string{"text/plain"} },
+		"X-Api-Portal-Event is":    func(d *webhookDelivery) { d.Headers["X-Api-Portal-Event"] = []string{"application.updated"} },
+		"X-Api-Portal-Event-Id is": func(d *webhookDelivery) { d.Headers["X-Api-Portal-Event-Id"] = []string{"e9"} },
+		"Delivery-Id is missing":   func(d *webhookDelivery) { delete(d.Headers, "X-Api-Portal-Delivery-Id") },
+		"not RFC 3339": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), "2026-12-01T10:00:00Z", "yesterday", 1))
+		},
+		"org.ref_id is missing": func(d *webhookDelivery) { d.Body = []byte(strings.Replace(string(d.Body), `"org-1"`, `""`, 1)) },
+		"encrypted_fields is not": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), `"encrypted_fields":[]`, `"encrypted_fields":null`, 1))
+		},
+		"data is not an object": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), `{"handle":"app-1"}`, `[]`, 1))
+		},
+		"no event_id":           func(d *webhookDelivery) { d.Body = []byte(strings.Replace(string(d.Body), `"e1"`, `""`, 1)) },
+		"not an event envelope": func(d *webhookDelivery) { d.Body = []byte(`[]`) },
+	}
+	for want, change := range cases {
+		require.ErrorContains(t, checkWebhookEnvelopes(broken(change)), want)
+	}
+	repeated := []webhookDelivery{envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d1")}
+	require.ErrorContains(t, checkWebhookEnvelopes(repeated), "repeats another delivery's")
+}
+
+func TestWebhookEnvelopeStepCountsTheScenariosDeliveriesOfAMarker(t *testing.T) {
+	var deliveries []webhookDelivery
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Empty(t, r.URL.Query().Get("eventType"), "every event type is read")
+		writeJSON(w, http.StatusOK, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.client = httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+
+	other := envelopeDelivery("application.created", "e0", "d0")
+	other.Body = json.RawMessage(strings.Replace(string(other.Body), "app-1", "app-of-another", 1))
+	deliveries = []webhookDelivery{other, envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d2")}
+	require.NoError(t, steps.assertWebhookEnvelopes(ctx, "app-1", 2))
+	require.ErrorContains(t, steps.assertWebhookEnvelopes(ctx, "app-1", 1), "2 deliveries contain")
+	require.ErrorContains(t, steps.assertWebhookEnvelopes(ctx, "app-1", 0), "positive count")
+}
+
+func TestPortalEventStatusWaitsAndAnEventListsItsDeliveries(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	require.ErrorContains(t, steps.awaitPortalEventStatus(ctx, "ev-1", "FAILED"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	site.consumer.events = map[string]map[string]any{
+		"ev-1": {"eventType": "application.created", "status": "ALL_DELIVERED", "deliveries": []any{
+			map[string]any{"targetUrl": "https://mock/p/webhook", "status": "DELIVERED"},
+		}},
+		"ev-2": {"eventType": "application.created", "status": "FAILED"},
+	}
+	require.NoError(t, steps.awaitPortalEventStatus(ctx, "ev-1", "ALL_DELIVERED"))
+	require.NoError(t, steps.assertResponseReports(ctx, valuesTable(t, []string{"eventType", "application.created"})), "the event is published")
+	require.NoError(t, steps.assertEventDelivery(ctx, "https://mock/p/webhook", "DELIVERED"))
+	require.ErrorContains(t, steps.assertEventDelivery(ctx, "https://mock/p/webhook", "FAILED"), "no delivery to")
+	require.ErrorContains(t, steps.assertEventDelivery(ctx, "https://mock/other/webhook", "DELIVERED"), "no delivery to")
+
+	reads := site.consumer.eventReads["ev-2"]
+	require.ErrorContains(t, steps.awaitPortalEventStatus(ctx, "ev-2", "ALL_DELIVERED"), "settled on FAILED")
+	require.Equal(t, reads+1, site.consumer.eventReads["ev-2"], "a settled event is not asked again")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused wait leaves no answer published")
 }
