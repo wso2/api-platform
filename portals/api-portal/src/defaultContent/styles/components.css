@@ -889,6 +889,8 @@
   font-weight: 600;
 }
 .aov-plan-badge--paid { background: var(--primary-surface); color: var(--primary); }
+.aov-plan-badge--deprecated { background: var(--warning-surface); color: var(--warning); }
+.aov-plan-badge + .aov-plan-badge { margin-left: 0.375rem; }
 .aov-plan-price { margin-top: 0.875rem; display: flex; align-items: baseline; gap: 0.375rem; }
 .aov-plan-price-prefix { font-size: 0.8125rem; color: var(--text-muted); }
 .aov-plan-price-amount { font-size: 1.625rem; font-weight: 700; color: var(--text-strong); }

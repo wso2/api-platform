@@ -181,9 +181,12 @@ const helpers = {
     // The plan the user is subscribed to on this API, or '' (the Subscribe / Switch plan dialog's data-current).
     currentPlanId: (subs) => (Array.isArray(subs) && subs.length ? (subs[0].policyName || subs[0].subscriptionPlanName || '') : ''),
     // What the Subscribe / Switch plan dialog needs of each plan: its name and description, and whether it is paid.
+    // A deprecated plan (shown only to its subscribers) can't be picked.
     pickerPlans: (plans) => (Array.isArray(plans) ? plans : [])
-        .filter(p => p && p.id)
+        .filter(p => p && p.id && !p.deprecated)
         .map(p => ({ id: p.id, displayName: p.displayName || p.id, description: p.description || '', paid: !!p.paid })),
+    // Whether any of the plans can be subscribed to: a deprecated plan can't.
+    hasOfferedPlans: (plans) => Array.isArray(plans) && plans.some(p => p && p.id && !p.deprecated),
     currentYear: () => new Date().getFullYear(),
     pageHead: function(options) {
         if (this.slots) {

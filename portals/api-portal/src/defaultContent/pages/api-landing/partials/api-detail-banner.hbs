@@ -57,6 +57,7 @@
       {{#if subscriptionPlans.length}}
         {{#if @root.isAuthenticated}}
           {{#if (or @root.access.subscribe @root.access.checkout)}}
+          {{#if (hasOfferedPlans subscriptionPlans)}}
       <button type="button" class="dp-btn dp-btn--primary" data-plan-picker
         data-api-id="{{apiMetadata.id}}" data-org-id="{{@root.orgId}}"
         data-api-name="{{or apiMetadata.title apiMetadata.name}}"
@@ -68,6 +69,7 @@
         <i class="bi bi-bookmark-plus"></i> Subscribe
             {{/if}}
       </button>
+          {{/if}}
           {{/if}}
           {{#if subscriptions.length}}
       <button type="button" class="dp-btn dp-btn--outline" data-view-subscription="{{currentPlanId subscriptions}}">

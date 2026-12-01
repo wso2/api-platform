@@ -1396,14 +1396,17 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A deprecated plan is left out, and
- * a paid plan is left out unless the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, unless
+ * it is one of `subscribedPlanIds`: the user's subscription to it is shown through its card, marked
+ * `deprecated` so it isn't offered. A paid plan is left out unless the API can sell it now (see
+ * services/billing/billingVisibility.js) or the user is subscribed to it.
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
  * @param {string} [apiUuid]  the API; without it no paid plan is offered
+ * @param {string[]} [subscribedPlanIds]  the plans, by handle, the user is subscribed to on the API
  */
-async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) {
+async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, subscribedPlanIds = []) {
     const enrichedPlans = [];
     if (subscriptionPlans) {
         let sellable;
@@ -1416,10 +1419,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            const subscribed = subscribedPlanIds.includes(plan.id);
             // A deprecated plan keeps its subscriptions but is not offered for new ones.
-            if (subscriptionPlanDao.isDeprecated(planRow)) continue;
+            const deprecated = subscriptionPlanDao.isDeprecated(planRow);
+            if (deprecated && !subscribed) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
-            if (subscriptionPlan.paid) {
+            if (subscriptionPlan.paid && !subscribed) {
                 // Loaded once, and only when the API offers a paid plan.
                 sellable = sellable || await billingVisibility.sellablePlanUuids(orgId, apiUuid);
                 if (!sellable.has(planRow.uuid)) continue;
@@ -1433,6 +1438,7 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 conditions: subscriptionPlan.conditions,
                 paid: subscriptionPlan.paid,
                 pricing: subscriptionPlan.pricing,
+                deprecated,
             });
         }
     }

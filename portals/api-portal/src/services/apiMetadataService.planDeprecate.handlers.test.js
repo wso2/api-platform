@@ -155,6 +155,9 @@ const UPGRADED_PROBE = `
     // --- not offered for new subscriptions -----------------------------------
     out.offeredOnPage = (await util.appendSubscriptionPlanDetails(${JSON.stringify(ORG)},
         [{ id: 'free' }, { id: 'gold' }, { id: 'silver' }], 'api-1')).map((p) => p.id);
+    out.shownToSubscriber = (await util.appendSubscriptionPlanDetails(${JSON.stringify(ORG)},
+        [{ id: 'free' }, { id: 'gold' }, { id: 'silver' }], 'api-1', ['gold']))
+        .map((p) => ({ id: p.id, deprecated: p.deprecated }));
     out.subscribeGold = await subscribe('user-9', 'gold');
     out.subscribeSilver = await subscribe('user-9', 'silver');
     const silverSub = db.prepare("SELECT uuid FROM subscriptions WHERE created_by = 'user-9'").get();
@@ -382,6 +385,14 @@ test('the Platform API\'s update of a deprecated plan is applied, and the plan s
 
 test('API and MCP pages leave a deprecated plan out', () => {
     assert.deepEqual(upgraded().offeredOnPage, ['free', 'silver']);
+});
+
+test('the page keeps a deprecated plan the user is subscribed to, marked deprecated', () => {
+    assert.deepEqual(upgraded().shownToSubscriber, [
+        { id: 'free', deprecated: false },
+        { id: 'gold', deprecated: true },
+        { id: 'silver', deprecated: false },
+    ]);
 });
 
 test('subscribing to a deprecated plan is refused with 409 PLAN_DEPRECATED; a current plan of the API still works', () => {

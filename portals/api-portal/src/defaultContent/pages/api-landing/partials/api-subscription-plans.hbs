@@ -18,6 +18,7 @@
           <i class="bi bi-lightning-charge-fill"></i>
         </span>
         <span class="aov-plan-name">{{#if displayName}}{{displayName}}{{else}}{{id}}{{/if}}</span>
+        {{#if deprecated}}<span class="aov-plan-badge aov-plan-badge--deprecated" title="Not offered for new subscriptions">Deprecated</span>{{/if}}
         {{#if paid}}<span class="aov-plan-badge aov-plan-badge--paid">Paid</span>{{/if}}
       </div>
       {{#unless (isCurrentPlan id @root.subscriptions)}}
