@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -520,4 +523,112 @@ func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T
 	assert.True(t, ok)
 	_, ok = runtimeStore.Get(storage.Key(models.KindRestApi, "disabled"))
 	assert.False(t, ok)
+}
+
+// testDeferredWait builds a wait on a test clock: every timer fires at once and
+// moves the clock forward by its duration. It counts the retries.
+func testDeferredWait(wait time.Duration, retry func([]*models.StoredConfig) ([]*models.StoredConfig, error)) (*deferredStartupWait, *int, *[]time.Duration) {
+	clock := time.Unix(0, 0)
+	retries := 0
+	var delays []time.Duration
+	return &deferredStartupWait{
+		wait: wait,
+		log:  newDiscardLogger(),
+		now:  func() time.Time { return clock },
+		after: func(d time.Duration) <-chan time.Time {
+			delays = append(delays, d)
+			clock = clock.Add(d)
+			ch := make(chan time.Time, 1)
+			ch <- clock
+			return ch
+		},
+		retry: func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+			retries++
+			return retry(c)
+		},
+	}, &retries, &delays
+}
+
+func deferredRestAPI(uuid, handle, ref string) *models.StoredConfig {
+	return &models.StoredConfig{
+		UUID: uuid, Kind: models.KindRestApi, Handle: handle, DisplayName: handle, Version: "v1",
+		Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "` + ref + `" }}`}},
+	}
+}
+
+func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	resolver := &fakeSecretResolver{errors: map[string]error{
+		"kv://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
+	}}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, resolver, &fakeRuntimeTransformer{},
+		&config.RouterConfig{}, false, false, nil, newDiscardLogger())
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+
+	w, retries, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		var still []*models.StoredConfig
+		_, err := loadRuntimeConfigs(c, runtimeStore, resolver, &fakeRuntimeTransformer{}, newDiscardLogger(), false, nil,
+			func(s *models.StoredConfig) { still = append(still, s) })
+		delete(resolver.errors, "kv://bao/a") // the store comes back after the first retry
+		return still, err
+	})
+	still, err := w.run(deferred)
+
+	require.NoError(t, err)
+	assert.Empty(t, still)
+	assert.Equal(t, 2, *retries)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "needs-bao"))
+	assert.True(t, ok, "the recovered artifact is in the first snapshot")
+}
+
+func TestDeferredStartupWait_GivesUpAfterTheWaitWithBackoff(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, retries, delays := testDeferredWait(30*time.Second, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		return c, nil
+	})
+	still, err := w.run(configs)
+
+	require.NoError(t, err)
+	assert.Len(t, still, 1, "what is still deferred is handed to the event listener")
+	assert.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 5 * time.Second}, *delays)
+	assert.Equal(t, 6, *retries)
+}
+
+func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *testing.T) {
+	w, retries, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
+	still, err := w.run(nil)
+	require.NoError(t, err)
+	assert.Empty(t, still)
+	assert.Zero(t, *retries)
+
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, retries, _ = testDeferredWait(0, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
+	still, err = w.run(configs)
+	require.NoError(t, err)
+	assert.Len(t, still, 1)
+	assert.Zero(t, *retries, "startup_wait = 0 serves at once")
+}
+
+func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, _, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		return nil, errors.New("render failed")
+	})
+	_, err := w.run(configs)
+	require.EqualError(t, err, "render failed")
+}
+
+func TestDeferredStartupWait_StopsOnShutdownSignal(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	stop := make(chan os.Signal, 1)
+	stop <- os.Interrupt
+	w := &deferredStartupWait{
+		wait: time.Minute, stop: stop, log: newDiscardLogger(), now: time.Now,
+		after: func(time.Duration) <-chan time.Time { return nil },
+		retry: func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil },
+	}
+	_, err := w.run(configs)
+	require.ErrorIs(t, err, errStartupInterrupted)
 }

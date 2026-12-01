@@ -174,3 +174,23 @@ address = "https://openbao:8200"
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "controller.vault.resolvers[0].auth")
 }
+
+func TestLoadConfig_VaultStartupWait(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.toml")
+	require.NoError(t, os.WriteFile(empty, []byte(""), 0o644))
+	cfg, err := LoadConfig(empty)
+	require.NoError(t, err)
+	assert.Equal(t, DefaultVaultStartupWait, cfg.Controller.Vault.StartupWait, "defaults to 60s")
+
+	set := filepath.Join(dir, "set.toml")
+	require.NoError(t, os.WriteFile(set, []byte("[controller.vault]\nstartup_wait = \"0s\"\n"), 0o644))
+	cfg, err = LoadConfig(set)
+	require.NoError(t, err)
+	assert.Zero(t, cfg.Controller.Vault.StartupWait)
+
+	bad := filepath.Join(dir, "bad.toml")
+	require.NoError(t, os.WriteFile(bad, []byte("[controller.vault]\nstartup_wait = \"-1s\"\n"), 0o644))
+	_, err = LoadConfig(bad)
+	require.ErrorContains(t, err, "controller.vault.startup_wait must not be negative")
+}

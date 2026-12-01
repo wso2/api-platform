@@ -231,3 +231,30 @@ func TestMapRenderError_SecretStoreOutageIs503(t *testing.T) {
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 	assert.NotContains(t, w.Body.String(), "kv://bao")
 }
+
+type rejectingResolver struct{}
+
+func (rejectingResolver) Resolve(string) (string, error) {
+	return "", fmt.Errorf("openbao authentication failed: %w: approle login: openbao returned HTTP 400", vault.ErrAuthRejected)
+}
+
+// Rejected credentials are a gateway configuration error, not an outage: the
+// caller gets 400 with the cause instead of a 503 that invites a retry.
+func TestMapRenderError_RejectedCredentialsAre400(t *testing.T) {
+	type spec struct {
+		APIKey string `json:"apiKey"`
+	}
+	type cfg struct {
+		Spec spec `json:"spec"`
+	}
+	stored := &models.StoredConfig{Handle: "rejected-api", Kind: "RestApi", DesiredState: models.StateDeployed,
+		Configuration: cfg{Spec: spec{APIKey: `{{ secret "kv://bao/apps/llm" }}`}}}
+	err := templateengine.RenderSpec(stored, rejectingResolver{}, nil)
+	require.Error(t, err)
+
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
+	assert.Contains(t, w.Body.String(), "rejected the gateway's credentials")
+}

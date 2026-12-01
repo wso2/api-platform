@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // renewFraction is how far into a login lease the token is replaced, so a
@@ -179,7 +181,7 @@ func (a *kubernetesAuth) login(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("kubernetes login: %w", err)
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("kubernetes login: openbao returned HTTP %d", status)
+		return "", loginStatusError("kubernetes", status)
 	}
 	if resp.Auth.ClientToken == "" {
 		return "", errors.New("kubernetes login: openbao returned no client token")
@@ -199,6 +201,20 @@ func (a *kubernetesAuth) login(ctx context.Context) (string, error) {
 		slog.Int64("lease_seconds", resp.Auth.LeaseDuration),
 	)
 	return a.cached, nil
+}
+
+// loginStatusError describes a login that did not return 200. OpenBao answers
+// a wrong role, role ID, secret ID or JWT with 400 (or 401/403 behind some
+// proxies and for a wrong mount), which is a configuration error the caller
+// reports as vault.ErrAuthRejected. Any other status, such as 429 or a server
+// error, may pass and is left for the caller to treat as an outage.
+func loginStatusError(method string, status int) error {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: %s login: openbao returned HTTP %d", vault.ErrAuthRejected, method, status)
+	default:
+		return fmt.Errorf("%s login: openbao returned HTTP %d", method, status)
+	}
 }
 
 // retryAfterFailedRefresh is how long a token keeps serving after an
@@ -319,7 +335,7 @@ func (a *appRoleAuth) login(ctx context.Context) error {
 		return fmt.Errorf("approle login: %w", err)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("approle login: openbao returned HTTP %d", status)
+		return loginStatusError("approle", status)
 	}
 	if resp.Auth.ClientToken == "" {
 		return errors.New("approle login: openbao returned no client token")

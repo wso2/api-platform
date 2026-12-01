@@ -117,6 +117,9 @@ func TestRetryDeployOnOutage_FailsAfterBudgetOrOnRealError(t *testing.T) {
 func TestRetryDeployOnOutage_IgnoresOtherErrors(t *testing.T) {
 	c := retryTestClient(t)
 	assert.False(t, c.retryDeployOnOutage(errors.New("bad spec"), "a1", "dep-1", time.Now(), nil, nil, code))
+	rejected := fmt.Errorf("render: openbao authentication failed: %w", vault.ErrAuthRejected)
+	assert.False(t, c.retryDeployOnOutage(rejected, "a1", "dep-1", time.Now(), nil, nil, code),
+		"rejected credentials fail the deployment at once")
 }
 
 func TestRetryDeployOnOutage_FailureDoesNotReplaceAnotherReplicasSuccess(t *testing.T) {

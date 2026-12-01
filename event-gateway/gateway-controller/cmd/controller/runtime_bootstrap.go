@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -214,5 +215,66 @@ func supportsRuntimeBootstrapKind(kind string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+const (
+	deferredRetryInitial = time.Second
+	deferredRetryMax     = 10 * time.Second
+)
+
+// deferredStartupWait retries the artifacts the startup load deferred because
+// a secret store was unavailable, before the controller serves xDS. Until xDS
+// is served, a router and policy engine that were already running keep the
+// configuration they last received, so a controller restart during a short
+// store outage leaves those routes serving instead of replacing them with a
+// snapshot that lacks them. After the wait the controller starts anyway, and
+// the event listener applies whatever is still deferred once the store
+// recovers. Mirrors the core gateway-controller's wait.
+type deferredStartupWait struct {
+	wait  time.Duration
+	log   *slog.Logger
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
+	// retry renders the given artifacts into the runtime store again and
+	// returns the ones still deferred.
+	retry func([]*models.StoredConfig) ([]*models.StoredConfig, error)
+}
+
+// run returns the artifacts still deferred when the wait ends, or the error
+// of a retry that failed the way a startup load fails.
+func (w *deferredStartupWait) run(deferred []*models.StoredConfig) ([]*models.StoredConfig, error) {
+	if len(deferred) == 0 || w.wait <= 0 {
+		return deferred, nil
+	}
+	if w.log != nil {
+		w.log.Warn("Waiting for the secret store before serving xDS; connected routers keep their last configuration meanwhile",
+			slog.Int("deferred", len(deferred)), slog.Duration("startup_wait", w.wait))
+	}
+	deadline := w.now().Add(w.wait)
+	interval := deferredRetryInitial
+	for {
+		remaining := deadline.Sub(w.now())
+		if remaining <= 0 {
+			if w.log != nil {
+				w.log.Warn("Secret store still unavailable after the startup wait; serving xDS without the deferred artifacts",
+					slog.Int("deferred", len(deferred)), slog.Duration("startup_wait", w.wait))
+			}
+			return deferred, nil
+		}
+		<-w.after(min(interval, remaining))
+		interval = min(interval*2, deferredRetryMax)
+		still, err := w.retry(deferred)
+		if err != nil {
+			return still, err
+		}
+		if len(still) < len(deferred) && w.log != nil {
+			w.log.Info("Deferred artifacts loaded after the secret store recovered",
+				slog.Int("loaded", len(deferred)-len(still)), slog.Int("still_deferred", len(still)))
+		}
+		deferred = still
+		if len(deferred) == 0 {
+			return nil, nil
+		}
 	}
 }

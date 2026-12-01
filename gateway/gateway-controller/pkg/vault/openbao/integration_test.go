@@ -230,11 +230,13 @@ func TestIntegration_KVResolverWithAppRole(t *testing.T) {
 	require.NoError(t, err, "a revoked token is replaced by a new login")
 	assert.Equal(t, "sk-1", got)
 
-	// With no valid secret ID and a revoked token, reads fail as unavailable.
+	// With no valid secret ID and a revoked token, OpenBao rejects the login:
+	// reads fail as a configuration error, not as an outage to retry.
 	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id/destroy", map[string]any{"secret_id": second})
 	ok(status, "destroy secret id")
 	status, _ = bao(t, addr, root, http.MethodPut, "sys/leases/revoke-prefix/auth/"+mount+"/login", nil)
 	ok(status, "revoke tokens")
 	_, err = v.Resolve(own)
-	assert.ErrorIs(t, err, vault.ErrUnavailable)
+	assert.ErrorIs(t, err, vault.ErrAuthRejected)
+	assert.NotErrorIs(t, err, vault.ErrUnavailable)
 }

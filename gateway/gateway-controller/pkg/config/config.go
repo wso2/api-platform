@@ -1108,6 +1108,12 @@ type ProviderConfig struct {
 // encrypted database and need no entry here.
 type VaultConfig struct {
 	Resolvers []VaultResolverConfig `koanf:"resolvers"`
+	// StartupWait bounds how long startup waits for an unavailable resolver
+	// before it serves xDS without the artifacts that need it. While it waits,
+	// a connected router and policy engine keep their last configuration, so a
+	// controller restart during a short outage does not take those routes
+	// offline. 0 serves at once. Default 60s.
+	StartupWait time.Duration `koanf:"startup_wait"`
 }
 
 // VaultResolverConfig configures one read-only external resolver.
@@ -1355,6 +1361,7 @@ func textAccessLogStartsWithComponentTag(textFormat string) bool {
 func defaultConfig() *Config {
 	return &Config{
 		Controller: Controller{
+			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait},
 			Server: ServerConfig{
 				// Outbound access control for artifact URLs. On by default with
 				// private and in-cluster destinations reachable; only link-local
@@ -2203,9 +2210,15 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// DefaultVaultStartupWait is the default controller.vault.startup_wait.
+const DefaultVaultStartupWait = 60 * time.Second
+
 // validateVaultConfig checks every external secret resolver. Adapters repeat
 // the path checks when they are built; this reports mistakes at load time.
 func (c *Config) validateVaultConfig() error {
+	if c.Controller.Vault.StartupWait < 0 {
+		return fmt.Errorf("controller.vault.startup_wait must not be negative")
+	}
 	seen := make(map[string]struct{}, len(c.Controller.Vault.Resolvers))
 	for i, r := range c.Controller.Vault.Resolvers {
 		field := fmt.Sprintf("controller.vault.resolvers[%d]", i)

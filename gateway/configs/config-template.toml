@@ -460,7 +460,11 @@ conn_max_idle_time = "5m"
 # that health-checks for it), or enable request forwarding on the standbys.
 #
 # If a resolver is unreachable or returns a server error, the gateway does not
-# serve the artifact unresolved and does not stop. At startup the artifact is
+# serve the artifact unresolved and does not stop. At startup the controller
+# first waits up to controller.vault.startup_wait (default 60s) for the store
+# before it serves xDS: meanwhile a router and policy engine that were already
+# running keep their last configuration, so restarting the controller during a
+# short outage leaves those routes serving. After the wait the artifact is
 # left out and the rest load. A change that arrives during the outage is held
 # back. Either way the gateway retries, backing off up to one minute, and
 # applies the latest stored revision once the secret can be read. A control
@@ -468,7 +472,10 @@ conn_max_idle_time = "5m"
 # platform's default 60-second deployment timeout, before this gateway reports
 # it as failed. A management API request hit by an outage
 # gets 503 with Retry-After. A missing entry or a denied read is an error in
-# the artifact and is not retried. Undeploying never reads secrets, so an
+# the artifact and is not retried. Nor is a login the store rejects (a wrong
+# role, role_id, secret ID, JWT or auth mount_path): that is a gateway
+# configuration error and is reported as one (400, or a failed deployment)
+# instead of as an outage. Undeploying never reads secrets, so an
 # artifact can always be taken offline, even when its secret is gone or the
 # store is down.
 #
@@ -487,6 +494,9 @@ conn_max_idle_time = "5m"
 # directly, through its management API. The Platform API does not understand
 # external references yet: on create or update it looks them up as
 # organization secrets and rejects them.
+#
+# [controller.vault]
+# startup_wait = "60s"                # wait for an unavailable resolver at startup; 0 = don't wait
 #
 # [[controller.vault.resolvers]]
 # name = "amp-shared"                 # the <resolver> in kv:// references

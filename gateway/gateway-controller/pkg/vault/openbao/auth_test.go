@@ -188,19 +188,55 @@ func TestAppRole_PolicyDenialDoesNotLogIn(t *testing.T) {
 	assert.Equal(t, int32(3), f.lookups.Load())
 }
 
-func TestAppRole_LoginFailureIsUnavailable(t *testing.T) {
+// A login the server rejects is a configuration error: it is reported as
+// vault.ErrAuthRejected and not as an outage, so callers do not retry it.
+func TestAppRole_RejectedLoginIsAuthRejected(t *testing.T) {
 	f := newFakeKV("ar-token")
 	kv, _, _, secretFile := appRoleKV(t, f)
 	require.NoError(t, os.WriteFile(secretFile, []byte("wrong"), 0o600))
 
 	_, err := get(t, kv)
-	require.ErrorIs(t, err, vault.ErrUnavailable)
+	require.ErrorIs(t, err, vault.ErrAuthRejected)
+	assert.NotErrorIs(t, err, vault.ErrUnavailable, "rejected credentials are not retried as an outage")
+	assert.Contains(t, err.Error(), "HTTP 400")
 	assert.NotContains(t, err.Error(), "wrong", "the secret ID is never put into errors")
+}
+
+func TestAppRole_LoginFailureIsUnavailable(t *testing.T) {
+	f := newFakeKV("ar-token")
+	kv, _, _, secretFile := appRoleKV(t, f)
+
+	f.loginDown.Store(true)
+	_, err := get(t, kv)
+	require.ErrorIs(t, err, vault.ErrUnavailable, "a login the server could not serve may pass")
+	assert.NotErrorIs(t, err, vault.ErrAuthRejected)
+	f.loginDown.Store(false)
 
 	require.NoError(t, os.Remove(secretFile))
 	_, err = get(t, kv)
-	require.ErrorIs(t, err, vault.ErrUnavailable)
+	require.ErrorIs(t, err, vault.ErrUnavailable, "a missing secret ID file may be written later")
 	assert.Contains(t, err.Error(), "secret_id_file")
+}
+
+func TestKubernetes_RejectedLoginIsAuthRejected(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "typo", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+
+	_, err := get(t, kv)
+	require.ErrorIs(t, err, vault.ErrAuthRejected)
+	assert.NotErrorIs(t, err, vault.ErrUnavailable)
+}
+
+func TestLoginStatusError(t *testing.T) {
+	for _, status := range []int{400, 401, 403} {
+		assert.ErrorIs(t, loginStatusError("approle", status), vault.ErrAuthRejected, "HTTP %d", status)
+	}
+	for _, status := range []int{404, 429, 500, 503} {
+		assert.NotErrorIs(t, loginStatusError("approle", status), vault.ErrAuthRejected, "HTTP %d", status)
+	}
 }
 
 func TestAppRole_LoginWaitHonorsDeadline(t *testing.T) {

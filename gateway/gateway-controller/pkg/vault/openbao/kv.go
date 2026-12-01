@@ -297,6 +297,12 @@ func (k *KV) call(ctx context.Context, method, path string, query url.Values, ou
 	for attempt := 0; ; attempt++ {
 		token, err := k.auth.token(ctx)
 		if err != nil {
+			// Rejected credentials are a configuration error and are not
+			// retried; anything else (unreachable, timeout, server error, an
+			// unreadable credential file) may pass, so it is an outage.
+			if errors.Is(err, vault.ErrAuthRejected) {
+				return 0, fmt.Errorf("openbao authentication failed: %w", err)
+			}
 			return 0, fmt.Errorf("%w: openbao authentication failed: %w", vault.ErrUnavailable, err)
 		}
 		status, err := k.do(ctx, method, path, query, nil, token, out)
