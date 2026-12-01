@@ -22,65 +22,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 )
 
-func TestValidateFailoverParams_IgnoresOtherPolicies(t *testing.T) {
-	params := map[string]interface{}{
-		"suspendDuration":      float64(0),
-		"maxSuspendMultiplier": float64(8),
-	}
-	if errs := validateFailoverParams("model-round-robin", params, "p"); len(errs) != 0 {
-		t.Fatalf("another policy's params must not be checked against failover rules: %v", errs)
-	}
-}
-
-// A multiplier with no base to multiply is a configuration that silently does nothing.
-func TestValidateFailoverParams_RejectsMultiplierWithoutDuration(t *testing.T) {
-	params := map[string]interface{}{"maxSuspendMultiplier": float64(8)}
-	errs := validateFailoverParams(FailoverPolicyName, params, "policies[0]")
-	if len(errs) != 1 {
-		t.Fatalf("expected one error, got %v", errs)
-	}
-	if errs[0].Field != "policies[0].maxSuspendMultiplier" {
-		t.Fatalf("field = %q", errs[0].Field)
-	}
-}
-
-func TestValidateFailoverParams_AcceptsMultiplierWithDuration(t *testing.T) {
-	params := map[string]interface{}{
-		"suspendDuration":      float64(30),
-		"maxSuspendMultiplier": float64(8),
-	}
-	if errs := validateFailoverParams(FailoverPolicyName, params, "p"); len(errs) != 0 {
-		t.Fatalf("a multiplier with a base is valid: %v", errs)
-	}
-}
-
-// suspendDuration of 0 disables suspension; leaving the multiplier at its default is not an
-// error, only setting it above 1 deliberately is.
-func TestValidateFailoverParams_DefaultMultiplierWithoutDurationIsFine(t *testing.T) {
-	params := map[string]interface{}{"maxSuspendMultiplier": float64(1)}
-	if errs := validateFailoverParams(FailoverPolicyName, params, "p"); len(errs) != 0 {
-		t.Fatalf("a multiplier of 1 disables doubling and is always valid: %v", errs)
-	}
-}
-
-// An unresolvable target is dropped at transform time, never rejected here — failover must not
-// be the policy that blocks a GitOps rollout over an environment mismatch (FR-006a).
-func TestValidateFailoverParams_NeverRejectsUnresolvableTargets(t *testing.T) {
-	params := map[string]interface{}{
-		"targets": []interface{}{
-			map[string]interface{}{
-				"model": "gpt-4o",
-				"fallbacks": []interface{}{
-					map[string]interface{}{"model": "x", "provider": "provider-not-in-this-environment"},
-				},
-			},
-		},
-	}
-	if errs := validateFailoverParams(FailoverPolicyName, params, "p"); len(errs) != 0 {
-		t.Fatalf("an unresolvable provider must not fail validation: %v", errs)
-	}
-}
-
 // model-failover belongs in operationPolicies, once. Attaching it per upstream looks reasonable
 // — "fail over from this provider" — and would appear to deploy fine, which is exactly why it
 // has to be rejected rather than ignored: each provider would carry its own health view and its

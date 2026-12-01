@@ -57,61 +57,6 @@ func refuseFailoverWithoutModels(policyName, kind, fieldPath string) (Validation
 	}, true
 }
 
-// validateFailoverParams checks the model-failover constraints that the policy's own JSON
-// schema cannot express.
-//
-// Everything expressible as a single-field rule — minimums, maximums, required properties,
-// additionalProperties — is already enforced generically from the policy definition, so this
-// function deliberately covers only the cross-field relationships, which a JSON schema has no
-// way to state.
-//
-// What it must NOT do is reject an unresolvable model or provider reference. A target naming a
-// provider that is not deployed in this environment is dropped from the chain at transform time
-// and the rest of the chain still works (FR-006a). Failing the deployment instead would make
-// failover the one policy that blocks a GitOps rollout over an environment mismatch.
-func validateFailoverParams(policyName string, params map[string]interface{}, fieldPath string) []ValidationError {
-	if policyName != FailoverPolicyName || params == nil {
-		return nil
-	}
-
-	var errors []ValidationError
-
-	// The reviewed schema expresses the ceiling as maxSuspendMultiplier, a MULTIPLE of
-	// suspendDuration rather than an absolute value, so the "ceiling below the base" mistake
-	// is now unrepresentable — the schema's own minimum of 1 covers it. What remains worth
-	// checking is a multiplier set without any base to multiply.
-	multiplier, multiplierOK := failoverNumber(params["maxSuspendMultiplier"])
-	duration, durationOK := failoverNumber(params["suspendDuration"])
-	if multiplierOK && multiplier > 1 && (!durationOK || duration <= 0) {
-		errors = append(errors, ValidationError{
-			Field: fieldPath + ".maxSuspendMultiplier",
-			Message: "maxSuspendMultiplier has no effect without a non-zero suspendDuration; " +
-				"suspendDuration of 0 disables suspension tracking entirely",
-		})
-	}
-
-	return errors
-}
-
-// failoverNumber reads a schema-declared integer out of the params map. JSON decoding yields
-// float64, template coercion can yield int, and both must be accepted.
-func failoverNumber(raw interface{}) (int64, bool) {
-	switch v := raw.(type) {
-	case int:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case int64:
-		return v, true
-	case float64:
-		return int64(v), true
-	case float32:
-		return int64(v), true
-	default:
-		return 0, false
-	}
-}
-
 // ValidateUpstreamPolicies rejects model-failover in an upstream's own policies list.
 //
 // model-failover is attached ONCE — in an operation's policies, or at the API level — and the

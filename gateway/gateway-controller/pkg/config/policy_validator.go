@@ -448,8 +448,7 @@ func (pv *PolicyValidator) validateAttachedPolicyParams(policyDef *models.Policy
 	} else {
 		coerceParamsBySchema(params, *policyDef.Parameters)
 	}
-	errors := pv.validatePolicyParams(params, *policyDef.Parameters, fieldPath+".params", nil)
-	return append(errors, validateFailoverParams(policyDef.Name, params, fieldPath+".params")...)
+	return pv.validatePolicyParams(params, *policyDef.Parameters, fieldPath+".params", nil)
 }
 
 // validatePolicy validates a single policy reference (name + version existence) and, when the
@@ -475,10 +474,6 @@ func (pv *PolicyValidator) validatePolicy(policy api.Policy, fieldPath string) [
 		}
 		schemaErrs := pv.validatePolicyParams(params, *policyDef.Parameters, fieldPath+".params", keep)
 		errors = append(errors, schemaErrs...)
-		// Cross-field constraints no JSON schema can express. Applied here and in
-		// validateAttachedPolicyParams, the two funnels every policy attachment passes
-		// through, so no entry point can reach the transformer without them.
-		errors = append(errors, validateFailoverParams(policy.Name, params, fieldPath+".params")...)
 	}
 
 	return errors
@@ -796,6 +791,15 @@ func (pv *PolicyValidator) validatePolicyParams(params map[string]interface{}, s
 	if !result.Valid() {
 		for _, validationErr := range result.Errors() {
 			if keep != nil && !keep(validationErr) {
+				continue
+			}
+			// A draft-7 if/then/else produces a wrapper error ("Must validate \"then\" as
+			// \"if\" was valid") ALONGSIDE the specific sub-errors that actually failed.
+			// The wrapper names the keyword rather than the problem, so it is noise to a
+			// publisher reading the rejection; the sub-errors below it say what to change.
+			// Dropped generically, for every policy: no schema expresses a constraint whose
+			// only useful description is the wrapper.
+			if t := validationErr.Type(); t == "condition_then" || t == "condition_else" {
 				continue
 			}
 			// Extract field path from the error context
