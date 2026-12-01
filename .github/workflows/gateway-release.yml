@@ -143,8 +143,8 @@ jobs:
     uses: ./.github/workflows/gateway-migrations-promote.yml
     with:
       release: ${{ needs.release.outputs.version }}
-      # The branch the release was dispatched from - the promotion commit belongs
-      # on the same branch the tag was cut from.
+      # Where the promotion COMMIT goes. What is promoted comes from the tag
+      # just pushed, which the promote workflow checks this branch against.
       branch: ${{ github.ref_name }}
       sync_upstream: ${{ inputs.sync_upstream }}
     secrets: inherit

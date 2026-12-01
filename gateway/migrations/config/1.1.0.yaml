@@ -40,7 +40,8 @@ spec:
           action: |
             none - new fields in the default set: connection termination, the duration
             breakdowns, response-code detail, upstream path and protocol. You get them
-            unless you override json_fields yourself.
+            even with your own json_fields: the map merges into the default set, so a
+            name you supply replaces only that field's value and the rest come through.
         - keys:
             - key: immutable_gateway.enabled
               type: boolean

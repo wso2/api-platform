@@ -6,10 +6,15 @@
 # here and nowhere else. Both storage/ and config/ beside this file are keyed
 # by it.
 #
-# A release appears here if it changed either one. It may therefore have a
-# config changelog and no migrations directory, or the reverse - a release does
-# not always change both, and listing it only when it changed the schema would
-# leave a config-only release with no name to be filed under.
+# A release appears here if it changed either one: listing it only when it
+# changed the schema would leave a config-only release with no name to be filed
+# under. Once listed it has an entry in BOTH - a release that changed no schema
+# still gets a storage/ directory of header-only files, and one that changed no
+# config still gets a changelog of "changes: {}". Stating "nothing changed"
+# beats inferring it from an absence, which reads as a promotion someone forgot,
+# and the chain tests fail the build on a missing one either way. The first
+# entry is the baseline and the one exception: nothing upgrades to it, so it has
+# neither.
 #
 # Appended by scripts/promote-migrations.sh and
 # scripts/promote-config-changelog.sh during a release; whichever runs first

@@ -84,12 +84,10 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 		}
 	}
 
-	// migration.yaml is the gateway's release order, not the schema's. A release can
-	// change config and not the schema, or the schema and not config, so a
-	// listed release with no migrations directory is a release that changed no
-	// schema - which is what migrations/README.md has always said storage/next/ holding
-	// only its headers expresses. The direction that must hold is the other
-	// one, below: a directory that nothing lists is a step nobody applies.
+	// This test covers one direction: a directory that nothing lists is a step
+	// nobody applies. The other direction - a listed release with no directory,
+	// which is a promotion someone forgot - is TestEveryReleaseHasEveryDialect's,
+	// since it has to read the directory anyway.
 	var extra []string
 	for d := range onDisk {
 		if !seen[d] {
@@ -105,12 +103,15 @@ func TestReleaseChainMatchesDirectories(t *testing.T) {
 func TestEveryReleaseHasEveryDialect(t *testing.T) {
 	for _, release := range append(releaseChain(t)[1:], "next") {
 		entries, err := os.ReadDir(filepath.Join(migrationsDir, release))
-		// A release that changed no schema has no directory at all; one that
-		// did must have every dialect. Absent is fine here, half-present is not.
-		if os.IsNotExist(err) {
-			continue
-		}
-		assert.NilError(t, err)
+		// Every promoted release has a directory, including one that changed no
+		// schema: promote-migrations.sh creates it holding the three header-only
+		// files, because an absent directory reads as a promotion someone forgot
+		// rather than as "nothing changed". next/ is never deleted either, only
+		// reset. So absent is a failure here, and half-present is too.
+		assert.NilError(t, err,
+			"%s is in migration.yaml but has no migrations/storage directory - "+
+				"a release that changed no schema still gets one, holding the three header-only files",
+			release)
 		seen := map[string]bool{}
 		for _, e := range entries {
 			name := e.Name()

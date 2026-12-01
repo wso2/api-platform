@@ -288,19 +288,38 @@ every value that parsed before still parses.
 
 ```yaml
   renamed:
-    - type: duration
-      was_type: int
-      renames:
-        - from: auth.session_timeout_ms
-          to: auth.session_ttl
-      action: >
-        rename - update your config and deployment manifests before deploying.
+    breaking:
+      - renames:
+          - from: auth.session_timeout_ms
+            to: auth.session_ttl
+        type: duration
+        was_type: int
+        action: >
+          rename - update your config and deployment manifests before
+          deploying.
+        detail: >
+          The old name is not read, so an unrenamed key falls back to its
+          default rather than failing loudly.
 ```
 
 A rename needs a compatibility shim: read the old name, warn, and fail if both
 are set rather than picking a winner silently. `common/configcompat` does this;
-`MigrateDestinationGuard` is the worked example. List the entry under `deprecated:` rather
-than `renamed:` and it renders as a deprecation rather than a break.
+`MigrateDestinationGuard` is the worked example. With a shim the same entry
+moves one heading down - `renamed:` / `deprecated:` instead of `renamed:` /
+`breaking:` - and needs no `detail`, because nothing breaks on this upgrade:
+
+```yaml
+  renamed:
+    deprecated:
+      - renames:
+          - from: controller.http_client.ssrf.enabled
+            to: controller.http_client.destination_guard.enabled
+        type: boolean
+        action: >
+          rename - the old name still loads and warns. Setting both at once is
+          an error rather than a silent precedence rule, so rename rather than
+          copy.
+```
 
 ## A newly required key fails closed
 

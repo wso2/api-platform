@@ -66,6 +66,43 @@ jobs:
           ref: ${{ inputs.branch }}
           token: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
 
+      # inputs.branch is where the promotion COMMIT goes. What gets promoted has
+      # to come from the tag: a step merged into storage/next/ after the release
+      # was cut belongs to the next release, and filing it under this one hands
+      # an operator a step the release they are upgrading to never contained.
+      #
+      # The two trees are compared rather than checked out, because the promote
+      # resets next/ to its headers: silently taking the tag's copy would drop
+      # the post-tag work from the branch along with it. A difference is a
+      # question for a human - promote the release before merging further steps,
+      # or split them by hand.
+      - name: Check the next slots against the release tag
+        env:
+          RELEASE: ${{ inputs.release }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          tag="gateway/v${RELEASE}"
+          if ! git fetch --depth=1 --no-tags origin "refs/tags/${tag}:refs/tags/${tag}" 2>/dev/null; then
+            echo "error: tag ${tag} does not exist - promote a release that was cut" >&2
+            exit 1
+          fi
+          fail=0
+          for p in gateway/migrations/storage/next gateway/migrations/config/next.yaml; do
+            if ! git diff --quiet "refs/tags/${tag}" HEAD -- "$p"; then
+              echo "error: ${p} on ${BRANCH} differs from ${tag}:" >&2
+              git --no-pager diff --stat "refs/tags/${tag}" HEAD -- "$p" >&2
+              fail=1
+            fi
+          done
+          if [ "$fail" = 1 ]; then
+            echo >&2
+            echo "       Those changes landed after ${RELEASE} was cut, so they belong to" >&2
+            echo "       the next release. Promoting them here would file them under a" >&2
+            echo "       release that never shipped them." >&2
+            exit 1
+          fi
+          echo "next slots on ${BRANCH} match ${tag}"
+
       - name: Promote next/ into ${{ inputs.release }}
         run: |
           make -C gateway migrations-promote VERSION="${{ inputs.release }}"

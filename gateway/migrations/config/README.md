@@ -27,11 +27,19 @@ gateway/migrations/
 `gateway/migrations/` are keyed by - one place, one order, because release tags
 cannot be sorted (`1.2.0` against `1.10.0` needs semver, a date tag does not
 order against semver at all). A release appears in `release_order` if it changed
-either registry, so a release may have a changelog here and no migrations
-directory, or the reverse.
+either registry - listing it only when it changed the schema would leave a
+config-only release with no name to be filed under.
 
-The first entry in `release_order` is the baseline. Nothing upgrades to it, so it has
-no changelog, exactly as it has no migrations directory.
+Once listed it has an entry in **both**. A release that changed no config still
+gets a changelog whose `changes:` is `{}`, and one that changed no schema still
+gets a `storage/` directory of header-only files: stating "nothing changed"
+beats inferring it from an absence, which reads as a promotion someone forgot.
+Both promote scripts write their side unconditionally, and the chain tests in
+`gateway-controller/pkg/storage` fail the build on a missing one either way.
+
+The first entry in `release_order` is the baseline, and the one exception.
+Nothing upgrades to it, so it has no changelog, exactly as it has no migrations
+directory.
 
 `next.yaml` is not a release and is not in `release_order`. It is the accumulating
 entry for the release being built, the same role `storage/next/` plays for

@@ -84,13 +84,39 @@ while IFS= read -r file; do
         print f ":" line ": " v
       }
     }
+    # A plain scalar is the verb as written; a quoted one has to be decoded
+    # first, or a perfectly valid action: "none - ..." reads as the verb
+    # "\"none". Only a well-formed quoted scalar is unwrapped - an unterminated
+    # quote is returned untouched so it still fails, rather than being massaged
+    # into something that passes.
+    function unquote(s,   q, i, c, out) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      q = substr(s, 1, 1)
+      if (q != "\"" && q != "\x27") { return s }
+      out = ""
+      for (i = 2; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "\x27") {
+          if (c == "\x27") {
+            # '' is an escaped quote inside a single-quoted scalar
+            if (substr(s, i + 1, 1) == "\x27") { out = out "\x27"; i++; continue }
+            return out
+          }
+        } else {
+          if (c == "\\") { out = out substr(s, i + 1, 1); i++; continue }
+          if (c == "\"") { return out }
+        }
+        out = out c
+      }
+      return s
+    }
     # A block scalar: the verb is the first word of the first body line.
     /^[[:space:]]*action:[[:space:]]*[|>][-+]?[[:space:]]*$/ { want = NR; next }
     want && /[^[:space:]]/ { check(first_word($0), want); want = 0; next }
     /^[[:space:]]*action:[[:space:]]*[^[:space:]]/ {
       v = $0
       sub(/^[[:space:]]*action:[[:space:]]*/, "", v)
-      check(first_word(v), NR)
+      check(first_word(unquote(v)), NR)
     }
   ' "$file")
   if [ -n "$bad" ]; then

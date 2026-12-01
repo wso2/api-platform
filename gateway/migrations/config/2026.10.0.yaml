@@ -552,8 +552,10 @@ spec:
               default: '"%UPSTREAM_TRANSPORT_FAILURE_REASON%"'
           action: |
             none - five new fields in the default access-log set: SNI, negotiated TLS
-            version, peer subject and fingerprint, upstream transport failure. You get them
-            unless you override json_fields yourself.
+            version, peer subject and fingerprint, upstream transport failure. You get
+            them even with your own json_fields: the map merges into the default set, so
+            a name you supply replaces only that field's value and the rest come
+            through.
         - keys:
             - key: collector.correlation_store.mode
               type: string

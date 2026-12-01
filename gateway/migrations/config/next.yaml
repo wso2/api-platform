@@ -137,14 +137,10 @@ spec:
               allowed_schemes = ["http", "https"]
               max_redirects = 5
 
-            Helm: the same block, and its policy_engine twin, under gateway.config_toml.
-
               [policy_engine.http_client.destination_guard]
               enabled = false
               preset = "standard"
               allowed_schemes = ["http", "https"]
               max_redirects = 5
-            values_yaml: |
-              gateway:
-                config_toml: |
-                  [controller.http_client.destination_guard]
+
+            Helm: both blocks under gateway.config_toml.

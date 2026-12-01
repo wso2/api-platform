@@ -134,26 +134,6 @@ spec:
               password = '{{ env "APIP_GW_CONTROLLER_STORAGE_DATABASE_PASSWORD" "" }}'
 
             Helm: gateway.config.controller.storage.database.*
-
-              [controller.storage.database]
-              driver = "sqlserver"
-              host = "localhost"
-              port = 1433
-              database = "gateway"
-              user = "gateway"
-              password = '{{ env "APIP_GW_CONTROLLER_STORAGE_DATABASE_PASSWORD" "" }}'
-            values_yaml: |
-              gateway:
-                config:
-                  controller:
-                    storage:
-                      type: database
-                      database:
-                        driver: sqlserver
-                        host: localhost
-                        port: 1433
-                        database: gateway
-                        user: gateway
         - keys:
             - key: collector.request_body
               type: boolean
@@ -431,11 +411,17 @@ spec:
         - keys:
             - key: analytics.enabled
               type: boolean
-              was: false
-              default: true
+              default: false
           action: |
-            none - your file pins false and nothing is published. Follow it only if you
-            want analytics going wherever enabled_publishers points.
+            none - the effective default is false, beforehand and now, so nothing is
+            published unless you set it. Copying the new template's analytics section
+            does turn it on; check enabled_publishers first if it matters where the
+            data goes.
+          detail: >
+            The code default in config.go is false and did not move. What changed is
+            the value the shipped template and config.toml carry, which is true - so
+            this reaches you only by adopting the new template, never by upgrading a
+            config you already have.
         - keys:
             - key: controller.metrics.enabled
               type: boolean

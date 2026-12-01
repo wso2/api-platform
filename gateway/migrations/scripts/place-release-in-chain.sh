@@ -56,9 +56,30 @@ END {
     nentry++
     entry[nentry] = name
     entry_line[nentry] = i
+    upstream_has[name] = 1
     if (name in before) { lo = nentry }
     else if (name in after && hi == 0) { hi = nentry }
   }
+
+  # Every local predecessor has to be upstream already. Placing B while A is
+  # missing leaves a chain with a hole: upstream reads the A release as never
+  # having happened, so an operator upgrading past it applies the steps for B
+  # and never the ones for A - the exact gap this sync exists to close. A sync
+  # carries one release worth of artifacts, so the predecessors cannot be
+  # filled in from here; each is its own sync, oldest first.
+  missing = ""
+  for (i = 1; i < pos; i++) {
+    if (!(local[i] in upstream_has)) {
+      missing = missing (missing == "" ? "" : ", ") local[i]
+    }
+  }
+  if (missing != "") {
+    print "error: cannot place " release ": upstream is missing " missing \
+          ", which the local chain places before it. Sync those first," \
+          " oldest first, or the upstream chain gets a hole." > "/dev/stderr"
+    exit 1
+  }
+
   if (hi == 0) { hi = nentry + 1 }
 
   # Anything between those two that the local chain never lists cannot be
