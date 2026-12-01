@@ -246,14 +246,9 @@
       namesOrObjs.forEach(function(item) {
         var name = typeof item === 'string' ? item : (item.planName || item.displayName || '');
         if (!name) return;
-        // Plans are identified by planName (the plan id). A bare string falls back to a
-        // display-name match only when exactly one plan has that display name, since display
-        // names are not unique.
+        // Plans are identified by planName (the plan id), never by display name: display names
+        // are not unique.
         var pol = allPolicies.find(function(p){ return p.planName === name; });
-        if (!pol && typeof item === 'string') {
-          var byDisplay = allPolicies.filter(function(p){ return p.displayName === name; });
-          if (byDisplay.length === 1) pol = byDisplay[0];
-        }
         policyChips.push(pol || { planName: name, displayName: (typeof item === 'object' && item.displayName) || name, description: '' });
       });
     }
@@ -1407,7 +1402,7 @@
     function row(lbl, val, mono) {
       return '<span class="cfg-drawer-lbl">'+esc(lbl)+'</span><span class="cfg-drawer-val'+(mono?' cfg-drawer-val--mono':'')+'">'+esc(val||'—')+'</span>';
     }
-    var polNames = (api.subscriptionPlans||[]).map(function(p){ return typeof p === 'string' ? p : (p.displayName||p.planName||''); }).filter(Boolean);
+    var polNames = (api.subscriptionPlans||[]).map(function(p){ return typeof p === 'string' ? p : (p.planName||''); }).filter(Boolean);
     grid.innerHTML = [
       row('Version', api.apiVersion),
       row('Agent visibility', api.agentVisibility),

@@ -837,10 +837,6 @@
       await showAlert('Handle may only contain letters, numbers, dots, hyphens and underscores.', 'error');
       return;
     }
-    if (!editPlanId && newPlanId.length > PLAN_ID_MAX) {
-      await showAlert('Handle must be at most ' + PLAN_ID_MAX + ' characters.', 'error');
-      return;
-    }
 
     var body = {
       displayName: displayName,
