@@ -36,9 +36,13 @@ import (
 )
 
 // flakyResolver is unavailable until up is set.
-type flakyResolver struct{ up atomic.Bool }
+type flakyResolver struct {
+	up    atomic.Bool
+	calls atomic.Int64
+}
 
 func (f *flakyResolver) Resolve(string) (string, error) {
+	f.calls.Add(1)
 	if !f.up.Load() {
 		return "", fmt.Errorf("%w: request to openbao failed", vault.ErrUnavailable)
 	}
@@ -71,11 +75,14 @@ func TestReplica_RetriesUntilSecretStoreRecoversAndAppliesLatestRevision(t *test
 	_, err := store.Get(cfg.UUID)
 	assert.True(t, storage.IsNotFoundError(err), "nothing is applied while the secret is unreadable")
 
-	// The first replay still fails and is rescheduled.
-	replay := <-listener.retries.ch
-	listener.handleEvent(replay)
-	_, err = store.Get(cfg.UUID)
-	assert.True(t, storage.IsNotFoundError(err))
+	// While the store stays down, the probe keeps backing off off the loop:
+	// no replay reaches the listener loop.
+	select {
+	case <-listener.retries.ch:
+		t.Fatal("a replay reached the loop while its secret store was still down")
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.Greater(t, resolver.calls.Load(), int64(1), "the probe re-read the unavailable reference")
 
 	// A newer revision lands while the store is down; the replay must apply it.
 	latest := testRestStoredConfig(cfg.UUID, cfg.Handle, "Retry API v2", cfg.Version, models.StateDeployed)
@@ -83,10 +90,11 @@ func TestReplica_RetriesUntilSecretStoreRecoversAndAppliesLatestRevision(t *test
 	require.NoError(t, db.UpdateConfig(latest))
 	resolver.up.Store(true)
 
+	var replay eventhub.Event
 	select {
 	case replay = <-listener.retries.ch:
 	case <-time.After(time.Second):
-		t.Fatal("no replay after the second failure")
+		t.Fatal("no replay after the store recovered")
 	}
 	listener.handleEvent(replay)
 
@@ -158,4 +166,30 @@ func TestRetryIfLoadFailed_ReschedulesOnlyPendingReplays(t *testing.T) {
 	defer listener.retries.mu.Unlock()
 	assert.Empty(t, listener.retries.attempts)
 	assert.Empty(t, listener.retries.queued, "fired replays leave no queued entries")
+}
+
+func TestFireRetry_DropsReplayOnceEntityWasApplied(t *testing.T) {
+	listener := newRetryingListener(t, nil, nil, &flakyResolver{})
+	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "a"}
+	require.True(t, listener.retryIfUnavailable(event, vault.ErrUnavailable))
+	// A live event applied the entity before the timer fired.
+	listener.clearRetry(event)
+
+	select {
+	case <-listener.retries.ch:
+		t.Fatal("a replay was queued for an entity that was already applied")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestRecordingResolver_OnlyKeepsUnavailableReferences(t *testing.T) {
+	resolver := &flakyResolver{}
+	listener := newRetryingListener(t, nil, nil, resolver)
+	_, _ = listener.renderResolver().Resolve(`kv://bao/a`)
+	assert.Equal(t, []string{`kv://bao/a`}, listener.retries.takeUnavailable())
+	assert.Empty(t, listener.retries.takeUnavailable(), "taking the references forgets them")
+
+	resolver.up.Store(true)
+	_, _ = listener.renderResolver().Resolve(`kv://bao/b`)
+	assert.Empty(t, listener.retries.takeUnavailable())
 }

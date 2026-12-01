@@ -51,9 +51,12 @@ func (a *ackRecorder) ack(status, code string) {
 
 func fastDeployRetries(t *testing.T, attempts int) {
 	t.Helper()
-	base, maxDelay, n := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts
+	base, maxDelay, n, window := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts, deployRetryWindow
 	deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts = time.Millisecond, 2*time.Millisecond, attempts
-	t.Cleanup(func() { deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts = base, maxDelay, n })
+	deployRetryWindow = time.Minute
+	t.Cleanup(func() {
+		deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts, deployRetryWindow = base, maxDelay, n, window
+	})
 }
 
 func retryTestClient(t *testing.T) *Client {
@@ -290,4 +293,67 @@ func TestRetryDeployOnOutage_FirstDeploymentStillRetries(t *testing.T) {
 	}, rec.ack, code))
 	<-rec.done
 	assert.Equal(t, []string{"success:"}, rec.acks)
+}
+
+// An undeploy accepted while the deployment is still retrying must stop the
+// retry, even when nothing is stored yet: otherwise the older deployment goes
+// live after the platform has recorded the undeploy.
+func TestRetryDeployOnOutage_UndeployCancelsPendingRetry(t *testing.T) {
+	fastDeployRetries(t, 50)
+	client, _, _, _ := createDeletionTestClient()
+	rec := newAckRecorder()
+	var deploys atomic.Int32
+	firstAttempt := make(chan struct{})
+	require.True(t, client.retryDeployOnOutage(errOutage, "api-retry", time.Now(), func() (bool, error) {
+		if deploys.Add(1) == 1 {
+			close(firstAttempt)
+		}
+		return false, errOutage
+	}, rec.ack, code))
+
+	<-firstAttempt
+	client.handleAPIUndeployedEvent(map[string]interface{}{
+		"type": "api.undeployed",
+		"payload": map[string]interface{}{
+			"apiId":        "api-retry",
+			"deploymentId": "dep-1",
+			"performedAt":  time.Now().Format(time.RFC3339Nano),
+		},
+		"correlationId": "corr-undeploy-retry",
+	})
+	n := deploys.Load()
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, n, deploys.Load(), "no deploy starts after the undeploy")
+	assert.Empty(t, rec.acks, "the dropped retry sends no ack")
+}
+
+// The platform gives up on a deployment after its timeout and does not accept
+// a later success, so the retry must stop within its window and report the
+// failure instead of deploying after the platform has reported it failed.
+func TestRetryDeployOnOutage_StopsAtTheRetryWindow(t *testing.T) {
+	fastDeployRetries(t, 1_000_000)
+	deployRetryWindow = 30 * time.Millisecond
+	c, rec := retryTestClient(t), newAckRecorder()
+	start := time.Now()
+	require.True(t, c.retryDeployOnOutage(errOutage, "a1", time.Now(), func() (bool, error) {
+		return false, errOutage
+	}, rec.ack, code))
+
+	select {
+	case <-rec.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the retry ran past its window")
+	}
+	assert.Less(t, time.Since(start), time.Second)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, []string{"failed:GATEWAY_PROCESSING_ERROR"}, rec.acks)
+}
+
+// The default window must end before the platform's default deployment
+// timeout, with room for the last attempt.
+func TestDeployRetryWindow_EndsBeforePlatformTimeout(t *testing.T) {
+	const platformDefaultTimeout = 60 * time.Second
+	const lastAttemptBudget = 10 * time.Second // OpenBao's default request timeout
+	assert.LessOrEqual(t, deployRetryWindow+lastAttemptBudget, platformDefaultTimeout)
 }

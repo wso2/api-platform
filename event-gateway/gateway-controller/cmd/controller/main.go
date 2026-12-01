@@ -477,23 +477,6 @@ func main() {
 	}
 	xdsTranslator.SetTransformers(envoyTransformers)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
-		log.Warn("Failed to generate initial xDS snapshot", slog.Any("error", err))
-	}
-	cancel()
-
-	routerConnected := make(chan struct{})
-	policyEngineConnected := make(chan struct{})
-
-	xdsServer := xds.NewServer(snapshotManager, sdsSecretManager, cfg.Controller.Server.XDSPort, log, routerConnected)
-	go func() {
-		if err := xdsServer.Start(); err != nil {
-			log.Error("xDS server failed", slog.Any("error", err))
-			os.Exit(1)
-		}
-	}()
-
 	if apiKeyXDSManager.GetAPIKeyCount() > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := apiKeySnapshotManager.UpdateSnapshot(ctx); err != nil {
@@ -540,19 +523,32 @@ func main() {
 			log.Warn("Failed to hold back deferred artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
 		}
 	}
-	// The initial router snapshot above was built before the loader undeployed
-	// artifacts that read a refused environment variable; rebuild it so their
-	// routes are dropped along with their policy chains.
+	// The first router snapshot is built only now, after the loader rendered
+	// every artifact's secrets and dropped the ones it undeployed (a refused
+	// environment variable) or deferred (secret store unavailable). Envoy can
+	// connect only once the xDS server below starts, so it never sees a route
+	// whose secrets were not resolved.
 	if envRefusedUndeployed > 0 || len(deferredConfigs) > 0 {
-		log.Info("Refreshing xDS snapshot after undeploying or deferring artifacts at startup",
+		log.Info("Leaving undeployed or deferred artifacts out of the initial xDS snapshot",
 			slog.Int("undeployed", envRefusedUndeployed),
 			slog.Int("deferred_secret_store_unavailable", len(deferredConfigs)))
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
-			log.Warn("Failed to refresh xDS snapshot after startup undeploys", slog.Any("error", err))
-		}
-		cancel()
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
+		log.Warn("Failed to generate initial xDS snapshot", slog.Any("error", err))
+	}
+	cancel()
+
+	routerConnected := make(chan struct{})
+	policyEngineConnected := make(chan struct{})
+
+	xdsServer := xds.NewServer(snapshotManager, sdsSecretManager, cfg.Controller.Server.XDSPort, log, routerConnected)
+	go func() {
+		if err := xdsServer.Start(); err != nil {
+			log.Error("xDS server failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+	}()
 
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	if err := policySnapshotManager.UpdateSnapshot(ctx); err != nil {

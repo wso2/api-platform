@@ -464,8 +464,9 @@ conn_max_idle_time = "5m"
 # left out and the rest load. A change that arrives during the outage is held
 # back. Either way the gateway retries, backing off up to one minute, and
 # applies the latest stored revision once the secret can be read. A control
-# plane deployment hit by an outage is retried for about four minutes before
-# this gateway reports it as failed. A management API request hit by an outage
+# plane deployment hit by an outage is retried for up to 40 seconds, within the
+# platform's default 60-second deployment timeout, before this gateway reports
+# it as failed. A management API request hit by an outage
 # gets 503 with Retry-After. A missing entry or a denied read is an error in
 # the artifact and is not retried. Undeploying never reads secrets, so an
 # artifact can always be taken offline, even when its secret is gone or the

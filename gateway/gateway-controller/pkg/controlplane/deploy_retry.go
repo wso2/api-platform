@@ -29,26 +29,34 @@ import (
 )
 
 // Retry budget for a deployment whose secrets could not be read because a
-// secret store was unavailable: about four minutes in all.
+// secret store was unavailable. The platform marks a deployment FAILED once it
+// has waited deployments.timeout_duration (60 seconds by default) for an ack,
+// and a later success does not undo that. So no attempt starts after
+// deployRetryWindow, which leaves the last attempt (bounded by each secret
+// store's request timeout) time to finish and ack within the platform's default
+// timeout. A deployment never goes live after the platform reported it failed.
 var (
 	deployRetryBaseDelay = 2 * time.Second
-	deployRetryMaxDelay  = 30 * time.Second
+	deployRetryMaxDelay  = 8 * time.Second
 	deployRetryAttempts  = 10
+	deployRetryWindow    = 40 * time.Second
 )
 
 // retryDeployOnOutage takes over a failed deployment when err says a secret
 // store was unavailable, and reports whether it did. The outage may be local to
 // this replica while another one commits the same deployment, so no failure ack
 // is sent for it. The deployment is retried in the background with capped
-// backoff, and the ack comes from the result that counts:
+// backoff within deployRetryWindow, and the ack comes from the result that
+// counts:
 //   - success sends a success ack;
 //   - a stale result means another replica applied it (or a newer deployment
 //     superseded it), so this replica sends nothing, as for any stale event;
-//   - a delete event for artifactID ends the retry with no ack, so an older
-//     deployment never recreates a deleted artifact. The same holds when the
+//   - a delete or undeploy event for artifactID ends the retry with no ack, so
+//     an older deployment never recreates a deleted or undeployed artifact. The same holds when the
 //     artifact existed as the retry began and is gone at a later attempt,
 //     which also catches a delete made on another replica;
-//   - any other error, or still unavailable when the budget runs out, sends the
+//   - any other error, or still unavailable when the window or the attempts
+//     run out, sends the
 //     failure ack this replica would have sent, unless the stored artifact
 //     shows the deployment (or a newer one) committed by another replica. A
 //     failure must not replace that replica's success for the same deployment.
@@ -68,6 +76,7 @@ func (c *Client) retryDeployOnOutage(
 	retry, release := c.deployRetries.track(artifactID)
 	existedAtStart := c.artifactExists(artifactID) == existsYes
 	delay, maxDelay, attempts := deployRetryBaseDelay, deployRetryMaxDelay, deployRetryAttempts
+	deadline := time.Now().Add(deployRetryWindow)
 	go func() {
 		defer release()
 		fail := func(cause error) {
@@ -83,6 +92,9 @@ func (c *Client) retryDeployOnOutage(
 		}
 		lastErr := err
 		for attempt := 1; attempt <= attempts; attempt++ {
+			if time.Now().Add(delay).After(deadline) {
+				break
+			}
 			select {
 			case <-c.stopChan:
 				return

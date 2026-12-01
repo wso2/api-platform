@@ -81,7 +81,7 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 	}
 
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
 			return

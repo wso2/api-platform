@@ -191,7 +191,9 @@ func (l *EventListener) Stop() {
 
 // processEvents handles incoming events from the EventHub subscription
 func (l *EventListener) processEvents() {
-	// Replays share this loop with hub events, so the two never interleave.
+	// Replays share this loop with hub events, so the two never interleave. A
+	// replay is queued only once its secret store answers again (see
+	// fireRetry), so an outage keeps its reads off this loop.
 	var replays <-chan eventhub.Event
 	if l.retries != nil {
 		replays = l.retries.ch
@@ -232,6 +234,10 @@ func (l *EventListener) processEventSafely(event eventhub.Event) {
 
 // handleEvent dispatches events to the appropriate handler by event type
 func (l *EventListener) handleEvent(event eventhub.Event) {
+	if l.retries != nil {
+		// References recorded for an earlier event must not follow this one.
+		l.retries.takeUnavailable()
+	}
 	l.logger.Info("Processing replica sync event",
 		slog.String("event_type", string(event.EventType)),
 		slog.String("action", event.Action),
