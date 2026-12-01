@@ -88,13 +88,39 @@ func buildUpstreamPolicyChains(spec *api.LLMProxyConfigData, clusters map[string
 		// no special case. Looking the policies up under the empty alias therefore found
 		// nothing, and with failover attached the downstream copies are cleared, so a working
 		// primary reached its provider with neither its transformer nor its credential.
+		policyAlias := attachment.EffectiveName()
+
 		clusterAlias := ""
 		if !attachment.IsPrimary {
 			clusterAlias = attachment.EffectiveName()
 		}
-		policyAlias := attachment.EffectiveName()
-		addChain(chains, clusterFor(clusterAlias), attachment.Policies,
-			transformerFor(policyAlias), authFor(policyAlias), perAttempt)
+		aliases := []string{clusterAlias}
+
+		// With failover attached, the primary is reachable by TWO cluster names and needs its
+		// chain under both. A target that names no provider means the primary and routes to
+		// the empty alias — which, once failover is attached, is the API-scoped twin
+		// RegisterMainFailoverCluster made. A target that spells the primary's own alias out
+		// routes to its named definition cluster instead. Same provider, same credential, two
+		// destinations; a chain under only one of them leaves the other running an attempt
+		// with neither transformer nor credential.
+		//
+		// GATED ON perAttempt, the same predicate restapi.go registers the twin on. Without
+		// failover nothing can be routed by a priority group, so the second key would be a
+		// chain no attempt can reach — and the empty alias is still the primary's own named
+		// cluster, so both entries would name it anyway.
+		if attachment.IsPrimary && len(perAttempt) > 0 {
+			aliases = append(aliases, attachment.EffectiveName())
+		}
+		seen := map[string]bool{}
+		for _, alias := range aliases {
+			cluster := clusterFor(alias)
+			if cluster == "" || seen[cluster] {
+				continue
+			}
+			seen[cluster] = true
+			addChain(chains, cluster, attachment.Policies,
+				transformerFor(policyAlias), authFor(policyAlias), perAttempt)
+		}
 	}
 
 	if len(chains) == 0 {

@@ -624,3 +624,125 @@ func TestMoveFailoverLast_ChainWithoutFailoverIsUntouched(t *testing.T) {
 		t.Fatalf("chain = %+v, want it untouched", got)
 	}
 }
+
+// upstreamDefs builds the single-target definition list the two tests below share.
+func upstreamDefs(name, url string) []management.UpstreamDefinition {
+	return []management.UpstreamDefinition{{
+		Name: name,
+		Upstreams: []struct {
+			Url    string `json:"url" yaml:"url"`
+			Weight *int   `json:"weight,omitempty" yaml:"weight,omitempty"`
+		}{{Url: url}},
+	}}
+}
+
+// mainRefFailoverConfig builds an API whose main upstream is a ref to `primary` and whose
+// failover chain names NO provider, so every target resolves to the implicit main upstream.
+func mainRefFailoverConfig(uuid, context, backend string) *models.StoredConfig {
+	defs := upstreamDefs("primary", backend)
+	ref := "primary"
+	policies := []management.Policy{failoverPolicyWithTarget("gpt-4o")}
+	return &models.StoredConfig{
+		UUID: uuid,
+		Kind: "LlmProvider",
+		Configuration: management.RestAPI{
+			Kind:     management.RestAPIKindRestApi,
+			Metadata: management.Metadata{Name: uuid},
+			Spec: management.APIConfigData{
+				DisplayName:         "Main Ref Failover",
+				Context:             context,
+				Version:             "1.0.0",
+				UpstreamDefinitions: &defs,
+				Policies:            &policies,
+				Operations: []management.Operation{{
+					Method: management.Ptr(management.OperationMethod("POST")),
+					Path:   management.Ptr("/chat/completions"),
+				}},
+				Upstream: struct {
+					Main    management.Upstream  `json:"main" yaml:"main"`
+					Sandbox *management.Upstream `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+				}{Main: management.Upstream{Ref: &ref}},
+			},
+		},
+	}
+}
+
+// A chain whose targets name no provider must route attempts to a cluster THIS API owns, and
+// that cluster must carry the per-attempt chain.
+//
+// The implicit main upstream cannot serve that role. Its key is `upstream_main_<host>_<port>`,
+// derived from the backend alone, so every API pointing at the same backend emits a cluster of
+// that name — and both things keyed on it are last-writer-wins across APIs: the Envoy cluster
+// (which decides whether the upstream ext_proc filter is attached) in TranslateConfigs, and the
+// per-attempt chain in policyxds. The config list those merges walk comes from a Go map, so the
+// winner is redrawn on every snapshot. Measured on a running gateway: the filter was present on
+// one snapshot and absent on the next, and with it absent nothing rewrites the model — the chain
+// publishes two members, Envoy makes two attempts, and both carry the model the client sent.
+func TestFailover_NoProviderTargetsResolveToAnAPIScopedCluster(t *testing.T) {
+	rdc, err := attachmentTransformer().Transform(
+		mainRefFailoverConfig("api-one", "/one", "http://openai:9080"))
+	if err != nil {
+		t.Fatalf("transform: %v", err)
+	}
+
+	var route *models.Route
+	for _, r := range rdc.Routes {
+		if r.Failover != nil && !r.Failover.Inert() {
+			route = r
+		}
+	}
+	if route == nil {
+		t.Fatal("no failover-bearing route")
+	}
+	for i, target := range route.Failover.Targets {
+		if target.Cluster == "upstream_main_openai_9080" {
+			t.Fatalf("target %d resolved to the SHARED implicit main cluster %q; "+
+				"a second API on the same backend overwrites it", i, target.Cluster)
+		}
+		if _, ok := rdc.UpstreamClusters[target.Cluster]; !ok {
+			t.Fatalf("target %d names cluster %q, which this API never registers", i, target.Cluster)
+		}
+		chain, ok := rdc.UpstreamPolicyChains[target.Cluster]
+		if !ok || chain == nil || len(chain.Policies) == 0 {
+			t.Fatalf("target %d routes to %q, which carries no per-attempt chain — "+
+				"nothing would substitute the model", i, target.Cluster)
+		}
+	}
+
+	// The empty alias the policy itself resolves at request time must name the same cluster,
+	// or a "*" member builds a priority group pointing somewhere with no chain (FR-058).
+	if rdc.ProviderClusters[""] != route.Failover.Targets[0].Cluster {
+		t.Fatalf("ProviderClusters[\"\"] = %v, targets use %q",
+			rdc.ProviderClusters[""], route.Failover.Targets[0].Cluster)
+	}
+}
+
+// The property that makes the cluster above safe: two APIs sharing one backend must not share
+// the cluster their no-provider attempts are routed to.
+func TestFailover_MainFailoverClusterIsUniquePerAPI(t *testing.T) {
+	one, err := attachmentTransformer().Transform(
+		mainRefFailoverConfig("api-one", "/one", "http://openai:9080"))
+	if err != nil {
+		t.Fatalf("transform one: %v", err)
+	}
+	two, err := attachmentTransformer().Transform(
+		mainRefFailoverConfig("api-two", "/two", "http://openai:9080"))
+	if err != nil {
+		t.Fatalf("transform two: %v", err)
+	}
+
+	clusterOf := func(rdc *models.RuntimeDeployConfig) string {
+		for _, r := range rdc.Routes {
+			if r.Failover != nil && !r.Failover.Inert() && len(r.Failover.Targets) > 0 {
+				return r.Failover.Targets[0].Cluster
+			}
+		}
+		return ""
+	}
+
+	if a, b := clusterOf(one), clusterOf(two); a == "" || a == b {
+		t.Fatalf("two APIs on one backend share the failover cluster %q; "+
+			"whichever is translated last decides whether the other gets its "+
+			"per-attempt filter and chain at all", a)
+	}
+}

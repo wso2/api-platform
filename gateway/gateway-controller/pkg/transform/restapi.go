@@ -210,8 +210,17 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	// An alias naming no definition resolves to "" and that target is dropped from the
 	// chain — a silent no-op, never a deployment rejection (FR-006a).
 	// Built once per API: the policy needs it on every failover-bearing chain.
+	//
+	// The empty alias resolves to an API-SCOPED TWIN of the main upstream, never to the main
+	// cluster itself — RegisterMainFailoverCluster carries the reasoning. Both this map and
+	// resolveFailoverCluster below read the one key, so the cluster an attempt is ROUTED to and
+	// the cluster its per-attempt chain is KEYED on can never disagree.
+	mainFailoverCluster := mainUpstream.ClusterKey
+	if len(perAttemptPolicies(apiData.Policies, &apiData.Operations)) > 0 {
+		mainFailoverCluster = RegisterMainFailoverCluster(rdc, cfg.Kind, cfg.UUID, mainUpstream.ClusterKey)
+	}
 	failoverProviderClusters := BuildProviderClusterMap(
-		mainUpstream.ClusterKey, apiData.UpstreamDefinitions, cfg.Kind, cfg.UUID)
+		mainFailoverCluster, apiData.UpstreamDefinitions, cfg.Kind, cfg.UUID)
 	// Carried on the RDC so later stages — the LLM layer's per-upstream chains, the xDS
 	// snapshot — use the same mapping rather than each re-deriving it from cluster names.
 	rdc.ProviderClusters = failoverProviderClusters
@@ -223,7 +232,7 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			return ""
 		}
 		if provider == "" {
-			return mainUpstream.ClusterKey
+			return mainFailoverCluster
 		}
 		return "upstream_" + cfg.Kind + "_" + cfg.UUID + "_" + SanitizeUpstreamDefinitionName(provider)
 	}

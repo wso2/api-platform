@@ -131,8 +131,12 @@ func (t *LLMTransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeDep
 	// Step 5: Compile the per-attempt chains, keyed by the provider alias an attempt is
 	// routed to. Whether they are compiled at all is buildsUpstreamChains, below.
 	if proxy, ok := cfg.SourceConfiguration.(api.LLMProxyConfiguration); ok {
+		// Only when something actually runs per attempt (FR-012h, FR-012i); buildsUpstreamChains
+		// carries the reasoning, including why it must not be restated here.
+		perAttempt := perAttemptPolicies(restAPI.Spec.Policies, &restAPI.Spec.Operations)
+
 		// Point the empty alias at the PRIMARY PROVIDER'S OWN cluster, not the API's main
-		// upstream slot.
+		// upstream slot — ONLY when failover is absent.
 		//
 		// Both exist. The main slot's key is derived from host and port alone
 		// (`upstream_main_127.0.0.1_8080`), carrying no API identity — so every LlmProxy whose
@@ -151,17 +155,21 @@ func (t *LLMTransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeDep
 		// for a legacy primary that sets `as`: the primary's own loopback definition is named
 		// by EffectiveName, so an aliased primary missed here and left the empty alias on the
 		// SHARED main slot — the cross-API collision this block exists to prevent.
-		if primaryAttachment, err := models.PrimaryLLMProxyAttachment(proxy.Spec); err == nil {
-			if primary := primaryAttachment.EffectiveName(); primary != "" && rdc.ProviderClusters != nil {
-				if cluster, ok := rdc.ProviderClusters[primary].(string); ok && cluster != "" {
-					rdc.ProviderClusters[""] = cluster
+		//
+		// WITH FAILOVER IT MUST NOT RUN. restapi.go has then already pointed the empty alias
+		// at RegisterMainFailoverCluster's API-scoped twin, which is the cluster the generated
+		// priority group ROUTES a no-provider attempt to. Re-pointing it here would key the
+		// chain on a cluster no attempt reaches while the one every attempt reaches has none —
+		// the shape this whole fix exists to remove.
+		if len(perAttempt) == 0 {
+			if primaryAttachment, err := models.PrimaryLLMProxyAttachment(proxy.Spec); err == nil {
+				if primary := primaryAttachment.EffectiveName(); primary != "" && rdc.ProviderClusters != nil {
+					if cluster, ok := rdc.ProviderClusters[primary].(string); ok && cluster != "" {
+						rdc.ProviderClusters[""] = cluster
+					}
 				}
 			}
 		}
-
-		// Only when something actually runs per attempt (FR-012h, FR-012i); buildsUpstreamChains
-		// carries the reasoning, including why it must not be restated here.
-		perAttempt := perAttemptPolicies(restAPI.Spec.Policies, &restAPI.Spec.Operations)
 		if buildsUpstreamChains(proxy.Spec, perAttempt) {
 			rdc.UpstreamPolicyChains = buildUpstreamPolicyChains(&proxy.Spec, rdc.ProviderClusters,
 				transformerFor(upstreamProviderPolicies),

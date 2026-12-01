@@ -619,3 +619,49 @@ func prependFailoverFaultEntry(failover *models.FailoverConfig, chain, authored 
 	}
 	return authored
 }
+
+// RegisterMainFailoverCluster gives the API's implicit main upstream an API-SCOPED twin, to be
+// used wherever a failover target names no provider, and returns the twin's cluster key.
+//
+// WHY A TWIN AND NOT THE MAIN CLUSTER ITSELF. The implicit main upstream's cluster key is
+// derived from host, port and scheme alone (`upstream_main_<host>_<port>`) — it carries no API
+// identity, so EVERY API whose main upstream points at the same backend shares one Envoy
+// cluster. For an LlmProxy that is not an edge case but the norm: the derived main upstream is
+// always the gateway's own loopback, so every proxy on the gateway shares
+// `upstream_main_127.0.0.1_8080`.
+//
+// Sharing is harmless while a cluster is only a destination. It stops being harmless the moment
+// a cluster also carries per-attempt work, because two things are then keyed on that name and
+// both are last-writer-wins across APIs:
+//
+//   - the Envoy cluster, merged in TranslateConfigs by `clusterMap[c.Name] = c`, which decides
+//     whether the upstream ext_proc filter is attached at all; and
+//   - the per-attempt policy chain, published by policyxds under `UpstreamChainKey(cluster)`.
+//
+// The config list those merges walk comes from a Go map, so the winner is drawn fresh on every
+// snapshot. Measured on a running gateway: an LlmProvider whose chain named no provider got the
+// filter on one snapshot and not on the next, and with it absent nothing rewrites the model —
+// every attempt re-sends the first attempt's body to the same upstream, so the chain publishes
+// two members, Envoy makes two attempts, and failover silently never happens. The same race
+// could hand one API's per-attempt chain, credential included, to another API's attempt.
+//
+// The twin ends that by construction: it is keyed by kind and UUID, so no second API can emit
+// it. It copies the main cluster's endpoints, base path, TLS and connect timeout verbatim, so
+// an attempt routed to it is indistinguishable from an ordinary request to the main upstream.
+//
+// Registered only for an API that actually attaches failover. An API without it keeps exactly
+// the clusters it had before (FR-043).
+func RegisterMainFailoverCluster(rdc *models.RuntimeDeployConfig, kind, uuid, mainClusterKey string) string {
+	if rdc == nil || mainClusterKey == "" {
+		return mainClusterKey
+	}
+	main, ok := rdc.UpstreamClusters[mainClusterKey]
+	if !ok || main == nil {
+		return mainClusterKey
+	}
+	key := "upstream_main_" + kind + "_" + uuid
+	twin := *main
+	twin.Endpoints = append([]models.Endpoint(nil), main.Endpoints...)
+	rdc.UpstreamClusters[key] = &twin
+	return key
+}
