@@ -446,9 +446,9 @@ func main() {
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 	// Each model endpoint is compiled from itself and the Models naming it; the
 	// secret resolver renders the credentials of the providers they target.
-	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
-		transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-			llmTransformer.ProviderTransformer(), secretsService)))
+	modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+		llmTransformer.ProviderTransformer(), secretsService)
+	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -717,6 +717,10 @@ func main() {
 		nil,
 		sharedHTTPClient,
 	)
+	// A Model left off an endpoint after its deploy (by a provider or policy change) is reported to the control
+	// plane, which shows it on the Model; the connect resends every Model's serving.
+	cpClient.SetModelServingSource(modelCompiler)
+	modelCompiler.SetServingObserver(cpClient.ReportModelServing)
 	if err := cpClient.Start(); err != nil {
 		log.Error("Failed to start control plane client", slog.Any("error", err))
 		// Don't fail startup - gateway can run in degraded mode without control plane

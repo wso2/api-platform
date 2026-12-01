@@ -36,6 +36,9 @@ type DeploymentAckPayload struct {
 	Status       string    `json:"status"`       // "success", "failed"
 	PerformedAt  time.Time `json:"performedAt"`
 	ErrorCode    string    `json:"errorCode,omitempty"`
+	// ErrorMessage says what failed, for a failed deploy whose cause the gateway can name (a Model's validation
+	// errors, naming the endpoint and provider). Optional: control planes that predate it ignore it.
+	ErrorMessage string `json:"errorMessage,omitempty"`
 }
 
 // ConnectionAckMessage represents the acknowledgment message sent by the control plane
