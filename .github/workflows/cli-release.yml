@@ -26,6 +26,52 @@ jobs:
           echo "Releasing CLI version: ${VERSION}"
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
 
+      # Fail before anything is tagged, built or published.
+      - name: Validate release inputs
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          NEXT_DEV_VERSION: ${{ inputs.next_dev_version }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "${REF_TYPE}" != "branch" ]; then
+            echo "Error: run this workflow from a branch; the version bump PR targets the branch it ran from"
+            exit 1
+          fi
+          if [ -z "${NEXT_DEV_VERSION}" ]; then
+            echo "Error: next_dev_version input is required"
+            exit 1
+          fi
+          # X.Y.Z, an optional qualifier (e.g. -rc), then -SNAPSHOT. version-set writes the value
+          # through a shell command, so nothing outside this format may reach it.
+          if [[ ! "${NEXT_DEV_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?-SNAPSHOT$ ]]; then
+            echo "Error: next_dev_version must be X.Y.Z-SNAPSHOT, optionally with a qualifier (e.g. 0.10.0-SNAPSHOT, 1.2.0-rc-SNAPSHOT)"
+            exit 1
+          fi
+          if [ "${NEXT_DEV_VERSION}" = "${RELEASE_VERSION}-SNAPSHOT" ]; then
+            echo "Error: next_dev_version must differ from the version being released (${RELEASE_VERSION})"
+            exit 1
+          fi
+          # The next release would push ap/v<next version>: it must be a valid tag name that does
+          # not exist yet. version-get-release removes the first "-SNAPSHOT", so the qualifier
+          # must not contain SNAPSHOT itself, or the two would derive different versions.
+          NEXT_RELEASE_VERSION="${NEXT_DEV_VERSION%-SNAPSHOT}"
+          if [[ "${NEXT_RELEASE_VERSION}" == *SNAPSHOT* ]]; then
+            echo "Error: next_dev_version must not contain SNAPSHOT before its -SNAPSHOT suffix"
+            exit 1
+          fi
+          if ! git check-ref-format "refs/tags/ap/v${NEXT_RELEASE_VERSION}"; then
+            echo "Error: ap/v${NEXT_RELEASE_VERSION} is not a valid Git tag name"
+            exit 1
+          fi
+          if ! TAG_REFS=$(git ls-remote --refs origin "refs/tags/ap/v${NEXT_RELEASE_VERSION}"); then
+            echo "Error: could not check whether tag ap/v${NEXT_RELEASE_VERSION} exists"
+            exit 1
+          fi
+          if [ -n "${TAG_REFS}" ]; then
+            echo "Error: tag ap/v${NEXT_RELEASE_VERSION} already exists; choose a later next_dev_version"
+            exit 1
+          fi
+
       - name: Set version
         run: |
           VERSION=${{ steps.version.outputs.version }}
@@ -178,14 +224,6 @@ jobs:
         env:
           NEXT_DEV_VERSION: ${{ inputs.next_dev_version }}
         run: |
-          if [ -z "${NEXT_DEV_VERSION}" ]; then
-            echo "Error: next_dev_version input is required"
-            exit 1
-          fi
-          if [[ "${NEXT_DEV_VERSION}" != *-SNAPSHOT ]]; then
-            echo "Error: next_dev_version must end with -SNAPSHOT (e.g. 0.10.0-SNAPSHOT)"
-            exit 1
-          fi
           echo "Setting CLI to next dev version: ${NEXT_DEV_VERSION}"
           make -C cli/src version-set "VERSION=${NEXT_DEV_VERSION}"
 
@@ -209,7 +247,7 @@ jobs:
 
             This PR bumps the CLI version to the next development version `${{ inputs.next_dev_version }}`.
           branch: cli-version-bump-${{ github.run_id }}
-          base: main
+          base: ${{ github.ref_name }}
           delete-branch: true
           assignees: renuka-fernando
           labels: |
