@@ -104,7 +104,8 @@ func hydrateConfigsByKindForStartup(
 // router snapshot: loading renders each artifact, and one the gateway
 // configuration refuses (an environment variable outside policy_engine.env_access,
 // or a URL network access control does not permit) is undeployed and handed to
-// onRefused to persist, so the first snapshot never routes it.
+// onRefused to persist, so the first snapshot never routes it. One whose
+// kv:// secret is gone or no longer readable is handed to onHeldBack.
 func loadStartupRuntimeConfigs(
 	loadedAPIs []*models.StoredConfig,
 	runtimeStore *storage.RuntimeConfigStore,
@@ -114,9 +115,10 @@ func loadStartupRuntimeConfigs(
 	gatewayJWKSEnabled bool,
 	skipInvalidDeployments bool,
 	onRefused func(*models.StoredConfig) error,
+	onHeldBack func(*models.StoredConfig),
 	log *slog.Logger,
 ) ([]*models.StoredConfig, error) {
-	refused := 0
+	refused, heldBack := 0, 0
 	var deferred []*models.StoredConfig
 	loadedCount, err := loadRuntimeConfigs(
 		loadedAPIs, runtimeStore, secretResolver, transformer, log, skipInvalidDeployments,
@@ -128,6 +130,12 @@ func loadStartupRuntimeConfigs(
 			return onRefused(c)
 		},
 		func(c *models.StoredConfig) { deferred = append(deferred, c) },
+		func(c *models.StoredConfig) {
+			heldBack++
+			if onHeldBack != nil {
+				onHeldBack(c)
+			}
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -139,7 +147,8 @@ func loadStartupRuntimeConfigs(
 		slog.Int("total_apis", len(loadedAPIs)),
 		slog.Int("configs_loaded", loadedCount),
 		slog.Int("undeployed_as_refused", refused),
-		slog.Int("deferred_secret_store_unavailable", len(deferred)))
+		slog.Int("deferred_secret_store_unavailable", len(deferred)),
+		slog.Int("held_back_external_secret_gone", heldBack))
 	warnMtlsAPIsWithoutDedicatedHostname(loadedAPIs, routerConfig, log)
 	if gatewayJWKSEnabled && runtimeStore != nil {
 		if conflicts := transform.GatewayJWKSConflicts(runtimeStore.GetAll()); len(conflicts) > 0 {
@@ -152,6 +161,17 @@ func loadStartupRuntimeConfigs(
 	return deferred, nil
 }
 
+// externalRefGone reports whether err is a kv:// reference whose entry no
+// longer exists or that the gateway's identity may no longer read. Local
+// handles are not covered: a missing local secret still fails as before.
+func externalRefGone(err error) bool {
+	var se *funcs.SecretError
+	if !errors.As(err, &se) || !vault.IsExternalRef(se.Key) {
+		return false
+	}
+	return errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrAccessDenied)
+}
+
 func loadRuntimeConfigsFromExistingAPIConfigurations(
 	loadedConfigs []*models.StoredConfig,
 	runtimeStore *storage.RuntimeConfigStore,
@@ -162,7 +182,7 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	onEnvRefused func(*models.StoredConfig) error,
 ) (int, error) {
 	return loadRuntimeConfigs(loadedConfigs, runtimeStore, secretResolver, transformer, log,
-		skipInvalidDeployments, onEnvRefused, nil)
+		skipInvalidDeployments, onEnvRefused, nil, nil)
 }
 
 // loadRuntimeConfigs renders and transforms each stored artifact into
@@ -180,6 +200,7 @@ func loadRuntimeConfigs(
 	skipInvalidDeployments bool,
 	onEnvRefused func(*models.StoredConfig) error,
 	onUnavailable func(*models.StoredConfig),
+	onHeldBack func(*models.StoredConfig),
 ) (int, error) {
 	if runtimeStore == nil || transformer == nil {
 		return 0, nil
@@ -206,6 +227,22 @@ func loadRuntimeConfigs(
 				// whatever skipInvalidDeployments says. Other artifacts keep loading.
 				if upstreamguard.IsArtifactRefusal(err) {
 					utils.UndeployRefusedAtStartup(apiConfig, onEnvRefused, upstreamguard.RefusalReason(err), log)
+					continue
+				}
+				// The control plane retires an external entry once it has sent a
+				// revision that no longer names it, so a gateway that was offline
+				// meanwhile still holds the old reference. Holding the artifact
+				// back lets the gateway start and receive the current revision,
+				// instead of exiting before it can connect. It is not an outage,
+				// so it is not waited for.
+				if onHeldBack != nil && externalRefGone(err) {
+					if log != nil {
+						log.Warn("An external secret the stored artifact names is gone or no longer readable; holding the artifact back until the control plane sends a current revision",
+							slog.String("api_id", apiConfig.UUID),
+							slog.String("kind", apiConfig.Kind),
+							slog.Any("error", err))
+					}
+					onHeldBack(apiConfig)
 					continue
 				}
 				if onUnavailable != nil && errors.Is(err, vault.ErrUnavailable) {

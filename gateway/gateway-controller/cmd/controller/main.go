@@ -540,9 +540,17 @@ func main() {
 	// the initial snapshots below cover all of them.
 	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
+	// An artifact whose kv:// secret is gone or no longer readable is held out
+	// of memory, with no wait and no retry: the control plane's sync replaces
+	// it with a current revision once the controller connects.
+	holdBack := func(c *models.StoredConfig) {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
+	}
 	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretVault, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
-		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), log)
+		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
 	if err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
@@ -560,7 +568,7 @@ func main() {
 			_, err := loadRuntimeConfigs(configs, runtimeStore, secretVault, transformerRegistry, log,
 				cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
 				utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log),
-				func(c *models.StoredConfig) { still = append(still, c) })
+				func(c *models.StoredConfig) { still = append(still, c) }, holdBack)
 			return still, err
 		},
 	}

@@ -80,7 +80,7 @@ func TestLoadStartupRuntimeConfigs_UndeploysRefusedArtifactsBeforeTheFirstSnapsh
 	var persisted []string
 	_, err := loadStartupRuntimeConfigs([]*models.StoredConfig{refused, valid}, runtimeStore, &fakeSecretResolver{},
 		&fakeRuntimeTransformer{}, &config.RouterConfig{}, true, false,
-		func(c *models.StoredConfig) error { persisted = append(persisted, c.UUID); return nil }, newDiscardLogger())
+		func(c *models.StoredConfig) error { persisted = append(persisted, c.UUID); return nil }, nil, newDiscardLogger())
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"refused-api"}, persisted)
@@ -91,7 +91,7 @@ func TestLoadStartupRuntimeConfigs_UndeploysRefusedArtifactsBeforeTheFirstSnapsh
 	// A nil persist callback and a nil logger are tolerated.
 	again := metadataUpstream("refused-again")
 	_, err = loadStartupRuntimeConfigs([]*models.StoredConfig{again}, storage.NewRuntimeConfigStore(),
-		&fakeSecretResolver{}, &fakeRuntimeTransformer{}, &config.RouterConfig{}, false, false, nil, nil)
+		&fakeSecretResolver{}, &fakeRuntimeTransformer{}, &config.RouterConfig{}, false, false, nil, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, models.StateUndeployed, again.DesiredState)
 }
@@ -116,12 +116,12 @@ func TestLoadStartupRuntimeConfigs_ReportsJWKSConflictsAndLoadErrors(t *testing.
 	api := &models.StoredConfig{UUID: "jwks-api", Kind: models.KindRestApi, Handle: "jwks-api", DesiredState: models.StateDeployed}
 	runtimeStore := storage.NewRuntimeConfigStore()
 	_, err := loadStartupRuntimeConfigs([]*models.StoredConfig{api}, runtimeStore, nil,
-		jwksRouteTransformer{}, &config.RouterConfig{}, true, false, nil, newDiscardLogger())
+		jwksRouteTransformer{}, &config.RouterConfig{}, true, false, nil, nil, newDiscardLogger())
 	require.NoError(t, err)
 	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "jwks-api"))
 	assert.True(t, ok, "a route shadowed by the JWKS endpoint still loads; it is only reported")
 
 	_, err = loadStartupRuntimeConfigs([]*models.StoredConfig{api}, storage.NewRuntimeConfigStore(), nil,
-		failingTransformer{}, &config.RouterConfig{}, false, false, nil, newDiscardLogger())
+		failingTransformer{}, &config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
 	assert.Error(t, err, "a load failure without skip_invalid_deployments_on_startup stops startup")
 }
