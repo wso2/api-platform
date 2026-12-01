@@ -1168,6 +1168,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # Subscribers created without a handle each get their own, and no secret
     When I generate a portal handle stored as "generatedName"
+    And the portal resources at "/webhook-subscribers" named "${CTX:generatedName}" are registered for cleanup
     And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
       | displayName | ${CTX:generatedName}            |
       | targetUrl   | https://example.invalid/webhook |
@@ -1198,7 +1199,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | targetUrl   | ${CTX:cloudWebhookURL} |
       | events      | ["application.*"]      |
     And the consumer creates a synthetic application on the managed API Portal
-    Then the portal webhook subscriber "${CTX:enabledSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    Then the portal webhook subscriber "${CTX:enabledSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:disabledSubscriberId}/deliveries" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response should report:
@@ -1319,7 +1320,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | data.type         | web                                     |
       | encrypted_fields  | []                                      |
     And the cloud API response should report "org.ref_id"
-    And the portal webhook subscriber "${CTX:appSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    And the portal webhook subscriber "${CTX:appSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the consumer updates the synthetic application on the managed API Portal with:
       | displayName | Updated Webhook Application |
       | description | after                       |
@@ -1346,7 +1347,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | targetUrl   | ${CTX:cloudWebhookURL} |
       | events      | ["application.*"] |
     When the consumer creates a synthetic application on the managed API Portal
-    Then the portal webhook subscriber "${CTX:appControlSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    Then the portal webhook subscriber "${CTX:appControlSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:keySubscriberId}/deliveries" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response body should not contain "application."
@@ -1360,12 +1361,12 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | targetUrl   | ${CTX:cloudWebhookURL} |
       | events      | ["application.*"] |
     When the consumer creates a synthetic application on the managed API Portal
-    Then the portal webhook subscriber "${CTX:exactSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    Then the portal webhook subscriber "${CTX:exactSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the consumer updates the synthetic application on the managed API Portal with:
       | displayName | Renamed Webhook Application |
       | description | Renamed                     |
     And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
-    Then the portal webhook subscriber "${CTX:allAppsSubscriberId}" should have a "application.updated" delivery that is "DELIVERED"
+    Then the portal webhook subscriber "${CTX:allAppsSubscriberId}" should have a "application.updated" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:exactSubscriberId}/deliveries" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response body should not contain "application.updated"
@@ -1387,7 +1388,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | encrypted_fields | []                         |
     And the cloud API response should not report "data.key"
     And the cloud API response body should not contain "${CTX:cloudAPIKey}"
-    And the portal webhook subscriber "${CTX:keyLifeSubscriberId}" should have a "apikey.generated" delivery that is "DELIVERED"
+    And the portal webhook subscriber "${CTX:keyLifeSubscriberId}" should have a "apikey.generated" delivery for "${CTX:cloudPortalAPIKeyID}" that is "DELIVERED"
     When the consumer regenerates the API key on the managed API Portal
     And the webhook receiver should get an "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
     Then the cloud API response should report:
@@ -1451,7 +1452,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
       | encrypted_fields     | []                               |
     And the cloud API response should not report "data.token"
-    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.created" delivery that is "DELIVERED"
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.created" delivery for "${CTX:cloudPortalSubscriptionID}" that is "DELIVERED"
     When the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
     Then the cloud API response status code should be 200
     Then the webhook receiver should get a "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
@@ -1503,7 +1504,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
     And the cloud API response should report:
       | data.status | ACTIVE |
-    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.updated" delivery that is "DELIVERED"
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.updated" delivery for "${CTX:cloudPortalSubscriptionID}" that is "DELIVERED"
     When the consumer reads the synthetic subscription on the managed API Portal
     Then the cloud API response should report:
       | status | ACTIVE |
@@ -1585,7 +1586,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | event_type  | application.created |
       | secret_hash | ${CTX:expectedHash} |
     And the cloud API response body should not contain "${CTX:hashedSecret}"
-    And the portal webhook subscriber "${CTX:hashSubscriberId}" should have a "application.created" delivery that is "DELIVERED"
+    And the portal webhook subscriber "${CTX:hashSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
     When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:hashSubscriberId}" on the managed API Portal
     Then the cloud API response status code should be 204
     # A delivery to a subscriber without a secret carries no hash
@@ -1653,7 +1654,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
     And I store the response field "event_id" as "failedEventId"
     Then the portal webhook event "${CTX:failedEventId}" should reach status "FAILED"
-    And the portal webhook subscriber "${CTX:failingSubscriberId}" should have a "application.created" delivery that is "FAILED" with HTTP status 500
+    And the portal webhook subscriber "${CTX:failingSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "FAILED" with HTTP status 500
     When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:failingSubscriberId}" on the managed API Portal
     Then the cloud API response status code should be 204
     # An event every subscriber accepts is recorded as delivered
@@ -1681,8 +1682,8 @@ Feature: APIP cloud managed API Portal and consumer sign-in
   # scenario's own partition of the testbench OAuth2 mock, whose fixed client is "test-client" /
   # "test-secret", a mock credential. The on-premises developer is the portal's consumer, who reads
   # key managers through their metadata: the managed portal answers 403 to the consumer's key-manager
-  # list, so the hidden and shown checks read the metadata. A key manager created without an id is
-  # registered for cleanup under the id the portal gives it.
+  # list, so the hidden and shown checks read the metadata. A key manager created without an id has
+  # a display name only this scenario uses, registered for cleanup before it is created.
   @ID_APIP_PORTAL_087 @layer:inherited @type:security
   Scenario: The portal administrator manages key managers, reads their discovery metadata and controls their token issuance
     Given I obtain an APIP cloud console token
@@ -1713,8 +1714,10 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # A key manager registered without an id gets one, and its provisioning credential is never returned
     When I generate a portal handle stored as "provisioningPassword"
+    And I generate a portal handle stored as "provisioningName"
+    And the portal resources at "/key-managers" named "${CTX:provisioningName}" are registered for cleanup
     And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
-      | displayName   | Provisioning Key Manager               |
+      | displayName   | ${CTX:provisioningName}                |
       | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
       | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
     Then the cloud API response status code should be 201
@@ -1725,7 +1728,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "GET" request to "/key-managers/${CTX:generatedKmId}" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response should report:
-      | displayName | Provisioning Key Manager |
+      | displayName | ${CTX:provisioningName} |
     And the cloud API response body should not contain "${CTX:provisioningPassword}"
     When the portal administrator sends a "GET" request to "/key-managers" on the managed API Portal
     Then the cloud API response status code should be 200

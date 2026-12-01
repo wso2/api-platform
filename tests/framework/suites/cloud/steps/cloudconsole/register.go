@@ -385,6 +385,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}

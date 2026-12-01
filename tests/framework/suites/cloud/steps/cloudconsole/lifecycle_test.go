@@ -10973,6 +10973,11 @@ func TestCreateServiceAccountKeepsTheCredentialsAndRegistersTheAccount(t *testin
 	require.NotContains(t, pendingOf(registry, kindServiceAccount), "flat-id")
 	require.Len(t, pendingOf(registry, kindServiceAccount), 3)
 
+	// Malformed credentials fail the step, but the account the platform named is registered first.
+	platform.createBody = `{"serviceAccount":{"id":"server-id"},"clientId":"sa_client","clientSecret":42}`
+	require.ErrorContains(t, steps.createServiceAccount(ctx, "ap_service_account"), "client credentials are malformed")
+	require.Contains(t, pendingOf(registry, kindServiceAccount), "server-id")
+
 	// An answer with another id but no credentials still has that id registered before the step
 	// fails, so the account it created is cleaned up.
 	platform.createBody = `{"serviceAccount":{"id":"no-secret-id"},"clientId":"sa_client"}`
@@ -11113,6 +11118,10 @@ func TestRedactAccessToken(t *testing.T) {
 	escaped := redactAccessToken(&httpx.Response{Body: []byte(`{"acc\u0065ss_token":"secret-token","expires_in":900}`)})
 	require.NotContains(t, string(escaped.Body), "secret-token", "an escaped spelling of the key is the same key")
 	require.JSONEq(t, `{"access_token":"[redacted]","expires_in":900}`, string(escaped.Body))
+	upper := redactAccessToken(&httpx.Response{Body: []byte(`{"ACCESS_TOKEN":"secret-token","Access_Token":"other-token","expires_in":900}`)})
+	require.NotContains(t, string(upper.Body), "secret-token", "encoding/json reads any case of the key as the token")
+	require.NotContains(t, string(upper.Body), "other-token")
+	require.JSONEq(t, `{"ACCESS_TOKEN":"[redacted]","Access_Token":"[redacted]","expires_in":900}`, string(upper.Body))
 }
 
 func TestServiceAccountCleanupDeletesTheAccount(t *testing.T) {
@@ -11718,40 +11727,64 @@ func TestValidWebhookSignature(t *testing.T) {
 	require.False(t, validWebhookSignature("other", body, "t=42,v1="+good))
 }
 
-func TestAwaitPortalDeliveryWaitsForTheStatus(t *testing.T) {
+func TestAwaitPortalDeliveryWaitsForTheScenariosOwnDelivery(t *testing.T) {
 	site := newFakePortalSite(t)
 	site.users[portalAdminUsername] = "Right-Pw9!"
 	steps, ctx := signInSteps(t, site)
+	var received []webhookDelivery
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "application.created", r.URL.Query().Get("eventType"))
+		writeJSON(w, http.StatusOK, received)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
 	webhookPollInterval = 10 * time.Millisecond
 	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
-	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "DELIVERED"), "has not signed in")
+	steps.client = httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", ""), "has not signed in")
 	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
 	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
 	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", ""), "no webhook receiver")
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "", "DELIVERED", ""), "by a marker")
+
+	delivery := func(id, body string) webhookDelivery {
+		return webhookDelivery{Headers: map[string][]string{"X-Api-Portal-Delivery-Id": {id}}, Body: json.RawMessage(body)}
+	}
+	received = []webhookDelivery{delivery("del-other", `{"data":{"handle":"app-of-another"}}`), delivery("del-mine", `{"data":{"handle":"app-1"}}`)}
 	site.consumer.deliveries = map[string][]any{"sub-1": {
-		map[string]any{"eventType": "application.created", "status": "PENDING"},
-		map[string]any{"eventType": "application.created", "status": "DELIVERED"},
+		map[string]any{"deliveryId": "del-other", "eventType": "application.created", "status": "DELIVERED"},
+		map[string]any{"deliveryId": "del-mine", "eventType": "application.created", "status": "PENDING"},
+		map[string]any{"deliveryId": "del-mine", "eventType": "application.created", "status": "DELIVERED", "lastHttpStatus": 200},
 	}}
-	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "DELIVERED"))
+	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", "200"))
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+
+	site.consumer.deliveries = map[string][]any{"sub-1": {
+		map[string]any{"deliveryId": "del-other", "eventType": "application.created", "status": "DELIVERED"},
+	}}
+	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-of-another", "DELIVERED", ""),
+		"the other scenario's own marker finds its delivery")
 }
 
-func TestHasDeliveryNeedsTheEventAndTheStatus(t *testing.T) {
+func TestHasDeliveryNeedsTheDeliveryTheEventAndTheStatus(t *testing.T) {
 	answer := func(status int, body string) *httpx.Response {
 		return &httpx.Response{StatusCode: status, Body: []byte(body)}
 	}
-	list := `{"list":[{"eventType":"application.created","status":"PENDING"},{"eventType":"apikey.generated","status":"DELIVERED"}]}`
-	require.False(t, hasDelivery(answer(200, list), "application.created", "DELIVERED", ""), "pending is not delivered")
-	require.False(t, hasDelivery(answer(200, list), "application.deleted", "DELIVERED", ""), "another event")
-	require.True(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED", ""))
-	require.False(t, hasDelivery(answer(200, `{"list":[]}`), "apikey.generated", "DELIVERED", ""))
-	require.False(t, hasDelivery(answer(404, list), "apikey.generated", "DELIVERED", ""), "an error answer lists nothing")
-	require.False(t, hasDelivery(answer(200, `not json`), "apikey.generated", "DELIVERED", ""))
-	failed := `{"list":[{"eventType":"application.created","status":"FAILED","lastHttpStatus":500}]}`
-	require.True(t, hasDelivery(answer(200, failed), "application.created", "FAILED", "500"))
-	require.True(t, hasDelivery(answer(200, failed), "application.created", "FAILED", ""), "no status asked for")
-	require.False(t, hasDelivery(answer(200, failed), "application.created", "FAILED", "502"), "another status")
-	require.False(t, hasDelivery(answer(200, list), "apikey.generated", "DELIVERED", "200"), "a delivery with no status")
+	mine := map[string]bool{"del-1": true, "del-2": true}
+	list := `{"list":[{"deliveryId":"del-1","eventType":"application.created","status":"PENDING"},{"deliveryId":"del-2","eventType":"apikey.generated","status":"DELIVERED"},{"deliveryId":"del-9","eventType":"application.created","status":"DELIVERED"}]}`
+	require.False(t, hasDelivery(answer(200, list), mine, "application.created", "DELIVERED", ""), "pending is not delivered, and another scenario's delivery does not count")
+	require.False(t, hasDelivery(answer(200, list), mine, "application.deleted", "DELIVERED", ""), "another event")
+	require.True(t, hasDelivery(answer(200, list), mine, "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(200, list), nil, "apikey.generated", "DELIVERED", ""), "no delivery of the scenario's received yet")
+	require.False(t, hasDelivery(answer(200, `{"list":[]}`), mine, "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(404, list), mine, "apikey.generated", "DELIVERED", ""), "an error answer lists nothing")
+	require.False(t, hasDelivery(answer(200, `not json`), mine, "apikey.generated", "DELIVERED", ""))
+	failed := `{"list":[{"deliveryId":"del-1","eventType":"application.created","status":"FAILED","lastHttpStatus":500}]}`
+	require.True(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", "500"))
+	require.True(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", ""), "no status asked for")
+	require.False(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", "502"), "another status")
 }
 
 func TestWebhookSecretHashIsTheLabelledSHA3OfTheSecret(t *testing.T) {
@@ -11971,4 +12004,35 @@ func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
 	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "has no text n")
 	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text missing")
 	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
+}
+
+func TestUpstreamURLOverrideKeepsTheUpstreamsOtherSettings(t *testing.T) {
+	_, ctx, _, _ := cloudSteps(t, nil)
+	definition := map[string]any{"upstream": map[string]any{
+		"main":    map[string]any{"url": "https://old.example.test", "auth": map[string]any{"type": "api-key", "header": "X-Key"}},
+		"sandbox": map[string]any{"url": "https://sandbox.example.test"},
+	}}
+	require.NoError(t, applyAPIOverrides(ctx, definition, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{
+		"main":    map[string]any{"url": "https://new.example.test", "auth": map[string]any{"type": "api-key", "header": "X-Key"}},
+		"sandbox": map[string]any{"url": "https://sandbox.example.test"},
+	}, definition["upstream"])
+
+	created := map[string]any{"upstream": map[string]any{"main": map[string]string{"url": "https://backend.example.test"}}}
+	require.NoError(t, applyAPIOverrides(ctx, created, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{"main": map[string]any{"url": "https://new.example.test"}}, created["upstream"])
+
+	bare := map[string]any{}
+	require.NoError(t, applyAPIOverrides(ctx, bare, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{"main": map[string]any{"url": "https://new.example.test"}}, bare["upstream"])
+}
+
+func TestNamedPortalResourcesAreRegisteredByCollectionAndName(t *testing.T) {
+	steps, ctx, local, registry := cloudSteps(t, nil)
+	local.Set("name", "syn-handle-1")
+	require.NoError(t, steps.registerNamedPortalResources(ctx, "/webhook-subscribers/", "${CTX:name}"))
+	require.Equal(t, []string{"/webhook-subscribers?syn-handle-1"}, pendingOf(registry, kindPortalAdminNamed))
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/", "x"), "a collection such as /views")
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/a/b", "x"), "a collection such as /views")
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/views", " "), "a display name")
 }

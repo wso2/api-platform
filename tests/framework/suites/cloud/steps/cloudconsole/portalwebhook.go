@@ -74,8 +74,8 @@ func (s *Steps) registerPortalWebhookSteps(sc stepRegistrar) {
 	sc.Step(`^the webhook receiver should get no "([^"]*)" event containing "([^"]*)"$`, s.assertNoWebhookEvent)
 	sc.Step(`^the webhook receiver's deliveries are cleared$`, s.clearWebhookReceiver)
 	sc.Step(`^the webhook receiver's "([^"]*)" event containing "([^"]*)" should be signed with "([^"]*)"$`, s.assertWebhookSigned)
-	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery that is "([^"]*)"(?: with HTTP status (\d+))?$`,
-		s.awaitPortalDeliveryWithStatus)
+	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery for "([^"]*)" that is "([^"]*)"(?: with HTTP status (\d+))?$`,
+		s.awaitPortalDelivery)
 	sc.Step(`^I store the webhook secret hash of "([^"]*)" as "([^"]*)"$`, s.storeWebhookSecretHash)
 	sc.Step(`^the webhook receiver's deliveries containing "([^"]*)" should be (\d+), each carrying its event headers and envelope$`,
 		s.assertWebhookEnvelopes)
@@ -285,42 +285,68 @@ func validWebhookSignature(secret string, body []byte, header string) bool {
 }
 
 // awaitPortalDelivery asks the portal, as its administrator, for a subscriber's deliveries until
-// one of the event type has the status, and publishes the list.
-func (s *Steps) awaitPortalDelivery(ctx context.Context, subscriber, eventType, status string) error {
-	return s.awaitPortalDeliveryWithStatus(ctx, subscriber, eventType, status, "")
-}
-
-// awaitPortalDeliveryWithStatus is awaitPortalDelivery that, given an HTTP status, also needs the
-// delivery's last answer from its target to have been that status.
-func (s *Steps) awaitPortalDeliveryWithStatus(ctx context.Context, subscriber, eventType, status, httpStatus string) error {
+// one that the scenario's own receiver got for the marker, of the event type, has the status and,
+// when httpStatus is given, last answered with that HTTP status. It publishes the list. The portal
+// delivers every event of the shared portal to a matching subscriber, so only a delivery whose
+// delivery id the receiver recorded with the marker in its body counts: another scenario's event
+// of the same type cannot satisfy the wait.
+func (s *Steps) awaitPortalDelivery(ctx context.Context, subscriber, eventType, marker, status, httpStatus string) error {
 	subscriber, eventType, err := expandPair(ctx, subscriber, eventType)
 	if err != nil {
 		return err
+	}
+	if marker, err = expandCloudValue(ctx, marker); err != nil {
+		return err
+	}
+	if marker == "" {
+		return fmt.Errorf("a delivery is matched to the scenario's event by a marker")
 	}
 	browser, err := portalAdminBrowser(ctx)
 	if err != nil {
 		return err
 	}
+	base, partition, err := webhookReceiver(ctx)
+	if err != nil {
+		return err
+	}
+	received := base + "/" + url.PathEscape(partition) + "/test/deliveries?eventType=" + url.QueryEscape(eventType)
 	path := "/webhook-subscribers/" + url.PathEscape(subscriber) + "/deliveries"
 	httpx.ClearPublished(ctx)
+	var ids map[string]bool
 	resp, err := retry.Until(ctx, retry.Options{Timeout: webhookWaitTimeout, Interval: webhookPollInterval},
 		func(ctx context.Context) (*httpx.Response, error) {
+			deliveries, err := s.fetchDeliveries(ctx, received)
+			if err != nil {
+				return nil, err
+			}
+			ids = receivedDeliveryIDs(deliveries, marker)
 			resp, err := browser.apiRequest(ctx, http.MethodGet, path, nil)
 			if err != nil {
 				return nil, retry.Transient(err)
 			}
 			return resp, nil
 		}, func(resp *httpx.Response) bool {
-			return resp != nil && hasDelivery(resp, eventType, status, httpStatus)
+			return resp != nil && hasDelivery(resp, ids, eventType, status, httpStatus)
 		})
 	if err != nil {
-		return fmt.Errorf("waiting for subscriber %q's %q delivery to be %s: %w", subscriber, eventType, status, err)
+		return fmt.Errorf("waiting for subscriber %q's %q delivery for %q to be %s: %w", subscriber, eventType, marker, status, err)
 	}
-	if !hasDelivery(resp, eventType, status, httpStatus) {
-		return fmt.Errorf("subscriber %q has no %q delivery that is %s%s: %s", subscriber, eventType, status,
-			withHTTPStatus(httpStatus), resp.Describe())
+	if !hasDelivery(resp, ids, eventType, status, httpStatus) {
+		return fmt.Errorf("subscriber %q has no %q delivery for %q that is %s%s (the receiver got %d for it): %s",
+			subscriber, eventType, marker, status, withHTTPStatus(httpStatus), len(ids), resp.Describe())
 	}
 	return s.publishPortalAnswer(ctx, resp)
+}
+
+// receivedDeliveryIDs returns the delivery ids of the receiver's deliveries whose body holds the marker.
+func receivedDeliveryIDs(deliveries []webhookDelivery, marker string) map[string]bool {
+	ids := map[string]bool{}
+	for _, delivery := range deliveries {
+		if id := delivery.header("X-Api-Portal-Delivery-Id"); id != "" && bytes.Contains(delivery.Body, []byte(marker)) {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 func withHTTPStatus(httpStatus string) string {
@@ -330,14 +356,16 @@ func withHTTPStatus(httpStatus string) string {
 	return " with HTTP status " + httpStatus
 }
 
-// hasDelivery reports whether a portal delivery list holds one of the event type with the status
-// and, when httpStatus is given, whose last answer from its target was that status.
-func hasDelivery(resp *httpx.Response, eventType, status, httpStatus string) bool {
+// hasDelivery reports whether a portal delivery list holds a delivery whose id is one of ids, of the
+// event type, with the status and, when httpStatus is given, whose last answer from its target was
+// that status.
+func hasDelivery(resp *httpx.Response, ids map[string]bool, eventType, status, httpStatus string) bool {
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
 	var page struct {
 		List []struct {
+			DeliveryID     string      `json:"deliveryId"`
 			EventType      string      `json:"eventType"`
 			Status         string      `json:"status"`
 			LastHTTPStatus json.Number `json:"lastHttpStatus"`
@@ -347,7 +375,7 @@ func hasDelivery(resp *httpx.Response, eventType, status, httpStatus string) boo
 		return false
 	}
 	for _, delivery := range page.List {
-		if delivery.EventType == eventType && delivery.Status == status &&
+		if ids[delivery.DeliveryID] && delivery.EventType == eventType && delivery.Status == status &&
 			(httpStatus == "" || delivery.LastHTTPStatus.String() == httpStatus) {
 			return true
 		}

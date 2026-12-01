@@ -47,6 +47,11 @@ const (
 // identified as "<collection>/<id>". It goes after what the consumer created, which can refer to it.
 var kindPortalAdminResource = cleanup.Kind{Name: "portal-admin-resource", Order: 30}
 
+// kindPortalAdminNamed is every resource of a collection with a display name, "<collection>?<name>":
+// what the portal administrator creates without an id, registered before the create so a resource
+// whose id never reaches the scenario is still removed.
+var kindPortalAdminNamed = cleanup.Kind{Name: "portal-admin-named", Order: 31}
+
 // registerPortalAdminSteps binds the steps the portal administrator takes on the portal's REST API.
 func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 	sc.Step(`^I sign in to the managed API Portal as the portal administrator$`, s.signInPortalAdmin)
@@ -58,6 +63,7 @@ func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 		s.portalAdminCreates)
 	sc.Step(`^I generate a portal handle stored as "([^"]*)"$`, s.generatePortalHandle)
 	sc.Step(`^the portal resource "([^"]*)" is registered for cleanup$`, s.registerPortalResource)
+	sc.Step(`^the portal resources at "([^"]*)" named "([^"]*)" are registered for cleanup$`, s.registerNamedPortalResources)
 }
 
 // portalActorBrowser is the scenario's signed-in browser of the portal administrator or the consumer.
@@ -176,6 +182,52 @@ func (s *Steps) registerPortalResource(ctx context.Context, path string) error {
 	}
 	return registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: "/" + collection + "/" + id,
 		Actor: portalAdminActor, Description: "portal " + collection + " " + id})
+}
+
+// registerNamedPortalResources registers every resource of a collection whose display name is the
+// given one, for the portal administrator to delete after the scenario. A scenario registers it
+// before creating a resource the portal gives an id, under a name only that scenario uses.
+func (s *Steps) registerNamedPortalResources(ctx context.Context, collection, name string) error {
+	collection, name, err := expandPair(ctx, collection, name)
+	if err != nil {
+		return err
+	}
+	collection = "/" + strings.Trim(strings.TrimSpace(collection), "/")
+	if collection == "/" || strings.Contains(collection[1:], "/") || strings.TrimSpace(name) == "" {
+		return fmt.Errorf("named portal resources are a collection such as /views and a display name, got %q and %q", collection, name)
+	}
+	return registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminNamed, ID: collection + "?" + name,
+		Actor: portalAdminActor, Description: "portal " + strings.TrimPrefix(collection, "/") + " named " + name})
+}
+
+// portalAdminNamedDeleter deletes every resource of a collection with the display name the resource
+// names, with the scenario's administrator browser, or one it signs in.
+func portalAdminNamedDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
+	byID := portalAdminResourceDeleter(signIn)
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		collection, name, ok := strings.Cut(resource.ID, "?")
+		if !ok || collection == "" || name == "" {
+			return fmt.Errorf("named portal resources %q name no collection and display name", resource.ID)
+		}
+		browser, err := portalAdminBrowser(ctx)
+		if err != nil {
+			if browser, err = signIn(ctx); err != nil {
+				return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
+			}
+		}
+		items, found, err := listPages(ctx, browser.apiRequest, collection, nil)
+		if err != nil || !found {
+			return err
+		}
+		var failed []error
+		for _, item := range items {
+			id, _ := item["id"].(string)
+			if listed, _ := item["displayName"].(string); id != "" && listed == name {
+				failed = append(failed, byID(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor}))
+			}
+		}
+		return errors.Join(failed...)
+	}
 }
 
 // portalAdminBody reads a field-and-value table into a JSON object. A cell that spells JSON (an
