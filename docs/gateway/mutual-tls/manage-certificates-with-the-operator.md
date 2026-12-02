@@ -8,7 +8,7 @@ For what each kind of entry is for, see [Mutual TLS](index.md). For the same tas
 
 - **Apply the CRDs from the operator chart you run.** Helm doesn't update CRDs on an upgrade. See [Upgrading from an earlier operator](#upgrading-from-an-earlier-operator).
 - **Point each resource at a gateway.** A `Certificate` reaches the gateways whose `APIGateway` `spec.apiSelector` matches it, the same way a `RestApi` does. The examples use the label `gateway.api-platform.wso2.com/target: gateway-1`.
-- **Keep PEM in Secrets.** `spec.certificate` can be inline, but a Secret keeps certificates out of the resource and lets a renewal update them. A private key must come from a Secret. You can apply a `Certificate` before its Secret exists, for example together with the cert-manager `Certificate` that issues it: the operator uploads it once the Secret is created.
+- **Keep PEM in Secrets.** `spec.certificate` can be inline, but a Secret keeps certificates out of the resource, and renewing a gateway identity's Secret rotates the identity on the gateway. Other usages can't change after upload; see [Change or rotate a certificate](#change-or-rotate-a-certificate). A private key must come from a Secret. You can apply a `Certificate` before its Secret exists, for example together with the cert-manager `Certificate` that issues it: the operator uploads it once the Secret is created.
 
 ## How a certificate is named
 
@@ -166,7 +166,7 @@ spec:
 
 ## Upgrading from an earlier operator
 
-Apply the new CRDs, upgrade the operator, and wait for the rollout to finish before you create or change resources that use `usage`, `role`, `match`, `privateKey` or upstream `tls`. See the operator chart's upgrade steps.
+Upgrade the operator and apply its new CRDs in the order the operator chart's upgrade steps give for the release you start from, then wait for the rollout to finish before you create or change resources that use `usage`, `role`, `match`, `privateKey` or upstream `tls`.
 
 - **Existing resources keep working.** A `Certificate` without `usage` is `usage: upstream`, and the operator doesn't upload an already uploaded certificate again. It records the certificate the resource resolves to at the upgrade, and from then on reports a change to it as described in [Change or rotate a certificate](#change-or-rotate-a-certificate).
 - **A certificate can't change after upload any more, except a gateway identity.** An earlier operator accepted a changed `certificate` on an uploaded client authority or upstream trust certificate and didn't send it to the gateway. The API server now rejects that change.

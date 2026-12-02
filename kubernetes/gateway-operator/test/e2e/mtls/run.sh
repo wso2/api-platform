@@ -57,11 +57,11 @@ thumb() { cat "$PKI/$1.sha256.$2"; }
 gateway_values() { # gateway_values <name> <downstream-yaml> <present-default-identity> <config_toml>
   local img=""
   if [ -n "${GATEWAY_CONTROLLER_IMAGE:-}" ]; then
-    img="      image: {repository: ${GATEWAY_CONTROLLER_IMAGE%:*}, tag: \"${GATEWAY_CONTROLLER_IMAGE##*:}\", pullPolicy: ${GATEWAY_IMAGE_PULL_POLICY:-IfNotPresent}}"
+    img="        image: {repository: ${GATEWAY_CONTROLLER_IMAGE%:*}, tag: \"${GATEWAY_CONTROLLER_IMAGE##*:}\", pullPolicy: ${GATEWAY_IMAGE_PULL_POLICY:-IfNotPresent}}"
   fi
   local rimg=""
   if [ -n "${GATEWAY_RUNTIME_IMAGE:-}" ]; then
-    rimg="      image: {repository: ${GATEWAY_RUNTIME_IMAGE%:*}, tag: \"${GATEWAY_RUNTIME_IMAGE##*:}\", pullPolicy: ${GATEWAY_IMAGE_PULL_POLICY:-IfNotPresent}}"
+    rimg="        image: {repository: ${GATEWAY_RUNTIME_IMAGE%:*}, tag: \"${GATEWAY_RUNTIME_IMAGE##*:}\", pullPolicy: ${GATEWAY_IMAGE_PULL_POLICY:-IfNotPresent}}"
   fi
   apply <<EOF
 apiVersion: v1
@@ -697,7 +697,28 @@ admission() {
   check_patch_rejected A-01 "usage cannot change" "usage is immutable" "$GWCERT" partner-a '{"spec":{"usage":"upstream"}}'
   check_patch_rejected A-02 "role cannot change (default client -> relay)" "role is immutable" "$GWCERT" partner-a '{"spec":{"role":"relay"}}'
   check_patch_rejected A-03 "identity cannot gain role default" "role is immutable" "$GWCERT" default-id '{"spec":{"role":null}}'
-  check_patch_rejected A-04 "match cannot change" "match is immutable" "$GWCERT" edge-lb-client '{"spec":{"role":"relay","match":{"dnsSANs":["x.test"]}}}'
+  # A relay entry with a match that no gateway selects, so only admission applies. The
+  # patch changes the match alone: role and usage stay as they are.
+  kc -n "$NS" apply -f - >/dev/null <<EOF
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Certificate
+metadata: {name: a04-relay, namespace: $NS}
+spec:
+  displayName: E2E a04-relay
+  usage: downstream
+  role: relay
+  match: {dnsSANs: [lb.a04.test]}
+  certificate:
+    valueFrom: {name: pem-edge-lb-ca, key: tls.crt}
+EOF
+  out=$(kc -n "$NS" patch "$GWCERT" a04-relay --type=merge -p '{"spec":{"match":{"dnsSANs":["other.a04.test"]}}}' --dry-run=server 2>&1) || true
+  case "$out" in
+  *"match is immutable"*"role is immutable"* | *"role is immutable"*"match is immutable"*)
+    record FAIL A-04 "match cannot change (match changed alone)" "role rule fired too: $(printf '%s' "$out" | tail -c 300)" ;;
+  *"match is immutable"*) record PASS A-04 "match cannot change (match changed alone)" ;;
+  *) record FAIL A-04 "match cannot change (match changed alone)" "$(printf '%s' "$out" | tail -c 300)" ;;
+  esac
+  kc -n "$NS" delete "$GWCERT" a04-relay --wait=false >/dev/null
   local out
   out=$(kc -n "$NS" patch "$GWCERT" backend-ca --type=merge -p '{"spec":{"usage":"upstream","displayName":"renamed"}}' --dry-run=server 2>&1) || true
   case "$out" in *patched*) record PASS A-05 "existing CR: explicit usage upstream and a displayName change are accepted" ;;
