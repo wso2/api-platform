@@ -3686,7 +3686,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelEndpointConfiguration'
         '400':
-          description: Invalid configuration (validation failed), or the models feature is disabled
+          description: Invalid configuration (validation failed)
           content:
             application/json:
               schema:
@@ -3852,7 +3852,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelEndpointConfiguration'
         '400':
-          description: Invalid configuration, or the models feature is disabled
+          description: Invalid configuration
           content:
             application/json:
               schema:
@@ -4223,7 +4223,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelConfiguration'
         '400':
-          description: Invalid configuration (validation failed), or the models feature is disabled
+          description: Invalid configuration (validation failed)
           content:
             application/json:
               schema:
@@ -4375,7 +4375,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelConfiguration'
         '400':
-          description: Invalid configuration, or the models feature is disabled
+          description: Invalid configuration
           content:
             application/json:
               schema:
@@ -8491,6 +8491,13 @@ components:
         One transformer entry: the LLM proxy `transformer` fields (`type`, `version`,
         `params`), plus which providers it applies to and the paths it writes.
         Exactly one of `provider` or `template` is set.
+      example:
+        template: anthropic
+        type: openai-to-anthropic-transformer
+        version: v1
+        params: {}
+        upstreamPaths:
+          - /v1/messages
       properties:
         provider:
           type: string
