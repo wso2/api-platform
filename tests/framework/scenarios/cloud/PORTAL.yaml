@@ -912,3 +912,33 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Deleting an application unlinks its API keys, which stay active, and leaves its subscription and key manager alone"
+  - id: ID_APIP_PORTAL_099
+    title: "A consumer generates an API key, sees it listed without its value, rotates it to a new value and revokes it, after which it can be neither revoked nor rotated again; keys are issued with an expiry given as an ISO time, epoch seconds or epoch milliseconds and with a 128-character id, a key without an expiry never expires, and both key listings page."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-026's first scenario, with the consumer for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer generates, rotates and revokes API keys, with and without an expiry"
+  - id: ID_APIP_PORTAL_100
+    title: "An API key with an invalid or 129-character id, an expiry without a time zone or after 2100 is refused and nothing is issued; requests without a session, with a bad id or an unknown key are refused; a key is linked to an application and unlinked, and a revoked key cannot be linked."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-026's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid API keys are refused, and a key is linked to an application until it is revoked"
+  - id: ID_APIP_PORTAL_101
+    title: "The portal administrator can neither see, rotate, revoke nor link the consumer's API key, and API key requests without a session are refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-027, with the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An API key belongs to its owner and needs a session"

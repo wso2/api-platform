@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cucumber/godog"
@@ -220,9 +221,18 @@ func (s *Steps) assertFieldMatches(ctx context.Context, path, pattern string) er
 		return err
 	}
 	got, present := documentPath(document, path)
-	text, ok := got.(string)
-	if !present || !ok {
-		return fmt.Errorf("the response has no text %s (%s)", path, response.Describe())
+	var text string
+	switch value := got.(type) {
+	case string:
+		text = value
+	case float64:
+		// A JSON number is matched as it is written, without a fraction when it has none.
+		text = strconv.FormatFloat(value, 'f', -1, 64)
+	default:
+		present = false
+	}
+	if !present {
+		return fmt.Errorf("the response has no text or number %s (%s)", path, response.Describe())
 	}
 	if !expression.MatchString(text) {
 		return fmt.Errorf("%s is %q, which does not match %s", path, text, pattern)

@@ -12053,12 +12053,15 @@ func TestListItemStepsFindTheItemByAField(t *testing.T) {
 
 func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
-	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1}`)
+	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1,"total":12,"page":{"x":1}}`)
 	uuid := "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 	require.NoError(t, steps.assertFieldMatches(ctx, "id", uuid))
 	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "has no text n")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text missing")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "does not match")
+	require.NoError(t, steps.assertFieldMatches(ctx, "total", "([3-9]|[1-9][0-9]+)"), "a number is matched as it is written")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", "([3-9]|[1-9][0-9]+)"), "does not match")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "page", ".*"), "has no text or number page")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text or number missing")
 	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
 }
 

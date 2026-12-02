@@ -2767,6 +2767,289 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     And the cloud API response body should not contain "test-secret"
 
+  # The cloud counterpart of on-premises APIP-026's first scenario. A managed portal has no publisher
+  # role, so the publisher's key actions are the consumer's. Each block uses a portal API the portal
+  # administrator creates. The answers that carry a key are published with the key redacted.
+  @ID_APIP_PORTAL_099 @layer:inherited @type:smoke
+  Scenario: A consumer generates, rotates and revokes API keys, with and without an expiry
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # The consumer manages an API key from generation to revocation
+    Given I generate a portal handle stored as "apiId"
+    And the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal
+    And the cloud API response status code should be 201
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 201
+    And the cloud API response should report "key"
+    And I store the response field "id" as "keyId"
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:keyId}"
+    And the cloud API response's "list" item with "id" "${CTX:keyId}" should not report "key"
+    When the consumer sends a "GET" request to "/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" item with "id" "${CTX:keyId}" should report:
+      | apiName    | ${CTX:apiId} |
+      | apiVersion | v1.0         |
+    And the cloud API response's "list" item with "id" "${CTX:keyId}" should not report "key"
+    When the consumer sends the API key route "regenerate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 200
+    And the API key "${CTX:keyId}" should have a new value
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/revoke" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 204
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" item with "id" "${CTX:keyId}" should report:
+      | status | REVOKED |
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/revoke" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 409
+    When the consumer sends the API key route "regenerate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 409
+    # A key with an ISO time with an offset is issued with that expiry
+    Given I generate a portal handle stored as "isoApiId"
+    And the portal administrator creates the portal API "${CTX:isoApiId}" with definition "rest" on the managed API Portal
+    And I generate a portal handle stored as "isoKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:isoApiId}" on the managed API Portal with:
+      | id        | ${CTX:isoKeyId}           |
+      | expiresAt | 2035-01-01T05:30:00+05:30 |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report "key"
+    When the consumer sends a "GET" request to "/apis/${CTX:isoApiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" item with "id" "${CTX:isoKeyId}" should report:
+      | status    | ACTIVE                   |
+      | expiresAt | 2035-01-01T00:00:00.000Z |
+    # A key with an expiry in epoch seconds is issued with that expiry
+    Given I generate a portal handle stored as "secondsApiId"
+    And the portal administrator creates the portal API "${CTX:secondsApiId}" with definition "rest" on the managed API Portal
+    And I generate a portal handle stored as "secondsKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:secondsApiId}" on the managed API Portal with:
+      | id        | ${CTX:secondsKeyId} |
+      | expiresAt | 2051222400          |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report "key"
+    When the consumer sends a "GET" request to "/apis/${CTX:secondsApiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" item with "id" "${CTX:secondsKeyId}" should report:
+      | status    | ACTIVE                   |
+      | expiresAt | 2035-01-01T00:00:00.000Z |
+    # A key with an expiry in epoch milliseconds is issued with that expiry
+    Given I generate a portal handle stored as "millisApiId"
+    And the portal administrator creates the portal API "${CTX:millisApiId}" with definition "rest" on the managed API Portal
+    And I generate a portal handle stored as "millisKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:millisApiId}" on the managed API Portal with:
+      | id        | ${CTX:millisKeyId} |
+      | expiresAt | 2051222400000      |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report "key"
+    When the consumer sends a "GET" request to "/apis/${CTX:millisApiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" item with "id" "${CTX:millisKeyId}" should report:
+      | status    | ACTIVE                   |
+      | expiresAt | 2035-01-01T00:00:00.000Z |
+    # A key with the longest id, 128 characters, is issued with that expiry
+    Given I generate a portal handle stored as "boundaryApiId"
+    And the portal administrator creates the portal API "${CTX:boundaryApiId}" with definition "rest" on the managed API Portal
+    And I generate a portal handle of 128 characters stored as "boundaryKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:boundaryApiId}" on the managed API Portal with:
+      | id        | ${CTX:boundaryKeyId}  |
+      | expiresAt | 2035-01-01T00:00:00Z |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report "key"
+    When the consumer sends a "GET" request to "/apis/${CTX:boundaryApiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" item with "id" "${CTX:boundaryKeyId}" should report:
+      | status    | ACTIVE                   |
+      | expiresAt | 2035-01-01T00:00:00.000Z |
+    # A key without an expiry never expires, and both key listings page through their results
+    Given I generate a portal handle stored as "pagedApiId"
+    And the portal administrator creates the portal API "${CTX:pagedApiId}" with definition "rest" on the managed API Portal
+    And the consumer generates an API key for the portal API "${CTX:pagedApiId}" on the managed API Portal stored as "firstKeyId"
+    And the consumer generates an API key for the portal API "${CTX:pagedApiId}" on the managed API Portal stored as "secondKeyId"
+    And the consumer generates an API key for the portal API "${CTX:pagedApiId}" on the managed API Portal stored as "thirdKeyId"
+    When the consumer sends a "GET" request to "/apis/${CTX:pagedApiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 3 items
+    And the cloud API response's "list" item with "id" "${CTX:firstKeyId}" should report:
+      | expiresAt | null |
+    When the consumer sends the API key route "generate" of the portal API "${CTX:pagedApiId}" on the managed API Portal with:
+      | id | ${CTX:firstKeyId} |
+    Then the cloud API response status code should be 409
+    And the cloud API response should not report "key"
+    When the consumer sends a "GET" request to "/apis/${CTX:pagedApiId}/api-keys?limit=2" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 2 items
+    And the cloud API response should report:
+      | pagination.total | 3 |
+      | pagination.limit | 2 |
+    When the consumer sends a "GET" request to "/apis/${CTX:pagedApiId}/api-keys?limit=2&offset=2" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response should report:
+      | pagination.offset | 2 |
+    When the consumer sends a "GET" request to "/api-keys?limit=1" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response should report:
+      | pagination.limit | 1 |
+    And the cloud API response field "pagination.total" should match "([3-9]|[1-9][0-9]+)"
+
+  # The cloud counterpart of on-premises APIP-026's second scenario, with the consumer for the
+  # publisher and the developer. The request without a session goes to the portal without the
+  # consumer's cookies.
+  @ID_APIP_PORTAL_100 @layer:inherited @type:negative @type:security
+  Scenario: Invalid API keys are refused, and a key is linked to an application until it is revoked
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    Given I generate a portal handle stored as "apiId"
+    And the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal
+    And the cloud API response status code should be 201
+    # A key whose id has a space and capitals is refused and no key is issued
+    Given I generate a portal handle stored as "badKeySuffix"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | id        | Bad ${CTX:badKeySuffix} |
+      | expiresAt | 2035-01-01T00:00:00Z    |
+    Then the cloud API response status code should be 400
+    And the cloud API response should not report "key"
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 0 items
+    # A key whose id is 129 characters is refused and no key is issued
+    Given I generate a portal handle of 129 characters stored as "longKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | id        | ${CTX:longKeyId}     |
+      | expiresAt | 2035-01-01T00:00:00Z |
+    Then the cloud API response status code should be 400
+    And the cloud API response should not report "key"
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" should hold 0 items
+    # A key whose expiry has no time zone is refused and no key is issued
+    Given I generate a portal handle stored as "noZoneKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | id        | ${CTX:noZoneKeyId}  |
+      | expiresAt | 2035-01-01T00:00:00 |
+    Then the cloud API response status code should be 400
+    And the cloud API response should not report "key"
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" should hold 0 items
+    # A key whose expiry is after the year 2100 is refused and no key is issued
+    Given I generate a portal handle stored as "lateKeyId"
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | id        | ${CTX:lateKeyId}     |
+      | expiresAt | 2101-01-01T00:00:00Z |
+    Then the cloud API response status code should be 400
+    And the cloud API response should not report "key"
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response's "list" should hold 0 items
+    # API key requests that are not allowed or that name nothing are refused
+    Given I generate a portal handle stored as "missingKeyId"
+    When I request "/api-portal/api/v0.9/apis/${CTX:apiId}/api-keys" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends the API key route "generate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | id | Invalid ID! |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the consumer sends the API key route "regenerate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | keyId | ${CTX:missingKeyId} |
+    Then the cloud API response status code should be 404
+    When the consumer sends a "GET" request to "/api-keys?limit=0" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sends a "GET" request to "/api-keys?status=BOGUS" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sends a "GET" request to "/api-keys?limit=100" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # The consumer links an API key to an application and unlinks it
+    Given I generate a portal handle stored as "appId"
+    And the consumer creates an application on the managed API Portal stored as "appId" with:
+      | id          | ${CTX:appId}      |
+      | displayName | Key Application   |
+      | description | Holds linked keys |
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "keyId"
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+      | appId | ${CTX:appId} |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | application.id | ${CTX:appId} |
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys?appId=${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:keyId}"
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/dissociate" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 204
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys?appId=${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:keyId}"
+    # A revoked API key cannot be linked to an application
+    Given I generate a portal handle stored as "revokedAppId"
+    And the consumer creates an application on the managed API Portal stored as "revokedAppId" with:
+      | id          | ${CTX:revokedAppId}  |
+      | displayName | Revoked Key App      |
+      | description | Refuses revoked keys |
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "revokedKeyId"
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/revoke" on the managed API Portal with:
+      | keyId | ${CTX:revokedKeyId} |
+    Then the cloud API response status code should be 204
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:revokedKeyId} |
+      | appId | ${CTX:revokedAppId} |
+    Then the cloud API response status code should be 409
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys?appId=${CTX:revokedAppId}" on the managed API Portal
+    Then the cloud API response's "list" should not hold an item with "id" "${CTX:revokedKeyId}"
+
+  # The cloud counterpart of on-premises APIP-027. The other user is the portal administrator, and the
+  # requests without a session go to the portal without the consumer's cookies.
+  @ID_APIP_PORTAL_101 @layer:inherited @type:security
+  Scenario: An API key belongs to its owner and needs a session
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    Given I generate a portal handle stored as "apiId"
+    And the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal
+    And the cloud API response status code should be 201
+    # Another user can neither see, rotate, revoke nor link the consumer's API key
+    When the portal administrator creates a resource at "/applications" on the managed API Portal stored as "adminAppId" with:
+      | displayName | Other User App        |
+      | description | Owned by another user |
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "keyId"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:keyId}"
+    When the portal administrator sends the API key route "regenerate" of the portal API "${CTX:apiId}" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 404
+    And the cloud API response should not report "key"
+    When the portal administrator sends a "POST" request to "/apis/${CTX:apiId}/api-keys/revoke" on the managed API Portal with:
+      | keyId | ${CTX:keyId} |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/apis/${CTX:apiId}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:keyId}      |
+      | appId | ${CTX:adminAppId} |
+    Then the cloud API response status code should be 404
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" item with "id" "${CTX:keyId}" should report:
+      | status | ACTIVE |
+      | appId  | null   |
+    # API key requests without a session are refused
+    When I send a "POST" request for "/api-portal/api/v0.9/apis/${CTX:apiId}/api-keys/generate" from the managed API Portal
+    Then the cloud API response status code should be 401
+    And the cloud API response should not report "key"
+    When I request "/api-portal/api/v0.9/api-keys" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
