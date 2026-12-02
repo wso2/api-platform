@@ -59,12 +59,15 @@ spec:
               The gateway-controller assigns a UUID id on first upload that the
               controller persists to .status.id. Usage, role and match cannot change after
               upload. A usage identity certificate is rotated in place with
-              PUT /certificates/{status.id} when its certificate or private key changes.
+              PUT /certificates/{status.id} when its certificate or private key changes. The
+              gateway cannot replace any other usage, so its certificate cannot change after
+              upload either; a changed Secret sets Programmed to False.
             properties:
               certificate:
                 description: |-
                   Certificate is the PEM-encoded X.509 certificate (single or bundle). For
-                  usage identity it is the chain presented to backends, leaf first.
+                  usage identity it is the chain presented to backends, leaf first. Only a
+                  usage identity certificate can change after upload.
                 properties:
                   value:
                     description: |-
@@ -321,7 +324,14 @@ spec:
         x-kubernetes-validations:
         - message: metadata.name must be at most 100 characters, the gateway's limit
             for certificate names
-          rule: self.metadata.name.size() <= 100
+          rule: has(self.status) || self.metadata.name.size() <= 100
+        - message: certificate cannot change after upload except for usage identity;
+            the gateway cannot replace it in place, so add a Certificate under a new
+            name
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.id) || oldSelf.status.id
+            == '''' || !has(self.spec) || !has(oldSelf.spec) || (has(self.spec.usage)
+            ? self.spec.usage : ''upstream'') == ''identity'' || self.spec.certificate
+            == oldSelf.spec.certificate'
     served: true
     storage: true
     subresources:
@@ -369,12 +379,15 @@ spec:
               The gateway-controller assigns a UUID id on first upload that the
               controller persists to .status.id. Usage, role and match cannot change after
               upload. A usage identity certificate is rotated in place with
-              PUT /certificates/{status.id} when its certificate or private key changes.
+              PUT /certificates/{status.id} when its certificate or private key changes. The
+              gateway cannot replace any other usage, so its certificate cannot change after
+              upload either; a changed Secret sets Programmed to False.
             properties:
               certificate:
                 description: |-
                   Certificate is the PEM-encoded X.509 certificate (single or bundle). For
-                  usage identity it is the chain presented to backends, leaf first.
+                  usage identity it is the chain presented to backends, leaf first. Only a
+                  usage identity certificate can change after upload.
                 properties:
                   value:
                     description: |-
@@ -631,7 +644,14 @@ spec:
         x-kubernetes-validations:
         - message: metadata.name must be at most 100 characters, the gateway's limit
             for certificate names
-          rule: self.metadata.name.size() <= 100
+          rule: has(self.status) || self.metadata.name.size() <= 100
+        - message: certificate cannot change after upload except for usage identity;
+            the gateway cannot replace it in place, so add a Certificate under a new
+            name
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.id) || oldSelf.status.id
+            == '''' || !has(self.spec) || !has(oldSelf.spec) || (has(self.spec.usage)
+            ? self.spec.usage : ''upstream'') == ''identity'' || self.spec.certificate
+            == oldSelf.spec.certificate'
     served: true
     storage: false
     subresources:

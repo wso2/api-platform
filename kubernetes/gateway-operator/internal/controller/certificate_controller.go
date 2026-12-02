@@ -18,10 +18,11 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"log/slog"
 
@@ -42,10 +43,13 @@ import (
 
 const (
 	certificateFinalizer = "gateway.api-platform.wso2.com/certificate-finalizer"
-	// certificateSecretFingerprintAnn records the Secrets behind a usage identity
-	// certificate's chain and key at the last successful deploy, so a Secret
-	// rotation (which does not bump metadata.generation) is pushed to the gateway.
-	certificateSecretFingerprintAnn = "gateway.api-platform.wso2.com/last-applied-certificate-secret-rv"
+	// certificateContentAnn holds a SHA-256 of the PEM the gateway was last sent (the
+	// certificate, plus the private key for usage identity). A Secret change does not
+	// bump metadata.generation, so it is compared against this to find one.
+	certificateContentAnn = "gateway.api-platform.wso2.com/last-applied-certificate-sha256"
+	// certificateContentUnresolved is the content fingerprint while a referenced
+	// Secret or key does not exist.
+	certificateContentUnresolved = "unresolved"
 )
 
 // CertificateReconciler reconciles Certificate CRs against the gateway-
@@ -88,7 +92,7 @@ func (r *CertificateReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // enqueueCertificatesReferencingSecret maps a Secret event to the Certificates in
 // the same namespace whose certificate or privateKey names that Secret. On list
 // failure it fails open by enqueueing every Certificate, so a transient cache
-// error cannot drop an identity rotation.
+// error cannot drop a Secret change.
 func enqueueCertificatesReferencingSecret(c client.Client, log *slog.Logger) handlerMapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		s, ok := obj.(*corev1.Secret)
@@ -159,32 +163,30 @@ func (a *certificateAdapter) GatewaySelectionKey(obj client.Object) (string, map
 
 // Deploy uploads the certificate on first deploy. Once status.id is set, a usage
 // identity certificate is rotated in place with PUT (which keeps its name, usage,
-// role and match); the gateway cannot update any other usage, so those stay as
-// first uploaded.
+// role and match). The gateway cannot update any other usage, so for those Deploy
+// only checks that the certificate still matches what was uploaded.
 func (a *certificateAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.Certificate)
 	usage := effectiveCertificateUsage(cr)
 
-	// The fingerprint is read before the values, so a Secret that changes while
-	// this deploy runs is seen as drift next time rather than missed.
-	fingerprint, fpErr := certificateSecretFingerprint(ctx, k8sClient, cr)
+	pem, privateKey, err := resolveCertificateContent(ctx, k8sClient, cr)
+	if err != nil {
+		return DeployResult{}, classifySecretSourceResolveError(err)
+	}
+	fingerprint := certificateContentFingerprint(pem, privateKey)
 
-	pem, err := secretsource.Resolve(ctx, k8sClient, "spec.certificate", cr.Spec.Certificate, cr.Namespace)
-	if err != nil {
-		return DeployResult{}, classifySecretSourceResolveError(err)
-	}
 	if cr.Status.Id != "" && usage != apiv1.CertificateUsageIdentity {
-		return DeployResult{Id: cr.Status.Id}, nil
-	}
-	privateKey, _, err := secretsource.ResolveOptional(ctx, k8sClient, "spec.privateKey", cr.Spec.PrivateKey, cr.Namespace)
-	if err != nil {
-		return DeployResult{}, classifySecretSourceResolveError(err)
+		// No record means an earlier operator uploaded it: what it resolves to now is
+		// taken as what the gateway has.
+		if uploaded := cr.GetAnnotations()[certificateContentAnn]; uploaded != "" && uploaded != fingerprint {
+			return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf(
+				"the certificate changed after it was uploaded, and the gateway cannot replace a usage %s certificate in place, so it still has the one first uploaded; "+
+					"add a Certificate under a new name for the new certificate, move any API that names this one to it, and delete this one", usage)}
+		}
+		return DeployResult{Id: cr.Status.Id, Fingerprint: fingerprint}, nil
 	}
 	if usage == apiv1.CertificateUsageIdentity && privateKey == "" {
 		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("spec.privateKey is required for usage identity")}
-	}
-	if fpErr != nil {
-		return DeployResult{}, &gatewayclient.RetryableError{Err: fmt.Errorf("read certificate Secrets: %w", fpErr)}
 	}
 
 	if cr.Status.Id != "" {
@@ -238,45 +240,57 @@ func (a *certificateAdapter) Delete(ctx context.Context, gatewayEndpoint string,
 	return gatewayclient.DeleteCertificate(ctx, gatewayEndpoint, cr.Status.Id, authFn)
 }
 
-// certificateSecretFingerprint identifies the Secret versions behind a usage
-// identity certificate's chain and key. It is empty for other usages, which the
-// gateway cannot update in place.
-func certificateSecretFingerprint(ctx context.Context, c client.Client, cr *apiv1.Certificate) (string, error) {
-	if effectiveCertificateUsage(cr) != apiv1.CertificateUsageIdentity {
-		return "", nil
+// resolveCertificateContent resolves the PEM a Certificate sends to the gateway: the
+// certificate, and the private key (empty for any usage but identity).
+func resolveCertificateContent(ctx context.Context, c client.Client, cr *apiv1.Certificate) (string, string, error) {
+	pem, err := secretsource.Resolve(ctx, c, "spec.certificate", cr.Spec.Certificate, cr.Namespace)
+	if err != nil {
+		return "", "", err
 	}
-	refs := []struct {
-		field string
-		src   *apiv1.SecretValueSource
-	}{
-		{"certificate", &cr.Spec.Certificate},
-		{"privateKey", cr.Spec.PrivateKey},
+	privateKey, _, err := secretsource.ResolveOptional(ctx, c, "spec.privateKey", cr.Spec.PrivateKey, cr.Namespace)
+	if err != nil {
+		return "", "", err
 	}
-	parts := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		if ref.src == nil || ref.src.ValueFrom == nil {
-			continue
-		}
-		vf := ref.src.ValueFrom
-		var sec corev1.Secret
-		if err := c.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: vf.Name}, &sec); err != nil {
-			return "", err
-		}
-		parts = append(parts, fmt.Sprintf("%s=%s/%s@%s", ref.field, vf.Name, vf.Key, sec.ResourceVersion))
-	}
-	return strings.Join(parts, ";"), nil
+	return pem, privateKey, nil
 }
 
+// certificateContentFingerprint is a SHA-256 over the PEM sent to the gateway. Only
+// the digest is stored, never the material.
+func certificateContentFingerprint(pem, privateKey string) string {
+	h := sha256.New()
+	h.Write([]byte(pem))
+	h.Write([]byte{0})
+	h.Write([]byte(privateKey))
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// observeExternalDeps fingerprints the content the Certificate resolves to. A Secret
+// or key that does not exist is a state of its own rather than an error, so a deploy
+// that failed on it is retried once it is created.
+func (a *certificateAdapter) observeExternalDeps(ctx context.Context, c client.Client, obj client.Object) (string, error) {
+	pem, privateKey, err := resolveCertificateContent(ctx, c, obj.(*apiv1.Certificate))
+	if err != nil {
+		var nonRetryable *gatewayclient.NonRetryableError
+		if errors.As(classifySecretSourceResolveError(err), &nonRetryable) {
+			return certificateContentUnresolved, nil
+		}
+		return "", err
+	}
+	return certificateContentFingerprint(pem, privateKey), nil
+}
+
+// needsRedeployForExternalDeps reports a Secret whose content differs from what was
+// last sent. Deploy then rotates a usage identity certificate, and reports any other
+// usage as changed after upload.
 func (a *certificateAdapter) needsRedeployForExternalDeps(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
-	cr := obj.(*apiv1.Certificate)
-	fp, err := certificateSecretFingerprint(ctx, c, cr)
+	fp, err := a.observeExternalDeps(ctx, c, obj)
 	if err != nil {
 		return false, err
 	}
-	if fp == "" {
+	if fp == certificateContentUnresolved {
 		return false, nil
 	}
-	return obj.GetAnnotations()[certificateSecretFingerprintAnn] != fp, nil
+	return obj.GetAnnotations()[certificateContentAnn] != fp, nil
 }
 
 func (a *certificateAdapter) onExternalDepsApplied(ctx context.Context, c client.Client, obj client.Object, fingerprint string) error {
@@ -287,7 +301,7 @@ func (a *certificateAdapter) onExternalDepsApplied(ctx context.Context, c client
 	if err := c.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, &latest); err != nil {
 		return err
 	}
-	if latest.GetAnnotations()[certificateSecretFingerprintAnn] == fingerprint {
+	if latest.GetAnnotations()[certificateContentAnn] == fingerprint {
 		return nil
 	}
 	base := latest.DeepCopy()
@@ -295,7 +309,7 @@ func (a *certificateAdapter) onExternalDepsApplied(ctx context.Context, c client
 	for k, v := range latest.GetAnnotations() {
 		ann[k] = v
 	}
-	ann[certificateSecretFingerprintAnn] = fingerprint
+	ann[certificateContentAnn] = fingerprint
 	latest.SetAnnotations(ann)
 	return c.Patch(ctx, &latest, client.MergeFrom(base))
 }

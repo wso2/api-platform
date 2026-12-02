@@ -50,6 +50,9 @@ const (
 	ResourceStatusProcessing ResourceTrackingStatus = "Processing"
 	ResourceStatusRetrying   ResourceTrackingStatus = "Retrying"
 	ResourceStatusDeployed   ResourceTrackingStatus = "Deployed"
+	// ResourceStatusFailed is a terminal failure at the entry's generation. Unlike
+	// Deployed, a status that has not caught up with it is not a success to re-write.
+	ResourceStatusFailed ResourceTrackingStatus = "Failed"
 )
 
 // ResourceTrackingEntry mirrors APITrackingEntry but is decoupled from the
@@ -75,6 +78,16 @@ type ResourceTrackingEntry struct {
 	// CertificatesObserved is the state of the certificates the resource names when
 	// the latest deployment attempt called the gateway (certificateDependent adapters).
 	CertificatesObserved certificateObservation
+	// ExternalDepsObserved is the external-dependency fingerprint when the latest
+	// deployment attempt called the gateway (externalDepsObserver adapters).
+	ExternalDepsObserved externalDepsObservation
+}
+
+// externalDepsObservation is an externalDepsObserver fingerprint taken by a
+// deployment attempt. Recorded is false until one is taken.
+type externalDepsObservation struct {
+	Recorded    bool
+	Fingerprint string
 }
 
 // ResourceTracker is the shared in-memory tracker used by the generic
@@ -257,6 +270,15 @@ type externalDepsDrifter interface {
 	onExternalDepsApplied(ctx context.Context, c client.Client, obj client.Object, fingerprint string) error
 }
 
+// externalDepsObserver is implemented by adapters whose deployment can fail on an
+// external dependency, such as a Secret created after the resource, that a later
+// change fixes without a metadata.generation bump.
+type externalDepsObserver interface {
+	// observeExternalDeps fingerprints the dependencies. One that does not exist is
+	// part of the fingerprint, not an error.
+	observeExternalDeps(ctx context.Context, c client.Client, obj client.Object) (string, error)
+}
+
 func deploymentAlreadySyncedToGeneration(status *apiv1.ResourceStatus, generation int64) bool {
 	if status == nil {
 		return false
@@ -374,6 +396,32 @@ func (r *GenericReconciler) decideAndProcess(
 		}
 	}
 
+	// A deployment that failed on an external dependency, such as a Secret that did not
+	// exist yet, is retried once that dependency changes. Without an observation from the
+	// failed attempt (the operator restarted since), it is retried once to take one.
+	if obs, ok := r.Adapter.(externalDepsObserver); ok && deployRejectedAt(r.Adapter.GetStatus(obj).Conditions, crGeneration) {
+		retry := &ResourceTrackingEntry{Generation: crGeneration, Status: ResourceStatusRetrying}
+		if hasEntry && entry != nil && entry.Generation == crGeneration {
+			retry.ExternalDepsObserved = entry.ExternalDepsObserved
+			retry.GatewayObserved = entry.GatewayObserved
+			retry.CertificatesObserved = entry.CertificatesObserved
+		}
+		now, err := obs.observeExternalDeps(ctx, r.Client, obj)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !retry.ExternalDepsObserved.Recorded || now != retry.ExternalDepsObserved.Fingerprint {
+			log.Info("an external dependency changed after this resource failed; retrying deployment",
+				slog.String("name", obj.GetName()),
+				slog.Int64("generation", crGeneration))
+			if hasEntry && entry != nil {
+				retry.Id = entry.Id
+			}
+			r.Tracker.Set(trackingKey, retry)
+			return r.processDeployment(ctx, obj, trackingKey, crGeneration)
+		}
+	}
+
 	if crGeneration > statusObservedGen {
 		if hasEntry {
 			if entry.Generation == crGeneration {
@@ -403,6 +451,13 @@ func (r *GenericReconciler) decideAndProcess(
 						return r.handleDeploymentSuccess(ctx, obj, trackingKey, entry, entry.GatewayKey)
 					}
 					log.Debug("deployment and status in sync with tracker",
+						slog.String("name", obj.GetName()),
+						slog.Int64("generation", crGeneration))
+					return ctrl.Result{}, nil
+				case ResourceStatusFailed:
+					// The cache can still show this attempt's Pending status after its failure
+					// was written; waiting keeps that from being reported as a success.
+					log.Debug("deployment failed at this generation; waiting for its status",
 						slog.String("name", obj.GetName()),
 						slog.Int64("generation", crGeneration))
 					return ctrl.Result{}, nil
@@ -439,10 +494,12 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	retryCount := 0
 	var previouslyObserved gatewayObservation
 	var previousCertificates certificateObservation
+	var previousExternalDeps externalDepsObservation
 	if hasExisting && existingEntry.Generation == generation {
 		retryCount = existingEntry.RetryCount
 		previouslyObserved = existingEntry.GatewayObserved
 		previousCertificates = existingEntry.CertificatesObserved
+		previousExternalDeps = existingEntry.ExternalDepsObserved
 		if !existingEntry.NextRetryTime.IsZero() {
 			wait := time.Until(existingEntry.NextRetryTime)
 			if wait > 0 {
@@ -463,6 +520,7 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 		RetryCount:           retryCount,
 		GatewayObserved:      previouslyObserved,
 		CertificatesObserved: previousCertificates,
+		ExternalDepsObserved: previousExternalDeps,
 	}
 	r.Tracker.Set(trackingKey, entry)
 
@@ -482,6 +540,10 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	observed.GatewayObserved = observeGateway(ctx, r.Client, gateway)
 	if dep, ok := r.Adapter.(certificateDependent); ok {
 		observed.CertificatesObserved = observeCertificates(ctx, r.Client, dep.certificateRefs(obj))
+	}
+	if obs, ok := r.Adapter.(externalDepsObserver); ok {
+		fp, err := obs.observeExternalDeps(ctx, r.Client, obj)
+		observed.ExternalDepsObserved = externalDepsObservation{Recorded: err == nil, Fingerprint: fp}
 	}
 	entry = &observed
 	r.Tracker.Set(trackingKey, entry)
@@ -620,7 +682,7 @@ func (r *GenericReconciler) handleRetryableError(ctx context.Context, obj client
 		}); updateErr != nil {
 			return ctrl.Result{}, updateErr
 		}
-		entry.Status = ResourceStatusDeployed
+		entry.Status = ResourceStatusFailed
 		entry.GatewayDeploySucceeded = false
 		r.Tracker.Set(trackingKey, entry)
 		return ctrl.Result{}, nil
@@ -676,7 +738,7 @@ func (r *GenericReconciler) handleNonRetryableError(ctx context.Context, obj cli
 		return ctrl.Result{}, updateErr
 	}
 
-	entry.Status = ResourceStatusDeployed
+	entry.Status = ResourceStatusFailed
 	entry.GatewayDeploySucceeded = false
 	r.Tracker.Set(trackingKey, entry)
 	return ctrl.Result{}, nil

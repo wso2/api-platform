@@ -78,7 +78,9 @@ type CertificateMatch struct {
 // The gateway-controller assigns a UUID id on first upload that the
 // controller persists to .status.id. Usage, role and match cannot change after
 // upload. A usage identity certificate is rotated in place with
-// PUT /certificates/{status.id} when its certificate or private key changes.
+// PUT /certificates/{status.id} when its certificate or private key changes. The
+// gateway cannot replace any other usage, so its certificate cannot change after
+// upload either; a changed Secret sets Programmed to False.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.privateKey) == ((has(self.usage) ? self.usage : 'upstream') == 'identity')",message="privateKey is required for usage identity and not allowed for any other usage"
 // +kubebuilder:validation:XValidation:rule="!has(self.privateKey) || has(self.privateKey.valueFrom)",message="privateKey must come from a Secret (valueFrom); an inline value is not allowed"
@@ -96,7 +98,8 @@ type CertificateSpec struct {
 	DisplayName string `json:"displayName"`
 
 	// Certificate is the PEM-encoded X.509 certificate (single or bundle). For
-	// usage identity it is the chain presented to backends, leaf first.
+	// usage identity it is the chain presented to backends, leaf first. Only a
+	// usage identity certificate can change after upload.
 	// +kubebuilder:validation:Required
 	Certificate SecretValueSource `json:"certificate"`
 
@@ -139,7 +142,11 @@ type CertificateSpec struct {
 //+kubebuilder:printcolumn:name="Usage",type=string,JSONPath=`.spec.usage`
 //+kubebuilder:printcolumn:name="Role",type=string,JSONPath=`.spec.role`
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-//+kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 100",message="metadata.name must be at most 100 characters, the gateway's limit for certificate names"
+// The API server drops status on create, so the name rule checks new resources only
+// and a Certificate stored before the rule existed stays writable. The certificate
+// rule applies once the operator has uploaded the certificate (status.id is set).
+//+kubebuilder:validation:XValidation:rule="has(self.status) || self.metadata.name.size() <= 100",message="metadata.name must be at most 100 characters, the gateway's limit for certificate names"
+//+kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.id) || oldSelf.status.id == '' || !has(self.spec) || !has(oldSelf.spec) || (has(self.spec.usage) ? self.spec.usage : 'upstream') == 'identity' || self.spec.certificate == oldSelf.spec.certificate",message="certificate cannot change after upload except for usage identity; the gateway cannot replace it in place, so add a Certificate under a new name"
 
 // Certificate is the Schema for the certificates API.
 type Certificate struct {

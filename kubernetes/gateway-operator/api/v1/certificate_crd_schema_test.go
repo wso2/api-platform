@@ -341,3 +341,93 @@ func TestCertificateCRDUpdates(t *testing.T) {
 		}
 	}
 }
+
+// withStatusID sets status.id, as the operator does after uploading the certificate.
+func withStatusID(obj map[string]interface{}) map[string]interface{} {
+	obj["status"] = map[string]interface{}{"id": "550e8400-e29b-41d4-a716-446655440000"}
+	return obj
+}
+
+// TestCertificateCRDNameRuleSparesStoredObjects covers a Certificate stored before
+// the 100-character rule existed: once the operator has written its status it stays
+// writable, so its finalizer can be removed. On create the API server drops status,
+// so a new long name is still rejected (TestCertificateCRDRejectsInvalidSpecs).
+func TestCertificateCRDNameRuleSparesStoredObjects(t *testing.T) {
+	adm := loadCRDAdmission(t, certificatesCRDFile)
+	for version := range adm.versions {
+		old := withStatusID(objFromYAML(t, legacyUpstreamCertificate))
+		old["metadata"].(map[string]interface{})["name"] = strings.Repeat("a", 120)
+		obj := withStatusID(objFromYAML(t, legacyUpstreamCertificate))
+		obj["metadata"].(map[string]interface{})["name"] = strings.Repeat("a", 120)
+		obj["metadata"].(map[string]interface{})["labels"] = map[string]interface{}{"team": "billing"}
+		if errs := adm.admit(version, obj, old); len(errs) > 0 {
+			t.Errorf("%s rejected an update to a stored long-named Certificate: %v", version, errs.ToAggregate())
+		}
+	}
+}
+
+// TestCertificateCRDCertificateIsFixedAfterUpload covers the rule that only a usage
+// identity certificate can change once uploaded: the gateway cannot replace the others.
+func TestCertificateCRDCertificateIsFixedAfterUpload(t *testing.T) {
+	adm := loadCRDAdmission(t, certificatesCRDFile)
+	renewed := map[string]interface{}{"valueFrom": map[string]interface{}{"name": "renewed", "key": "tls.crt"}}
+	cases := map[string]struct {
+		doc      string
+		uploaded bool
+		mutate   func(obj map[string]interface{})
+		wantErr  string // empty: the update is accepted
+	}{
+		"upstream certificate after upload": {
+			doc: legacyUpstreamCertificate, uploaded: true,
+			mutate:  func(o map[string]interface{}) { spec(o)["certificate"] = renewed },
+			wantErr: "certificate cannot change after upload except for usage identity",
+		},
+		"downstream certificate after upload": {
+			doc: downstreamCertificate, uploaded: true,
+			mutate:  func(o map[string]interface{}) { spec(o)["certificate"] = map[string]interface{}{"value": "pem"} },
+			wantErr: "certificate cannot change after upload except for usage identity",
+		},
+		"relay certificate after upload": {
+			doc: downstreamRelayCertificate, uploaded: true,
+			mutate:  func(o map[string]interface{}) { spec(o)["certificate"] = renewed },
+			wantErr: "certificate cannot change after upload except for usage identity",
+		},
+		"upstream certificate before upload": {
+			doc:    legacyUpstreamCertificate,
+			mutate: func(o map[string]interface{}) { spec(o)["certificate"] = renewed },
+		},
+		"identity certificate after upload": {
+			doc: identityCertificate, uploaded: true,
+			mutate: func(o map[string]interface{}) {
+				spec(o)["certificate"] = renewed
+				spec(o)["privateKey"] = map[string]interface{}{"valueFrom": map[string]interface{}{"name": "renewed", "key": "tls.key"}}
+			},
+		},
+		"displayName after upload": {
+			doc: downstreamCertificate, uploaded: true,
+			mutate: func(o map[string]interface{}) { spec(o)["displayName"] = "renamed" },
+		},
+	}
+	for name, tc := range cases {
+		for version := range adm.versions {
+			t.Run(name+"/"+version, func(t *testing.T) {
+				old := objFromYAML(t, tc.doc)
+				obj := objFromYAML(t, tc.doc)
+				if tc.uploaded {
+					withStatusID(old)
+					withStatusID(obj)
+				}
+				tc.mutate(obj)
+				errs := adm.admit(version, obj, old)
+				switch {
+				case tc.wantErr == "" && len(errs) > 0:
+					t.Fatalf("rejected: %v", errs.ToAggregate())
+				case tc.wantErr != "" && len(errs) == 0:
+					t.Fatalf("accepted, want an error containing %q", tc.wantErr)
+				case tc.wantErr != "" && !strings.Contains(errs.ToAggregate().Error(), tc.wantErr):
+					t.Fatalf("got %v, want an error containing %q", errs.ToAggregate(), tc.wantErr)
+				}
+			})
+		}
+	}
+}

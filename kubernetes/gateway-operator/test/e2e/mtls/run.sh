@@ -37,8 +37,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORK=${MTLS_E2E_WORKDIR:-$(mktemp -d)}
 PKI=$WORK/pki
 RESULTS=$WORK/results.tsv
-: >"$RESULTS"
 mkdir -p "$WORK"
+: >"$RESULTS"
 PHASES=${PHASES:-setup pool client lifecycle relay upstream admission variant dedicated cleanup}
 G1=mtls-g1
 G2=mtls-g2
@@ -443,6 +443,22 @@ lifecycle() {
   certificate race-ca $G1 pem-ca-a "  usage: downstream"
   check_programmed C-19 "the Certificate is uploaded afterwards" "$GWCERT" race-ca
   check_programmed C-20 "the RestApi is deployed once its Certificate exists, without being edited" restapi race
+
+  # A client authority whose Secret changes after upload. The gateway can't replace it,
+  # so the Certificate reports the change and the gateway keeps the first upload.
+  secret pem-swap-ca ca-a
+  certificate swap-ca $G1 pem-swap-ca "  usage: downstream"
+  restapi swap $G1 "$(h1 swap)" "$(accept '{"accept":[{"ca":"swap-ca"}]}')"
+  check_programmed C-21 "client authority swap-ca uploaded" "$GWCERT" swap-ca
+  settle C-22 "swap-ca holds partner A's authority: client-valid -> 200" 200 -- host="$(h1 swap)" path=/swap/hello cert=client-valid
+  secret pem-swap-ca ca-b
+  check_rejected C-23 "its Secret changed to partner B's authority: Programmed False" "$GWCERT" swap-ca "changed after it was uploaded"
+  check C-24 "the gateway keeps the first upload: client-valid -> 200" 200 -- host="$(h1 swap)" path=/swap/hello cert=client-valid
+  check C-25 "the changed Secret is not trusted: client-wrong-ca -> 401" 401 -- host="$(h1 swap)" path=/swap/hello cert=client-wrong-ca
+  secret pem-swap-ca ca-a
+  check_programmed C-26 "restoring the Secret makes it Programmed again" "$GWCERT" swap-ca
+  kc -n "$NS" delete restapi swap >/dev/null
+  kc -n "$NS" delete "$GWCERT" swap-ca --timeout=120s >/dev/null || true
 }
 
 # ===================================================================== relay
@@ -610,6 +626,16 @@ EOF
   check_programmed E-17b "the Agent is deployed once the identity is uploaded, without being edited" agent agent-race
   kc -n "$NS" delete agent agent-race >/dev/null
 
+  # An identity applied before its Secret exists, as when it is applied together with
+  # the cert-manager Certificate that issues the Secret.
+  certificate late-id $G1 pem-late-id "  usage: identity
+  privateKey:
+    valueFrom: {name: pem-late-id, key: tls.key}"
+  check_rejected E-17c "identity applied before its Secret: not uploaded while the Secret is missing" "$GWCERT" late-id '"pem-late-id" not found'
+  secret pem-late-id gw-identity-v1 with-key
+  check_programmed E-17d "uploaded once the Secret exists, without the Certificate being edited" "$GWCERT" late-id
+  kc -n "$NS" delete "$GWCERT" late-id --timeout=120s >/dev/null || true
+
   # Rotation: renew the identity's Secret; the operator PUTs it in place.
   local id_before id_after
   id_before=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.id}')
@@ -628,6 +654,30 @@ EOF
   fi
   kc -n "$NS" rollout restart deploy/echo >/dev/null && kc -n "$NS" rollout status deploy/echo --timeout=120s >/dev/null
   settle E-19 "new backend connections present the renewed identity" 200 'has=client=CN=gw-identity-v2' -- scheme=http path=/up-full/hello
+
+  # Rotation from a certificate Secret and a key Secret renewed one after the other: the
+  # first renewal leaves a key that no longer matches, and the second one completes it.
+  secret pem-split-crt gw-identity-v1
+  secret pem-split-key gw-identity-v1 with-key
+  certificate split-id $G1 pem-split-crt "  usage: identity
+  privateKey:
+    valueFrom: {name: pem-split-key, key: tls.key}"
+  restapi_yaml up-split $G1 - '[]' "" "$REF" "  upstreamDefinitions: $(def b "$M" '{"identity":"split-id","trustedCAs":["backend-ca"]}')" | apply
+  check_programmed E-19a "identity from separate certificate and key Secrets uploaded" "$GWCERT" split-id
+  settle E-19b "the backend verifies it" 200 'has=client=CN=gw-identity-v1' -- scheme=http path=/up-split/hello
+  secret pem-split-crt gw-identity-v2
+  check_rejected E-19c "certificate Secret renewed first: the gateway rejects the rotation" "$GWCERT" split-id "status 400"
+  secret pem-split-key gw-identity-v2 with-key
+  check_programmed E-19d "key Secret renewed: the rotation is retried without the Certificate being edited" "$GWCERT" split-id
+  if mgmt $G1 /certificates | jq -e '.certificates[] | select(.name=="split-id") | .subject=="CN=gw-identity-v2"' >/dev/null; then
+    record PASS E-19e "the gateway holds the renewed identity"
+  else
+    record FAIL E-19e "the gateway holds the renewed identity" "$(mgmt $G1 /certificates | jq -c '.certificates[] | select(.name=="split-id")')"
+  fi
+  kc -n "$NS" rollout restart deploy/echo >/dev/null && kc -n "$NS" rollout status deploy/echo --timeout=120s >/dev/null
+  settle E-19f "new backend connections present the renewed identity" 200 'has=client=CN=gw-identity-v2' -- scheme=http path=/up-split/hello
+  kc -n "$NS" delete restapi up-split >/dev/null
+  kc -n "$NS" delete "$GWCERT" split-id --timeout=120s >/dev/null || true
 
   kc -n "$NS" delete "$GWCERT" gw-id --wait=false >/dev/null
   sleep 20
@@ -652,6 +702,12 @@ admission() {
   out=$(kc -n "$NS" patch "$GWCERT" backend-ca --type=merge -p '{"spec":{"usage":"upstream","displayName":"renamed"}}' --dry-run=server 2>&1) || true
   case "$out" in *patched*) record PASS A-05 "existing CR: explicit usage upstream and a displayName change are accepted" ;;
   *) record FAIL A-05 "existing CR: explicit usage upstream and a displayName change are accepted" "$out" ;; esac
+  check_patch_rejected A-26 "an uploaded client authority's certificate cannot change" "certificate cannot change after upload except for usage identity" \
+    "$GWCERT" partner-a '{"spec":{"certificate":{"valueFrom":{"name":"pem-ca-b","key":"tls.crt"}}}}'
+  out=$(kc -n "$NS" patch "$GWCERT" default-id --type=merge --dry-run=server 2>&1 \
+    -p '{"spec":{"certificate":{"valueFrom":{"name":"pem-gw-identity-v1","key":"tls.crt"}},"privateKey":{"valueFrom":{"name":"pem-gw-identity-v1","key":"tls.key"}}}}') || true
+  case "$out" in *patched*) record PASS A-27 "an uploaded identity can switch to other Secrets" ;;
+  *) record FAIL A-27 "an uploaded identity can switch to other Secrets" "$out" ;; esac
   cr() { # cr <name> <spec-lines>
     printf 'apiVersion: gateway.api-platform.wso2.com/v1\nkind: Certificate\nmetadata: {name: %s, namespace: %s}\nspec:\n  displayName: x\n  certificate: {value: "-----BEGIN CERTIFICATE-----"}\n%s\n' "$1" "$NS" "$2"
   }
