@@ -1060,3 +1060,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "GraphQL, WebSocket, WebSub and SOAP portal APIs are managed with their own definitions and refused without one"
+  - id: ID_APIP_PORTAL_113
+    title: "A view lists only the portal APIs that carry its label, and an API with no labels is in no view; an API's page, Markdown and specification and an MCP server's page are served only by a view that holds its label, including after the view drops it; and every API type is listed under APIs with its own badge, MCP servers only under MCP Servers."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-006, with the portal administrator for the publisher
+      # and the administrator. A view's pages are opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A view lists and serves only the portal APIs and MCP servers that carry its label"

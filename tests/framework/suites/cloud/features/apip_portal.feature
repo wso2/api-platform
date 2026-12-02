@@ -4480,6 +4480,154 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | type | GRAPHQL |
     Then the cloud API response status code should be 200
 
+  # The cloud counterpart of on-premises APIP-006, with the portal administrator for the publisher
+  # and the administrator. A view's API pages are opened with the consumer's session, since a
+  # managed portal sends a visitor without one to sign in; an API's Markdown and specification are
+  # public. Every hidden page is paired with the same page served by the view that holds the API's
+  # label. The organisation's own view is never changed here.
+  @ID_APIP_PORTAL_113 @layer:inherited
+  Scenario: A view lists and serves only the portal APIs and MCP servers that carry its label
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # A view's API listing holds only the APIs that carry its label
+    Given the portal administrator creates a resource at "/labels" on the managed API Portal stored as "includedLabel" with:
+      | displayName | Included Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "filteredViewId" with:
+      | displayName | Filtered View            |
+      | labels      | ["${CTX:includedLabel}"] |
+    And I generate a portal handle stored as "labelledApiId"
+    And I generate a portal handle stored as "unlabelledApiId"
+    And the portal administrator creates the portal API "${CTX:labelledApiId}" with definition "rest" on the managed API Portal with:
+      | labels | ["${CTX:includedLabel}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:unlabelledApiId}" with definition "rest" on the managed API Portal with:
+      | labels | [] |
+    And the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:filteredViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:labelledApiId}"
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:unlabelledApiId}"
+    # Listing without a view covers the APIs every view shows, so an API with no labels is in none.
+    Then the portal administrator's portal API listing should contain "${CTX:labelledApiId}" across all pages
+    And the portal administrator's portal API listing should not contain "${CTX:unlabelledApiId}" across all pages
+    When the portal administrator sends a "GET" request to "/apis?name=${CTX:unlabelledApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:unlabelledApiId}"
+    # An API's page, Markdown and specification are served only by a view that holds its label
+    Given the portal administrator creates a resource at "/labels" on the managed API Portal stored as "pageLabel" with:
+      | displayName | Page Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "pageViewId" with:
+      | displayName | Page View            |
+      | labels      | ["${CTX:pageLabel}"] |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "outsideViewId" with:
+      | displayName | Outside View |
+    And I generate a portal handle stored as "pageApiId"
+    And I generate a portal handle stored as "missingApiId"
+    And the portal administrator creates the portal API "${CTX:pageApiId}" with definition "rest" on the managed API Portal with:
+      | labels | ["${CTX:pageLabel}"] |
+    And the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:pageViewId}/api/${CTX:pageApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:pageViewId}/api/${CTX:pageApiId}.md" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:pageViewId}/api/${CTX:pageApiId}/docs/specification.json" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:outsideViewId}/api/${CTX:pageApiId}" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:outsideViewId}/api/${CTX:pageApiId}.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:outsideViewId}/api/${CTX:pageApiId}/docs/specification.json" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:pageViewId}/api/${CTX:missingApiId}" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:pageViewId}" on the managed API Portal
+    Then the cloud API response's "list" should hold an item with "id" "${CTX:pageApiId}"
+    When the portal administrator sends a "PUT" request to "/views/${CTX:pageViewId}" on the managed API Portal with:
+      | displayName | Page View |
+      | labels      | []        |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:pageViewId}" on the managed API Portal
+    Then the cloud API response's "list" should not hold an item with "id" "${CTX:pageApiId}"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:pageViewId}/api/${CTX:pageApiId}" from the managed API Portal
+    Then the cloud API response status code should be 404
+    # An MCP server's page is served only by a view that holds its label
+    Given the portal administrator creates a resource at "/labels" on the managed API Portal stored as "mcpLabel" with:
+      | displayName | MCP Page Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "mcpViewId" with:
+      | displayName | MCP Page View       |
+      | labels      | ["${CTX:mcpLabel}"] |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "mcpOutsideViewId" with:
+      | displayName | MCP Outside View |
+    And I generate a portal handle stored as "labelledMcpId"
+    And the portal administrator creates the portal MCP server "${CTX:labelledMcpId}" on the managed API Portal with:
+      | labels | ["${CTX:mcpLabel}"] |
+    And the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:mcpViewId}/mcp/${CTX:labelledMcpId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:mcpOutsideViewId}/mcp/${CTX:labelledMcpId}" from the managed API Portal
+    Then the cloud API response status code should be 404
+    # Every API type is listed under APIs with its own badge, and MCP servers only under MCP Servers
+    Given I generate a portal handle stored as "typesTag"
+    And I generate a portal handle stored as "restId"
+    And I generate a portal handle stored as "graphqlId"
+    And I generate a portal handle stored as "wsId"
+    And I generate a portal handle stored as "websubId"
+    And I generate a portal handle stored as "soapId"
+    And I generate a portal handle stored as "mcpId"
+    And the portal administrator creates the portal API "${CTX:restId}" with definition "rest" on the managed API Portal with:
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:graphqlId}" with definition "graphql" on the managed API Portal with:
+      | type | GRAPHQL             |
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:wsId}" with definition "websocket" on the managed API Portal with:
+      | type | WS                  |
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:websubId}" with definition "websub" on the managed API Portal with:
+      | type | WEBSUB              |
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:soapId}" with definition "soap" on the managed API Portal with:
+      | type | SOAP                |
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal MCP server "${CTX:mcpId}" on the managed API Portal with:
+      | tags | ["${CTX:typesTag}"] |
+    And the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis?query=${CTX:typesTag}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "apiCard-${CTX:restId}"
+    And the portal answer should contain "apiCard-${CTX:graphqlId}"
+    And the portal answer should contain "apiCard-${CTX:wsId}"
+    And the portal answer should contain "apiCard-${CTX:websubId}"
+    And the portal answer should contain "apiCard-${CTX:soapId}"
+    And the portal answer should not contain "apiCard-${CTX:mcpId}"
+    And the portal answer should contain "dp-badge--rest"
+    And the portal answer should contain "dp-badge--graphql"
+    And the portal answer should contain "dp-badge--ws"
+    And the portal answer should contain "dp-badge--soap"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/mcps?query=${CTX:typesTag}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "apiCard-${CTX:mcpId}"
+    And the portal answer should not contain "apiCard-${CTX:restId}"
+    And the portal answer should not contain "apiCard-${CTX:soapId}"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:soapId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "dp-badge--soap"
+    And the portal answer should contain "bi-download"
+    And the portal answer should not contain "/api/${CTX:soapId}/docs/specification"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:soapId}/docs/specification.xml" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "schemas.xmlsoap.org/wsdl"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:restId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "/api/${CTX:restId}/docs/specification"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

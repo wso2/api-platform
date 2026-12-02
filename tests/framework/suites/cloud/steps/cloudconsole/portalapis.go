@@ -47,6 +47,9 @@ const (
 
 	portalRESTDefinition = `{"openapi":"3.0.3","info":{"title":"Fixture API","version":"1.0.0"},` +
 		`"paths":{"/ping":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
+
+	// portalMCPDefinition is the on-premises suite's MCP server definition: one tool.
+	portalMCPDefinition = "- type: TOOL\n  name: ping\n  description: Health check tool.\n  inputSchema:\n    type: object\n    properties: {}\n"
 )
 
 // registerPortalAPISteps binds the steps for an API the portal administrator creates on the portal
@@ -56,6 +59,9 @@ func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 		s.createPortalAPI)
 	sc.Step(`^the (portal administrator|consumer) (creates|updates) the portal API "([^"]*)" with definition "([^"]*)" on the managed API Portal with:$`,
 		s.writePortalAPIWith)
+	sc.Step(`^the portal administrator creates the portal MCP server "([^"]*)" on the managed API Portal with:$`, s.createPortalMCPServer)
+	sc.Step(`^the (portal administrator|consumer)'s portal API listing should (contain|not contain) "([^"]*)" across all pages$`,
+		s.assertPortalAPIListing)
 	sc.Step(`^the (portal administrator|consumer) (POST|PUT)s API content "([^"]*)" for the portal API "([^"]*)" on the managed API Portal$`,
 		s.uploadPortalAPIContent)
 	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal with header "([^"]*)" set to "([^"]*)"$`,
@@ -67,7 +73,48 @@ func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 // may be a refusal. The id is the scenario's, so the API is registered for cleanup before the call
 // and dropped again when the portal refuses it.
 func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox string) error {
-	return s.writePortalAPI(ctx, "portal administrator", http.MethodPost, id, definition, sandbox, nil)
+	return s.writePortalAPI(ctx, "portal administrator", http.MethodPost, "/apis", id, definition, sandbox, nil)
+}
+
+// createPortalMCPServer creates an MCP server on the portal as the portal administrator, with the
+// MCP definition and the table's fields over the usual metadata.
+func (s *Steps) createPortalMCPServer(ctx context.Context, id string, table *godog.Table) error {
+	overrides, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	if _, typed := overrides["type"]; !typed {
+		overrides["type"] = "MCP"
+	}
+	return s.writePortalAPI(ctx, "portal administrator", http.MethodPost, "/mcp-servers", id, "mcp", "", overrides)
+}
+
+// assertPortalAPIListing checks whether a portal API is in the actor's API listing, reading every
+// page of it.
+func (s *Steps) assertPortalAPIListing(ctx context.Context, actor, verdict, id string) error {
+	id, err := expandCloudValue(ctx, id)
+	if err != nil {
+		return err
+	}
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return err
+	}
+	items, _, err := listPages(ctx, browser.apiRequest, "/apis", nil)
+	if err != nil {
+		return fmt.Errorf("listing the portal APIs: %w", err)
+	}
+	listed := false
+	for _, item := range items {
+		if itemID, _ := item["id"].(string); itemID == id {
+			listed = true
+			break
+		}
+	}
+	if listed != (verdict == "contain") {
+		return fmt.Errorf("the %s's portal API listing of %d APIs should %s %q", actor, len(items), verdict, id)
+	}
+	return nil
 }
 
 // writePortalAPIWith creates or updates a portal API, as the portal administrator or the consumer,
@@ -83,13 +130,13 @@ func (s *Steps) writePortalAPIWith(ctx context.Context, actor, verb, id, definit
 	}
 	sandbox, _ := overrides["sandboxURL"].(string)
 	delete(overrides, "sandboxURL")
-	return s.writePortalAPI(ctx, actor, method, id, definition, sandbox, overrides)
+	return s.writePortalAPI(ctx, actor, method, "/apis", id, definition, sandbox, overrides)
 }
 
 // writePortalAPI creates (POST) or replaces (PUT) a portal API as the actor. A create registers the
 // API for cleanup before the call, for the portal administrator to delete, and drops it again when
 // the portal refuses it.
-func (s *Steps) writePortalAPI(ctx context.Context, actor, method, id, definition, sandbox string, overrides map[string]any) error {
+func (s *Steps) writePortalAPI(ctx context.Context, actor, method, collection, id, definition, sandbox string, overrides map[string]any) error {
 	id, err := expandCloudValue(ctx, id)
 	if err != nil {
 		return err
@@ -132,19 +179,19 @@ func (s *Steps) writePortalAPI(ctx context.Context, actor, method, id, definitio
 	}
 	if method == http.MethodPut {
 		httpx.ClearPublished(ctx)
-		resp, err := browser.apiRawRequest(ctx, http.MethodPut, "/apis/"+url.PathEscape(id), body, multipartType)
+		resp, err := browser.apiRawRequest(ctx, http.MethodPut, collection+"/"+url.PathEscape(id), body, multipartType)
 		if err != nil {
 			return err
 		}
 		return s.publishPortalAnswer(ctx, resp)
 	}
-	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: "/apis/" + id, Actor: portalAdminActor,
-		Description: "portal api " + id}
+	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor,
+		Description: "portal resource " + collection + "/" + id}
 	if err := registerConsumerResource(ctx, resource); err != nil {
 		return fmt.Errorf("registering %s for cleanup: %w", resource.Description, err)
 	}
 	httpx.ClearPublished(ctx)
-	resp, err := browser.apiRawRequest(ctx, http.MethodPost, "/apis", body, multipartType)
+	resp, err := browser.apiRawRequest(ctx, http.MethodPost, collection, body, multipartType)
 	if err != nil {
 		return err
 	}
@@ -154,8 +201,8 @@ func (s *Steps) writePortalAPI(ctx context.Context, actor, method, id, definitio
 		deregister(ctx, kindPortalAdminResource, resource.ID)
 	} else if created := createdPortalAPIID(resp.Body); created != "" && created != id {
 		// An id the portal chose over the scenario's is registered too, so it is cleaned up.
-		if err := registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: "/apis/" + created,
-			Actor: portalAdminActor, Description: "portal api " + created}); err != nil {
+		if err := registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + created,
+			Actor: portalAdminActor, Description: "portal resource " + collection + "/" + created}); err != nil {
 			return errors.Join(err, s.publishPortalAnswer(ctx, resp))
 		}
 	}
@@ -206,7 +253,7 @@ func portalAPIMultipart(metadata, definition []byte, filename, contentType strin
 // "none" for no definition part, "rest", "rest titled <title>" for one with that title, "rest
 // near-limit" or "rest oversized", padded to just under or just over the upload limit, "not an
 // OpenAPI document" for text that is no definition, and "graphql", "graphql updated", "soap",
-// "websocket" and "websub" for the other API types.
+// "websocket" and "websub" for the other API types, and "mcp" for an MCP server.
 func portalDefinition(kind string) ([]byte, string, string, error) {
 	kind = strings.TrimSpace(kind)
 	if title, ok := strings.CutPrefix(kind, "rest titled "); ok && strings.TrimSpace(title) != "" {
@@ -222,6 +269,8 @@ func portalDefinition(kind string) ([]byte, string, string, error) {
 		return nil, "", "", nil
 	case "rest", "websocket", "websub":
 		return []byte(portalRESTDefinition), "definition.json", "application/json", nil
+	case "mcp":
+		return []byte(portalMCPDefinition), "definition.yaml", "application/yaml", nil
 	case "not an openapi document":
 		return []byte("not an OpenAPI document"), "definition.json", "application/json", nil
 	case "graphql":

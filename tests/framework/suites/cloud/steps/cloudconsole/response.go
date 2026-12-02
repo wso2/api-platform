@@ -100,12 +100,9 @@ func publishedDocument(ctx context.Context) (any, *httpx.Response, error) {
 	return document, response, nil
 }
 
-// publishedListItem finds the item of a list in the published response whose field has the value.
+// publishedListItem finds the item of a list in the published response whose field has the value,
+// which the caller has expanded.
 func publishedListItem(ctx context.Context, listPath, field, value string) (map[string]any, bool, *httpx.Response, error) {
-	value, err := expandCloudValue(ctx, value)
-	if err != nil {
-		return nil, false, nil, err
-	}
 	document, response, err := publishedDocument(ctx)
 	if err != nil {
 		return nil, false, response, err
@@ -130,6 +127,10 @@ func publishedListItem(ctx context.Context, listPath, field, value string) (map[
 // assertListHoldsItem checks whether a list in the published response holds an item whose field has
 // the value.
 func (s *Steps) assertListHoldsItem(ctx context.Context, listPath, should, field, value string) error {
+	value, err := expandCloudValue(ctx, value)
+	if err != nil {
+		return err
+	}
 	_, found, response, err := publishedListItem(ctx, listPath, field, value)
 	if err != nil {
 		return err
@@ -146,6 +147,10 @@ func (s *Steps) assertListHoldsItem(ctx context.Context, listPath, should, field
 // assertListItemReports checks fields of the item of a list in the published response whose field
 // has the value, against a table of dotted paths and expected values.
 func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, value string, table *godog.Table) error {
+	value, err := expandCloudValue(ctx, value)
+	if err != nil {
+		return err
+	}
 	item, found, response, err := publishedListItem(ctx, listPath, field, value)
 	if err != nil {
 		return err
@@ -205,6 +210,10 @@ func (s *Steps) assertListLength(ctx context.Context, listPath string, count int
 // assertListItemOmits checks that the item of a published list with the field's value does not
 // report a field, such as a credential that must never be listed.
 func (s *Steps) assertListItemOmits(ctx context.Context, listPath, field, value, omitted string) error {
+	value, err := expandCloudValue(ctx, value)
+	if err != nil {
+		return err
+	}
 	item, found, response, err := publishedListItem(ctx, listPath, field, value)
 	if err != nil {
 		return err

@@ -7426,7 +7426,7 @@ func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWrit
 	defer file.Close()
 	definition, err := io.ReadAll(file)
 	assert.NoError(t, err)
-	assert.Equal(t, "application/json", header.Header.Get("Content-Type"))
+	assert.Contains(t, []string{"application/json", "application/yaml"}, header.Header.Get("Content-Type"))
 	a.definitionSizes = append(a.definitionSizes, len(definition))
 	if len(definition) > 10<<20 {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": 413, "message": "Request entity too large"})
@@ -7513,7 +7513,7 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadGateway, map[string]any{"message": "Bad Gateway"})
 		return
 	}
-	if call == "POST /apis" {
+	if call == "POST /apis" || call == "POST /mcp-servers" {
 		api.servePortalAPICreate(f.t, w, r)
 		return
 	}
@@ -7549,6 +7549,15 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, fakePage(r, managers))
 	case parts[0] == "oauth2-keys":
 		api.serveOAuth2Keys(w, r.Method, parts[1:], body)
+	case parts[0] == "apis" && len(parts) == 1 && r.Method == http.MethodGet:
+		ids := slices.Sorted(maps.Keys(api.portalAPIs))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		list := []map[string]any{}
+		for i := offset; i < len(ids) && len(list) < limit; i++ {
+			list = append(list, map[string]any{"id": ids[i]})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"list": list})
 	case parts[0] == "apis" && len(parts) >= 3 && parts[2] == "api-keys" && api.offered[parts[1]] == nil:
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "API not found"})
 	case parts[0] == "apis" && len(parts) >= 3 && parts[2] == "api-keys":
@@ -12048,6 +12057,10 @@ func TestListItemStepsFindTheItemByAField(t *testing.T) {
 	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-1"))
 	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-3"))
 	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-3"), "holds no item")
+	require.NoError(t, tcontext.Set(ctx, "missingKm", "km-3"))
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "${CTX:missingKm}"), `holds no item with id "km-3"`,
+		"the failure names the value that was looked for")
+	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "${CTX:missingKm}"))
 	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-1"), "holds an item")
 	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "provision"}, []string{"n", "3"})))
 	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "import"})), "type is provision, want import")
@@ -12500,4 +12513,27 @@ func TestPortalDefinitionCoversTheOtherAPITypes(t *testing.T) {
 		require.NoError(t, err, kind)
 		require.Contains(t, string(content), want, kind)
 	}
+}
+
+func TestPortalAdministratorCreatesAnMCPServerAndListingsAreReadAcrossPages(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	require.NoError(t, steps.createPortalMCPServer(ctx, "syn-mcp-1", valuesTable(t, []string{"tags", `["t"]`})))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	require.Equal(t, "MCP", site.consumer.portalAPIs["syn-mcp-1"]["type"])
+	require.Equal(t, []string{"/mcp-servers/syn-mcp-1"}, pendingOf(registry, kindPortalAdminResource))
+
+	for i := 0; i < listPageSize+1; i++ {
+		site.consumer.portalAPIs[fmt.Sprintf("syn-api-%03d", i)] = map[string]any{}
+	}
+	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "contain", "syn-api-100"), "the last API is on the second page")
+	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-missing"))
+	require.ErrorContains(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-api-000"), "should not contain")
 }
