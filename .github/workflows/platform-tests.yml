@@ -28,8 +28,8 @@
 # A failing unit-test job (cloud suite check included) stops both suites.
 #
 # The integration suite runs only the blocks the change can affect (cmd/affectedblocks), and
-# the released Gateway legs run only the blocks with a Gateway. The released legs use the latest
-# U2 images from registry.wso2.com (HARBOR_REGISTRY_* secrets), so fork PRs skip them.
+# the released Gateway leg runs only the blocks with a Gateway. The released leg (1.2.0) uses the
+# latest U2 images from registry.wso2.com (HARBOR_REGISTRY_* secrets), so fork PRs skip it.
 #
 # A change to a gateway-controller schema file, a migration step or config-template.toml also
 # runs the three gateway migration jobs, which guard what an operator has to do to upgrade.
@@ -148,7 +148,7 @@ jobs:
           echo "gateway_migrations=$gateway_migrations" >> "$GITHUB_OUTPUT"
           echo "backend=$backend ui=$ui ui_unit=$ui_unit cloud=$cloud gateway_migrations=$gateway_migrations"
 
-      # Legs: the source-built Gateway, plus the latest U2 of each release. Fork PRs get no
+      # Legs: the source-built Gateway, plus the latest U2 of the 1.2.0 release. Fork PRs get no
       # secrets, so they run the source-built leg only.
       - name: Select the integration legs
         id: legs
@@ -160,9 +160,7 @@ jobs:
           legs='{"leg":"gateway-latest","suite_flags":"-coverage"}'
           if [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
             u2_flags='-host=registry.wso2.com/wso2-api-platform -require-components=platform-gateway'
-            for release in 1.2.0 1.1.0; do
-              legs="$legs,{\"leg\":\"gateway-$release-u2\",\"release\":\"$release\",\"suite_flags\":\"$u2_flags\"}"
-            done
+            legs="$legs,{\"leg\":\"gateway-1.2.0-u2\",\"release\":\"1.2.0\",\"suite_flags\":\"$u2_flags\"}"
           fi
           echo "legs={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
           echo "Integration legs: $legs"

@@ -95,11 +95,18 @@ resolve_by_listing() {
 	printf '%s\n' "$common" | sort -t. -k4,4n | tail -n 1
 }
 
-# Returns 0 when the image exists, 1 when its tag does not, and 2 on any other failure.
+# Returns 0 when the image exists, 1 when its tag does not, and 2 on any other failure. A failure
+# other than a missing tag, such as a timeout of the registry's token endpoint, is retried.
 image_state() {
-	local out
-	if out="$(docker manifest inspect "$1" 2>&1 >/dev/null)"; then return 0; fi
-	if grep -qiE 'no such manifest|manifest unknown|not found|name unknown' <<<"$out"; then return 1; fi
+	local out attempt=1 attempts=4
+	while :; do
+		if out="$(docker manifest inspect "$1" 2>&1 >/dev/null)"; then return 0; fi
+		if grep -qiE 'no such manifest|manifest unknown|not found|name unknown' <<<"$out"; then return 1; fi
+		if [ "$attempt" -ge "$attempts" ]; then break; fi
+		echo "latest-u2-tag: cannot read $1 (attempt ${attempt}/${attempts}), retrying: ${out:0:200}" >&2
+		sleep $((attempt * 5))
+		attempt=$((attempt + 1))
+	done
 	echo "latest-u2-tag: cannot read $1: $out" >&2
 	return 2
 }
