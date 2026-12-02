@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,6 +171,9 @@ type CostReporter struct {
 	interval, ackTimeout, backoffMin, backoffMax time.Duration
 	settleWait                                   time.Duration // see costFlushSettleWait
 	now                                          func() time.Time
+	// jitter spreads a resend delay, so gateways that failed together do not resend together;
+	// nil adds nothing.
+	jitter func(time.Duration) time.Duration
 
 	// stepMu serializes building and sending, so there is one batch in flight.
 	stepMu   sync.Mutex
@@ -188,7 +192,7 @@ func NewCostReporter(source string, store costPending, send func([]byte) error, 
 		source: source, store: store, send: send, connect: connected, active: active, logger: logger,
 		interval: costReportInterval, ackTimeout: costAckTimeout, backoffMin: costBackoffMin, backoffMax: costBackoffMax,
 		settleWait: costFlushSettleWait,
-		now:        time.Now, wake: make(chan struct{}, 1), acked: make(chan struct{}, 1),
+		now:        time.Now, jitter: addQuarterJitter, wake: make(chan struct{}, 1), acked: make(chan struct{}, 1),
 	}
 }
 
@@ -229,13 +233,31 @@ func (r *CostReporter) signal() {
 	}
 }
 
-// backoff is the delay after the n-th consecutive failure: 1 s, 2 s, 4 s ... capped.
+// backoff is the delay after the n-th consecutive failure: 1 s, 2 s, 4 s ... capped. The
+// resend adds a jitter to it (see retryIn).
 func (r *CostReporter) backoff(n int) time.Duration {
 	d := r.backoffMin
 	for i := 1; i < n && d < r.backoffMax; i++ {
 		d *= 2
 	}
 	return min(d, r.backoffMax)
+}
+
+// retryIn is the wait before the n-th resend: the backoff, plus the jitter.
+func (r *CostReporter) retryIn(n int) time.Duration {
+	d := r.backoff(n)
+	if r.jitter != nil {
+		d = r.jitter(d)
+	}
+	return d
+}
+
+// addQuarterJitter adds up to a quarter to d.
+func addQuarterJitter(d time.Duration) time.Duration {
+	if quarter := d / 4; quarter > 0 {
+		return d + rand.N(quarter)
+	}
+	return d
 }
 
 // step sends the batch in flight when it is due, or builds and sends the next one. It
@@ -252,7 +274,7 @@ func (r *CostReporter) step() (inflight, built bool) {
 		// Sent, and no ack in time: send it again after a backoff.
 		b.fails++
 		b.awaiting = false
-		b.nextAt = b.nextAt.Add(r.backoff(b.fails))
+		b.nextAt = b.nextAt.Add(r.retryIn(b.fails))
 		r.logger.Warn("Cost batch not acknowledged in time; will send it again",
 			slog.Uint64("seq", b.seq), slog.Int("rows", b.rows), slog.Duration("retry_in", b.nextAt.Sub(now)))
 	}
@@ -309,7 +331,7 @@ func (r *CostReporter) attempt(b *costBatch) {
 	}
 	if err != nil {
 		b.fails++
-		b.nextAt = now.Add(r.backoff(b.fails))
+		b.nextAt = now.Add(r.retryIn(b.fails))
 		r.logger.Debug("Cost batch not sent; will retry", slog.Uint64("seq", b.seq),
 			slog.Any("error", err), slog.Duration("retry_in", b.nextAt.Sub(now)))
 		return

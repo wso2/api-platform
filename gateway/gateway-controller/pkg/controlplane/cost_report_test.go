@@ -727,6 +727,23 @@ func TestCostReport_BackoffSchedule(t *testing.T) {
 	assert.Equal(t, time.Second, costReportInterval)
 }
 
+func TestCostReport_ResendDelayIsJittered(t *testing.T) {
+	r := NewCostReporter("s", &fakePending{}, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for n := 1; n <= 8; n++ {
+		base := r.backoff(n)
+		varied := false
+		for range 200 {
+			got := r.retryIn(n)
+			assert.GreaterOrEqual(t, got, base, "never earlier than the backoff")
+			assert.Less(t, got, base+base/4, "less than a quarter later")
+			varied = varied || got != base
+		}
+		assert.True(t, varied, "failure %d: the resend time is spread, not fixed", n)
+	}
+	r.jitter = nil
+	assert.Equal(t, r.backoff(3), r.retryIn(3), "without jitter it is the backoff itself")
+}
+
 func TestCostReport_NoTightLoopWhileSendsFail(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := counters.NewCostStore(logger)

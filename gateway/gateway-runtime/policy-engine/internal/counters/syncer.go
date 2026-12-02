@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"time"
 
@@ -88,13 +89,22 @@ func (s *Syncer) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(withJitter(backoff)):
 		}
 		backoff *= 2
 		if backoff > s.MaxBackoff {
 			backoff = s.MaxBackoff
 		}
 	}
+}
+
+// withJitter adds up to a quarter to a retry wait, so engines that lost the controller
+// together do not reconnect together.
+func withJitter(d time.Duration) time.Duration {
+	if quarter := d / 4; quarter > 0 {
+		return d + rand.N(quarter)
+	}
+	return d
 }
 
 // stream opens one stream and syncs on it until it fails. synced reports whether at
