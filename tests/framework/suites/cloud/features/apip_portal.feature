@@ -2141,6 +2141,197 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
     Then the cloud API response status code should be 200
 
+  # The cloud counterpart of on-premises APIP-012's first scenario. Each block themes a view the
+  # scenario creates, so no view of the shared portal changes. A view's page sends a visitor without
+  # a session to sign in, so it is read by the signed-in consumer.
+  @ID_APIP_PORTAL_093 @layer:inherited
+  Scenario: The portal administrator applies, exports and resets a theme on one view
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The portal administrator applies a theme, exports it, replaces it and resets it
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "default" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/png"
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "text/css"
+    And the cloud API response body should contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/zip"
+    And the cloud API response should be an archive holding the files of theme "default"
+    When the portal administrator applies theme "old" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "new" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=old.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "POST" request to "/views/${CTX:viewId}/reset-theme" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "#123456"
+    # A favicon theme serves its icon
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "faviconViewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "favicon" to view "${CTX:faviconViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:faviconViewId}/asset?fileType=image&fileName=favicon.ico" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/x-icon"
+    And the cloud API response body should equal hex "00000100010010100000010020002801000016000000"
+    # Exporting a view with no theme of its own returns the default theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "unthemedViewId" with:
+      | displayName | Themed View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:unthemedViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/zip"
+    And the cloud API response body should not contain "brand-mark.png"
+    # A theme applies only to the view it was uploaded for
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "themedViewId" with:
+      | displayName | Themed View |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "plainViewId" with:
+      | displayName | Plain View |
+    And the portal administrator applies theme "default" to view "${CTX:themedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:themedViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:plainViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:plainViewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response body should not contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:plainViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "brand-mark.png"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:plainViewId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-012's second scenario. A managed portal has no
+  # publisher role, so the publisher's refused upload has no counterpart; the developer's refusals
+  # are the consumer's. Each block applies the "new" theme first and checks the view keeps it.
+  @ID_APIP_PORTAL_094 @layer:inherited @type:negative @type:security
+  Scenario: Invalid themes are refused, scripts are dropped, and only the portal administrator can change a theme
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # A theme with an entry outside its extraction root is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "zipSlipViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:zipSlipViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "zip-slip" to view "${CTX:zipSlipViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:zipSlipViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:zipSlipViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme larger than the upload limit is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "oversizedViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:oversizedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "oversized" to view "${CTX:oversizedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:oversizedViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:oversizedViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme that holds only scripts is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptsOnlyViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:scriptsOnlyViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "scripts-only" to view "${CTX:scriptsOnlyViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptsOnlyViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptsOnlyViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme whose template embeds a script element is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptTemplateViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:scriptTemplateViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "script-in-template" to view "${CTX:scriptTemplateViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptTemplateViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptTemplateViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme's script files are never stored or served
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptViewId" with:
+      | displayName | Script Theme View |
+    And the portal administrator applies theme "with-script" to view "${CTX:scriptViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptViewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "brand-mark.png"
+    And the cloud API response body should not contain "app.js"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:scriptViewId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "window.themeScript"
+    # Theme requests without theme files, for an unknown view, or without asset details are refused
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "requestsViewId" with:
+      | displayName | Themed View |
+    And I generate a portal handle stored as "missingViewId"
+    And the portal administrator applies theme "unsupported" to view "${CTX:requestsViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/views/${CTX:requestsViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator applies theme "default" to view "${CTX:missingViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:missingViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:requestsViewId}/asset?fileType=image" on the managed API Portal
+    Then the cloud API response status code should be 400
+    # Themed images are public, and only the portal administrator can change a theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "publicViewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "default" to view "${CTX:publicViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/png"
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png&orgId=00000000-0000-0000-0000-000000000000" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=no-such-asset.png" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer applies theme "new" to view "${CTX:publicViewId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "POST" request to "/views/${CTX:publicViewId}/reset-theme" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/views/${CTX:publicViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

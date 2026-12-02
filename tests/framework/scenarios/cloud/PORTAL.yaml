@@ -848,3 +848,24 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Unsafe or repeated content is refused, and only the portal administrator can change content"
+  - id: ID_APIP_PORTAL_093
+    title: "The portal administrator applies a theme to one view of the managed portal; the view serves the theme's files, the exported theme holds the same bytes, and a reset removes them; the consumer can neither apply nor reset a theme."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-012's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator applies, exports and resets a theme on one view"
+  - id: ID_APIP_PORTAL_094
+    title: "A theme with no theme file, an entry outside its root or a file past the upload limit is refused and leaves the view's theme as it was; scripts in a theme are dropped; and only the portal administrator can change a theme."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-012's second scenario. A managed portal has no publisher
+      # role, so the publisher's refused upload has no counterpart.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid themes are refused, scripts are dropped, and only the portal administrator can change a theme"

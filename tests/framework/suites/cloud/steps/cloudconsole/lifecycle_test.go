@@ -12075,3 +12075,40 @@ func TestBodyComparisonStepsCompareExactBytes(t *testing.T) {
 	require.ErrorContains(t, steps.assertBodyStored(ctx, "originalImage"), "differ")
 	require.ErrorContains(t, steps.assertBodyStored(ctx, "missing"), "missing")
 }
+
+func TestExportedThemeMustHoldEveryUploadedFileBelowItsWrapper(t *testing.T) {
+	uploaded, err := themeZip("default")
+	require.NoError(t, err)
+	exported := func(files map[string]string) []byte {
+		var out bytes.Buffer
+		archive := zip.NewWriter(&out)
+		for name, content := range files {
+			file, err := archive.Create(name)
+			require.NoError(t, err)
+			_, err = file.Write([]byte(content))
+			require.NoError(t, err)
+		}
+		require.NoError(t, archive.Close())
+		return out.Bytes()
+	}
+	image, err := hex.DecodeString(themeImagePNG)
+	require.NoError(t, err)
+	good := exported(map[string]string{"view-1/styles/main.css": themeCSS, "view-1/images/brand-mark.png": string(image), "extra.txt": "x"})
+	require.NoError(t, checkExportedTheme(good, uploaded))
+	require.ErrorContains(t, checkExportedTheme(exported(map[string]string{"styles/main.css": themeCSS}), uploaded), "has no file")
+	require.ErrorContains(t, checkExportedTheme(exported(map[string]string{"styles/main.css": "body{}", "images/brand-mark.png": string(image)}), uploaded), "differs")
+	require.ErrorContains(t, checkExportedTheme([]byte("not a zip"), uploaded), "not a usable archive")
+	slip, err := themeZip("zip-slip")
+	require.NoError(t, err)
+	_, err = readThemeArchive(slip)
+	require.ErrorContains(t, err, "outside the archive root")
+	for _, variant := range []string{"favicon", "new", "old", "unsupported", "scripts-only", "with-script", "script-in-template"} {
+		_, err := themeZip(variant)
+		require.NoError(t, err, variant)
+	}
+	oversized, err := themeZip("oversized")
+	require.NoError(t, err)
+	require.Greater(t, len(oversized), themeOversizedBytes, "the oversized theme is past the limit on the wire")
+	_, err = themeZip("near-limit")
+	require.ErrorContains(t, err, "unknown theme variant")
+}
