@@ -3457,6 +3457,239 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:freePlanId}" on the managed API Portal
     Then the cloud API response status code should be 204
 
+  # The cloud counterpart of on-premises APIP-016's first scenario, with the consumer for the developer.
+  # Each key manager issues tokens from the scenario's own partition of the OAuth2 mock, whose tokens
+  # are "mock-token" values, not credentials for anything.
+  @ID_APIP_PORTAL_105 @layer:inherited
+  Scenario: An application maps production and sandbox clients and gets tokens through them
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # An application holds a production and a sandbox client, and each issues tokens
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "prodKmId" with:
+      | displayName   | Production Key Manager                  |
+      | keyType       | PRODUCTION                              |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "sandboxKmId" with:
+      | displayName   | Sandbox Key Manager                     |
+      | keyType       | SANDBOX                                 |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And I generate a portal handle stored as "appId"
+    And the consumer creates an application on the managed API Portal stored as "appId" with:
+      | id          | ${CTX:appId}           |
+      | displayName | Two Environments App   |
+      | description | Production and sandbox |
+    And the cloud API response status code should be 201
+    When the consumer sends a "POST" request to "/applications/${CTX:appId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:prodKmId} |
+      | type        | PRODUCTION      |
+      | consumerKey | test-client     |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | type | PRODUCTION |
+    And I store the response field "keyMappingId" as "prodMappingId"
+    And the consumer's key mapping "${CTX:prodMappingId}" of the application "${CTX:appId}" is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:appId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:sandboxKmId} |
+      | type        | SANDBOX            |
+      | consumerKey | test-client        |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | type | SANDBOX |
+    And I store the response field "keyMappingId" as "sandboxMappingId"
+    And the consumer's key mapping "${CTX:sandboxMappingId}" of the application "${CTX:appId}" is registered for cleanup
+    When the consumer sends a "GET" request to "/applications/${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "test-secret"
+    When the consumer sends a "POST" request to "/applications/${CTX:appId}/oauth-keys/${CTX:prodMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    When the consumer sends a "POST" request to "/applications/${CTX:appId}/oauth-keys/${CTX:sandboxMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    # A token is issued with the scopes the key manager granted
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "scopesKmId" with:
+      | displayName   | Scopes Key Manager                      |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And I generate a portal handle stored as "scopesAppId"
+    And the consumer creates an application on the managed API Portal stored as "scopesAppId" with:
+      | id          | ${CTX:scopesAppId}  |
+      | displayName | Scopes Application |
+      | description | Requests scopes    |
+    When the consumer sends a "POST" request to "/applications/${CTX:scopesAppId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:scopesKmId} |
+      | type        | PRODUCTION        |
+      | consumerKey | test-client       |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "scopesMappingId"
+    And the consumer's key mapping "${CTX:scopesMappingId}" of the application "${CTX:scopesAppId}" is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:scopesAppId}/oauth-keys/${CTX:scopesMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret              |
+      | scopes         | ["read","write","admin"] |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    And the cloud API response should report:
+      | tokenScopes   | ["read","write","admin"] |
+      | tokenScopes.0 | read                     |
+      | tokenScopes.2 | admin                    |
+    And the cloud API response body should not contain "test-secret"
+    # An application stays readable after production and sandbox clients are mapped to it
+    And I generate a portal handle stored as "listedAppId"
+    And the consumer creates an application on the managed API Portal stored as "listedAppId" with:
+      | id          | ${CTX:listedAppId}     |
+      | displayName | Listed Clients App     |
+      | description | Production and sandbox |
+    When the consumer sends a "POST" request to "/applications/${CTX:listedAppId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:prodKmId} |
+      | type        | PRODUCTION      |
+      | consumerKey | test-client     |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "listedProdMappingId"
+    And the consumer's key mapping "${CTX:listedProdMappingId}" of the application "${CTX:listedAppId}" is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:listedAppId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:sandboxKmId} |
+      | type        | SANDBOX            |
+      | consumerKey | test-client        |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "listedSandboxMappingId"
+    And the consumer's key mapping "${CTX:listedSandboxMappingId}" of the application "${CTX:listedAppId}" is registered for cleanup
+    When the consumer sends a "GET" request to "/applications/${CTX:listedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Listed Clients App     |
+      | description | Production and sandbox |
+    # Revoking an application's client mapping removes it from the application and from token issuance
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "revokeKmId" with:
+      | displayName   | Revoke Key Manager                      |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And I generate a portal handle stored as "revokeAppId"
+    And the consumer creates an application on the managed API Portal stored as "revokeAppId" with:
+      | id          | ${CTX:revokeAppId} |
+      | displayName | Revoke Application |
+      | description | Drops its mapping  |
+    When the consumer sends a "POST" request to "/applications/${CTX:revokeAppId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:revokeKmId} |
+      | type        | PRODUCTION        |
+      | consumerKey | test-client       |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "revokeMappingId"
+    And the consumer's key mapping "${CTX:revokeMappingId}" of the application "${CTX:revokeAppId}" is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:revokeAppId}/oauth-keys/${CTX:revokeMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "DELETE" request to "/applications/${CTX:revokeAppId}/oauth-keys/${CTX:revokeMappingId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/applications/${CTX:revokeAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/applications/${CTX:revokeAppId}/oauth-keys/${CTX:revokeMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 404
+    And the cloud API response body should not contain "mock-token"
+    When the consumer sends a "DELETE" request to "/applications/${CTX:revokeAppId}/oauth-keys/${CTX:revokeMappingId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # The key manager itself is untouched, and the same client can be mapped again
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:revokeKmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/applications/${CTX:revokeAppId}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:revokeKmId} |
+      | type        | PRODUCTION        |
+      | consumerKey | test-client       |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "remappedMappingId"
+    And the consumer's key mapping "${CTX:remappedMappingId}" of the application "${CTX:revokeAppId}" is registered for cleanup
+
+  # The cloud counterpart of on-premises APIP-016's second scenario, with the consumer for the
+  # developer and the portal administrator for the other user. Each key manager provisions clients
+  # through the scenario's own partition of the OAuth2 mock.
+  @ID_APIP_PORTAL_106 @layer:inherited @type:security
+  Scenario: An OAuth2 key is imported, linked and removed by its owner only
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # An OAuth2 key imported for an existing client never shows a secret, is its owner's only, and is removed with its record
+    When I generate a portal handle stored as "provisioningPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Import Key Manager                      |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
+    When the consumer imports OAuth2 keys for client "test-client" from key manager "${CTX:kmId}" on the managed API Portal stored as "keyId"
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | consumerKey  | test-client                        |
+      | keyManagerId | ${CTX:kmId}                        |
+      | name         | ${CTX:cloudPortalOAuth2ClientName} |
+    And the cloud API response body should not contain "test-secret"
+    When the consumer sends a "GET" request to "/oauth2-keys/${CTX:keyId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | consumerKey | test-client |
+    And the cloud API response body should not contain "test-secret"
+    When the consumer sends a "GET" request to "/oauth2-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "keyId" "${CTX:keyId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:keyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    And the cloud API response body should not contain "test-secret"
+    # Another user cannot read, use or delete the key
+    When the portal administrator sends a "GET" request to "/oauth2-keys/${CTX:keyId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/oauth2-keys/${CTX:keyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/oauth2-keys/${CTX:keyId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "DELETE" request to "/oauth2-keys/${CTX:keyId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the consumer sends a "GET" request to "/oauth2-keys/${CTX:keyId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "GET" request to "/oauth2-keys" on the managed API Portal
+    Then the cloud API response's "list" should not hold an item with "keyId" "${CTX:keyId}"
+    # An OAuth2 key is linked to its owner's application and unlinked, and cannot be linked to another user's
+    When I generate a portal handle stored as "linkPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "linkKmId" with:
+      | displayName   | Link Key Manager                        |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:linkPassword}"}} |
+    And I generate a portal handle stored as "appId"
+    And the consumer creates an application on the managed API Portal stored as "appId" with:
+      | id          | ${CTX:appId}        |
+      | displayName | Linked Application  |
+      | description | Holds an OAuth2 key |
+    And the portal administrator creates a resource at "/applications" on the managed API Portal stored as "adminAppId" with:
+      | displayName | Administrator App     |
+      | description | Owned by someone else |
+    And the consumer imports OAuth2 keys for client "test-client" from key manager "${CTX:linkKmId}" on the managed API Portal stored as "linkKeyId"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:linkKeyId}/associate" on the managed API Portal with:
+      | applicationId | ${CTX:adminAppId} |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/applications/${CTX:adminAppId}/oauth2-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "keyId" "${CTX:linkKeyId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:linkKeyId}/associate" on the managed API Portal with:
+      | applicationId | ${CTX:appId} |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | application.id          | ${CTX:appId}       |
+      | application.displayName | Linked Application |
+    When the consumer sends a "GET" request to "/applications/${CTX:appId}/oauth2-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "keyId" "${CTX:linkKeyId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:linkKeyId}/dissociate" on the managed API Portal with an empty JSON object
+    Then the cloud API response status code should be 204
+    When the consumer sends a "GET" request to "/applications/${CTX:appId}/oauth2-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "keyId" "${CTX:linkKeyId}"
+    When the consumer sends a "GET" request to "/oauth2-keys/${CTX:linkKeyId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

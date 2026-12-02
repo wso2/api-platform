@@ -974,3 +974,25 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Invalid plans are refused, plans are read-only for the consumer, and a plan in use cannot be deleted"
+  - id: ID_APIP_PORTAL_105
+    title: "An application maps a production and a sandbox client and gets a token through each without the secret ever being shown; a token carries the scopes asked for; an application stays readable with both clients mapped; and a revoked mapping issues no token, cannot be revoked twice, leaves its key manager in place and can be made again."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-016's first scenario, with the consumer for the
+      # developer; the key managers issue tokens from the scenario's own partition of the OAuth2 mock.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An application maps production and sandbox clients and gets tokens through them"
+  - id: ID_APIP_PORTAL_106
+    title: "An OAuth2 key imported for an existing client never shows its secret, issues tokens, is listed for its owner and removed with its record; another user can neither read, use nor delete it; and it is linked to and unlinked from its owner's application but cannot be linked to another user's."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-016's second scenario, with the consumer for the
+      # developer and the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An OAuth2 key is imported, linked and removed by its owner only"

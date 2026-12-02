@@ -12023,11 +12023,14 @@ func TestImportConsumerOAuth2KeysRegistersTheKeysAndKeepsTheirID(t *testing.T) {
 
 func TestKeyMappingIsRegisteredUnderItsApplication(t *testing.T) {
 	steps, ctx, _, registry := cloudSteps(t, nil)
-	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "map-1"), keyConsumerApplicationID)
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "map-1", ""), keyConsumerApplicationID)
 	require.NoError(t, tcontext.Set(ctx, keyConsumerApplicationID, "app-1"))
-	require.NoError(t, steps.registerConsumerKeyMapping(ctx, "map-1"))
+	require.NoError(t, steps.registerConsumerKeyMapping(ctx, "map-1", ""))
 	require.Equal(t, []string{"app-1/map-1"}, pendingOf(registry, kindConsumerKeyMapping))
-	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "a/b"), "named by its id")
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "a/b", ""), "named by its id")
+	require.NoError(t, steps.registerConsumerKeyMapping(ctx, "map-2", "other-app"))
+	require.Contains(t, pendingOf(registry, kindConsumerKeyMapping), "other-app/map-2")
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "map-3", "a/b"), "named by its handle")
 	path, err := keyMappingPath("app-1/map 1")
 	require.NoError(t, err)
 	require.Equal(t, "/applications/app-1/oauth-keys/map%201", path)
