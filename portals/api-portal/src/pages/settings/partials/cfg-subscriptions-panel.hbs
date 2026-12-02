@@ -1,0 +1,55 @@
+      <!-- ══ Subscriptions ══ -->
+      <div class="cfg-panel" id="cfg-subscriptions">
+        <!-- Every subscription in the organization; the rows are drawn by settings-subscriptions.js from
+             #cfg-subscriptions-data. Changing a plan, suspending or resuming, and unsubscribing each confirm
+             in a modal (cfg-modals). A token is shown only to its owner, and only its owner regenerates it. -->
+        <div class="cfg-panel-header cfg-subs-header">
+          <div>
+            <h2 class="cfg-panel-title">Subscriptions</h2>
+            <p class="cfg-panel-desc">Every subscription in this organization. Change a subscription's plan, suspend its token at the gateways, or unsubscribe it.</p>
+          </div>
+          <div class="cfg-subs-controls">
+            <label class="cfg-revenue-search">
+              <i class="bi bi-search" aria-hidden="true"></i>
+              <input type="search" id="cfg-subs-search" class="form-control" placeholder="Subscriber, API or plan"
+                aria-label="Search by subscriber, API or plan" autocomplete="off">
+            </label>
+            <select id="cfg-subs-type" class="form-select cfg-subs-filter" aria-label="Filter by type">
+              <option value="">All types</option>
+              <option value="api">APIs</option>
+              <option value="mcp">MCP servers</option>
+            </select>
+            <select id="cfg-subs-plan" class="form-select cfg-subs-filter" aria-label="Filter by plan">
+              <option value="">All plans</option>
+              {{#orgPlans}}
+              <option value="{{planId}}">{{displayName}}{{#if deprecated}} (deprecated){{/if}}</option>
+              {{/orgPlans}}
+            </select>
+            <select id="cfg-subs-status" class="form-select cfg-subs-filter" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="INACTIVE">Suspended</option>
+            </select>
+          </div>
+        </div>
+
+        <p class="cfg-subs-count" id="cfg-subs-count" aria-live="polite"></p>
+
+        <div class="cfg-table-wrap">
+          <table class="cfg-table cfg-subs-table">
+            <thead>
+              <tr>
+                <th>Subscriber</th>
+                <th>API or MCP server</th>
+                <th>Plan</th>
+                <th>Status</th>
+                <th>Subscribed</th>
+                <th style="width:120px;"></th>
+              </tr>
+            </thead>
+            <tbody id="cfg-subs-tbody">
+              <tr><td colspan="6" class="cfg-tbl-empty">No subscriptions yet. They appear here when someone subscribes to an API or MCP server.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div><!-- /#cfg-subscriptions -->

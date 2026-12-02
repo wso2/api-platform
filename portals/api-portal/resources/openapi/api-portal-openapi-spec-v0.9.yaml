@@ -1650,8 +1650,9 @@ paths:
       operationId: listSubscriptions
       summary: List subscriptions
       description: >-
-        Lists subscriptions owned by the authenticated user. When `artifactId` is provided, results are additionally filtered
-        by the API ID.
+        Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
+        with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those
+        the caller does not own. When `artifactId` is provided, results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
         - $ref: "#/components/parameters/limit"
@@ -1683,7 +1684,9 @@ paths:
         - Subscriptions
       operationId: getSubscription
       summary: Get a subscription
-      description: Retrieves a single subscription by subscription ID.
+      description: >-
+        Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
+        `dp:subscription:admin`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1701,8 +1704,10 @@ paths:
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways
+        until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped
+        by deleting it. An administrator (see `dp:subscription:admin`) can update any subscription in the
+        organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -1731,7 +1736,8 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true.
+        answer, unless `immediate` is true. An administrator (see `dp:subscription:admin`) can delete any
+        subscription in the organization.
       parameters:
         - name: immediate
           in: query
@@ -1782,7 +1788,8 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan.").
+        the new plan."). An administrator (see `dp:subscription:admin`) can change the plan of any
+        subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
       responses:
@@ -1809,7 +1816,8 @@ paths:
       operationId: regenerateSubscriptionToken
       summary: Regenerate subscription token
       description: >-
-        Regenerates the subscription token, immediately invalidating the old one. A
+        Regenerates the subscription token, immediately invalidating the old one. Only the subscription's
+        owner can regenerate its token, administrators included. A
         `subscription.token_regenerated` webhook event is published to the organization's
         configured webhook subscribers so they can update the token at the gateway.
         The new plaintext token is returned in the response.
@@ -3713,6 +3721,10 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
+            dp:subscription:admin: >-
+              Read, suspend, resume, move to another plan and delete every subscription in the organization, not
+              only the caller's own. Another user's subscription token is never returned, and only its owner can
+              regenerate it.
             dp:api_key:read: Read API keys.
             dp:api_key:create: Generate API keys.
             dp:api_key:update: Regenerate API keys.
@@ -6730,6 +6742,25 @@ components:
         subscriptionPlanName:
           type: string
           example: Gold
+        subscriptionPlanId:
+          type: string
+          nullable: true
+          description: Handle of the subscription's plan.
+          example: gold
+        subscriptionPlanDeprecated:
+          type: boolean
+          description: Whether the plan is deprecated; the subscription keeps working on it.
+          example: false
+        artifactName:
+          type: string
+          nullable: true
+          description: Name of the subscribed API or MCP server.
+          example: Weather API
+        artifactType:
+          type: string
+          nullable: true
+          description: Type of the subscribed artifact, such as `RestApi` or `Mcp`.
+          example: RestApi
         status:
           type: string
           enum:
