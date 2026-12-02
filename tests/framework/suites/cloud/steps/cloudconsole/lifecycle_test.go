@@ -7402,6 +7402,42 @@ type fakeConsumerAPI struct {
 	oauth2 map[string]map[string]any
 	seq    int
 	calls  []string
+
+	// portalAPIs holds the metadata of each API the portal administrator created, by its id, and
+	// definitionSizes the size of the definition each create sent.
+	portalAPIs      map[string]map[string]any
+	definitionSizes []int
+}
+
+// servePortalAPICreate answers an API create as the portal does: a multipart metadata field and
+// definition file, refused with 413 past the 10 MiB limit, without naming the limit.
+func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		t.Errorf("the API create is not multipart: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Bad Request"})
+		return
+	}
+	var metadata map[string]any
+	assert.NoError(t, json.Unmarshal([]byte(r.FormValue("metadata")), &metadata))
+	file, header, err := r.FormFile("definition")
+	if !assert.NoError(t, err) {
+		return
+	}
+	defer file.Close()
+	definition, err := io.ReadAll(file)
+	assert.NoError(t, err)
+	assert.Equal(t, "application/json", header.Header.Get("Content-Type"))
+	a.definitionSizes = append(a.definitionSizes, len(definition))
+	if len(definition) > 10<<20 {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": 413, "message": "Request entity too large"})
+		return
+	}
+	if a.portalAPIs == nil {
+		a.portalAPIs = map[string]map[string]any{}
+	}
+	id, _ := metadata["id"].(string)
+	a.portalAPIs[id] = metadata
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
 // commitThenDrop is a failOnce status that applies the call and then drops the connection, so
@@ -7471,6 +7507,10 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 	}
 	if offset, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && api.failPageFrom > 0 && offset >= api.failPageFrom {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"message": "Bad Gateway"})
+		return
+	}
+	if call == "POST /apis" {
+		api.servePortalAPICreate(f.t, w, r)
 		return
 	}
 	var body map[string]any
@@ -12067,7 +12107,18 @@ func TestContentZipBuildsEachVariantInOneWrapperFolder(t *testing.T) {
 	require.Equal(t, []string{"bundle/web/api-icon.png", "bundle/docs/HowTo/extra.md"}, names("replace-and-add"))
 	require.Contains(t, names("skips"), "bundle/web/run.sh")
 	require.Len(t, names("alternate"), 2)
-	_, err := contentZip("oversized")
+	for variant, size := range map[string]int{"near-limit": uploadNearLimitBytes, "oversized": uploadOversizedBytes} {
+		archive, err := contentZip(variant)
+		require.NoError(t, err, variant)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, variant)
+		require.Equal(t, "bundle/web/large.png", reader.File[2].Name, variant)
+		require.Equal(t, uint64(size), reader.File[2].UncompressedSize64, variant)
+		require.Equal(t, zip.Store, reader.File[2].Method, "stored, so the upload is as large as the file")
+	}
+	require.Greater(t, uploadOversizedBytes, 10<<20)
+	require.Less(t, uploadNearLimitBytes, 10<<20)
+	_, err := contentZip("no-such-variant")
 	require.ErrorContains(t, err, "unknown API content variant")
 }
 
@@ -12120,7 +12171,7 @@ func TestExportedThemeMustHoldEveryUploadedFileBelowItsWrapper(t *testing.T) {
 	oversized, err := themeZip("oversized")
 	require.NoError(t, err)
 	require.Greater(t, len(oversized), themeOversizedBytes, "the oversized theme is past the limit on the wire")
-	_, err = themeZip("near-limit")
+	_, err = themeZip("no-such-variant")
 	require.ErrorContains(t, err, "unknown theme variant")
 }
 
@@ -12175,4 +12226,82 @@ func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
 	require.Equal(t, 4750*time.Millisecond, floor)
 	require.Equal(t, 8*time.Second, ceiling)
 	require.Less(t, ceiling, 10*time.Second, "an answer after twice the timeout does not count")
+}
+
+func TestPortalAdministratorCreatesAPortalAPIRegisteredBeforeTheCall(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+
+	// A definition past the limit is refused, and nothing stays registered.
+	require.NoError(t, steps.createPortalAPI(ctx, "${CTX:apiId}", "rest oversized", ""))
+	require.Equal(t, http.StatusRequestEntityTooLarge, publishedStatusOf(t, ctx), "the refusal is published for the scenario to assert")
+	require.Empty(t, pendingOf(registry, kindPortalAdminResource))
+	require.Equal(t, []int{uploadOversizedBytes}, site.consumer.definitionSizes, "the definition is exactly the fixture's size")
+
+	// One just under it is created with the scenario's id, endpoints and sandbox, and registered.
+	require.NoError(t, steps.createPortalAPI(ctx, "${CTX:apiId}", "rest near-limit", "http://169.254.169.254/latest"))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
+	require.Equal(t, uploadNearLimitBytes, site.consumer.definitionSizes[1])
+	created := site.consumer.portalAPIs["syn-handle-1"]
+	require.Equal(t, "REST", created["type"])
+	require.Equal(t, map[string]any{"productionURL": portalAPIPublicEndpoint, "sandboxURL": "http://169.254.169.254/latest"}, created["endPoints"])
+
+	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest", ""))
+	require.Equal(t, portalAPISandboxDefault, site.consumer.portalAPIs["syn-handle-2"]["endPoints"].(map[string]any)["sandboxURL"])
+	require.ErrorContains(t, steps.createPortalAPI(ctx, "a/b", "rest", ""), "without a slash")
+	require.ErrorContains(t, steps.createPortalAPI(ctx, "x", "graphql", ""), "unknown portal API definition")
+}
+
+func TestConsumerRequestsAPortalPageWithAHeader(t *testing.T) {
+	var seen http.Header
+	var path string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen, path = r.Header.Clone(), r.URL.Path
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid_request"})
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	browser.jar.SetCookies(portal, []*http.Cookie{{Name: "session", Value: "consumer"}})
+	local.Set(keyPortalBrowser, browser)
+
+	target := "/api-portal/acme/views/default/api/a/tryout-proxy/http://169.254.169.254/latest/meta-data/"
+	require.NoError(t, steps.consumerRequestsFromPortalWithHeader(ctx, target, "Sec-Fetch-Site", "same-origin"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusUnprocessableEntity), "the answer is published")
+	require.Equal(t, "same-origin", seen.Get("Sec-Fetch-Site"))
+	require.Equal(t, target, path, "the target URL in the path reaches the portal unchanged")
+	require.Equal(t, "session=consumer", seen.Get("Cookie"), "the consumer's session goes with it")
+	require.NoError(t, steps.consumerRequestsFromPortal(ctx, target))
+	require.Empty(t, seen.Get("Sec-Fetch-Site"), "without the header step, none is sent")
+	require.ErrorContains(t, steps.consumerRequestsFromPortalWithHeader(ctx, "/x", " ", "v"), "needs a name")
+}
+
+func TestPaddedDefinitionsStraddleTheUploadLimit(t *testing.T) {
+	near, _, _, err := portalDefinition("rest near-limit")
+	require.NoError(t, err)
+	over, name, contentType, err := portalDefinition("rest oversized")
+	require.NoError(t, err)
+	require.Len(t, near, uploadNearLimitBytes)
+	require.Len(t, over, uploadOversizedBytes)
+	require.Equal(t, "definition.json", name)
+	require.Equal(t, "application/json", contentType)
+	require.True(t, json.Valid(over), "a padded definition is still a JSON document")
+	archive, err := themeZip("near-limit")
+	require.NoError(t, err)
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	require.NoError(t, err)
+	require.Equal(t, uint64(uploadNearLimitBytes), reader.File[2].UncompressedSize64)
 }

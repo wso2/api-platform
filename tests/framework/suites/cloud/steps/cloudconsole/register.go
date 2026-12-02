@@ -215,6 +215,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalKeyManagerSteps(sc)
 	s.registerPortalContentSteps(sc)
 	s.registerPortalThemeSteps(sc)
+	s.registerPortalAPISteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)

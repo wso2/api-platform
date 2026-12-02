@@ -869,3 +869,25 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Invalid themes are refused, scripts are dropped, and only the portal administrator can change a theme"
+  - id: ID_APIP_PORTAL_095
+    title: "The managed portal's health route, API and pages expose no X-Powered-By header, a refused request gets a generic error naming no internals, and an API definition, content archive or theme past the upload limit is refused without naming the limit while one just under it is accepted."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-035's first scenario. A managed portal has no publisher
+      # role, so the portal administrator creates the API.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Responses name no internals, and uploads are limited without naming the limit"
+  - id: ID_APIP_PORTAL_096
+    title: "The managed portal's try-it proxy refuses a registered metadata or loopback endpoint, a public target the API never registered and an internal host name, without naming the address, while it calls the API's registered public endpoint; a request without browser fetch metadata is refused as cross-site."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-035's second scenario. The signed-in consumer calls
+      # the try-it proxy, which is behind the page's sign-in on a managed portal.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The try-it proxy refuses internal addresses and calls the API's registered public endpoint"

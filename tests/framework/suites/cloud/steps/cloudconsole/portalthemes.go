@@ -70,6 +70,7 @@ type themeEntry struct {
 //	script-in-template           the default theme plus a partial that embeds a <script> element
 //	zip-slip                     the default theme plus an entry outside the extraction root
 //	oversized                    the default theme plus an image past the upload limit
+//	near-limit                   the default theme plus an image just under the upload limit
 func themeZip(variant string) ([]byte, error) {
 	image, err := hex.DecodeString(themeImagePNG)
 	if err != nil {
@@ -108,6 +109,8 @@ func themeZip(variant string) ([]byte, error) {
 		entries = themed("brand-mark.png", image, themeEntry{name: "../outside.css", content: []byte(themeCSS)})
 	case "oversized":
 		entries = themed("brand-mark.png", image, themeEntry{name: "theme/images/large.png", content: make([]byte, themeOversizedBytes), stored: true})
+	case "near-limit":
+		entries = themed("brand-mark.png", image, themeEntry{name: "theme/images/large.png", content: make([]byte, uploadNearLimitBytes), stored: true})
 	default:
 		return nil, fmt.Errorf("unknown theme variant %q", variant)
 	}

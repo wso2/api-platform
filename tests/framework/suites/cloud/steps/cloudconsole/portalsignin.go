@@ -666,6 +666,11 @@ func (s *Steps) openSignedInPage(ctx context.Context, browser *portalBrowser) (*
 // consumerRequestsFromPortal makes a GET of a path of the portal in the scenario's browser, with
 // the consumer's session, and publishes the answer. The path must stay on the portal.
 func (s *Steps) consumerRequestsFromPortal(ctx context.Context, path string) error {
+	return s.consumerRequestsFromPortalWith(ctx, path, nil)
+}
+
+// consumerRequestsFromPortalWith is consumerRequestsFromPortal with extra request headers.
+func (s *Steps) consumerRequestsFromPortalWith(ctx context.Context, path string, headers map[string]string) error {
 	browser, err := scenarioBrowser(ctx)
 	if err != nil {
 		return err
@@ -683,7 +688,7 @@ func (s *Steps) consumerRequestsFromPortal(ctx context.Context, path string) err
 		return fmt.Errorf("the consumer's request would leave the portal for %s", target.Redacted())
 	}
 	httpx.ClearPublished(ctx)
-	resp, err := browser.send(ctx, http.MethodGet, target.String(), nil)
+	resp, err := browser.sendWith(ctx, http.MethodGet, target.String(), nil, headers)
 	if err != nil {
 		return err
 	}

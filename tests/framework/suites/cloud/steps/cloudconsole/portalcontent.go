@@ -55,6 +55,7 @@ func (s *Steps) registerPortalContentSteps(sc stepRegistrar) {
 type contentEntry struct {
 	name    string
 	content []byte
+	stored  bool
 }
 
 // contentZip builds the content archive for a variant, as the on-premises suite does. Every archive
@@ -66,6 +67,8 @@ type contentEntry struct {
 //	skips             default plus a nested web/nested/deep.md and an unsupported web/run.sh
 //	no-content-dirs   only bundle/readme.txt, with neither web/ nor docs/
 //	replace-and-add   the alternate icon and docs/HowTo/extra.md, without the landing page
+//	near-limit        default plus a stored web/large.png just under the upload limit
+//	oversized         default plus a stored web/large.png just over the upload limit
 func contentZip(variant string) ([]byte, error) {
 	icon, err := hex.DecodeString(contentIconPNG)
 	if err != nil {
@@ -100,13 +103,21 @@ func contentZip(variant string) ([]byte, error) {
 			{name: "bundle/web/api-icon.png", content: alternate},
 			{name: "bundle/docs/HowTo/extra.md", content: []byte(contentExtraDoc)},
 		}
+	case "near-limit":
+		entries = append(base, contentEntry{name: "bundle/web/large.png", content: make([]byte, uploadNearLimitBytes), stored: true})
+	case "oversized":
+		entries = append(base, contentEntry{name: "bundle/web/large.png", content: make([]byte, uploadOversizedBytes), stored: true})
 	default:
 		return nil, fmt.Errorf("unknown API content variant %q", variant)
 	}
 	var out bytes.Buffer
 	archive := zip.NewWriter(&out)
 	for _, entry := range entries {
-		file, err := archive.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Deflate})
+		header := &zip.FileHeader{Name: entry.name, Method: zip.Deflate}
+		if entry.stored {
+			header.Method = zip.Store
+		}
+		file, err := archive.CreateHeader(header)
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +138,11 @@ func (s *Steps) uploadAPIContent(ctx context.Context, actor, method, variant str
 	if err != nil {
 		return err
 	}
+	return s.uploadContent(ctx, actor, method, variant, api)
+}
+
+// uploadContent sends a content archive to an API's assets on the portal and publishes the answer.
+func (s *Steps) uploadContent(ctx context.Context, actor, method, variant, api string) error {
 	browser, err := portalActorBrowser(ctx, actor)
 	if err != nil {
 		return err

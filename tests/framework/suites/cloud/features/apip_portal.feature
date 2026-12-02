@@ -2332,6 +2332,139 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 200
     And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
 
+  # The cloud counterpart of on-premises APIP-035's first scenario. A managed portal has no publisher
+  # role, so the portal administrator creates the API, and a page sends a visitor without a session to
+  # sign in, so it is read by the signed-in consumer. Each route's status is asserted first, and every
+  # refusal is paired with the same request succeeding.
+  @ID_APIP_PORTAL_095 @layer:inherited @type:security
+  Scenario: Responses name no internals, and uploads are limited without naming the limit
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The health route, an API route and a page do not expose the X-Powered-By header
+    When I request "/api-portal/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "X-Powered-By" header
+    When I request "/api-portal/api/v0.9/webhook-subscribers" from the managed API Portal
+    Then the cloud API response status code should be 401
+    And the portal answer should carry no "X-Powered-By" header
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "X-Powered-By" header
+    # A refused request is answered with a generic error that names no internals
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | displayName | Label without an id |
+    Then the cloud API response status code should be 400
+    And the cloud API response should report:
+      | code | 400 |
+    And the cloud API response should report "message"
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "/app/"
+    And the cloud API response body should not contain "SELECT"
+    And the cloud API response body should not contain "    at "
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Label with an id |
+    # A definition, content archive or theme just over the upload limit is refused without naming the
+    # limit, and one just under it is accepted
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest oversized" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest near-limit" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator POSTs API content "oversized" for the portal API "${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator POSTs API content "near-limit" for the portal API "${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Upload Limit View |
+    And the portal administrator applies theme "oversized" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator applies theme "near-limit" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-035's second scenario. The try-it proxy is behind the
+  # page's sign-in on a managed portal, so the signed-in consumer calls it, and the portal
+  # administrator creates the APIs. Each block shows the route works (a request without browser fetch
+  # metadata is refused as cross-site, and the registered public endpoint, whose .invalid name never
+  # resolves, fails upstream with 502), so only the address decides the refusal. The internal host name
+  # is the cluster's own API server name, which every Kubernetes cluster resolves.
+  @ID_APIP_PORTAL_096 @layer:inherited @type:security
+  Scenario: The try-it proxy refuses internal addresses and calls the API's registered public endpoint
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The try-it proxy refuses the metadata address registered as its endpoint
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://169.254.169.254/latest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/http://169.254.169.254/latest/meta-data/" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "169.254.169.254"
+    # The try-it proxy refuses a loopback address, and a public target the API never registered
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://127.0.0.1:9243/api-portal/health" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://unregistered.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/http://127.0.0.1:9243/api-portal/health" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "127.0.0.1"
+    # The try-it proxy refuses an internal host name it never registered
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://169.254.169.254/latest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://kubernetes.default.svc/healthz" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "kubernetes.default.svc"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
