@@ -267,6 +267,11 @@ func (*routePolicy) Mode() policy.ProcessingMode {
 // like the other policies' internal keys.
 const metadataHeaderProvider = "__model.header_provider"
 
+// metadataHeaderProviderImplied marks a header-phase commitment to the Model's only
+// provider rather than to one a router named, so the body phase does not take it
+// for the router's choice.
+const metadataHeaderProviderImplied = "__model.header_provider_implied"
+
 // OnRequestHeaders commits the provider in the header phase, when it is already
 // known there.
 //
@@ -281,7 +286,8 @@ const metadataHeaderProvider = "__model.header_provider"
 // already named one of the Model's providers, or every target is on one provider
 // so there is nothing to decide. In either case selected_provider is set to it and
 // the commitment is recorded for the body phase. Otherwise nothing is committed,
-// and the body phase decides alone.
+// and the body phase decides alone. A commitment to the only provider is marked as
+// implied: no router chose it, so it says nothing about which target was meant.
 //
 // The scope is not switched here. The policies after this job that read it do so
 // in the body and response phases, and the body phase switches it once the final
@@ -295,7 +301,8 @@ func (p *routePolicy) OnRequestHeaders(
 		// Nothing to commit to; the body phase refuses a request without a context.
 		return policy.UpstreamRequestHeaderModifications{}
 	}
-	provider := p.cfg.headerProvider(metadataString(reqCtx.SharedContext, MetadataSelectedProvider))
+	selected := metadataString(reqCtx.SharedContext, MetadataSelectedProvider)
+	provider := p.cfg.headerProvider(selected)
 	if provider == "" {
 		return policy.UpstreamRequestHeaderModifications{}
 	}
@@ -304,6 +311,9 @@ func (p *routePolicy) OnRequestHeaders(
 	}
 	reqCtx.Metadata[MetadataSelectedProvider] = provider
 	reqCtx.Metadata[metadataHeaderProvider] = provider
+	if provider != selected {
+		reqCtx.Metadata[metadataHeaderProviderImplied] = true
+	}
 	return policy.UpstreamRequestHeaderModifications{}
 }
 
@@ -325,6 +335,19 @@ func (cfg routeConfig) headerProvider(selectedProvider string) string {
 		}
 	}
 	return only
+}
+
+// routerProvider is the provider the router chose: selected_provider, unless it is
+// still the implied header-phase commitment to the Model's only provider. That one
+// names every target, so it must not match a target's (provider, model) pair ahead
+// of the target the router named.
+func routerProvider(shared *policy.SharedContext) string {
+	selected := metadataString(shared, MetadataSelectedProvider)
+	if implied, _ := shared.Metadata[metadataHeaderProviderImplied].(bool); implied &&
+		selected == metadataString(shared, metadataHeaderProvider) {
+		return ""
+	}
+	return selected
 }
 
 // OnRequestBody resolves the router's choice to a target and rewrites the request
@@ -350,7 +373,7 @@ func (p *routePolicy) OnRequestBody(
 		return *refusal
 	}
 
-	target := p.cfg.resolve(metadataString(reqCtx.SharedContext, MetadataSelectedProvider), requested)
+	target := p.cfg.resolve(routerProvider(reqCtx.SharedContext), requested)
 
 	// A provider committed in the header phase has already had its header-phase
 	// credential applied to this request. Moving to another provider now would send
@@ -646,8 +669,10 @@ func recordResponseModel(shared *policy.SharedContext, reported string) {
 //  4. the model alone, when exactly one target uses it — a router that names only
 //     a model, and the no-router case where the client's model happens to be a
 //     target's upstream model;
-//  5. otherwise the first target, the Model's default and the same primary
-//     semantics an LlmProxy has.
+//  5. otherwise the first target on the router's provider, when it is one of the
+//     Model's — a router that names a provider with several targets keeps that
+//     provider — and else the first target, the Model's default and the same
+//     primary semantics an LlmProxy has.
 //
 // A name comes before an upstream model alone because target names are unique,
 // so a name never matches more than one target: a value that is one target's name
@@ -679,6 +704,13 @@ func (cfg routeConfig) resolve(selectedProvider, model string) routeTarget {
 	if model != "" {
 		if target, ok := cfg.single(func(t routeTarget) bool { return t.upstreamModel == model }); ok {
 			return target
+		}
+	}
+	if selectedProvider != "" {
+		for _, target := range cfg.targets {
+			if target.provider == selectedProvider {
+				return target
+			}
 		}
 	}
 	return cfg.targets[0]

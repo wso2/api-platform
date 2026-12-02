@@ -21,14 +21,15 @@ description: |
   request's provider scope (`template_handle`, `provider_name`) to that
   provider's, so the provider-specific policies that follow it read the
   provider's own wire format. A choice that names no target is never forwarded:
-  the first target is used instead. When the provider is already known in the
-  request header phase — a header-phase router named one of the Model's
-  providers, or every target is on one provider — it is committed there, so a
-  provider's header-phase credential policy applies, and a body phase that then
-  selects a different provider is refused with a 500 rather than sending that
-  credential to another upstream. On the response — headers, a buffered body,
-  and every streamed chunk — it switches the scope back to the endpoint's inbound
-  scope the Model's own policies and the client speak.
+  the first target on the provider the router named is used instead, or the
+  first target when it named none of the Model's providers. When the provider
+  is already known in the request header phase — a header-phase router named
+  one of the Model's providers, or every target is on one provider — it is
+  committed there, so a provider's header-phase credential policy applies, and a
+  body phase that then selects a different provider is refused with a 500 rather
+  than sending that credential to another upstream. On the response — headers, a
+  buffered body, and every streamed chunk — it switches the scope back to the
+  endpoint's inbound scope the Model's own policies and the client speak.
 
   providerScope — sits after every provider-specific policy in a Model chain. On
   the response it switches the scope to the selected provider's before those
@@ -106,7 +107,9 @@ parameters:
           description: >
             The Model's targets, in the order the Model declares them. Order is
             significant: the first target is the one used when the router chose
-            nothing this policy can match, and when there is no router at all.
+            nothing this policy can match, and when there is no router at all; a
+            provider's first target is the one used when the router named only
+            that provider.
           items:
             type: object
             additionalProperties: false

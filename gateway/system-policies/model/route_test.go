@@ -144,6 +144,44 @@ func TestATargetNameComesBeforeAnUpstreamModel(t *testing.T) {
 	}
 }
 
+// A router that names a provider with several targets keeps that provider: when
+// no model identifies a target, the request goes to the provider's first target,
+// not to the Model's default on another provider.
+func TestAProviderWithSeveralTargetsKeepsTheRoutersChoice(t *testing.T) {
+	route := mustRoute(t, routeBlock(
+		target("a", "provider-a", "model-a", "openai", false),
+		target("b1", "provider-b", "model-b1", "openai", false),
+		target("b2", "provider-b", "model-b2", "openai", false),
+	))
+
+	for name, tc := range map[string]struct {
+		selectedProvider, model, want string
+	}{
+		"provider only":                 {"provider-b", "", "b1"},
+		"provider and the Model's name": {"provider-b", "chat", "b1"},
+		"provider and a target's name":  {"provider-b", "b2", "b2"},
+		"provider outside the targets":  {"bedrock", "chat", "a"},
+		"no provider":                   {"", "chat", "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := route.cfg.resolve(tc.selectedProvider, tc.model).name; got != tc.want {
+				t.Fatalf("resolve(%q, %q) = %q, want %q", tc.selectedProvider, tc.model, got, tc.want)
+			}
+		})
+	}
+
+	// Named in the header phase, by a header router, the provider is forwarded to
+	// rather than refused as a routing conflict.
+	shared := headerPhase(t, route, "provider-b")
+	mods := mustForward(t, bodyPhase(route, shared, `{"model":"chat"}`, ""))
+	if mods.UpstreamName == nil || *mods.UpstreamName != "provider-b" {
+		t.Fatalf("UpstreamName = %v, want provider-b", mods.UpstreamName)
+	}
+	if got := shared.Metadata[MetadataModelTarget]; got != "b1" {
+		t.Fatalf("target = %v, want b1", got)
+	}
+}
+
 // A router that names a target by its name gets that target, with the target's
 // upstream model written into the request: the provider never sees the name.
 func TestARouterChoiceNamingATargetIsRewrittenForIt(t *testing.T) {
@@ -595,6 +633,33 @@ func TestABodyPhaseSwitchAwayFromTheCommittedProviderFailsClosed(t *testing.T) {
 	}
 	if got := metadataString(shared, MetadataTemplateHandle); got != "openai" {
 		t.Fatalf("a refused request switched the scope to %q", got)
+	}
+}
+
+// The header phase commits a single-provider Model's provider although no router
+// named it. That provider is every target's, so it does not make the target whose
+// upstream model is the router's choice win over the target the router named.
+func TestAnImpliedProviderDoesNotOutrankATargetName(t *testing.T) {
+	route := mustRoute(t, routeBlock(
+		target("fast", "openai-prod", "fast-v2", "openai", false),
+		target("other", "openai-prod", "fast", "openai", false),
+	))
+
+	shared := headerPhase(t, route, "")
+	mods := mustForward(t, bodyPhase(route, shared, `{"model":"fast"}`, ""))
+	if got := shared.Metadata[MetadataModelTarget]; got != "fast" {
+		t.Fatalf("target = %v, want fast", got)
+	}
+	if got := string(mods.Body); got != `{"model":"fast-v2"}` {
+		t.Fatalf("body = %s", got)
+	}
+
+	// A router that names the provider itself chose the exact pair, which still
+	// comes first.
+	shared = headerPhase(t, route, "openai-prod")
+	mustForward(t, bodyPhase(route, shared, `{"model":"fast"}`, ""))
+	if got := shared.Metadata[MetadataModelTarget]; got != "other" {
+		t.Fatalf("target = %v, want other", got)
 	}
 }
 
