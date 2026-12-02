@@ -111,7 +111,10 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 		} `json:"serviceAccount"`
 	}
 	if err := json.Unmarshal(resp.Body, &account); err != nil || account.ServiceAccount.ID == "" {
-		return fmt.Errorf("the service account %q was created, but its answer names no id", name)
+		// The platform may have suffixed the id the name was registered under, so the account is
+		// found by its display name and registered before the step fails.
+		failure := fmt.Errorf("the service account %q was created, but its answer names no id", name)
+		return errors.Join(failure, s.registerServiceAccountNamed(ctx, name))
 	}
 	created := struct{ ID, ClientID, ClientSecret string }{ID: account.ServiceAccount.ID}
 	if created.ID != name {
@@ -156,6 +159,33 @@ func registerServiceAccount(ctx context.Context, id string) error {
 
 // removeUnregisteredServiceAccount is the best-effort delete of an account that could not be
 // registered for cleanup. It returns nil when the account is gone.
+// registerServiceAccountNamed finds the service account with the display name among those listed and
+// registers its id for cleanup. It fails when the account is not listed, so the leak is reported.
+func (s *Steps) registerServiceAccountNamed(ctx context.Context, name string) error {
+	token, err := bearerToken(ctx)
+	if err != nil {
+		return err
+	}
+	base, err := s.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	if err != nil {
+		return err
+	}
+	accounts, err := listCollection(ctx, s.client, base, token, serviceAccountsCollection)
+	if err != nil {
+		return fmt.Errorf("service account %q may be left behind: listing service accounts: %w", name, err)
+	}
+	for _, account := range accounts {
+		id, _ := account["id"].(string)
+		if displayName, _ := account["displayName"].(string); displayName == name && id != "" {
+			if id == name {
+				return nil // already registered under its name
+			}
+			return registerServiceAccount(ctx, id)
+		}
+	}
+	return fmt.Errorf("service account %q may be left behind: it is not among the %d listed", name, len(accounts))
+}
+
 func (s *Steps) removeUnregisteredServiceAccount(ctx context.Context, id string) error {
 	resp, err := s.doAuthenticatedRaw(ctx, http.MethodDelete, serviceAccountsCollection+"/"+url.PathEscape(id), nil)
 	if err != nil {
