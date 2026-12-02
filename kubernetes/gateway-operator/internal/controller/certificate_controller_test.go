@@ -52,9 +52,13 @@ func certTestClient(t *testing.T, objs ...client.Object) client.Client {
 }
 
 func tlsSecret(name, rv string) *corev1.Secret {
+	return tlsSecretWith(name, rv, testCertPEM, testKeyPEM)
+}
+
+func tlsSecretWith(name, rv, cert, key string) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "demo", ResourceVersion: rv},
-		Data:       map[string][]byte{"tls.crt": []byte(testCertPEM), "tls.key": []byte(testKeyPEM)},
+		Data:       map[string][]byte{"tls.crt": []byte(cert), "tls.key": []byte(key)},
 	}
 }
 
@@ -169,7 +173,7 @@ func TestCertificateDeployUploadsIdentityWithKeyFromSecret(t *testing.T) {
 	res, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
 	require.NoError(t, err)
 	require.Equal(t, "new-id", res.Id)
-	require.Equal(t, "certificate=gateway-billing-tls/tls.crt@7;privateKey=gateway-billing-tls/tls.key@7", res.Fingerprint)
+	require.Equal(t, certificateContentFingerprint(testCertPEM, testKeyPEM), res.Fingerprint)
 
 	require.Len(t, *reqs, 1)
 	got := (*reqs)[0]
@@ -225,15 +229,54 @@ func TestCertificateDeployReportsOtherRotationFailures(t *testing.T) {
 }
 
 func TestCertificateDeployLeavesUploadedUpstreamCertificateAlone(t *testing.T) {
-	srv, reqs := fakeCertificateGateway(t, http.StatusOK)
-	cr := upstreamCertCR()
-	cr.Status.Id = "existing-id"
-	c := certTestClient(t, cr)
+	for name, recorded := range map[string]string{
+		"content unchanged since upload":  certificateContentFingerprint(testCertPEM, ""),
+		"uploaded by an earlier operator": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, reqs := fakeCertificateGateway(t, http.StatusOK)
+			cr := upstreamCertCR()
+			cr.Status.Id = "existing-id"
+			if recorded != "" {
+				cr.Annotations = map[string]string{certificateContentAnn: recorded}
+			}
+			c := certTestClient(t, cr)
 
-	res, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
-	require.NoError(t, err)
-	require.Equal(t, "existing-id", res.Id)
-	require.Empty(t, *reqs, "the gateway cannot update a usage upstream certificate")
+			res, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
+			require.NoError(t, err)
+			require.Equal(t, "existing-id", res.Id)
+			require.Equal(t, certificateContentFingerprint(testCertPEM, ""), res.Fingerprint,
+				"the content is recorded, so a later change to it can be told apart")
+			require.Empty(t, *reqs, "the gateway cannot update a usage upstream certificate")
+		})
+	}
+}
+
+// TestCertificateDeployReportsChangeAfterUpload covers a client authority or upstream
+// certificate whose Secret changed after upload: the gateway cannot take the new one,
+// so the deploy fails with what to do instead of reporting the old upload as current.
+func TestCertificateDeployReportsChangeAfterUpload(t *testing.T) {
+	for name, usage := range map[string]apiv1.CertificateUsage{
+		"upstream":   apiv1.CertificateUsageUpstream,
+		"downstream": apiv1.CertificateUsageDownstream,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, reqs := fakeCertificateGateway(t, http.StatusOK)
+			cr := upstreamCertCR()
+			cr.Spec.Usage = usage
+			cr.Spec.Certificate = *secretRef("ca-pem", "tls.crt")
+			cr.Status.Id = "existing-id"
+			cr.Annotations = map[string]string{certificateContentAnn: certificateContentFingerprint(testCertPEM, "")}
+			c := certTestClient(t, cr, tlsSecretWith("ca-pem", "4", "-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n", ""))
+
+			_, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
+			var nonRetryable *gatewayclient.NonRetryableError
+			require.ErrorAs(t, err, &nonRetryable)
+			require.Contains(t, err.Error(), "changed after it was uploaded")
+			require.Contains(t, err.Error(), "usage "+string(usage))
+			require.Empty(t, *reqs, "nothing is sent to the gateway")
+		})
+	}
 }
 
 func TestCertificateDeployUploadsUpstreamUnderMetadataName(t *testing.T) {
@@ -244,54 +287,78 @@ func TestCertificateDeployUploadsUpstreamUnderMetadataName(t *testing.T) {
 	res, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
 	require.NoError(t, err)
 	require.Equal(t, "new-id", res.Id)
-	require.Empty(t, res.Fingerprint)
+	require.Equal(t, certificateContentFingerprint(testCertPEM, ""), res.Fingerprint)
 	require.Len(t, *reqs, 1)
 	require.Equal(t, map[string]interface{}{"name": "backend-ca", "certificate": testCertPEM}, (*reqs)[0].body)
 }
 
-func TestCertificateNeedsRedeployOnlyForIdentitySecretRotation(t *testing.T) {
+func TestCertificateNeedsRedeployWhenContentChanges(t *testing.T) {
 	ctx := context.Background()
 	ad := &certificateAdapter{}
-	const deployed = "certificate=gateway-billing-tls/tls.crt@7;privateKey=gateway-billing-tls/tls.key@7"
-
+	deployed := certificateContentFingerprint(testCertPEM, testKeyPEM)
 	withAnn := func(cr *apiv1.Certificate, fp string) *apiv1.Certificate {
 		if fp != "" {
-			cr.Annotations = map[string]string{certificateSecretFingerprintAnn: fp}
+			cr.Annotations = map[string]string{certificateContentAnn: fp}
 		}
 		return cr
 	}
+	renewedSecret := tlsSecretWith("gateway-billing-tls", "9", "-----BEGIN CERTIFICATE-----\nrenewed\n-----END CERTIFICATE-----\n", testKeyPEM)
 
-	cr := withAnn(identityCertCR(), deployed)
-	need, err := ad.needsRedeployForExternalDeps(ctx, certTestClient(t, tlsSecret("gateway-billing-tls", "7"), cr), cr)
-	require.NoError(t, err)
-	require.False(t, need, "Secret unchanged since the last deploy")
+	cases := map[string]struct {
+		cr     *apiv1.Certificate
+		secret *corev1.Secret
+		want   bool
+	}{
+		"content unchanged":          {withAnn(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "7"), false},
+		"only Secret metadata moved": {withAnn(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "8"), false},
+		"identity renewed":           {withAnn(identityCertCR(), deployed), renewedSecret, true},
+		"nothing recorded yet":       {identityCertCR(), tlsSecret("gateway-billing-tls", "7"), true},
+		"Secret missing":             {withAnn(identityCertCR(), deployed), nil, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			objs := []client.Object{tc.cr}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			need, err := ad.needsRedeployForExternalDeps(ctx, certTestClient(t, objs...), tc.cr)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, need)
+		})
+	}
 
-	cr = withAnn(identityCertCR(), deployed)
-	need, err = ad.needsRedeployForExternalDeps(ctx, certTestClient(t, tlsSecret("gateway-billing-tls", "9"), cr), cr)
-	require.NoError(t, err)
-	require.True(t, need, "renewed Secret must be pushed to the gateway")
-
-	cr = identityCertCR()
-	need, err = ad.needsRedeployForExternalDeps(ctx, certTestClient(t, tlsSecret("gateway-billing-tls", "7"), cr), cr)
-	require.NoError(t, err)
-	require.True(t, need, "no record of the deployed Secret version")
-
+	// An upstream certificate's change is reported too: Deploy then fails it as changed
+	// after upload rather than leaving Programmed True for content the gateway lacks.
 	up := upstreamCertCR()
 	up.Spec.Certificate = *secretRef("backend-ca-pem", "tls.crt")
-	need, err = ad.needsRedeployForExternalDeps(ctx, certTestClient(t, tlsSecret("backend-ca-pem", "3"), up), up)
+	withAnn(up, certificateContentFingerprint(testCertPEM, ""))
+	need, err := ad.needsRedeployForExternalDeps(ctx, certTestClient(t, up,
+		tlsSecretWith("backend-ca-pem", "3", "-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n", "")), up)
 	require.NoError(t, err)
-	require.False(t, need, "usage upstream cannot be updated in place, so its Secret is not tracked")
+	require.True(t, need)
 }
 
-func TestCertificateRecordsDeployedSecretVersion(t *testing.T) {
+func TestCertificateObserveTreatsMissingSecretAsAState(t *testing.T) {
+	ctx := context.Background()
+	cr := identityCertCR()
+	fp, err := (&certificateAdapter{}).observeExternalDeps(ctx, certTestClient(t, cr), cr)
+	require.NoError(t, err)
+	require.Equal(t, certificateContentUnresolved, fp)
+
+	fp, err = (&certificateAdapter{}).observeExternalDeps(ctx, certTestClient(t, cr, tlsSecret("gateway-billing-tls", "1")), cr)
+	require.NoError(t, err)
+	require.Equal(t, certificateContentFingerprint(testCertPEM, testKeyPEM), fp)
+}
+
+func TestCertificateRecordsDeployedContent(t *testing.T) {
 	ctx := context.Background()
 	cr := identityCertCR()
 	c := certTestClient(t, tlsSecret("gateway-billing-tls", "7"), cr)
 
-	require.NoError(t, (&certificateAdapter{}).onExternalDepsApplied(ctx, c, cr, "fp-1"))
+	require.NoError(t, (&certificateAdapter{}).onExternalDepsApplied(ctx, c, cr, "sha256:1"))
 	var got apiv1.Certificate
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cr), &got))
-	require.Equal(t, "fp-1", got.Annotations[certificateSecretFingerprintAnn])
+	require.Equal(t, "sha256:1", got.Annotations[certificateContentAnn])
 }
 
 func TestEnqueueCertificatesReferencingSecret(t *testing.T) {
