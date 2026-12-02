@@ -832,9 +832,8 @@
     }
 
     var newPlanId = v('pol-id');
-    // Not only dots: "." and ".." can't be addressed in /subscription-plans/{id}.
-    if (!editPlanId && newPlanId && !/^(?!\.+$)[A-Za-z0-9._-]+$/.test(newPlanId)) {
-      await showAlert('Handle may only contain letters, numbers, dots, hyphens and underscores.', 'error');
+    if (!editPlanId && newPlanId && !/^[A-Za-z0-9_-]+$/.test(newPlanId)) {
+      await showAlert('Handle may only contain letters, numbers, hyphens and underscores.', 'error');
       return;
     }
 

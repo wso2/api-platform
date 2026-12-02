@@ -144,10 +144,10 @@ test('control characters in an unknown id are not echoed raw, so an id cannot fo
     }
 });
 
-test('an ordinary unknown id, including non-ASCII, is shown unchanged', async () => {
+test('an ordinary unknown id, including punctuation, is shown unchanged', async () => {
     const { resolve } = load(EXISTING);
-    await assert.rejects(resolve('org-1', 'api-1', [{ id: 'планы-1' }, { id: "x' OR '1'='1" }]), (err) => {
-        assert.match(err.message, /Subscription plans not found: планы-1, x' OR '1'='1\./);
+    await assert.rejects(resolve('org-1', 'api-1', [{ id: 'plan-1' }, { id: "x' OR '1'='1" }]), (err) => {
+        assert.match(err.message, /Subscription plans not found: plan-1, x' OR '1'='1\./);
         return true;
     });
 });

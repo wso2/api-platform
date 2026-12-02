@@ -94,12 +94,12 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 	if err := limits.Nth(0).Locator(".cfg-limit-count").Fill(freePlanMinuteLimit); err != nil {
 		return err
 	}
-	// A handle with unsupported characters, or only dots, is refused before anything is sent. The handle is checked after the limits, so the limits are valid first.
-	for _, bad := range []string{"bad handle!", ".."} {
+	// A handle with unsupported characters is refused before anything is sent. The handle is checked after the limits, so the limits are valid first.
+	for _, bad := range []string{"bad handle!", "gold.v2"} {
 		if err := fillAndCheck(page, "#pol-id", bad); err != nil {
 			return err
 		}
-		if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Handle may only contain letters, numbers, dots, hyphens and underscores."); err != nil {
+		if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Handle may only contain letters, numbers, hyphens and underscores."); err != nil {
 			return err
 		}
 	}
