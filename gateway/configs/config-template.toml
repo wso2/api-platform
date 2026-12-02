@@ -366,8 +366,9 @@ definitions_path = '{{ env "APIP_GW_CONTROLLER_POLICIES_DEFINITIONS_PATH" "./def
 # cannot be created or deleted through the management API. Other endpoints are
 # created with POST /model-endpoints either way.
 provision = true
-# Context of the default endpoint, "openai". The controller refuses to start rather
-# than provision the endpoint at a context another artifact already serves.
+# Context of the default endpoint, "openai". If another artifact already serves it,
+# the controller logs a warning and does not provision or move the endpoint; the
+# artifact keeps serving.
 context = "/openai/v1"
 # Largest request body any model endpoint accepts for dispatch. 0 means the listener's
 # router.http_listener.per_connection_buffer_limit_bytes; a larger value is rejected.

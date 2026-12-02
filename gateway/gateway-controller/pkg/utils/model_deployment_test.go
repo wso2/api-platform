@@ -781,36 +781,43 @@ func TestCheckModelEndpointStartup(t *testing.T) {
 	}
 
 	store := storage.NewConfigStore()
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
+	assert.Empty(t, logs.String())
 
-	// First provisioning does not take over an artifact already at the context.
+	// First provisioning does not take over an artifact already at the context: it
+	// is skipped with a warning naming the artifact, and the gateway still starts.
 	require.NoError(t, store.Add(restAt("/openai/v1/")))
-	err := CheckModelEndpointStartup(store, provisioned, logger)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "RestApi 'orders'")
-	assert.NoError(t, CheckModelEndpointStartup(store, config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: "/openai/v1"}}, logger),
-		"nothing is provisioned at the context with provisioning off")
+	assert.False(t, CheckModelEndpointStartup(store, provisioned, logger))
+	assert.Contains(t, logs.String(), "The default model endpoint is not provisioned")
+	assert.Contains(t, logs.String(), "other_kind=RestApi other=orders")
+	logs.Reset()
+	assert.True(t, CheckModelEndpointStartup(store, config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: "/openai/v1"}}, logger),
+		"nothing is provisioned at the context with provisioning off, so nothing is skipped")
+	assert.Empty(t, logs.String())
 
-	// Nor does moving the endpoint to a context in use.
+	// Nor does moving the endpoint to a context in use: it stays where it is.
 	store = storage.NewConfigStore()
 	require.NoError(t, store.Add(endpointAt(models.DefaultModelEndpointHandle, "/old/v1")))
 	require.NoError(t, store.Add(restAt("/openai/v1")))
-	err = CheckModelEndpointStartup(store, provisioned, logger)
-	require.Error(t, err, "controller.models.endpoint.context moved onto an artifact")
+	assert.False(t, CheckModelEndpointStartup(store, provisioned, logger),
+		"controller.models.endpoint.context moved onto an artifact")
+	assert.Contains(t, logs.String(), "The default model endpoint is not moved to the configured context")
+	assert.Contains(t, logs.String(), "current_context=/old/v1")
+	logs.Reset()
 
 	// An artifact written later at the context an endpoint already serves is a
-	// conflict to report, not a gateway that can no longer restart.
+	// conflict to report; the endpoint stays provisioned.
 	store = storage.NewConfigStore()
 	require.NoError(t, store.Add(endpointAt(models.DefaultModelEndpointHandle, "/openai/v1")))
 	require.NoError(t, store.Add(endpointAt("partners", "/orders")))
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
 	assert.Empty(t, logs.String())
 	require.NoError(t, store.Add(restAt("/orders")))
 	require.NoError(t, store.Add(&models.StoredConfig{
 		UUID: "rest-2", Kind: models.KindRestApi, Handle: "shadow", DisplayName: "Shadow", Version: "v1.0",
 		SourceConfiguration: api.RestAPI{Spec: api.APIConfigData{Context: "/openai/v1"}},
 	}))
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
 	assert.Contains(t, logs.String(), "model_endpoint=partners")
 	assert.Contains(t, logs.String(), "other=orders")
 	assert.Contains(t, logs.String(), "model_endpoint=openai")
