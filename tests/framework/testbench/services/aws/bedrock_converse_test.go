@@ -42,13 +42,18 @@ const (
 // signedConverseRequest is a Converse request signed over signedBody, with the access key and
 // credential scope given; sentBody is what the request carries.
 func signedConverseRequest(signedBody, sentBody, accessKey, scope string) *http.Request {
+	return signedConverseRequestOver("content-type;host;x-amz-content-sha256;x-amz-date",
+		signedBody, sentBody, accessKey, scope)
+}
+
+// signedConverseRequestOver is signedConverseRequest, signing only the headers given.
+func signedConverseRequestOver(signedHeaders, signedBody, sentBody, accessKey, scope string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, conversePathFor, strings.NewReader(sentBody))
 	req.Host = converseHost
 	hash := sha256.Sum256([]byte(signedBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Amz-Date", converseAmzDate)
 	req.Header.Set("X-Amz-Content-Sha256", hex.EncodeToString(hash[:]))
-	signedHeaders := "content-type;host;x-amz-content-sha256;x-amz-date"
 	signature := sigV4Signature(req, signedHeaders, scope, hex.EncodeToString(hash[:]))
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+accessKey+"/"+scope+
 		", SignedHeaders="+signedHeaders+", Signature="+signature)
@@ -89,6 +94,8 @@ func TestConverseRefusesAnInvalidSignature(t *testing.T) {
 		"unknown access key":       signedConverseRequest(converseBody, converseBody, "AKIAUNKNOWN000000000", converseScopeFor),
 		"scope for another service": signedConverseRequest(converseBody, converseBody, ConverseAccessKeyID,
 			"20260101/us-east-1/s3/aws4_request"),
+		"scope not ending with aws4_request": signedConverseRequest(converseBody, converseBody, ConverseAccessKeyID,
+			"20260101/us-east-1/bedrock/not_aws4_request"),
 		"no credential": httptest.NewRequest(http.MethodPost, conversePathFor, strings.NewReader(converseBody)),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -100,6 +107,12 @@ func TestConverseRefusesAnInvalidSignature(t *testing.T) {
 
 	// A host other than the one signed is a different request.
 	req := signedConverseRequest(converseBody, converseBody, ConverseAccessKeyID, converseScopeFor)
+	req.Host = "bedrock-runtime.eu-west-1.amazonaws.com"
+	require.Equal(t, http.StatusForbidden, serveConverse(req).Code)
+
+	// So is one that leaves the host unsigned, even when the signature matches what was signed.
+	req = signedConverseRequestOver("content-type;x-amz-content-sha256;x-amz-date",
+		converseBody, converseBody, ConverseAccessKeyID, converseScopeFor)
 	req.Host = "bedrock-runtime.eu-west-1.amazonaws.com"
 	require.Equal(t, http.StatusForbidden, serveConverse(req).Code)
 }

@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -142,6 +143,13 @@ func verifySigV4(r *http.Request, body []byte) string {
 	scopeParts := strings.Split(scope[1], "/") // date/region/service/aws4_request
 	if len(scopeParts) != 4 || scopeParts[2] != "bedrock" {
 		return "credential scope is not for the bedrock service"
+	}
+	if scopeParts[3] != scopeTerminal {
+		return "credential scope does not end with " + scopeTerminal
+	}
+	// AWS requires the host to be signed; without it, a changed Host would still verify.
+	if !slices.Contains(strings.Split(fields["SignedHeaders"], ";"), "host") {
+		return "host is not a signed header"
 	}
 	payloadHash := sha256.Sum256(body)
 	if hex.EncodeToString(payloadHash[:]) != r.Header.Get("X-Amz-Content-Sha256") {
