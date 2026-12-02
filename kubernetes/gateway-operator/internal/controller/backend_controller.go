@@ -41,7 +41,7 @@ const (
 	backendFinalizer = "gateway.choreolabs.com/backend-finalizer"
 	// annBackendLabelsFingerprint records the labels of the Backend's last successful deploy.
 	// A label change does not bump metadata.generation, but a Backend's labels choose its
-	// gateways and are what a dynamic-endpoint backendSelector matches, so it must redeploy.
+	// gateways and are stored with it on the gateway, so it must redeploy.
 	annBackendLabelsFingerprint = "gateway.choreolabs.com/last-applied-labels-fingerprint"
 )
 
@@ -110,7 +110,7 @@ func (a *backendAdapter) GatewaySelectionKey(obj client.Object) (string, map[str
 }
 
 // Deploy creates or updates the Backend on the gateway. The CR's labels travel as the Backend's
-// metadata.labels, which a dynamic-endpoint backendSelector matches.
+// metadata.labels, so the gateway's copy stays in step with the CR.
 func (a *backendAdapter) Deploy(ctx context.Context, _ client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*choreolabsv1.Backend)
 	body, err := gatewayclient.BuildEnvelopeYAML(gatewayclient.ChoreoLabsArtifactAPIVersion, "Backend",

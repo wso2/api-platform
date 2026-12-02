@@ -178,8 +178,8 @@ func TestBackendAdapter_Identity(t *testing.T) {
 }
 
 // A label change does not bump metadata.generation, so the reconciler would skip it as already
-// deployed. The labels choose the Backend's gateways and are what a backendSelector matches on
-// the gateway, so the adapter reports a label change as drift until the new labels are deployed.
+// deployed. The labels choose the Backend's gateways and are stored with it on the gateway, so
+// the adapter reports a label change as drift until the new labels are deployed.
 func TestBackendAdapter_ALabelOnlyChangeRedeploys(t *testing.T) {
 	gw := &fakeBackendGateway{stored: map[string]bool{}}
 	srv := httptest.NewServer(gw)
