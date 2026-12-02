@@ -331,6 +331,45 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedArti
 	}
 }
 
+// A Model is not loaded on its own at startup, so it gets its own check: a deployed
+// Model that reads a refused variable is undeployed and handed to the callback
+// before its endpoints compile. A Model that reads none, or is already undeployed,
+// is left alone, and no Model gets a runtime config of its own.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedModel(t *testing.T) {
+	restrictTemplateEnv(t, "BACKEND_URL")
+	t.Setenv("STARTUP_REFUSED_SECRET", "s3cr3t")
+
+	model := func(uuid string, state models.DesiredState, spec map[string]any) *models.StoredConfig {
+		return &models.StoredConfig{
+			UUID: uuid, Kind: models.KindModel, Handle: uuid, DisplayName: uuid, Version: "v1.0",
+			DesiredState: state, SourceConfiguration: configWithTemplateSpec{Spec: spec},
+		}
+	}
+	refused := model("model-refused", models.StateDeployed,
+		map[string]any{"targets": []any{map[string]any{"name": `{{ env "STARTUP_REFUSED_SECRET" }}`}}})
+	plain := model("model-plain", models.StateDeployed, map[string]any{"modelName": "gpt"})
+	alreadyUndeployed := model("model-undeployed", models.StateUndeployed,
+		map[string]any{"modelName": `{{ env "STARTUP_REFUSED_SECRET" }}`})
+
+	runtimeStore := storage.NewRuntimeConfigStore()
+	transformer := &fakeRuntimeTransformer{}
+	var undeployed []string
+	_, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, plain, alreadyUndeployed},
+		runtimeStore, &fakeSecretResolver{}, transformer, newDiscardLogger(), false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"model-refused"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, plain.DesiredState)
+	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
+}
+
 func TestLoadRuntimeConfigsFromExistingAPIConfigurations_AlreadyUndeployedEnvRefusedArtifactIsLeftAlone(t *testing.T) {
 	restrictTemplateEnv(t, "BACKEND_URL")
 	refused := refusedEnvRestAPI("rest-refused", "refused-api", models.StateUndeployed)

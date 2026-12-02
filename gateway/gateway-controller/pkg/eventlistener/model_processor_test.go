@@ -32,6 +32,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/policyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
@@ -251,6 +252,66 @@ func TestHandleEvent_ModelEndpointLifecycle(t *testing.T) {
 	replica.listener.handleEvent(endpointEvent("DELETE", endpoint.UUID))
 	_, err = replica.store.Get(endpoint.UUID)
 	assert.True(t, storage.IsNotFoundError(err))
+}
+
+// A Model deployed before the allow list was set, whose spec reads a variable the
+// list now refuses, is undeployed on the replica when it next re-renders: it stays
+// in the store as undeployed, and its endpoints are recompiled without it.
+func TestHandleEvent_ModelReadingRefusedEnv_IsUndeployed(t *testing.T) {
+	t.Setenv("LISTENER_REFUSED_MODEL", "gpt-4o")
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := testModelStoredConfig("openai")
+	m := cfg.SourceConfiguration.(api.ModelConfiguration)
+	m.Spec.Targets[0].Name = `{{ env "LISTENER_REFUSED_MODEL" }}`
+	cfg.SourceConfiguration, cfg.Configuration = m, m
+	require.NoError(t, db.SaveConfig(cfg))
+
+	useTemplateEnvPolicy(t, funcs.UnrestrictedEnvAccessPolicy())
+	replica := newModelReplica(t, db)
+	replica.listener.handleEvent(modelEvent("CREATE", cfg.UUID))
+	chain := chainkey.For(models.ModelEndpointUUID("openai"), agentTestVHost, "gpt")
+	require.Contains(t, replica.chainsOf(t, "openai"), chain,
+		"precondition: the Model converged while env access was unrestricted")
+
+	restricted, err := funcs.NewEnvAccessPolicy([]string{"BACKEND_URL"})
+	require.NoError(t, err)
+	funcs.SetEnvAccessPolicy(restricted)
+	replica.listener.handleEvent(modelEvent("UPDATE", cfg.UUID))
+
+	stored, err := replica.store.Get(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+	assert.NotContains(t, replica.chainsOf(t, "openai"), chain, "the endpoint is recompiled without the Model")
+}
+
+// A model endpoint whose spec reads a refused variable is undeployed the same way:
+// it stays in the store as undeployed and its runtime config is dropped.
+func TestHandleEvent_ModelEndpointReadingRefusedEnv_IsUndeployed(t *testing.T) {
+	t.Setenv("LISTENER_REFUSED_HEADER", "Authorization")
+	db := setupSQLiteDBForEventListenerTests(t)
+	replica := newModelReplica(t, db)
+	endpoint := testModelEndpointStoredConfig("sandbox", "/sandbox/v1")
+	e := endpoint.SourceConfiguration.(api.ModelEndpointConfiguration)
+	e.Spec.Policies = &[]api.Policy{{Name: "api-key-auth", Version: "v1",
+		Params: &map[string]any{"key": `{{ env "LISTENER_REFUSED_HEADER" }}`, "in": "header"}}}
+	endpoint.SourceConfiguration, endpoint.Configuration = e, e
+	require.NoError(t, db.SaveConfig(endpoint))
+
+	useTemplateEnvPolicy(t, funcs.UnrestrictedEnvAccessPolicy())
+	replica.listener.handleEvent(endpointEvent("CREATE", endpoint.UUID))
+	_, ok := replica.runtimeStore.Get(storage.Key(models.KindModelEndpoint, "sandbox"))
+	require.True(t, ok, "precondition: the endpoint converged while env access was unrestricted")
+
+	restricted, err := funcs.NewEnvAccessPolicy([]string{"BACKEND_URL"})
+	require.NoError(t, err)
+	funcs.SetEnvAccessPolicy(restricted)
+	replica.listener.handleEvent(endpointEvent("UPDATE", endpoint.UUID))
+
+	stored, err := replica.store.Get(endpoint.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+	_, ok = replica.runtimeStore.Get(storage.Key(models.KindModelEndpoint, "sandbox"))
+	assert.False(t, ok, "an endpoint that reads a refused variable serves nothing")
 }
 
 // Refreshing an endpoint that does not exist, or is undeployed, compiles nothing.

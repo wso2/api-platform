@@ -26,6 +26,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 )
 
 // processModelEvent applies a Model change on this replica.
@@ -66,16 +67,19 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	}
 
 	// Rendered once here, like every other kind, so the compiler reads resolved
-	// target credentials and has the secrets they produced for redaction.
+	// target credentials and has the secrets they produced for redaction. A Model
+	// that reads a refused environment variable is applied as undeployed instead,
+	// which takes it out of its endpoints.
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
-		l.logger.Error("Failed to render Model templates",
-			slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
-		return
-	}
-
-	// Rendering leaves template output as strings. Coerce policy and routing params
-	// back to their schema-declared types, as every other kind does.
-	if l.policyValidator != nil {
+		if !funcs.IsEnvAccessError(err) {
+			l.logger.Error("Failed to render Model templates",
+				slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
+			return
+		}
+		l.undeployOnEnvRefusal(storedConfig, event.EventID)
+	} else if l.policyValidator != nil {
+		// Rendering leaves template output as strings. Coerce policy and routing params
+		// back to their schema-declared types, as every other kind does.
 		if model, ok := storedConfig.Configuration.(api.ModelConfiguration); ok {
 			l.policyValidator.CoerceModelPolicies(&model)
 			storedConfig.Configuration = model
@@ -136,6 +140,23 @@ func (l *EventListener) handleModelDelete(event eventhub.Event) {
 
 	l.logger.Info("Successfully processed Model delete event",
 		slog.String("model_id", entityID), slog.String("event_id", event.EventID))
+}
+
+// undeployOnEnvRefusal marks a Model or model endpoint whose spec reads an
+// environment variable outside the env access allow list as undeployed, so the
+// event it arrived with is applied as an undeploy: a Model leaves its endpoints,
+// and an endpoint's routes and runtime config are dropped. Unlike
+// undeployAfterEnvRefusal it changes only the state, because these kinds apply
+// their own changes: a Model has no route of its own, and an endpoint also
+// carries its template mapping and keys. Nothing is written to the database; the
+// replica that refused the read persists the undeploy.
+func (l *EventListener) undeployOnEnvRefusal(cfg *models.StoredConfig, eventID string) {
+	cfg.DesiredState = models.StateUndeployed
+	l.logger.Warn("Undeploying artifact: its spec reads an environment variable outside policy_engine.env_access.allow_list",
+		slog.String("id", cfg.UUID),
+		slog.String("kind", cfg.Kind),
+		slog.String("handle", cfg.Handle),
+		slog.String("event_id", eventID))
 }
 
 // modelEndpointsOf returns the endpoint handles a stored Model names.
