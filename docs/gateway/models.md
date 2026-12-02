@@ -132,7 +132,7 @@ curl http://localhost:8080/openai/v1/chat/completions \
 
 The endpoint's catalog, `GET /openai/v1/models`, lists the Models it serves.
 
-The response names the Model as well: its `model` (`modelVersion` on a Gemini endpoint) is the `modelName` the client sent, whichever target answered, in every streamed event as in a whole response. Which model served the request is reported in [analytics](#analytics), not to the client.
+The response names the Model as well: its `model` (`modelVersion` on a Gemini endpoint) is the `modelName` the client sent, whichever target answered, in a whole response and in each streamed event up to 10 MB (see [Limits](#limits)). Which model served the request is reported in [analytics](#analytics), not to the client.
 
 Things to know about names and endpoints:
 - `modelName` is unique across Models and matched exactly.

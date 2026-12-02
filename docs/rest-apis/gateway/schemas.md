@@ -5256,7 +5256,6 @@ and
   ],
   "transformers": [
     {
-      "provider": "acme-llm-prod",
       "template": "anthropic",
       "type": "openai-to-anthropic-transformer",
       "version": "v1",
@@ -5306,7 +5305,6 @@ and
 
 ```json
 {
-  "provider": "acme-llm-prod",
   "template": "anthropic",
   "type": "openai-to-anthropic-transformer",
   "version": "v1",
