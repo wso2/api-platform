@@ -20,6 +20,22 @@ conversionWebhook:
   # remain as fallback for API servers without it.
   pqcKeyExchange: true
 
+# Run the operator in the node's network namespace. Set it where the Kubernetes API
+# server cannot reach pod IPs, for example EKS with an overlay CNI: the API server calls
+# the conversion webhook, so the webhook has to listen on an address it can reach. The
+# webhook (conversionWebhook.port) and health (healthProbe.port) ports are then bound on
+# the node, so pick ports nothing else on the node uses, and the scheduler keeps two
+# operator pods off the same node.
+hostNetwork: false
+# Pod DNS policy. Empty: ClusterFirstWithHostNet with hostNetwork (so the operator still
+# resolves cluster Services), otherwise the cluster default (ClusterFirst).
+dnsPolicy: ""
+
+# Health and readiness probes (/healthz, /readyz)
+healthProbe:
+  # Port the probes are served on
+  port: 8081
+
 # Override the chart name used for resource naming
 nameOverride: ""
 # Override the full name used for resource naming
