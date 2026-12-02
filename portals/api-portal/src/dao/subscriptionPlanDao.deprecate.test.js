@@ -93,7 +93,7 @@ test('without deprecated_at deprecate is refused with 503 and writes nothing', a
     const { dao, statements } = loadDao({ column: false });
     await assert.rejects(dao.deprecate('org-1', 'plan-1', 'admin'), (error) => {
         assert.strictEqual(error.statusCode, 503);
-        assert.match(error.description, /run this release's database schema script/);
+        assert.match(error.description, /apply this release's database migration steps/);
         return true;
     });
     assert.strictEqual(statements.length, 0);

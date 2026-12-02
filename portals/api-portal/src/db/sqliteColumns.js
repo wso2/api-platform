@@ -21,7 +21,7 @@
  * Columns added to tables that SQLite databases from earlier releases already have. The startup
  * schema script (database/schema.sqlite.sql) only creates missing tables, and SQLite has no
  * ADD COLUMN IF NOT EXISTS, so each column here is added when the table lacks it. PostgreSQL and
- * SQL Server get the same columns from guarded ALTERs in their schema scripts.
+ * SQL Server get the same columns from this release's migration steps (migrations/storage).
  */
 const ADDED_COLUMNS = Object.freeze([
     { table: 'subscription_plans', column: 'deprecated_at', definition: 'DATETIME' },

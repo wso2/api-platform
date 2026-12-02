@@ -197,7 +197,7 @@ const UPGRADED_PROBE = `
 })();
 `;
 
-// A PostgreSQL or SQL Server database from an earlier release before its schema script is re-run:
+// A PostgreSQL or SQL Server database from an earlier release before its migration steps are applied:
 // no subscription_plans.deprecated_at yet.
 const NOT_UPGRADED_PROBE = `
 (async () => {
@@ -206,7 +206,7 @@ const NOT_UPGRADED_PROBE = `
     out.goldAfterRefusal = await getPlan('gold');
     out.eventsAfterRefusal = deletedEvents();
     out.subscribeSilver = await subscribe('user-9', 'silver');
-    // What SQLite does at startup; the schema scripts add the column on the other databases.
+    // What SQLite does at startup; the migration steps add the column on the other databases.
     out.added = await sqliteColumns.ensureColumns(portalDb);
     out.addedAgain = await sqliteColumns.ensureColumns(portalDb);
     out.deprecatedOnceUpgraded = await deprecate('gold');
@@ -455,7 +455,7 @@ test('without deprecated_at every plan reads as current', () => {
 test('without deprecated_at deprecating is refused with 503, keeping the plan as it was', () => {
     const r = notUpgraded();
     assert.equal(r.refused.status, 503);
-    assert.match(r.refused.body.errors[0].message, /run this release's database schema script/);
+    assert.match(r.refused.body.errors[0].message, /apply this release's database migration steps/);
     assert.equal(r.goldAfterRefusal.status, 200);
     assert.equal(r.goldAfterRefusal.body.deprecated, false);
     assert.equal(r.eventsAfterRefusal, 0);

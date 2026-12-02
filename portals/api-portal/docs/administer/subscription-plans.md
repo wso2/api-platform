@@ -106,7 +106,7 @@ Sending `conditions` replaces all of the plan's conditions; `[]` removes them. L
 
 Older clients can still send `limits` alone. The `REQUEST_COUNT` limits then set the request-count condition; with none, the request-count condition is removed, and the plan's other conditions stay as they were. Each needs a `timeUnit`; one without it is refused. Unlimited (`-1`) limits and other limit types are not kept. Responses still carry `limits`: the windows of the request-count condition as `REQUEST_COUNT` limits.
 
-**Upgrading:** conditions are stored in the `subscription_plan_conditions` table, which replaces `subscription_plan_limits`. SQLite adds the table at startup. For PostgreSQL and SQL Server, re-run `schema.postgres.sql` or `schema.sqlserver.sql`; the scripts are safe to run again. Until then, plans keep only their request and total token limits, and conditions of other types are refused. A plan saved before the upgrade reads its request and total token limits as request-count and token-count conditions. It moves to the new table the next time a save gives its `conditions` or `limits`; a save that changes only other fields, such as the name, leaves it where it is.
+**Upgrading:** conditions are stored in the `subscription_plan_conditions` table, which replaces `subscription_plan_limits`. SQLite adds the table at startup. For PostgreSQL and SQL Server, apply this release's migration step, `migrations/storage/next/postgres.sql` or `migrations/storage/next/sqlserver.sql`; each statement is guarded, so it is safe to run again. Until then, plans keep only their request and total token limits, and conditions of other types are refused. A plan saved before the upgrade reads its request and total token limits as request-count and token-count conditions. It moves to the new table the next time a save gives its `conditions` or `limits`; a save that changes only other fields, such as the name, leaves it where it is.
 
 A paid plan carries its pricing in `spec.pricing`. Pricing is given only when the plan is created and can't be updated after that. Write amounts as quoted decimals, as in JSON. A usage price names an existing meter by its id in `meterId`; create the meter first.
 
@@ -228,7 +228,7 @@ A deprecated plan is kept with its conditions, pricing and subscriptions: existi
 
 The Platform API's own `DELETE` (with the shared key) is different: it undoes a publish that failed, removing the plans that publish created here. It removes a plan only when no API offers it and it has no subscriptions; otherwise the plan is kept as it is (`409` with code `PLAN_IN_USE`).
 
-**Upgrading:** deprecation is stored in the `subscription_plans.deprecated_at` column. SQLite adds it at startup. For PostgreSQL and SQL Server, re-run `schema.postgres.sql` or `schema.sqlserver.sql`. Until then, every plan reads as current and deprecating a plan is refused with `503`.
+**Upgrading:** deprecation is stored in the `subscription_plans.deprecated_at` column. SQLite adds it at startup. For PostgreSQL and SQL Server, apply the same migration step. Until then, every plan reads as current and deprecating a plan is refused with `503`.
 
 ---
 

@@ -206,7 +206,7 @@ const UPGRADED_PROBE = `
 })();
 `;
 
-// A PostgreSQL or SQL Server database from an earlier release before its schema script is re-run:
+// A PostgreSQL or SQL Server database from an earlier release before its migration steps are applied:
 // no subscription_plan_conditions yet.
 const NOT_UPGRADED_PROBE = `
 (async () => {
@@ -435,7 +435,7 @@ test('a database without the conditions table keeps request limits in subscripti
 test('a database without the conditions table refuses conditions it can\'t hold, and saves nothing', () => {
     const r = notUpgraded();
     assert.equal(r.tools.status, 503);
-    assert.match(JSON.stringify(r.tools.body), /run this release's database schema script/);
+    assert.match(JSON.stringify(r.tools.body), /apply this release's database migration steps/);
     assert.equal(r.toolsStored, 0);
 });
 

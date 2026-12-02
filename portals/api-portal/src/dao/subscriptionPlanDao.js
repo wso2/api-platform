@@ -80,7 +80,7 @@ const normalizeLimits = (limits) => {
 /*
  * Which plan tables exist. New installs have no subscription_plan_limits; databases from earlier
  * releases have it, and PostgreSQL and SQL Server get subscription_plan_conditions only when the
- * operator runs this release's schema script. Checked again on each use until the conditions table
+ * operator applies this release's migration steps. Checked again on each use until the conditions table
  * is found.
  */
 let planTables = null;
@@ -209,7 +209,7 @@ const saveLegacyLimits = async (planId, conditions, schema, exec) => {
   const rows = planConditions.storedLimitsFromConditions(conditions);
   if (!schema.legacyLimits || !rows) {
     throw new CustomError(503, 'Service Unavailable',
-      'The database has no subscription_plan_conditions table; run this release\'s database schema script to store this plan\'s conditions.');
+      'The database has no subscription_plan_conditions table; apply this release\'s database migration steps to store this plan\'s conditions.');
   }
   await deleteStoredLimits(planId, exec);
   for (const l of rows) {
@@ -369,7 +369,7 @@ const isDeprecated = (plan) => Boolean(plan && plan.deprecated_at);
 
 /*
  * Whether subscription_plans has deprecated_at. PostgreSQL and SQL Server get it when the operator
- * runs this release's schema script, SQLite at startup (db/sqliteColumns.js). Checked again on each
+ * applies this release's migration steps, SQLite at startup (db/sqliteColumns.js). Checked again on each
  * deprecation until it is found. Reads need no check: a row without the column reads as current.
  */
 let hasDeprecatedAt = false;
@@ -396,7 +396,7 @@ const deprecate = async (orgId, planId, updatedBy, t) => {
   const exec = t || db;
   if (!(await deprecatedAtExists(exec))) {
     throw new CustomError(503, 'Service Unavailable',
-      'The database has no subscription_plans.deprecated_at column; run this release\'s database schema script to deprecate plans.');
+      'The database has no subscription_plans.deprecated_at column; apply this release\'s database migration steps to deprecate plans.');
   }
   const now = new Date();
   const { rowCount } = await exec.execute(

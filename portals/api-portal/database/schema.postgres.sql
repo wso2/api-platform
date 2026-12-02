@@ -240,8 +240,6 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- Adds deprecated_at to a subscription_plans table from an earlier release.
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS deprecated_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_org_handle ON subscription_plans(org_uuid, handle, portal_id);
 
 -- Subscription Plan Conditions table: a plan's conditions in order. condition_type is request-count,
