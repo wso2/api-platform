@@ -478,9 +478,10 @@ func GetPolicyV2(
 // Safety rules, in order:
 //  1. MCP (mcp_session_id, JSON-RPC method/capability -- OnRequestBody/OnResponseBody) and LLM
 //     Provider/Proxy (token usage -- OnResponseBody) analytics are extracted from the body
-//     UNCONDITIONALLY, regardless of request_body/response_body, and so is Agent analytics
-//     (OnRequestBody/OnResponseBody). Those kinds therefore always need the body
-//     buffered/streamed -- skipping it would silently drop that analytics.
+//     UNCONDITIONALLY, regardless of request_body/response_body, and so are Agent analytics
+//     (OnRequestBody/OnResponseBody) and GraphQL analytics (operation identity from the request
+//     body, errors and partial success from the response body). Those kinds therefore always
+//     need the body buffered/streamed -- skipping it would silently drop that analytics.
 //  2. When request_body/response_body/api_kind are absent (a caller that doesn't go through the
 //     standard controller injection path -- e.g. a policy constructed directly in a test) this
 //     falls back to needing the body, matching today's unconditional Buffer/Stream behavior,
@@ -509,16 +510,16 @@ func computeBodyModes(params map[string]interface{}) (requestMode, responseMode 
 }
 
 // needsBodyRegardlessOfCaptureConfig reports whether this policy instance's route needs the
-// body irrespective of the request_body/response_body capture flags -- true for MCP and LLM
-// Provider/Proxy routes (see computeBodyModes), and true (fail-safe) when api_kind is missing or
-// unrecognized.
+// body irrespective of the request_body/response_body capture flags -- true for MCP, LLM
+// Provider/Proxy, Agent and GraphQL routes (see computeBodyModes), and true (fail-safe) when
+// api_kind is missing.
 func needsBodyRegardlessOfCaptureConfig(params map[string]interface{}) bool {
 	kind, ok := params["api_kind"].(string)
 	if !ok || kind == "" {
 		return true
 	}
 	switch kind {
-	case "Mcp", "LlmProvider", "LlmProxy", "Agent":
+	case "Mcp", "LlmProvider", "LlmProxy", "Agent", "GraphQLApi":
 		return true
 	default:
 		return false
