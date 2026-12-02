@@ -50,9 +50,11 @@ spec:
               default: '"/openai/v1"'
           action: |
             set - provision = false keeps the previous behaviour. Left on, the gateway
-            serves the model endpoint "openai" at /openai/v1, and does not start while
-            an API, LLM provider or LLM proxy serves that context on the same vhost.
-            Move that artifact, set another context, or turn provisioning off:
+            serves the model endpoint "openai" at /openai/v1. Where an API, LLM
+            provider or LLM proxy already serves that context on the same vhost, the
+            endpoint is not provisioned, that artifact keeps serving, and the
+            controller logs a warning at startup until you move the artifact, set
+            another context, or turn provisioning off:
 
               [controller.models.endpoint]
               provision = false
@@ -64,10 +66,9 @@ spec:
           detail: >
             New in this release and on by default. The endpoint "openai" is the
             OpenAI-format API for Models and authenticates with API keys issued on it,
-            so a gateway with nothing at /openai/v1 only gains a route there. A
-            gateway with an artifact at that context refuses to start until the clash
-            is resolved. While provisioning is on, "openai" cannot be created or
-            deleted through the management API, and its context always comes from
+            so a gateway with nothing at /openai/v1 gains a route there. While
+            provisioning is on, "openai" cannot be created or deleted through the
+            management API, and its context always comes from
             controller.models.endpoint.context.
 
         - keys:
