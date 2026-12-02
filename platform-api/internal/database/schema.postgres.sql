@@ -122,11 +122,6 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
     UNIQUE(organization_uuid, handle)
 );
--- Adds the column to databases created by earlier releases.
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS description VARCHAR(1023);
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS origin VARCHAR(20);
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS source_changed_at TIMESTAMPTZ;
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS deprecated_at TIMESTAMPTZ;
 
 -- Subscription plan conditions (one row per condition, in sort_order). condition_type is
 -- request-count, tool-call-count, token-count or custom. params is JSON, for example

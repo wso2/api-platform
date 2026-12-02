@@ -303,7 +303,7 @@ func (db *DB) InitSchema(dbSchemaPath string, slogger *slog.Logger) error {
 }
 
 // sqliteAddedColumns are columns added after a table's first release. SQLite has no
-// ADD COLUMN IF NOT EXISTS, so they are added here; the other schema files use guarded ALTERs.
+// ADD COLUMN IF NOT EXISTS, so they are added here. Postgres and SQL Server get them from migrations/storage/next.
 var sqliteAddedColumns = []struct{ table, column, definition string }{
 	{"subscription_plans", "description", "VARCHAR(1023)"},
 	{"subscription_plans", "origin", "VARCHAR(20)"},
