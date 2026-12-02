@@ -7580,6 +7580,10 @@ func (a *fakeConsumerAPI) serveApplications(w http.ResponseWriter, method string
 		writeJSON(w, a.refuseCreate, map[string]any{"message": "refused"})
 	case len(rest) == 0 && method == http.MethodPost:
 		id, _ := body["id"].(string)
+		if name, _ := body["displayName"].(string); id == "" && name != "" {
+			// The portal derives a handle from the name when the create names none.
+			id = strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(name), "-"), "-")
+		}
 		if _, taken := a.apps[id]; taken || id == "" {
 			writeJSON(w, http.StatusConflict, map[string]any{"message": "Application already exists"})
 			return
@@ -12304,4 +12308,98 @@ func TestPaddedDefinitionsStraddleTheUploadLimit(t *testing.T) {
 	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	require.NoError(t, err)
 	require.Equal(t, uint64(uploadNearLimitBytes), reader.File[2].UncompressedSize64)
+}
+
+func TestConsumerCreatesApplicationsUnderTheirOwnOrADerivedHandle(t *testing.T) {
+	_, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, steps.createNamedApplication(ctx, "appId", valuesTable(t,
+		[]string{"id", "app-1"}, []string{"displayName", "Orders"}, []string{"description", "d"})))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx), "the answer is published for the scenario to assert")
+	require.Equal(t, "app-1", optionalValue(ctx, "appId"))
+	require.Contains(t, scenarioPending(registry), "portal-application:app-1")
+
+	// A create the portal refuses as a conflict leaves the existing application registered.
+	require.NoError(t, steps.createNamedApplication(ctx, "again", valuesTable(t,
+		[]string{"id", "app-1"}, []string{"displayName", "Again"})))
+	require.Equal(t, http.StatusConflict, publishedStatusOf(t, ctx))
+	require.Contains(t, scenarioPending(registry), "portal-application:app-1")
+
+	// Without an id, the handle the portal derives from the name is kept and registered.
+	require.NoError(t, steps.createNamedApplication(ctx, "derived", valuesTable(t,
+		[]string{"displayName", "Orders_App Name X1"}, []string{"description", "d"})))
+	require.Equal(t, "orders-app-name-x1", optionalValue(ctx, "derived"))
+	require.Contains(t, scenarioPending(registry), "portal-application:orders-app-name-x1")
+
+	require.ErrorContains(t, steps.createNamedApplication(ctx, " ", valuesTable(t, []string{"displayName", "x"})), "stored under a key")
+}
+
+func TestConsumerGeneratesAnAPIKeyForAPortalAPIAndKeepsOnlyItsID(t *testing.T) {
+	site, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, tcontext.Set(ctx, "apiId", "api-1"))
+	require.NoError(t, steps.generatePortalAPIKey(ctx, "${CTX:apiId}", "firstKeyId"))
+	id := optionalValue(ctx, "firstKeyId")
+	require.NotEmpty(t, id)
+	require.Contains(t, site.consumer.keys, id)
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "the answer that carries the key is never published")
+	require.Contains(t, scenarioPending(registry), "portal-api-keys:api-1")
+	require.ErrorContains(t, steps.generatePortalAPIKey(ctx, "no-such-api", "k"), "404")
+	require.ErrorContains(t, steps.generatePortalAPIKey(ctx, "api-1", " "), "stored under a key")
+}
+
+func TestListLengthAndOmittedFieldSteps(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"k-1","appId":null,"status":"ACTIVE"},{"id":"k-2","key":"secret"}]}`)
+	require.NoError(t, steps.assertListLength(ctx, "list", 2))
+	require.ErrorContains(t, steps.assertListLength(ctx, "list", 3), "holds 2 items, want 3")
+	require.ErrorContains(t, steps.assertListLength(ctx, "missing", 0), "has no list")
+	require.NoError(t, steps.assertListItemOmits(ctx, "list", "id", "k-1", "key"))
+	require.ErrorContains(t, steps.assertListItemOmits(ctx, "list", "id", "k-2", "key"), "reports key")
+	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "k-1", valuesTable(t, []string{"appId", "null"}, []string{"status", "ACTIVE"})),
+		"null names a field that is present and null")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "k-2", valuesTable(t, []string{"appId", "null"})), "appId is <nil>",
+		"an absent field is not null")
+}
+
+func TestAPIKeyRouteStepPublishesTheAnswerWithoutTheKey(t *testing.T) {
+	site, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, steps.sendAPIKeyRouteWithoutBody(ctx, "consumer", "generate", "api-1"))
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	require.NotContains(t, string(resp.Body), "value-", "the key itself is never published")
+	require.Contains(t, string(resp.Body), redactedValue, "a key was issued, and the answer says so")
+	require.Contains(t, scenarioPending(registry), "portal-api-keys:api-1")
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "id", "keyId"))
+	id := optionalValue(ctx, "keyId")
+	require.Contains(t, site.consumer.keys, id)
+	require.ErrorContains(t, steps.assertAPIKeyValueChanged(ctx, "${CTX:keyId}"), "not both issued and rotated")
+
+	require.NoError(t, steps.sendAPIKeyRoute(ctx, "consumer", "regenerate", "api-1", valuesTable(t, []string{"keyId", "${CTX:keyId}"})))
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+	require.NoError(t, steps.assertAPIKeyValueChanged(ctx, "${CTX:keyId}"))
+	resp, err = httpx.Published(ctx)
+	require.NoError(t, err)
+	require.NotContains(t, string(resp.Body), "value-")
+
+	// A rotation that keeps the value is caught.
+	require.NoError(t, tcontext.Set(ctx, apiKeyHashKey(id)+":previous", optionalValue(ctx, apiKeyHashKey(id))))
+	require.ErrorContains(t, steps.assertAPIKeyValueChanged(ctx, id), "kept its value")
+}
+
+func TestRedactJSONFieldCoversEverySpellingAndNonObjects(t *testing.T) {
+	answer := &httpx.Response{Body: []byte(`{"id":"k","KEY":"secret","key":"secret"}`)}
+	require.NotContains(t, string(redactJSONField(answer, "key").Body), "secret")
+	require.Equal(t, []byte(redactedValue), redactJSONField(&httpx.Response{Body: []byte(`["secret"]`)}, "key").Body)
+	plain := &httpx.Response{Body: []byte(`{"id":"k"}`)}
+	require.Same(t, plain, redactJSONField(plain, "key"), "an answer without the field is published as it is")
+}
+
+func TestPortalHandleOfALengthIsPaddedToIt(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	require.NoError(t, steps.generatePortalHandleOfLength(ctx, 128, "id"))
+	id := optionalValue(ctx, "id")
+	require.Len(t, id, 128)
+	require.True(t, strings.HasPrefix(id, "syn-handle"))
+	require.ErrorContains(t, steps.generatePortalHandleOfLength(ctx, 5, "short"), "more than the 5 asked for")
 }

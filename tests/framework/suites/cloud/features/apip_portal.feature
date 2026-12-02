@@ -2465,6 +2465,308 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response field "message" should match "The requested target could not be called\."
     And the cloud API response body should not contain "kubernetes.default.svc"
 
+  # The cloud counterpart of on-premises APIP-014's first scenario. The on-premises developer is the
+  # consumer, and the other user, who can neither see nor change the consumer's application, is the
+  # portal administrator. The API whose keys are linked is a portal API the administrator creates.
+  @ID_APIP_PORTAL_097 @layer:inherited @type:boundary @type:negative @type:security
+  Scenario: A consumer manages applications within their limits and sees only their own
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # The consumer manages an application from creation to deletion
+    Given I generate a portal handle stored as "appId"
+    When the consumer creates an application on the managed API Portal stored as "appId" with:
+      | id          | ${CTX:appId}          |
+      | displayName | Orders Application    |
+      | description | Calls the orders APIs |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "GET" request to "/applications/${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Application |
+    When the consumer sends a "GET" request to "/applications" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:appId}"
+    When the consumer sends a "PUT" request to "/applications/${CTX:appId}" on the managed API Portal with:
+      | displayName | Renamed Orders Application |
+      | description | Renamed                    |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Renamed Orders Application |
+    When the consumer sends a "DELETE" request to "/applications/${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/applications/${CTX:appId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # The consumer creates an application without a handle, and every later call uses the handle derived from its name
+    Given I generate a portal handle stored as "appSuffix"
+    When the consumer creates an application on the managed API Portal stored as "derivedAppId" with:
+      | displayName | Orders_App Name ${CTX:appSuffix} |
+      | description | Calls the orders APIs            |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | id          | orders-app-name-${CTX:appSuffix} |
+      | displayName | Orders_App Name ${CTX:appSuffix} |
+    When the consumer sends a "GET" request to "/applications/orders-app-name-${CTX:appSuffix}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | description | Calls the orders APIs |
+    When the consumer sends a "GET" request to "/applications" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:derivedAppId}"
+    When the consumer sends a "PUT" request to "/applications/${CTX:derivedAppId}" on the managed API Portal with:
+      | displayName | Renamed Orders App |
+      | description | Renamed            |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id          | ${CTX:derivedAppId} |
+      | displayName | Renamed Orders App  |
+    When the consumer sends a "GET" request to "/applications/${CTX:derivedAppId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Renamed Orders App |
+      | description | Renamed            |
+    When the consumer sends a "DELETE" request to "/applications/${CTX:derivedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/applications/${CTX:derivedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "GET" request to "/applications" on the managed API Portal
+    Then the cloud API response's "list" should not hold an item with "id" "${CTX:derivedAppId}"
+    # An application with a 100-character name is accepted and stored as sent
+    Given I generate a portal handle stored as "longNameAppId"
+    When the consumer creates an application on the managed API Portal stored as "longNameAppId" with:
+      | id          | ${CTX:longNameAppId} |
+      | displayName | Orders application xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+      | description | Longest allowed name |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "GET" request to "/applications/${CTX:longNameAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders application xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+      | description | Longest allowed name |
+    # An application with a long description (the on-premises one, 245 characters) is accepted and stored as sent
+    Given I generate a portal handle stored as "longDescriptionAppId"
+    When the consumer creates an application on the managed API Portal stored as "longDescriptionAppId" with:
+      | id          | ${CTX:longDescriptionAppId} |
+      | displayName | Orders application |
+      | description | Calls the orders APIs xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "GET" request to "/applications/${CTX:longDescriptionAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders application |
+      | description | Calls the orders APIs xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+    # An application without its required fields is refused and stores nothing
+    Given I generate a portal handle stored as "invalidAppId"
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with:
+      | id | ${CTX:invalidAppId} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/applications/${CTX:invalidAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer creates an application on the managed API Portal stored as "invalidAppId" with:
+      | id          | ${CTX:invalidAppId}    |
+      | displayName | Orders Application    |
+      | description | Calls the orders APIs |
+    Then the cloud API response status code should be 201
+    # An application without a name, or with a handle already in use, is refused and the first one is unchanged
+    Given I generate a portal handle stored as "takenAppId"
+    And I generate a portal handle stored as "unnamedAppId"
+    And I generate a portal handle stored as "nameSuffix"
+    When the consumer creates an application on the managed API Portal stored as "takenAppId" with:
+      | id          | ${CTX:takenAppId}      |
+      | displayName | Orders Application    |
+      | description | Calls the orders APIs |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with:
+      | id          | ${CTX:takenAppId}   |
+      | displayName | Second Application |
+      | description | Takes a used id    |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with:
+      | id          | ${CTX:unnamedAppId} |
+      | description | Has no name         |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/applications/${CTX:unnamedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Two applications named alike without an id derive the same handle
+    When the consumer creates an application on the managed API Portal stored as "namedAppId" with:
+      | displayName | Shared Name ${CTX:nameSuffix} |
+      | description | First of the name             |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | id | shared-name-${CTX:nameSuffix} |
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with:
+      | displayName | Shared Name ${CTX:nameSuffix} |
+      | description | Second of the name            |
+    Then the cloud API response status code should be 409
+    When the consumer sends a "GET" request to "/applications/${CTX:takenAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Application |
+    When the consumer sends a "GET" request to "/applications/${CTX:namedAppId}" on the managed API Portal
+    Then the cloud API response should report:
+      | description | First of the name |
+    # An application lists the API keys linked to it, and only those
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    Given I generate a portal handle stored as "keyAppId"
+    When the consumer creates an application on the managed API Portal stored as "keyAppId" with:
+      | id          | ${CTX:keyAppId}    |
+      | displayName | Key Application   |
+      | description | Holds linked keys |
+    Then the cloud API response status code should be 201
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "firstKeyId"
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "secondKeyId"
+    And the consumer generates an API key for the portal API "${CTX:apiId}" on the managed API Portal stored as "unlinkedKeyId"
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:firstKeyId} |
+      | appId | ${CTX:keyAppId}   |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/apis/${CTX:apiId}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:secondKeyId} |
+      | appId | ${CTX:keyAppId}    |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/applications/${CTX:keyAppId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 2 items
+    And the cloud API response's "list" item with "id" "${CTX:firstKeyId}" should report:
+      | apiId | ${CTX:apiId}    |
+      | appId | ${CTX:keyAppId} |
+    And the cloud API response's "list" item with "id" "${CTX:secondKeyId}" should report:
+      | apiId  | ${CTX:apiId} |
+      | status | ACTIVE       |
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:unlinkedKeyId}"
+    And the cloud API response's "list" item with "id" "${CTX:firstKeyId}" should not report "key"
+    # Another user can neither see nor change the consumer's application
+    Given I generate a portal handle stored as "ownedAppId"
+    When the consumer creates an application on the managed API Portal stored as "ownedAppId" with:
+      | id          | ${CTX:ownedAppId}      |
+      | displayName | Orders Application    |
+      | description | Calls the orders APIs |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/applications" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:ownedAppId}"
+    When the portal administrator sends a "GET" request to "/applications/${CTX:ownedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "PUT" request to "/applications/${CTX:ownedAppId}" on the managed API Portal with:
+      | displayName | Taken Over |
+      | description | Taken Over |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/applications/${CTX:ownedAppId}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/applications/${CTX:ownedAppId}/oauth2-keys" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/applications/${CTX:ownedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "GET" request to "/applications/${CTX:ownedAppId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Application    |
+      | description | Calls the orders APIs |
+    When the consumer sends a "GET" request to "/applications" on the managed API Portal
+    Then the cloud API response's "list" should hold an item with "id" "${CTX:ownedAppId}"
+
+  # The cloud counterpart of on-premises APIP-014's second scenario. The application is the consumer's
+  # synthetic application; its keys and subscription are for a synthetic REST API published with a
+  # synthetic plan, and the key manager issues tokens from the scenario's own partition of the OAuth2 mock.
+  @ID_APIP_PORTAL_098 @layer:inherited
+  Scenario: Deleting an application unlinks its API keys, which stay active, and leaves its subscription and key manager alone
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the cloud API response status code should be 201
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    And I use an OAuth2 token mock of the scenario's own
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Deleted application subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL}         |
+      | events      | ["apikey.*"]                   |
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Deleted App Key Manager                 |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer generates an API key for the portal API "${CTX:cloudAPIID}" on the managed API Portal stored as "firstKeyId"
+    And the consumer generates an API key for the portal API "${CTX:cloudAPIID}" on the managed API Portal stored as "secondKeyId"
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "subscriptionId"
+    When the consumer sends a "POST" request to "/apis/${CTX:cloudAPIID}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:firstKeyId} |
+      | appId | ${CTX:cloudPortalApplicationID} |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/apis/${CTX:cloudAPIID}/api-keys/associate" on the managed API Portal with:
+      | keyId | ${CTX:secondKeyId} |
+      | appId | ${CTX:cloudPortalApplicationID} |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:kmId} |
+      | type        | PRODUCTION  |
+      | consumerKey | test-client |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    # Linking each key was reported with the application; both deliveries land before the receiver is
+    # cleared, so only what the deletion sends is read below.
+    When the webhook receiver should get an "apikey.application_updated" event containing "${CTX:firstKeyId}"
+    Then the cloud API response should report:
+      | data.application.handle | ${CTX:cloudPortalApplicationID} |
+    When the webhook receiver should get an "apikey.application_updated" event containing "${CTX:secondKeyId}"
+    Then the cloud API response should report:
+      | data.application.handle | ${CTX:cloudPortalApplicationID} |
+    When the webhook receiver's deliveries are cleared
+    And the consumer deletes the synthetic application on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Each key is unlinked once, and reported with no application
+    When the webhook receiver should get an "apikey.application_updated" event containing "${CTX:firstKeyId}"
+    Then the cloud API response should report:
+      | data.handle      | ${CTX:firstKeyId} |
+      | data.application | null              |
+    When the webhook receiver should get an "apikey.application_updated" event containing "${CTX:secondKeyId}"
+    Then the cloud API response should report:
+      | data.handle      | ${CTX:secondKeyId} |
+      | data.application | null               |
+    And the webhook receiver's deliveries containing "${CTX:firstKeyId}" should be 1, each carrying its event headers and envelope
+    And the webhook receiver's deliveries containing "${CTX:secondKeyId}" should be 1, each carrying its event headers and envelope
+    # The keys stay active and unlinked
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/api-keys" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" item with "id" "${CTX:firstKeyId}" should report:
+      | status | ACTIVE |
+      | appId  | null   |
+    And the cloud API response's "list" item with "id" "${CTX:secondKeyId}" should report:
+      | status | ACTIVE |
+      | appId  | null   |
+    # The subscription and the key manager are untouched
+    When the consumer sends a "GET" request to "/subscriptions/${CTX:subscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | subscriptionPlanName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # The client mapping went with the application: an application created again under the same
+    # handle starts with none, and the old mapping issues no token.
+    When the consumer creates an application on the managed API Portal stored as "recreatedAppId" with:
+      | id          | ${CTX:cloudPortalApplicationID} |
+      | displayName | Recreated App                    |
+      | description | Same handle, no keys             |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 404
+    And the cloud API response body should not contain "test-secret"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

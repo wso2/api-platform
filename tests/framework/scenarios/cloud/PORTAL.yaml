@@ -891,3 +891,24 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The try-it proxy refuses internal addresses and calls the API's registered public endpoint"
+  - id: ID_APIP_PORTAL_097
+    title: "A consumer creates, reads, renames and deletes applications, under a handle they choose or one derived from the name, within the name and description limits; a missing name or a handle in use is refused; an application lists only the API keys linked to it, without their values; and the portal administrator can neither see nor change the consumer's application."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-014's first scenario, with the consumer for the
+      # developer and the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer manages applications within their limits and sees only their own"
+  - id: ID_APIP_PORTAL_098
+    title: "Deleting an application unlinks its API keys, each reported once with no application, and they stay active; its subscription and key manager are untouched, and an application created again under the same handle has no client mapping."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-014's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Deleting an application unlinks its API keys, which stay active, and leaves its subscription and key manager alone"

@@ -154,7 +154,7 @@ func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, valu
 			return fmt.Errorf("expanding %q: %w", path, err)
 		}
 		got, present := documentPath(item, path)
-		if !present || fmt.Sprint(got) != want {
+		if !present || !reportsValue(got, want) {
 			differing = append(differing, fmt.Sprintf("%s is %v, want %s", path, got, want))
 		}
 	}
@@ -162,6 +162,48 @@ func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, valu
 		sort.Strings(differing)
 		return fmt.Errorf("the %s item with %s %q does not report the expected fields: %s", listPath, field, value,
 			strings.Join(differing, "; "))
+	}
+	return nil
+}
+
+// reportsValue reports whether a field's value is the one a table spells; "null" spells a field
+// that is present and null.
+func reportsValue(got any, want string) bool {
+	if got == nil {
+		return want == "null"
+	}
+	return fmt.Sprint(got) == want
+}
+
+// assertListLength checks that a list of the published document holds exactly count items.
+func (s *Steps) assertListLength(ctx context.Context, listPath string, count int) error {
+	document, response, err := publishedDocument(ctx)
+	if err != nil {
+		return err
+	}
+	list, present := documentPath(document, listPath)
+	items, ok := list.([]any)
+	if !present || !ok {
+		return fmt.Errorf("the response has no list %q (%s)", listPath, response.Describe())
+	}
+	if len(items) != count {
+		return fmt.Errorf("%s holds %d items, want %d (%s)", listPath, len(items), count, response.Describe())
+	}
+	return nil
+}
+
+// assertListItemOmits checks that the item of a published list with the field's value does not
+// report a field, such as a credential that must never be listed.
+func (s *Steps) assertListItemOmits(ctx context.Context, listPath, field, value, omitted string) error {
+	item, found, response, err := publishedListItem(ctx, listPath, field, value)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%s holds no item with %s %q (%s)", listPath, field, value, response.Describe())
+	}
+	if _, present := documentPath(item, omitted); present {
+		return fmt.Errorf("the %s item with %s %q reports %s (%s)", listPath, field, value, omitted, response.Describe())
 	}
 	return nil
 }
