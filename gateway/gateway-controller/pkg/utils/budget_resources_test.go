@@ -69,7 +69,7 @@ func budgetRow(name, amount string, status api.BudgetSpecStatus) *models.StoredC
 		Expression: func() *string { e := `request.Auth.Claims["sub"]`; return &e }(),
 	}
 	budget := api.BudgetRequest{
-		ApiVersion: api.BudgetRequestApiVersionGatewayApiPlatformChoreolabsComv1,
+		ApiVersion: api.BudgetRequestApiVersionAiControlPlaneChoreolabsComv1,
 		Kind:       api.BudgetRequestKindBudget,
 		Metadata:   api.BudgetMetadata{Name: name},
 		Spec: api.BudgetSpec{

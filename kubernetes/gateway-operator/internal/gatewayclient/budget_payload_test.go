@@ -37,7 +37,7 @@ func TestBuildBudgetYAML_ShapesTheKind(t *testing.T) {
 
 	var got map[string]interface{}
 	require.NoError(t, yaml.Unmarshal(out, &got))
-	require.Equal(t, "gateway.api-platform.choreolabs.com/v1", got["apiVersion"])
+	require.Equal(t, "ai-control-plane.choreolabs.com/v1", got["apiVersion"])
 	require.Equal(t, "Budget", got["kind"])
 	metadata := got["metadata"].(map[interface{}]interface{})
 	require.Equal(t, "org-daily", metadata["name"])

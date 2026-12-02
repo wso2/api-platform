@@ -58,7 +58,7 @@ func TestSyncBudgets_SavesTheListedBudgetsAndDropsTheRest(t *testing.T) {
 		assert.Equal(t, "test-token", r.Header.Get("api-key"))
 		_ = json.NewEncoder(w).Encode([]utils.ControlPlaneBudget{{
 			BudgetID: "b-listed", UpdatedAt: updated,
-			Budget: json.RawMessage(`{"apiVersion":"gateway.api-platform.choreolabs.com/v1","kind":"Budget","metadata":{"name":"org-monthly"}}`),
+			Budget: json.RawMessage(`{"apiVersion":"ai-control-plane.choreolabs.com/v1","kind":"Budget","metadata":{"name":"org-monthly"}}`),
 		}})
 	})
 	applier := &fakeBudgetApplier{stored: []string{"b-listed", "b-gone"}}
@@ -69,7 +69,7 @@ func TestSyncBudgets_SavesTheListedBudgetsAndDropsTheRest(t *testing.T) {
 	require.Len(t, applier.applied, 1)
 	assert.Equal(t, "b-listed", applier.applied[0].BudgetID)
 	assert.True(t, applier.applied[0].UpdatedAt.Equal(updated))
-	assert.JSONEq(t, `{"apiVersion":"gateway.api-platform.choreolabs.com/v1","kind":"Budget","metadata":{"name":"org-monthly"}}`,
+	assert.JSONEq(t, `{"apiVersion":"ai-control-plane.choreolabs.com/v1","kind":"Budget","metadata":{"name":"org-monthly"}}`,
 		string(applier.applied[0].Budget))
 	assert.Equal(t, []string{"b-gone"}, applier.deleted, "a control-plane budget no longer listed is deleted")
 }
@@ -98,7 +98,7 @@ func TestBudgetEvents_ReachTheBudgetService(t *testing.T) {
 		"payload": {
 			"budgetId": "b-1",
 			"updatedAt": "2026-11-14T10:00:00Z",
-			"budget": {"apiVersion": "gateway.api-platform.choreolabs.com/v1", "kind": "Budget", "metadata": {"name": "org-monthly"}}
+			"budget": {"apiVersion": "ai-control-plane.choreolabs.com/v1", "kind": "Budget", "metadata": {"name": "org-monthly"}}
 		},
 		"timestamp": "2026-11-14T10:00:01Z",
 		"correlationId": "c-1"

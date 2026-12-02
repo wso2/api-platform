@@ -56,7 +56,7 @@ const (
 	gatewaySpecVersion    = "gateway.api-platform.wso2.com/v1"
 	gatewaySpecVersionV11 = "gateway.api-platform.wso2.com/v1alpha1"
 	// budgetSpecVersion is the apiVersion of a Budget, which has its own group.
-	budgetSpecVersion = "gateway.api-platform.choreolabs.com/v1"
+	budgetSpecVersion = "ai-control-plane.choreolabs.com/v1"
 )
 
 // The headers MCP 2026-07-28 requires a client to mirror its request into. A server that declares

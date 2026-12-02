@@ -45,7 +45,7 @@ import (
 )
 
 const testBudgetBody = `{
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "ai-control-plane.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {"name": "research-team-monthly"},
   "spec": {
@@ -78,7 +78,7 @@ func newBudgetTestServer(t *testing.T) *APIServer {
 func TestBudgetAPIAnswers404WhenBudgetsAreDisabled(t *testing.T) {
 	server := newBudgetTestServer(t)
 	server.budgetsEnabled = false
-	rec := postBudget(server, `{"apiVersion":"gateway.api-platform.choreolabs.com/v1","kind":"Budget","metadata":{"name":"x"},"spec":{"limit":{"amount":"1","period":"day","action":"allow"}}}`)
+	rec := postBudget(server, `{"apiVersion":"ai-control-plane.choreolabs.com/v1","kind":"Budget","metadata":{"name":"x"},"spec":{"limit":{"amount":"1","period":"day","action":"allow"}}}`)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), budget.MsgNotEnabled)
 
@@ -291,7 +291,7 @@ func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
 func TestCreateBudget_IgnoresControlPlaneOnlyFields(t *testing.T) {
 	server := newBudgetTestServer(t)
 	jsonBody := `{
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "ai-control-plane.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {"name": "cp-fields-json"},
   "spec": {
@@ -301,7 +301,7 @@ func TestCreateBudget_IgnoresControlPlaneOnlyFields(t *testing.T) {
     "warnings": {"thresholds": [80, 250], "channels": ["finance-webhook", ""]}
   }
 }`
-	yamlBody := `apiVersion: gateway.api-platform.choreolabs.com/v1
+	yamlBody := `apiVersion: ai-control-plane.choreolabs.com/v1
 kind: Budget
 metadata:
   name: cp-fields-yaml
