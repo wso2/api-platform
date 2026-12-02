@@ -166,7 +166,7 @@ func (s *Service) route(w http.ResponseWriter, r *http.Request) {
 	}
 	// A scripted request may carry "stream": true, so it answers before the generic stream.
 	if isScriptedPath(path) {
-		s.scripted(w, body)
+		s.scripted(r.Context(), w, body)
 		return
 	}
 	// The echo paths stream the request's own text, so they answer before the generic stream.
