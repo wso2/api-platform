@@ -97,8 +97,8 @@ type BackendSpec struct {
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Backend is a gateway-wide backend: defined once, any API on the selected gateways can route to
-// it by name with the dynamic-endpoint policy, fixed or chosen per request. Its labels are what a
-// dynamic-endpoint backendSelector matches, and they also select the gateways it is deployed to.
+// it by name with the dynamic-endpoint policy, fixed or chosen per request. Its labels select the
+// gateways it is deployed to and are stored with it; routing never reads them.
 type Backend struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

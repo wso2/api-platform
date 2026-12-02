@@ -6,7 +6,8 @@
 # that API stops naming it.
 #
 # APIs route to it with the dynamic-endpoint policy (v1.1): by name (targetUpstream: orders-eu) or
-# per request (backendExpression), limited by a backendSelector that matches these labels.
+# per request (backendExpression), limited by availableBackends, which lists names and name
+# patterns (orders-*). The labels select the gateways; routing doesn't read them.
 apiVersion: gateway.choreolabs.com/v1
 kind: Backend
 metadata:
