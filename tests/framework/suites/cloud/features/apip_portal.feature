@@ -3690,6 +3690,355 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the consumer sends a "GET" request to "/oauth2-keys/${CTX:linkKeyId}" on the managed API Portal
     Then the cloud API response status code should be 200
 
+  # The cloud counterpart of on-premises APIP-001, with the portal administrator for the publisher
+  # and the consumer for the developer. An API's page is opened with the consumer's session, since a
+  # managed portal sends a visitor without one to sign in; its specification, Markdown and agent
+  # listings are public.
+  @ID_APIP_PORTAL_107 @layer:inherited
+  Scenario: The portal administrator lists, edits, deprecates and deletes a portal API, and every portal surface follows
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The portal administrator manages a REST API from creation to deletion
+    Given I generate a portal handle stored as "apiId"
+    And I generate a portal handle stored as "decoyId"
+    And I generate a portal handle stored as "tag"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | version | v2.0           |
+      | tags    | ["${CTX:tag}"] |
+    Then the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:decoyId}" with definition "rest" on the managed API Portal with:
+      | name    | ${CTX:apiId}   |
+      | version | v1.0           |
+      | tags    | ["${CTX:tag}"] |
+    And the cloud API response status code should be 201
+    And I generate a portal handle stored as "versionDecoyId"
+    And I generate a portal handle stored as "otherTag"
+    And the portal administrator creates the portal API "${CTX:versionDecoyId}" with definition "rest" on the managed API Portal with:
+      | version | v2.0                |
+      | tags    | ["${CTX:otherTag}"] |
+    And the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | type | RestApi      |
+      | name | ${CTX:apiId} |
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}/assets?type=API_DEFINITION&fileName=definition.json" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | openapi | 3.0.3 |
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}/assets?type=API_DEFINITION&fileName=missing.json" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis?name=${CTX:apiId}&version=v2.0&tags=${CTX:tag}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response's "list" should hold an item with "id" "${CTX:apiId}"
+    When the portal administrator sends a "GET" request to "/apis?query=${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:apiId}"
+    # The query is ' OR '1'='1, URL-encoded: search treats it as text, never as SQL.
+    When the portal administrator sends a "GET" request to "/apis?query=%27%20OR%20%271%27%3D%271" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:apiId}"
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | name    | ${CTX:apiId}-renamed |
+      | version | v2.0                 |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | name | ${CTX:apiId}-renamed |
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # The API listing pages through its results
+    Given I generate a portal handle stored as "apiA"
+    And I generate a portal handle stored as "apiB"
+    And I generate a portal handle stored as "apiC"
+    And I generate a portal handle stored as "pageTag"
+    And the portal administrator creates the portal API "${CTX:apiA}" with definition "rest" on the managed API Portal with:
+      | tags | ["${CTX:pageTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:apiB}" with definition "rest" on the managed API Portal with:
+      | tags | ["${CTX:pageTag}"] |
+    And the cloud API response status code should be 201
+    And the portal administrator creates the portal API "${CTX:apiC}" with definition "rest" on the managed API Portal with:
+      | tags | ["${CTX:pageTag}"] |
+    And the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis?tags=${CTX:pageTag}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 3 items
+    And the cloud API response should report:
+      | pagination.total | 3 |
+    When the portal administrator sends a "GET" request to "/apis?tags=${CTX:pageTag}&limit=2&offset=0" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 2 items
+    And the cloud API response should report:
+      | pagination.total | 3 |
+      | pagination.limit | 2 |
+    And I store the response field "list.0.id" as "firstPageA"
+    And I store the response field "list.1.id" as "firstPageB"
+    When the portal administrator sends a "GET" request to "/apis?tags=${CTX:pageTag}&limit=2&offset=2" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response should report:
+      | pagination.offset | 2 |
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:firstPageA}"
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:firstPageB}"
+    # An updated API's page and specification show its new endpoints
+    Given I generate a portal handle stored as "movedApiId"
+    And I generate a portal handle stored as "movedTag"
+    When the portal administrator creates the portal API "${CTX:movedApiId}" with definition "rest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:movedApiId}/docs/specification.json" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "https://backend.example.invalid"
+    When the portal administrator updates the portal API "${CTX:movedApiId}" with definition "rest" on the managed API Portal with:
+      | description | Moved to its new backend ${CTX:movedApiId}                                                                       |
+      | tags        | ["${CTX:movedTag}"]                                                                                              |
+      | endPoints   | {"productionURL":"https://moved.example.invalid/${CTX:movedApiId}","sandboxURL":"https://moved-sandbox.example.invalid"} |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:movedApiId}" on the managed API Portal
+    Then the cloud API response should report:
+      | description | Moved to its new backend ${CTX:movedApiId} |
+      | tags.0      | ${CTX:movedTag}                            |
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:movedApiId}/docs/specification.json" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | servers.0.url | https://moved.example.invalid/${CTX:movedApiId} |
+      | servers.1.url | https://moved-sandbox.example.invalid           |
+    And the portal answer should not contain "https://backend.example.invalid"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:movedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "Moved to its new backend ${CTX:movedApiId}"
+    And the portal answer should contain "${CTX:movedTag}"
+    # An API's owners and tags are stored, shown and found by search
+    Given I generate a portal handle stored as "ownedApiId"
+    And I generate a portal handle stored as "ownedTag"
+    When the portal administrator creates the portal API "${CTX:ownedApiId}" with definition "rest" on the managed API Portal with:
+      | tags   | ["${CTX:ownedTag}"]                                                                                                                                                 |
+      | owners | {"technicalOwner": "Tech Owner", "technicalOwnerEmail": "tech@example.invalid", "businessOwner": "Business Owner", "businessOwnerEmail": "business@example.invalid"} |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "GET" request to "/apis/${CTX:ownedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | owners.technicalOwner      | Tech Owner               |
+      | owners.technicalOwnerEmail | tech@example.invalid     |
+      | owners.businessOwner       | Business Owner           |
+      | owners.businessOwnerEmail  | business@example.invalid |
+      | tags.0                     | ${CTX:ownedTag}          |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:ownedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "${CTX:ownedTag}"
+    When the consumer sends a "GET" request to "/apis?query=${CTX:ownedTag}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:ownedApiId}"
+    When the consumer sends a "GET" request to "/apis?tags=${CTX:ownedTag}" on the managed API Portal
+    Then the cloud API response's "list" should hold 1 item
+    # A deprecated API stays listed and subscribed, and can be published again
+    Given the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "planId" with:
+      | displayName | Gold ${CTX:planId}                                                    |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"}] |
+    And I generate a portal handle stored as "deprecatedApiId"
+    And the portal administrator creates the portal API "${CTX:deprecatedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:planId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:deprecatedApiId}" are registered for cleanup
+    And the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:deprecatedApiId} |
+      | subscriptionPlanId | ${CTX:planId}          |
+    And the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "subscriptionId"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deprecatedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should not contain "dp-badge--deprecated"
+    When the portal administrator updates the portal API "${CTX:deprecatedApiId}" with definition "rest" on the managed API Portal with:
+      | status            | DEPRECATED               |
+      | subscriptionPlans | [{"id":"${CTX:planId}"}] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:deprecatedApiId}" on the managed API Portal
+    Then the cloud API response should report:
+      | status | DEPRECATED |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deprecatedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "dp-badge--deprecated"
+    When the portal administrator sends a "GET" request to "/apis?name=${CTX:deprecatedApiId}" on the managed API Portal
+    Then the cloud API response's "list" should hold an item with "id" "${CTX:deprecatedApiId}"
+    When the consumer sends a "GET" request to "/subscriptions/${CTX:subscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | status | ACTIVE |
+    When the portal administrator updates the portal API "${CTX:deprecatedApiId}" with definition "rest" on the managed API Portal with:
+      | status            | PUBLISHED                |
+      | subscriptionPlans | [{"id":"${CTX:planId}"}] |
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deprecatedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should not contain "dp-badge--deprecated"
+    # A deleted API is gone from its page, its Markdown and the agent listings
+    Given I generate a portal handle stored as "deletedApiId"
+    And the portal administrator creates the portal API "${CTX:deletedApiId}" with definition "rest" on the managed API Portal
+    And the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deletedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deletedApiId}.md" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "${CTX:deletedApiId}"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis.md" from the managed API Portal
+    Then the portal answer should contain "${CTX:deletedApiId}"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/llms.txt" from the managed API Portal
+    Then the portal answer should contain "${CTX:deletedApiId}"
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:deletedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:deletedApiId}/assets?type=API_DEFINITION&fileName=definition.json" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deletedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the portal answer should contain "Page not found"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:deletedApiId}.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis.md" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should not contain "${CTX:deletedApiId}"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/llms.txt" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should not contain "${CTX:deletedApiId}"
+
+  # The cloud counterpart of on-premises APIP-002, with the portal administrator for the publisher
+  # and the consumer for the developer. The labels and plans are the scenario's own.
+  @ID_APIP_PORTAL_108 @layer:inherited
+  Scenario: A portal API's labels and offered plans follow every update
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # An API's labels follow every update
+    Given the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelA" with:
+      | displayName | Label A |
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelB" with:
+      | displayName | Label B |
+    And I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | labels | ["${CTX:labelA}"] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response's "labels" should hold 1 item
+    And the cloud API response should report:
+      | labels.0 | ${CTX:labelA} |
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | labels | ["${CTX:labelB}"] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response body should contain "${CTX:labelB}"
+    And the cloud API response body should not contain "${CTX:labelA}"
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | version | v1.1              |
+      | labels  | ["${CTX:labelB}"] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response's "labels" should hold 1 item
+    And the cloud API response should report:
+      | labels.0 | ${CTX:labelB} |
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | labels | [] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response's "labels" should hold 0 items
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | labels | ["${CTX:labelA}"] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response should report:
+      | labels.0 | ${CTX:labelA} |
+    # The plans an API offers follow every update
+    Given the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "goldPlanId" with:
+      | displayName | Gold ${CTX:goldPlanId}                                                |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"}] |
+    And the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "silverPlanId" with:
+      | displayName | Silver ${CTX:silverPlanId}                                           |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":500,"timeUnit":"HOUR"}] |
+    And I generate a portal handle stored as "plannedApiId"
+    When the portal administrator creates the portal API "${CTX:plannedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"}] |
+    Then the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:plannedApiId}" are registered for cleanup
+    When the consumer sends a "GET" request to "/apis/${CTX:plannedApiId}" on the managed API Portal
+    Then the cloud API response's "subscriptionPlans" should hold 1 item
+    And the cloud API response should report:
+      | subscriptionPlans.0.id | ${CTX:goldPlanId} |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:plannedApiId}" from the managed API Portal
+    Then the portal answer should contain "aov-plans-wrap"
+    When the portal administrator updates the portal API "${CTX:plannedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/apis/${CTX:plannedApiId}" on the managed API Portal
+    Then the cloud API response's "subscriptionPlans" should hold 2 items
+    And the cloud API response's "subscriptionPlans" should hold an item with "id" "${CTX:silverPlanId}"
+    When the portal administrator updates the portal API "${CTX:plannedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [] |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/apis/${CTX:plannedApiId}" on the managed API Portal
+    Then the cloud API response body should not contain "${CTX:silverPlanId}"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:plannedApiId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should not contain "aov-plans-wrap"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:plannedApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId}   |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "This API does not support subscriptions"
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:plannedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 0 items
+
+  # The cloud counterpart of on-premises APIP-007, with the portal administrator for the publisher
+  # and the consumer for the developer; the catalogue page is opened with the consumer's session.
+  @ID_APIP_PORTAL_109 @layer:inherited
+  Scenario: Catalogue search matches whole words in a portal API's metadata and definition
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # Catalogue search matches an API's description, tags and definition by whole word
+    Given I generate a portal handle stored as "apiId"
+    And I generate a portal handle stored as "tag"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest titled Pomegranate ledger ${CTX:apiId}" on the managed API Portal with:
+      | description | Kumquatorchard settlement ${CTX:apiId} |
+      | tags        | ["${CTX:tag}"]                         |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "GET" request to "/apis?query=kumquatorchard" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:apiId}"
+    When the consumer sends a "GET" request to "/apis?query=${CTX:tag}" on the managed API Portal
+    Then the cloud API response's "list" should hold an item with "id" "${CTX:apiId}"
+    When the consumer sends a "GET" request to "/apis?query=pomegranate" on the managed API Portal
+    Then the cloud API response's "list" should hold an item with "id" "${CTX:apiId}"
+    When the consumer sends a "GET" request to "/apis?query=kumquatorch" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:apiId}"
+    # A search that matches nothing is empty, and clearing the search lists the catalogue again
+    Given I generate a portal handle stored as "missingTerm"
+    When the consumer sends a "GET" request to "/apis?query=${CTX:missingTerm}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | count | 0 |
+    And the cloud API response's "list" should hold 0 items
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis?query=${CTX:missingTerm}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "No APIs available yet"
+    And the portal answer should not contain "apilist-results-count"
+    When the consumer sends a "GET" request to "/apis?query=" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "query"
+    And the cloud API response body should not contain "stack"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis?query=" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "apilist-results-count"
+    And the portal answer should contain "apiCard-${CTX:apiId}"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

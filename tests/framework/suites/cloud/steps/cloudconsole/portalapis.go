@@ -103,6 +103,9 @@ func (s *Steps) writePortalAPI(ctx context.Context, method, id, definition, sand
 	if strings.TrimSpace(sandbox) == "" {
 		sandbox = portalAPISandboxDefault
 	}
+	if definition, err = expandCloudValue(ctx, definition); err != nil {
+		return err
+	}
 	content, filename, contentType, err := portalDefinition(definition)
 	if err != nil {
 		return err
@@ -197,10 +200,19 @@ func portalAPIMultipart(metadata, definition []byte, filename, contentType strin
 }
 
 // portalDefinition returns a named API definition fixture, as the on-premises suite names them:
-// "none" for no definition part, "rest", and "rest near-limit" or "rest oversized", padded to just under or just over the upload
-// limit.
+// "none" for no definition part, "rest", "rest titled <title>" for one with that title, and
+// "rest near-limit" or "rest oversized", padded to just under or just over the upload limit.
 func portalDefinition(kind string) ([]byte, string, string, error) {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
+	kind = strings.TrimSpace(kind)
+	if title, ok := strings.CutPrefix(kind, "rest titled "); ok && strings.TrimSpace(title) != "" {
+		definition, err := json.Marshal(map[string]any{
+			"openapi": "3.0.3",
+			"info":    map[string]string{"title": strings.TrimSpace(title), "version": "1.0.0"},
+			"paths":   map[string]any{"/ping": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "ok"}}}}},
+		})
+		return definition, "definition.json", "application/json", err
+	}
+	switch strings.ToLower(kind) {
 	case "none":
 		return nil, "", "", nil
 	case "rest":

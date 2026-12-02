@@ -12462,3 +12462,19 @@ func TestDocumentPathIndexesArrays(t *testing.T) {
 	_, ok = documentPath(document, "errors.-1")
 	require.False(t, ok)
 }
+
+func TestPortalDefinitionTakesATitle(t *testing.T) {
+	content, name, contentType, err := portalDefinition("rest titled Pomegranate ledger x1")
+	require.NoError(t, err)
+	require.Equal(t, "definition.json", name)
+	require.Equal(t, "application/json", contentType)
+	var definition struct {
+		OpenAPI string                 `json:"openapi"`
+		Info    struct{ Title string } `json:"info"`
+	}
+	require.NoError(t, json.Unmarshal(content, &definition))
+	require.Equal(t, "3.0.3", definition.OpenAPI)
+	require.Equal(t, "Pomegranate ledger x1", definition.Info.Title)
+	_, _, _, err = portalDefinition("rest titled  ")
+	require.ErrorContains(t, err, "unknown portal API definition")
+}

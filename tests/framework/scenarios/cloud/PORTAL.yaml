@@ -996,3 +996,34 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "An OAuth2 key is imported, linked and removed by its owner only"
+  - id: ID_APIP_PORTAL_107
+    title: "The portal administrator creates, filters, searches, renames and deletes a portal API; the listing pages through its results; an updated API's page and specification show its new endpoints; owners and tags are stored, shown and found; a deprecated API stays listed and subscribed and can be published again; and a deleted API is gone from its page, its Markdown and the agent listings."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-001, with the portal administrator for the publisher
+      # and the consumer for the developer. An API's page is opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator lists, edits, deprecates and deletes a portal API, and every portal surface follows"
+  - id: ID_APIP_PORTAL_108
+    title: "A portal API's labels and the plans it offers follow every update, its page shows plans only while it offers some, and a subscription to an API without plans is refused."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-002; the labels and plans are the scenario's own.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal API's labels and offered plans follow every update"
+  - id: ID_APIP_PORTAL_109
+    title: "Catalogue search matches an API's description, tags and definition by whole word only; a search that matches nothing is empty; an empty query is refused through the REST API; and clearing the search on the catalogue page lists the catalogue again."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-007; the catalogue page is opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Catalogue search matches whole words in a portal API's metadata and definition"
