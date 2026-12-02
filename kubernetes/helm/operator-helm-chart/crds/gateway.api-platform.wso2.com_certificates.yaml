@@ -16,7 +16,17 @@ spec:
     singular: certificate
   scope: Namespaced
   versions:
-  - name: v1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.usage
+      name: Usage
+      type: string
+    - jsonPath: .spec.role
+      name: Role
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
     schema:
       openAPIV3Schema:
         description: Certificate is the Schema for the certificates API.
@@ -43,15 +53,18 @@ spec:
               CertificateSpec mirrors the management-API CertificateUploadRequest, with
               the PEM bytes expressed as a SecretValueSource so production-grade
               certificates can be referenced from a Kubernetes Secret rather than
-              inlined into the CR.
+              inlined into the CR. The certificate's name on the gateway is the CR's
+              metadata.name, which is what upstream tls and mtls-auth references use.
 
               The gateway-controller assigns a UUID id on first upload that the
-              controller persists to .status.id; subsequent reconcile uses
-              `/certificates/{status.id}` for PUT/DELETE.
+              controller persists to .status.id. Usage, role and match cannot change after
+              upload. A usage identity certificate is rotated in place with
+              PUT /certificates/{status.id} when its certificate or private key changes.
             properties:
               certificate:
-                description: Certificate is the PEM-encoded X.509 certificate (single
-                  or bundle).
+                description: |-
+                  Certificate is the PEM-encoded X.509 certificate (single or bundle). For
+                  usage identity it is the chain presented to backends, leaf first.
                 properties:
                   value:
                     description: |-
@@ -90,13 +103,139 @@ spec:
                   rule: has(self.value) != has(self.valueFrom)
               displayName:
                 description: |-
-                  DisplayName is a human-readable certificate name. The controller
-                  passes it through to the management API as `name`.
+                  DisplayName is a human-readable label for the certificate, shown by the
+                  control plane. It is not sent to the gateway: the gateway names the
+                  certificate after the CR's metadata.name.
+                type: string
+              match:
+                description: |-
+                  Match narrows a role relay entry to the connections it vouches for. Only
+                  valid with role relay. Immutable.
+                properties:
+                  dnsSANs:
+                    description: DNSSANs lists the accepted DNS subject alternative
+                      names.
+                    items:
+                      maxLength: 253
+                      pattern: \S
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                  uriSANs:
+                    description: URISANs lists the accepted URI subject alternative
+                      names.
+                    items:
+                      maxLength: 2048
+                      pattern: \S
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                type: object
+              privateKey:
+                description: |-
+                  PrivateKey is the PEM-encoded, unencrypted private key matching the leaf
+                  certificate. Required for usage identity and not allowed otherwise. It must
+                  come from a Secret (valueFrom), for example the tls.key of a
+                  kubernetes.io/tls Secret.
+                properties:
+                  value:
+                    description: |-
+                      Value is the inline plaintext value. Avoid for production use; prefer
+                      ValueFrom so the secret is stored in a Kubernetes Secret.
+                    type: string
+                  valueFrom:
+                    description: |-
+                      ValueFrom selects a key from a Kubernetes Secret in the same namespace
+                      as the owning CR.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of value or valueFrom must be set
+                  rule: has(self.value) != has(self.valueFrom)
+              role:
+                description: |-
+                  Role says how the gateway uses the certificate. With usage downstream,
+                  client (the gateway's default) validates a client certificate presented on
+                  the mTLS connection, and relay validates one relayed in a header by a
+                  terminating load balancer. With usage identity, default makes this the
+                  identity presented to backends whose upstream definition names no tls
+                  identity. Not allowed with usage upstream. Immutable.
+                enum:
+                - client
+                - relay
+                - default
+                type: string
+              usage:
+                default: upstream
+                description: |-
+                  Usage says what the certificate is for: backend trust used to verify HTTPS
+                  upstream connections (upstream, the default), a client certificate authority
+                  that authenticates mutual-TLS callers (downstream), or a gateway identity
+                  presented to backends that require mutual TLS (identity). Immutable.
+                enum:
+                - upstream
+                - downstream
+                - identity
                 type: string
             required:
             - certificate
             - displayName
             type: object
+            x-kubernetes-validations:
+            - message: privateKey is required for usage identity and not allowed for
+                any other usage
+              rule: 'has(self.privateKey) == ((has(self.usage) ? self.usage : ''upstream'')
+                == ''identity'')'
+            - message: privateKey must come from a Secret (valueFrom); an inline value
+                is not allowed
+              rule: '!has(self.privateKey) || has(self.privateKey.valueFrom)'
+            - message: privateKey.valueFrom.optional must not be true
+              rule: '!has(self.privateKey) || !has(self.privateKey.valueFrom) || !has(self.privateKey.valueFrom.optional)
+                || !self.privateKey.valueFrom.optional'
+            - message: role client and relay apply only to usage downstream; role
+                default applies only to usage identity
+              rule: '!has(self.role) || (self.role == ''default'' ? (has(self.usage)
+                ? self.usage : ''upstream'') == ''identity'' : (has(self.usage) ?
+                self.usage : ''upstream'') == ''downstream'')'
+            - message: match applies only to role relay
+              rule: '!has(self.match) || (has(self.role) && self.role == ''relay'')'
+            - message: usage is immutable; delete and recreate the Certificate to
+                change it
+              rule: '(has(self.usage) ? self.usage : ''upstream'') == (has(oldSelf.usage)
+                ? oldSelf.usage : ''upstream'')'
+            - message: role is immutable; delete and recreate the Certificate to change
+                it
+              rule: '(has(self.role) ? self.role : ((has(self.usage) ? self.usage
+                : ''upstream'') == ''downstream'' ? ''client'' : ''none'')) == (has(oldSelf.role)
+                ? oldSelf.role : ((has(oldSelf.usage) ? oldSelf.usage : ''upstream'')
+                == ''downstream'' ? ''client'' : ''none''))'
+            - message: match is immutable; delete and recreate the Certificate to
+                change it
+              rule: has(self.match) == has(oldSelf.match) && (!has(self.match) ||
+                self.match == oldSelf.match)
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by
@@ -179,11 +318,25 @@ spec:
                 type: string
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 100 characters, the gateway's limit
+            for certificate names
+          rule: self.metadata.name.size() <= 100
     served: true
     storage: true
     subresources:
       status: {}
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.usage
+      name: Usage
+      type: string
+    - jsonPath: .spec.role
+      name: Role
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: Certificate is the Schema for the certificates API.
@@ -210,15 +363,18 @@ spec:
               CertificateSpec mirrors the management-API CertificateUploadRequest, with
               the PEM bytes expressed as a SecretValueSource so production-grade
               certificates can be referenced from a Kubernetes Secret rather than
-              inlined into the CR.
+              inlined into the CR. The certificate's name on the gateway is the CR's
+              metadata.name, which is what upstream tls and mtls-auth references use.
 
               The gateway-controller assigns a UUID id on first upload that the
-              controller persists to .status.id; subsequent reconcile uses
-              `/certificates/{status.id}` for PUT/DELETE.
+              controller persists to .status.id. Usage, role and match cannot change after
+              upload. A usage identity certificate is rotated in place with
+              PUT /certificates/{status.id} when its certificate or private key changes.
             properties:
               certificate:
-                description: Certificate is the PEM-encoded X.509 certificate (single
-                  or bundle).
+                description: |-
+                  Certificate is the PEM-encoded X.509 certificate (single or bundle). For
+                  usage identity it is the chain presented to backends, leaf first.
                 properties:
                   value:
                     description: |-
@@ -257,13 +413,139 @@ spec:
                   rule: has(self.value) != has(self.valueFrom)
               displayName:
                 description: |-
-                  DisplayName is a human-readable certificate name. The controller
-                  passes it through to the management API as `name`.
+                  DisplayName is a human-readable label for the certificate, shown by the
+                  control plane. It is not sent to the gateway: the gateway names the
+                  certificate after the CR's metadata.name.
+                type: string
+              match:
+                description: |-
+                  Match narrows a role relay entry to the connections it vouches for. Only
+                  valid with role relay. Immutable.
+                properties:
+                  dnsSANs:
+                    description: DNSSANs lists the accepted DNS subject alternative
+                      names.
+                    items:
+                      maxLength: 253
+                      pattern: \S
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                  uriSANs:
+                    description: URISANs lists the accepted URI subject alternative
+                      names.
+                    items:
+                      maxLength: 2048
+                      pattern: \S
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                type: object
+              privateKey:
+                description: |-
+                  PrivateKey is the PEM-encoded, unencrypted private key matching the leaf
+                  certificate. Required for usage identity and not allowed otherwise. It must
+                  come from a Secret (valueFrom), for example the tls.key of a
+                  kubernetes.io/tls Secret.
+                properties:
+                  value:
+                    description: |-
+                      Value is the inline plaintext value. Avoid for production use; prefer
+                      ValueFrom so the secret is stored in a Kubernetes Secret.
+                    type: string
+                  valueFrom:
+                    description: |-
+                      ValueFrom selects a key from a Kubernetes Secret in the same namespace
+                      as the owning CR.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of value or valueFrom must be set
+                  rule: has(self.value) != has(self.valueFrom)
+              role:
+                description: |-
+                  Role says how the gateway uses the certificate. With usage downstream,
+                  client (the gateway's default) validates a client certificate presented on
+                  the mTLS connection, and relay validates one relayed in a header by a
+                  terminating load balancer. With usage identity, default makes this the
+                  identity presented to backends whose upstream definition names no tls
+                  identity. Not allowed with usage upstream. Immutable.
+                enum:
+                - client
+                - relay
+                - default
+                type: string
+              usage:
+                default: upstream
+                description: |-
+                  Usage says what the certificate is for: backend trust used to verify HTTPS
+                  upstream connections (upstream, the default), a client certificate authority
+                  that authenticates mutual-TLS callers (downstream), or a gateway identity
+                  presented to backends that require mutual TLS (identity). Immutable.
+                enum:
+                - upstream
+                - downstream
+                - identity
                 type: string
             required:
             - certificate
             - displayName
             type: object
+            x-kubernetes-validations:
+            - message: privateKey is required for usage identity and not allowed for
+                any other usage
+              rule: 'has(self.privateKey) == ((has(self.usage) ? self.usage : ''upstream'')
+                == ''identity'')'
+            - message: privateKey must come from a Secret (valueFrom); an inline value
+                is not allowed
+              rule: '!has(self.privateKey) || has(self.privateKey.valueFrom)'
+            - message: privateKey.valueFrom.optional must not be true
+              rule: '!has(self.privateKey) || !has(self.privateKey.valueFrom) || !has(self.privateKey.valueFrom.optional)
+                || !self.privateKey.valueFrom.optional'
+            - message: role client and relay apply only to usage downstream; role
+                default applies only to usage identity
+              rule: '!has(self.role) || (self.role == ''default'' ? (has(self.usage)
+                ? self.usage : ''upstream'') == ''identity'' : (has(self.usage) ?
+                self.usage : ''upstream'') == ''downstream'')'
+            - message: match applies only to role relay
+              rule: '!has(self.match) || (has(self.role) && self.role == ''relay'')'
+            - message: usage is immutable; delete and recreate the Certificate to
+                change it
+              rule: '(has(self.usage) ? self.usage : ''upstream'') == (has(oldSelf.usage)
+                ? oldSelf.usage : ''upstream'')'
+            - message: role is immutable; delete and recreate the Certificate to change
+                it
+              rule: '(has(self.role) ? self.role : ((has(self.usage) ? self.usage
+                : ''upstream'') == ''downstream'' ? ''client'' : ''none'')) == (has(oldSelf.role)
+                ? oldSelf.role : ((has(oldSelf.usage) ? oldSelf.usage : ''upstream'')
+                == ''downstream'' ? ''client'' : ''none''))'
+            - message: match is immutable; delete and recreate the Certificate to
+                change it
+              rule: has(self.match) == has(oldSelf.match) && (!has(self.match) ||
+                self.match == oldSelf.match)
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by
@@ -346,6 +628,10 @@ spec:
                 type: string
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 100 characters, the gateway's limit
+            for certificate names
+          rule: self.metadata.name.size() <= 100
     served: true
     storage: false
     subresources:

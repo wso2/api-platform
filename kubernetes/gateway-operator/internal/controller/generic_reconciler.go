@@ -72,6 +72,9 @@ type ResourceTrackingEntry struct {
 	// GatewayObserved is the target gateway's Programmed state when the latest
 	// deployment attempt called it (see gatewayReprogrammedSinceFailure).
 	GatewayObserved gatewayObservation
+	// CertificatesObserved is the state of the certificates the resource names when
+	// the latest deployment attempt called the gateway (certificateDependent adapters).
+	CertificatesObserved certificateObservation
 }
 
 // ResourceTracker is the shared in-memory tracker used by the generic
@@ -179,6 +182,13 @@ type GenericReconciler struct {
 	Tracker *ResourceTracker
 }
 
+// finalizerPatch patches only metadata.finalizers. A full Update would write back
+// the whole object as this build's Go types see it, dropping any spec field a newer
+// CRD added. The optimistic lock keeps a concurrent finalizer change from being lost.
+func finalizerPatch(base client.Object) client.Patch {
+	return client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+}
+
 // trackingKey is the per-CR key used in ResourceTracker.
 func (r *GenericReconciler) trackingKey(req ctrl.Request) string {
 	return fmt.Sprintf("%s|%s", r.Adapter.Kind(), req.String())
@@ -213,8 +223,9 @@ func (r *GenericReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if !controllerutil.ContainsFinalizer(obj, r.Adapter.FinalizerName()) {
+		base := obj.DeepCopyObject().(client.Object)
 		controllerutil.AddFinalizer(obj, r.Adapter.FinalizerName())
-		if err := r.Update(ctx, obj); err != nil {
+		if err := r.Patch(ctx, obj, finalizerPatch(base)); err != nil {
 			log.Error("failed to add finalizer", slog.Any("error", err))
 			return ctrl.Result{}, err
 		}
@@ -340,6 +351,29 @@ func (r *GenericReconciler) decideAndProcess(
 		}
 	}
 
+	// A deployment the gateway rejected because a certificate the resource names was
+	// not uploaded yet is retried once such a certificate is uploaded or replaced.
+	if dep, ok := r.Adapter.(certificateDependent); ok && deployRejectedAt(r.Adapter.GetStatus(obj).Conditions, crGeneration) {
+		var observed certificateObservation
+		var gwObserved gatewayObservation
+		if hasEntry && entry != nil && entry.Generation == crGeneration {
+			observed = entry.CertificatesObserved
+			gwObserved = entry.GatewayObserved
+		}
+		if certificatesChangedSinceFailure(ctx, r.Client, dep.certificateRefs(obj), observed, r.Adapter.GetStatus(obj).LastUpdateTime) {
+			log.Info("a certificate this resource names was uploaded after its deployment failed; retrying deployment",
+				slog.String("name", obj.GetName()),
+				slog.Int64("generation", crGeneration))
+			retry := &ResourceTrackingEntry{Generation: crGeneration, Status: ResourceStatusRetrying,
+				GatewayObserved: gwObserved, CertificatesObserved: observed}
+			if hasEntry && entry != nil {
+				retry.Id = entry.Id
+			}
+			r.Tracker.Set(trackingKey, retry)
+			return r.processDeployment(ctx, obj, trackingKey, crGeneration)
+		}
+	}
+
 	if crGeneration > statusObservedGen {
 		if hasEntry {
 			if entry.Generation == crGeneration {
@@ -404,9 +438,11 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	existingEntry, hasExisting := r.Tracker.Get(trackingKey)
 	retryCount := 0
 	var previouslyObserved gatewayObservation
+	var previousCertificates certificateObservation
 	if hasExisting && existingEntry.Generation == generation {
 		retryCount = existingEntry.RetryCount
 		previouslyObserved = existingEntry.GatewayObserved
+		previousCertificates = existingEntry.CertificatesObserved
 		if !existingEntry.NextRetryTime.IsZero() {
 			wait := time.Until(existingEntry.NextRetryTime)
 			if wait > 0 {
@@ -420,12 +456,13 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	}
 
 	entry := &ResourceTrackingEntry{
-		Generation:      generation,
-		Status:          ResourceStatusProcessing,
-		GatewayKey:      gatewayKey,
-		Id:              r.Adapter.GetStatus(obj).Id,
-		RetryCount:      retryCount,
-		GatewayObserved: previouslyObserved,
+		Generation:           generation,
+		Status:               ResourceStatusProcessing,
+		GatewayKey:           gatewayKey,
+		Id:                   r.Adapter.GetStatus(obj).Id,
+		RetryCount:           retryCount,
+		GatewayObserved:      previouslyObserved,
+		CertificatesObserved: previousCertificates,
 	}
 	r.Tracker.Set(trackingKey, entry)
 
@@ -443,6 +480,9 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	// retry after it is not lost.
 	observed := *entry
 	observed.GatewayObserved = observeGateway(ctx, r.Client, gateway)
+	if dep, ok := r.Adapter.(certificateDependent); ok {
+		observed.CertificatesObserved = observeCertificates(ctx, r.Client, dep.certificateRefs(obj))
+	}
 	entry = &observed
 	r.Tracker.Set(trackingKey, entry)
 
@@ -730,8 +770,9 @@ func (r *GenericReconciler) reconcileDeletion(ctx context.Context, obj client.Ob
 
 	r.Tracker.Delete(r.trackingKey(ctrl.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}}))
 
+	base := obj.DeepCopyObject().(client.Object)
 	controllerutil.RemoveFinalizer(obj, r.Adapter.FinalizerName())
-	if err := r.Update(ctx, obj); err != nil {
+	if err := r.Patch(ctx, obj, finalizerPatch(base)); err != nil {
 		log.Error("failed to remove finalizer", slog.Any("error", err))
 		return ctrl.Result{}, err
 	}

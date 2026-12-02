@@ -4,6 +4,8 @@ Every certificate the gateway uses for mutual TLS is an entry in its certificate
 
 This page is for the **platform administrator** who curates the pool. The **API developer** can list the pool to find the names to use in an API, but can't change it.
 
+On Kubernetes with the gateway operator, declare entries as `Certificate` resources instead. See [Manage certificates with the Kubernetes operator](manage-certificates-with-the-operator.md).
+
 ## Before you start
 
 The examples send requests to the management API at `http://localhost:9090/api/management/v1` as the `admin` user. Replace *`<password>`* with that user's password. Uploading, rotating, and deleting require the `admin` role. Listing also accepts the `developer` role. To add a user with the `developer` role, see [Authentication and authorization](../../rest-apis/gateway/authentication.md).

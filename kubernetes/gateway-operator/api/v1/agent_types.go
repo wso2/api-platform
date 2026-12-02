@@ -367,11 +367,11 @@ type AgentConfigData struct {
 	Vhost *string `json:"vhost,omitempty"`
 
 	// UpstreamDefinitions is the list of reusable upstream definitions (with
-	// optional connect timeout) that upstream.ref can reference. Declaring any of
-	// them also turns on cluster-header routing, which lets a policy pick one of
-	// them per request.
+	// optional connect timeout and backend TLS) that upstream.ref can reference.
+	// Declaring any of them also turns on cluster-header routing, which lets a
+	// policy pick one of them per request.
 	// +optional
-	UpstreamDefinitions []UpstreamDefinition `json:"upstreamDefinitions,omitempty"`
+	UpstreamDefinitions []UpstreamDefinitionWithTLS `json:"upstreamDefinitions,omitempty"`
 
 	// Upstream is the backend A2A agent.
 	// +kubebuilder:validation:Required

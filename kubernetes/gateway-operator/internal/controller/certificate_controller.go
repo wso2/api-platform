@@ -18,13 +18,21 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 
 	"log/slog"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
@@ -32,7 +40,13 @@ import (
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/secretsource"
 )
 
-const certificateFinalizer = "gateway.api-platform.wso2.com/certificate-finalizer"
+const (
+	certificateFinalizer = "gateway.api-platform.wso2.com/certificate-finalizer"
+	// certificateSecretFingerprintAnn records the Secrets behind a usage identity
+	// certificate's chain and key at the last successful deploy, so a Secret
+	// rotation (which does not bump metadata.generation) is pushed to the gateway.
+	certificateSecretFingerprintAnn = "gateway.api-platform.wso2.com/last-applied-certificate-secret-rv"
+)
 
 // CertificateReconciler reconciles Certificate CRs against the gateway-
 // controller management API at /certificates. The gateway issues a UUID id
@@ -66,7 +80,57 @@ func (r *CertificateReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&apiv1.APIGateway{},
 			handler.EnqueueRequestsFromMapFunc(enqueueAllOfKind(r.Client, &apiv1.CertificateList{})),
 			builder.WithPredicates(gatewayWatchPredicate())).
+		Watches(&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(enqueueCertificatesReferencingSecret(r.Client, r.Logger))).
 		Complete(r)
+}
+
+// enqueueCertificatesReferencingSecret maps a Secret event to the Certificates in
+// the same namespace whose certificate or privateKey names that Secret. On list
+// failure it fails open by enqueueing every Certificate, so a transient cache
+// error cannot drop an identity rotation.
+func enqueueCertificatesReferencingSecret(c client.Client, log *slog.Logger) handlerMapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		s, ok := obj.(*corev1.Secret)
+		if !ok || s == nil || s.GetNamespace() == "" {
+			return nil
+		}
+		var list apiv1.CertificateList
+		if err := c.List(ctx, &list, client.InNamespace(s.GetNamespace())); err != nil {
+			if log != nil {
+				log.Error("Secret watch: listing Certificates in namespace failed, fail-open to full Certificate reconcile",
+					slog.Any("error", err),
+					slog.String("secretNamespace", s.GetNamespace()),
+					slog.String("secretName", s.GetName()))
+			}
+			return enqueueAllOfKind(c, &apiv1.CertificateList{})(ctx, obj)
+		}
+		out := make([]reconcile.Request, 0)
+		for i := range list.Items {
+			cr := &list.Items[i]
+			if secretRefName(&cr.Spec.Certificate) != s.GetName() && secretRefName(cr.Spec.PrivateKey) != s.GetName() {
+				continue
+			}
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name}})
+		}
+		return out
+	}
+}
+
+func secretRefName(src *apiv1.SecretValueSource) string {
+	if src == nil || src.ValueFrom == nil {
+		return ""
+	}
+	return src.ValueFrom.Name
+}
+
+// effectiveCertificateUsage applies the CRD default, for objects that reach the
+// controller without API-server defaulting (tests, older stored objects).
+func effectiveCertificateUsage(cr *apiv1.Certificate) apiv1.CertificateUsage {
+	if cr.Spec.Usage == "" {
+		return apiv1.CertificateUsageUpstream
+	}
+	return cr.Spec.Usage
 }
 
 type certificateAdapter struct{}
@@ -93,28 +157,77 @@ func (a *certificateAdapter) GatewaySelectionKey(obj client.Object) (string, map
 	return cr.Namespace, cr.Labels
 }
 
+// Deploy uploads the certificate on first deploy. Once status.id is set, a usage
+// identity certificate is rotated in place with PUT (which keeps its name, usage,
+// role and match); the gateway cannot update any other usage, so those stay as
+// first uploaded.
 func (a *certificateAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.Certificate)
+	usage := effectiveCertificateUsage(cr)
+
+	// The fingerprint is read before the values, so a Secret that changes while
+	// this deploy runs is seen as drift next time rather than missed.
+	fingerprint, fpErr := certificateSecretFingerprint(ctx, k8sClient, cr)
+
 	pem, err := secretsource.Resolve(ctx, k8sClient, "spec.certificate", cr.Spec.Certificate, cr.Namespace)
 	if err != nil {
 		return DeployResult{}, classifySecretSourceResolveError(err)
 	}
-
-	// Certificates are immutable on the management API: when status.id is
-	// already set we treat the CR as deployed and skip re-uploading. This
-	// matches the OpenAPI contract (no PUT /certificates/{id}).
-	if cr.Status.Id != "" {
+	if cr.Status.Id != "" && usage != apiv1.CertificateUsageIdentity {
 		return DeployResult{Id: cr.Status.Id}, nil
 	}
+	privateKey, _, err := secretsource.ResolveOptional(ctx, k8sClient, "spec.privateKey", cr.Spec.PrivateKey, cr.Namespace)
+	if err != nil {
+		return DeployResult{}, classifySecretSourceResolveError(err)
+	}
+	if usage == apiv1.CertificateUsageIdentity && privateKey == "" {
+		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("spec.privateKey is required for usage identity")}
+	}
+	if fpErr != nil {
+		return DeployResult{}, &gatewayclient.RetryableError{Err: fmt.Errorf("read certificate Secrets: %w", fpErr)}
+	}
 
-	resp, err := gatewayclient.UploadCertificate(ctx, gatewayEndpoint, gatewayclient.CertificateUploadPayload{
-		Name:        cr.Spec.DisplayName,
-		Certificate: pem,
-	}, authFn)
+	if cr.Status.Id != "" {
+		err := gatewayclient.RotateCertificate(ctx, gatewayEndpoint, cr.Status.Id, gatewayclient.CertificateRotatePayload{
+			Certificate: pem,
+			PrivateKey:  privateKey,
+		}, authFn)
+		if err == nil {
+			return DeployResult{Id: cr.Status.Id, Fingerprint: fingerprint}, nil
+		}
+		// The gateway no longer has this id (deleted out of band, or its store was
+		// reset): upload it again below and record the new id.
+		var nonRetryable *gatewayclient.NonRetryableError
+		if !errors.As(err, &nonRetryable) || nonRetryable.StatusCode != http.StatusNotFound {
+			return DeployResult{}, err
+		}
+	}
+
+	resp, err := gatewayclient.UploadCertificate(ctx, gatewayEndpoint, certificateUploadPayload(cr, pem, privateKey), authFn)
 	if err != nil {
 		return DeployResult{}, err
 	}
-	return DeployResult{Id: resp.Id}, nil
+	return DeployResult{Id: resp.Id, Fingerprint: fingerprint}, nil
+}
+
+// certificateUploadPayload builds the POST /certificates body. The gateway names
+// the certificate after metadata.name; displayName is a control-plane label only.
+// Usage upstream is left out so an upstream certificate is sent as it was before
+// usage existed.
+func certificateUploadPayload(cr *apiv1.Certificate, pem, privateKey string) gatewayclient.CertificateUploadPayload {
+	payload := gatewayclient.CertificateUploadPayload{
+		Name:        cr.Name,
+		Certificate: pem,
+		Role:        string(cr.Spec.Role),
+		PrivateKey:  privateKey,
+	}
+	if usage := effectiveCertificateUsage(cr); usage != apiv1.CertificateUsageUpstream {
+		payload.Usage = string(usage)
+	}
+	if m := cr.Spec.Match; m != nil {
+		payload.Match = &gatewayclient.CertificateMatchPayload{DNSSANs: m.DNSSANs, URISANs: m.URISANs}
+	}
+	return payload
 }
 
 func (a *certificateAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {
@@ -123,4 +236,66 @@ func (a *certificateAdapter) Delete(ctx context.Context, gatewayEndpoint string,
 		return nil
 	}
 	return gatewayclient.DeleteCertificate(ctx, gatewayEndpoint, cr.Status.Id, authFn)
+}
+
+// certificateSecretFingerprint identifies the Secret versions behind a usage
+// identity certificate's chain and key. It is empty for other usages, which the
+// gateway cannot update in place.
+func certificateSecretFingerprint(ctx context.Context, c client.Client, cr *apiv1.Certificate) (string, error) {
+	if effectiveCertificateUsage(cr) != apiv1.CertificateUsageIdentity {
+		return "", nil
+	}
+	refs := []struct {
+		field string
+		src   *apiv1.SecretValueSource
+	}{
+		{"certificate", &cr.Spec.Certificate},
+		{"privateKey", cr.Spec.PrivateKey},
+	}
+	parts := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref.src == nil || ref.src.ValueFrom == nil {
+			continue
+		}
+		vf := ref.src.ValueFrom
+		var sec corev1.Secret
+		if err := c.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: vf.Name}, &sec); err != nil {
+			return "", err
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s/%s@%s", ref.field, vf.Name, vf.Key, sec.ResourceVersion))
+	}
+	return strings.Join(parts, ";"), nil
+}
+
+func (a *certificateAdapter) needsRedeployForExternalDeps(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
+	cr := obj.(*apiv1.Certificate)
+	fp, err := certificateSecretFingerprint(ctx, c, cr)
+	if err != nil {
+		return false, err
+	}
+	if fp == "" {
+		return false, nil
+	}
+	return obj.GetAnnotations()[certificateSecretFingerprintAnn] != fp, nil
+}
+
+func (a *certificateAdapter) onExternalDepsApplied(ctx context.Context, c client.Client, obj client.Object, fingerprint string) error {
+	if fingerprint == "" {
+		return nil
+	}
+	var latest apiv1.Certificate
+	if err := c.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, &latest); err != nil {
+		return err
+	}
+	if latest.GetAnnotations()[certificateSecretFingerprintAnn] == fingerprint {
+		return nil
+	}
+	base := latest.DeepCopy()
+	ann := make(map[string]string, len(latest.GetAnnotations())+1)
+	for k, v := range latest.GetAnnotations() {
+		ann[k] = v
+	}
+	ann[certificateSecretFingerprintAnn] = fingerprint
+	latest.SetAnnotations(ann)
+	return c.Patch(ctx, &latest, client.MergeFrom(base))
 }
