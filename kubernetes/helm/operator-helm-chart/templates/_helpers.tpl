@@ -392,3 +392,24 @@ Operator flags for the APIGateway conversion webhook.
 - --conversion-webhook-max-request-bytes={{ int64 ($cw.maxRequestBytes | default 67108864) }}
 - --conversion-webhook-pqc-key-exchange={{ ternary $cw.pqcKeyExchange true (hasKey $cw "pqcKeyExchange") }}
 {{- end -}}
+
+{{/*
+Health probe port, defaulting to 8081 for an upgrade with --reuse-values whose
+previous values predate healthProbe.
+*/}}
+{{- define "gateway-operator.healthProbePort" -}}
+{{- $hp := .Values.healthProbe | default dict -}}
+{{- $hp.port | default 8081 -}}
+{{- end -}}
+
+{{/*
+Pod DNS policy: the explicit dnsPolicy, else ClusterFirstWithHostNet on hostNetwork
+(ClusterFirst would fall back to the node's resolver there), else unset.
+*/}}
+{{- define "gateway-operator.dnsPolicy" -}}
+{{- if .Values.dnsPolicy -}}
+{{- .Values.dnsPolicy -}}
+{{- else if .Values.hostNetwork -}}
+ClusterFirstWithHostNet
+{{- end -}}
+{{- end -}}
