@@ -34,6 +34,15 @@ import (
 func documentPath(document any, path string) (any, bool) {
 	current := document
 	for _, part := range strings.Split(path, ".") {
+		// A number names an element of an array: errors.0.message.
+		if list, ok := current.([]any); ok {
+			index, err := strconv.Atoi(part)
+			if err != nil || index < 0 || index >= len(list) {
+				return nil, false
+			}
+			current = list[index]
+			continue
+		}
 		object, ok := current.(map[string]any)
 		if !ok {
 			return nil, false

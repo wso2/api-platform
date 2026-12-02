@@ -12406,3 +12406,56 @@ func TestPortalHandleOfALengthIsPaddedToIt(t *testing.T) {
 	require.True(t, strings.HasPrefix(id, "syn-handle"))
 	require.ErrorContains(t, steps.generatePortalHandleOfLength(ctx, 5, "short"), "more than the 5 asked for")
 }
+
+func TestGenericPortalCallsPublishNoCredential(t *testing.T) {
+	site, steps, ctx, _ := consumerSteps(t)
+	require.NoError(t, steps.portalActorSends(ctx, "consumer", http.MethodGet, "/subscriptions"))
+	require.NoError(t, steps.portalActorSendsWith(ctx, "consumer", http.MethodPost, "/subscriptions",
+		valuesTable(t, []string{"artifactId", "api-1"}, []string{"subscriptionPlanId", "plan-1"})))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	for _, sub := range site.consumer.subs {
+		token, _ := sub["subscriptionToken"].(string)
+		require.NotEmpty(t, token)
+		require.NotContains(t, string(resp.Body), token, "a subscription token is never published")
+	}
+	require.NoError(t, steps.portalActorSendsWith(ctx, "consumer", http.MethodPost, "/apis/api-1/api-keys/generate",
+		valuesTable(t, []string{"displayName", "k"})))
+	resp, err = httpx.Published(ctx)
+	require.NoError(t, err)
+	require.NotContains(t, string(resp.Body), "value-", "an API key's value is never published")
+}
+
+func TestPortalAPISubscriptionsAreRegisteredForCleanup(t *testing.T) {
+	_, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, tcontext.Set(ctx, "apiId", "api-9"))
+	require.NoError(t, steps.registerPortalAPISubscriptions(ctx, "${CTX:apiId}"))
+	require.Contains(t, scenarioPending(registry), "portal-subscriptions:api-9")
+	require.ErrorContains(t, steps.registerPortalAPISubscriptions(ctx, " "), "for a portal API")
+}
+
+func TestPortalActorSendsAnEmptyJSONObject(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.portalActorSendsEmptyObject(ctx, "portal administrator", http.MethodPost, "/labels"))
+	require.Equal(t, "POST /labels", site.consumer.calls[len(site.consumer.calls)-1])
+}
+
+func TestDocumentPathIndexesArrays(t *testing.T) {
+	var document any
+	require.NoError(t, json.Unmarshal([]byte(`{"errors":[{"message":"first"},{"message":"second"}],"n":[1]}`), &document))
+	got, ok := documentPath(document, "errors.1.message")
+	require.True(t, ok)
+	require.Equal(t, "second", got)
+	_, ok = documentPath(document, "errors.2.message")
+	require.False(t, ok, "an index past the end names nothing")
+	_, ok = documentPath(document, "errors.x")
+	require.False(t, ok, "an array is indexed only by a number")
+	_, ok = documentPath(document, "errors.-1")
+	require.False(t, ok)
+}

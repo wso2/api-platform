@@ -3050,6 +3050,413 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the consumer sends a "GET" request to "/apis/${CTX:apiId}/api-keys" on the managed API Portal
     Then the cloud API response status code should be 200
 
+  # The cloud counterpart of on-premises APIP-025, with the consumer for the developer and the portal
+  # administrator for the other user. The on-premises Gold, Silver and Bronze plans are plans the
+  # portal administrator creates for the scenario; its APIs are portal APIs that offer Gold and Silver.
+  # Subscription tokens are redacted from every published answer.
+  @ID_APIP_PORTAL_102 @layer:inherited @type:negative @type:security
+  Scenario: Subscriptions follow the plans an API offers and belong to their owner
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "goldPlanId" with:
+      | displayName | Gold ${CTX:goldPlanId}                                                  |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"}] |
+    And the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "silverPlanId" with:
+      | displayName | Silver ${CTX:silverPlanId}                                             |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":500,"timeUnit":"HOUR"}] |
+    And the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "bronzePlanId" with:
+      | displayName | Bronze ${CTX:bronzePlanId}                                             |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":100,"timeUnit":"HOUR"}] |
+    # A subscription to a plan or API that is not offered is refused
+    Given I generate a portal handle stored as "apiId"
+    And the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:apiId}" are registered for cleanup
+    And I generate a portal handle stored as "missingApiId"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:apiId}        |
+      | subscriptionPlanId | ${CTX:bronzePlanId} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:missingApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId}   |
+    Then the cloud API response status code should be 404
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:apiId}      |
+      | subscriptionPlanId | ${CTX:goldPlanId} |
+    Then the cloud API response status code should be 201
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:apiId}        |
+      | subscriptionPlanId | ${CTX:silverPlanId} |
+    Then the cloud API response status code should be 409
+    # A subscription without a plan or to an API without plans is refused, and a plan change without a plan changes nothing
+    Given I generate a portal handle stored as "plannedApiId"
+    And the portal administrator creates the portal API "${CTX:plannedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:plannedApiId}" are registered for cleanup
+    Given I generate a portal handle stored as "planlessApiId"
+    And the portal administrator creates the portal API "${CTX:planlessApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:planlessApiId}" are registered for cleanup
+    When the portal administrator updates the portal API "${CTX:planlessApiId}" with definition "none" on the managed API Portal with:
+      | subscriptionPlans | [] |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId | ${CTX:plannedApiId} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "subscriptionPlanId"
+    And the cloud API response body should not contain "stack"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:planlessApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId}    |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "This API does not support subscriptions"
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:planlessApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 0 items
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:plannedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 0 items
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:plannedApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId}   |
+    Then the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "subscriptionId"
+    When the consumer sends a "POST" request to "/subscriptions/${CTX:subscriptionId}/change-plan" on the managed API Portal with an empty JSON object
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "planId"
+    When the consumer sends a "POST" request to "/subscriptions/${CTX:subscriptionId}/change-plan" on the managed API Portal with:
+      | artifactId | ${CTX:planlessApiId} |
+      | planId     | ${CTX:silverPlanId}  |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "artifactId does not match this subscription"
+    When the consumer sends a "GET" request to "/subscriptions/${CTX:subscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | subscriptionPlanName | Gold ${CTX:goldPlanId} |
+      | status               | ACTIVE                 |
+    # Subscriptions are listed per API, and an unknown API is not found
+    Given I generate a portal handle stored as "firstListedApiId"
+    And the portal administrator creates the portal API "${CTX:firstListedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:firstListedApiId}" are registered for cleanup
+    Given I generate a portal handle stored as "otherListedApiId"
+    And the portal administrator creates the portal API "${CTX:otherListedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:otherListedApiId}" are registered for cleanup
+    And I generate a portal handle stored as "unknownApiId"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:firstListedApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId}       |
+    Then the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "listedSubscriptionId"
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:otherListedApiId} |
+      | subscriptionPlanId | ${CTX:silverPlanId}     |
+    Then the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "otherSubscriptionId"
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:firstListedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response's "list" should hold an item with "subscriptionId" "${CTX:listedSubscriptionId}"
+    And the cloud API response's "list" should not hold an item with "subscriptionId" "${CTX:otherSubscriptionId}"
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:otherListedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold 1 item
+    And the cloud API response's "list" should hold an item with "subscriptionId" "${CTX:otherSubscriptionId}"
+    When the consumer sends a "GET" request to "/subscriptions?artifactId=${CTX:unknownApiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    And the cloud API response should report:
+      | code | RESOURCE_NOT_FOUND |
+    # Another user can neither see nor change the consumer's subscription
+    Given I generate a portal handle stored as "ownedApiId"
+    And the portal administrator creates the portal API "${CTX:ownedApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:silverPlanId}"}] |
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:ownedApiId}" are registered for cleanup
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:ownedApiId} |
+      | subscriptionPlanId | ${CTX:goldPlanId} |
+    Then the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "ownedSubscriptionId"
+    When the portal administrator sends a "GET" request to "/subscriptions?artifactId=${CTX:ownedApiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "subscriptionId" "${CTX:ownedSubscriptionId}"
+    When the portal administrator sends a "GET" request to "/subscriptions/${CTX:ownedSubscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "PUT" request to "/subscriptions/${CTX:ownedSubscriptionId}" on the managed API Portal with:
+      | status | INACTIVE |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/subscriptions/${CTX:ownedSubscriptionId}/change-plan" on the managed API Portal with:
+      | planId | ${CTX:silverPlanId} |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/subscriptions/${CTX:ownedSubscriptionId}/regenerate-token" on the managed API Portal
+    Then the cloud API response status code should be 404
+    And the cloud API response should not report "subscriptionToken"
+    When the portal administrator sends a "DELETE" request to "/subscriptions/${CTX:ownedSubscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "GET" request to "/subscriptions/${CTX:ownedSubscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-023's first scenario. The on-premises blocks also create a
+  # meter, which no plan here uses; meters belong to monetization, which the cloud has not taken on
+  # (M8), so they are left out. Every plan is the scenario's own.
+  @ID_APIP_PORTAL_103 @layer:inherited @type:smoke
+  Scenario: The portal administrator manages plans and their limits
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    # The portal administrator manages a free plan with limits from creation to deletion
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "planId" with:
+      | displayName | Team ${CTX:planId}                                                                                                              |
+      | refId       | team-plan-${CTX:planId}                                                                                                         |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"},{"limitType":"BANDWIDTH","limitCount":-1,"timeUnit":"MONTH"}] |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | paid | false |
+    And the cloud API response's "limits" should hold 2 items
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | refId | team-plan-${CTX:planId} |
+    And the cloud API response's "limits" item with "limitType" "BANDWIDTH" should report:
+      | limitCount | -1 |
+    And the cloud API response's "limits" item with "limitType" "REQUEST_COUNT" should report:
+      | timeUnit | HOUR |
+    When the portal administrator sends a "PUT" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:planId}                                                            |
+      | displayName | Team plus ${CTX:planId}                                                  |
+      | limits      | [{"limitType":"TOTAL_TOKEN_COUNT","limitCount":50000,"timeUnit":"DAY"}] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName        | Team plus ${CTX:planId} |
+      | limits.0.limitType | TOTAL_TOKEN_COUNT       |
+    And the cloud API response's "limits" should hold 1 item
+    When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A plan created without an id gets a generated one
+    Given I generate a portal handle stored as "generatedName"
+    And the portal resources at "/subscription-plans" named "Generated ${CTX:generatedName}" are registered for cleanup
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | displayName | Generated ${CTX:generatedName}                                       |
+      | limits      | [{"limitType":"EVENT_COUNT","limitCount":500,"timeUnit":"MINUTE"}] |
+    Then the cloud API response status code should be 201
+    And the cloud API response field "id" should match "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    And I store the response field "id" as "generatedPlanId"
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:generatedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Generated ${CTX:generatedName} |
+    # A plan limit of -1, meaning unlimited, is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "unlimitedPlanId" with:
+      | displayName | Limit ${CTX:unlimitedPlanId} |
+      | limits      | [{"limitType":"BANDWIDTH","limitCount":-1,"timeUnit":"DAY"}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:unlimitedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "BANDWIDTH" should report:
+      | limitCount | -1 |
+      | timeUnit | DAY |
+    # A plan limit with no time window is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "windowlessPlanId" with:
+      | displayName | Limit ${CTX:windowlessPlanId} |
+      | limits      | [{"limitType":"EVENT_COUNT","limitCount":250}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:windowlessPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "EVENT_COUNT" should report:
+      | limitCount | 250 |
+      | timeUnit | null |
+    # A plan limit of 100 per minute is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "minutePlanId" with:
+      | displayName | Limit ${CTX:minutePlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":100,"timeUnit":"MINUTE"}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:minutePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "REQUEST_COUNT" should report:
+      | limitCount | 100 |
+      | timeUnit | MINUTE |
+    # A plan limit of tokens per hour is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "tokenPlanId" with:
+      | displayName | Limit ${CTX:tokenPlanId} |
+      | limits      | [{"limitType":"TOTAL_TOKEN_COUNT","limitCount":9000,"timeUnit":"HOUR"}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:tokenPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "TOTAL_TOKEN_COUNT" should report:
+      | limitCount | 9000 |
+      | timeUnit | HOUR |
+    # A plan limit of requests per day is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "dayPlanId" with:
+      | displayName | Limit ${CTX:dayPlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":5000,"timeUnit":"DAY"}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:dayPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "REQUEST_COUNT" should report:
+      | limitCount | 5000 |
+      | timeUnit | DAY |
+    # A plan limit of bandwidth per month is accepted and stored as given
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "monthPlanId" with:
+      | displayName | Limit ${CTX:monthPlanId} |
+      | limits      | [{"limitType":"BANDWIDTH","limitCount":2048,"timeUnit":"MONTH"}] |
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:monthPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "limits" should hold 1 item
+    And the cloud API response's "limits" item with "limitType" "BANDWIDTH" should report:
+      | limitCount | 2048 |
+      | timeUnit | MONTH |
+
+  # The cloud counterpart of on-premises APIP-023's second scenario. A managed portal has no publisher
+  # role, so the publisher's read-only block has no counterpart, and the developer is the consumer.
+  # The meters the on-premises blocks create are left out, as in PORTAL_103. A refused create is
+  # sent under a handle only the scenario uses.
+  @ID_APIP_PORTAL_104 @layer:inherited @type:negative @type:security
+  Scenario: Invalid plans are refused, plans are read-only for the consumer, and a plan in use cannot be deleted
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # A plan whose limit count is zero is refused with the reason and nothing is stored
+    Given I generate a portal handle stored as "zeroCountPlanId"
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:zeroCountPlanId}         |
+      | displayName | Refused ${CTX:zeroCountPlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":0,"timeUnit":"MINUTE"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response should report:
+      | errors.0.message | limitCount must be -1 (unlimited) or a positive number for each limit |
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:zeroCountPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A plan whose time amount is zero is refused with the reason and nothing is stored
+    Given I generate a portal handle stored as "zeroAmountPlanId"
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:zeroAmountPlanId}         |
+      | displayName | Refused ${CTX:zeroAmountPlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":10,"timeUnit":"MINUTE","timeAmount":0}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response should report:
+      | errors.0.message | timeAmount must be a positive number when provided |
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:zeroAmountPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A plan limit with an unknown limit type is refused and nothing is stored
+    Given I generate a portal handle stored as "typePlanId"
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:typePlanId}         |
+      | displayName | Refused ${CTX:typePlanId} |
+      | limits      | [{"limitType":"CPU_TIME","limitCount":10,"timeUnit":"MINUTE"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "limitType"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:typePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A plan limit with an unknown time unit is refused and nothing is stored
+    Given I generate a portal handle stored as "unitPlanId"
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:unitPlanId}         |
+      | displayName | Refused ${CTX:unitPlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":10,"timeUnit":"WEEK"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "timeUnit"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:unitPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A plan limit with a count of -2 is refused and nothing is stored
+    Given I generate a portal handle stored as "negativePlanId"
+    When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:negativePlanId}         |
+      | displayName | Refused ${CTX:negativePlanId} |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":-2,"timeUnit":"MINUTE"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "limitCount"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:negativePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # The consumer can read plans but cannot create, change or delete them
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "sharedPlanId" with:
+      | displayName | Shared ${CTX:sharedPlanId}                                       |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":100,"timeUnit":"DAY"}] |
+    And I generate a portal handle stored as "deniedPlanId"
+    When the consumer sends a "GET" request to "/subscription-plans/${CTX:sharedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:deniedPlanId} |
+      | displayName | Denied plan         |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "PUT" request to "/subscription-plans" on the managed API Portal with:
+      | id          | ${CTX:sharedPlanId} |
+      | displayName | Renamed plan        |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "DELETE" request to "/subscription-plans/${CTX:sharedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:sharedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Shared ${CTX:sharedPlanId} |
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:deniedPlanId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A free plan with a subscription can't be deleted or taken off its API, and the subscription keeps working
+    When the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "goldPlanId" with:
+      | displayName | Gold ${CTX:goldPlanId}                                             |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"}] |
+    And the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "freePlanId" with:
+      | displayName | Free ${CTX:freePlanId}                                              |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":100,"timeUnit":"MINUTE"}] |
+    And I generate a portal handle stored as "apiId"
+    And the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" on the managed API Portal
+    And the cloud API response status code should be 201
+    And the consumer's subscriptions to the portal API "${CTX:apiId}" are registered for cleanup
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "none" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"},{"id":"${CTX:freePlanId}"}] |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
+      | artifactId         | ${CTX:apiId}      |
+      | subscriptionPlanId | ${CTX:freePlanId} |
+    Then the cloud API response status code should be 201
+    And I store the response field "subscriptionId" as "subscriptionId"
+    When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:freePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 409
+    And the cloud API response should report:
+      | code | PLAN_IN_USE |
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "none" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"}] |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should contain "has subscriptions to this API"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response's "subscriptionPlans" should hold an item with "id" "${CTX:freePlanId}"
+    When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:freePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/subscriptions/${CTX:subscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | status               | ACTIVE                 |
+      | subscriptionPlanName | Free ${CTX:freePlanId} |
+    When the consumer sends a "DELETE" request to "/subscriptions/${CTX:subscriptionId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator updates the portal API "${CTX:apiId}" with definition "none" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:goldPlanId}"}] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:freePlanId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

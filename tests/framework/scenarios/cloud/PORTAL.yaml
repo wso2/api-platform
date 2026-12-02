@@ -942,3 +942,35 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "An API key belongs to its owner and needs a session"
+  - id: ID_APIP_PORTAL_102
+    title: "A subscription to a plan an API does not offer, to an API that does not exist, without a plan, to an API without plans or a second one to the same API is refused; a plan change without a plan or for another API changes nothing; subscriptions are listed per API; and the portal administrator can neither see nor change the consumer's subscription."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-025, with the consumer for the developer and the
+      # portal administrator for the other user; the plans and APIs are the scenario's own.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Subscriptions follow the plans an API offers and belong to their owner"
+  - id: ID_APIP_PORTAL_103
+    title: "The portal administrator creates, reads, changes and deletes a free plan with limits, a plan without an id gets a generated one, and every limit type, time unit, an unlimited count and a limit without a time window are stored as given."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-023's first scenario, without its meters (monetization).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages plans and their limits"
+  - id: ID_APIP_PORTAL_104
+    title: "A plan with a zero or negative limit count, a zero time amount, an unknown limit type or time unit is refused with the reason and nothing is stored; the consumer can read a plan but not create, change or delete one; and a plan with a subscription can be neither deleted nor taken off its API until the subscription ends."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-023's second scenario, without the publisher's block
+      # (a managed portal has no publisher role) and without its meters.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid plans are refused, plans are read-only for the consumer, and a plan in use cannot be deleted"

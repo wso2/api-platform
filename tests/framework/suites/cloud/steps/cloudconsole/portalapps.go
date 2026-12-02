@@ -43,6 +43,7 @@ func (s *Steps) registerPortalApplicationSteps(sc stepRegistrar) {
 	sc.Step(`^the (consumer|portal administrator) sends the API key route "(generate|regenerate)" of the portal API "([^"]*)" on the managed API Portal$`,
 		s.sendAPIKeyRouteWithoutBody)
 	sc.Step(`^the API key "([^"]*)" should have a new value$`, s.assertAPIKeyValueChanged)
+	sc.Step(`^the consumer's subscriptions to the portal API "([^"]*)" are registered for cleanup$`, s.registerPortalAPISubscriptions)
 	sc.Step(`^I generate a portal handle of (\d+) characters stored as "([^"]*)"$`, s.generatePortalHandleOfLength)
 }
 
@@ -279,4 +280,20 @@ func (s *Steps) generatePortalAPIKey(ctx context.Context, api, key string) error
 		return fmt.Errorf("the portal generated an API key it does not identify: %w", err)
 	}
 	return tcontext.Set(ctx, key, id)
+}
+
+// registerPortalAPISubscriptions registers the consumer's subscriptions to a portal API for cleanup,
+// before a scenario subscribes through the generic request steps.
+func (s *Steps) registerPortalAPISubscriptions(ctx context.Context, api string) error {
+	api, err := expandCloudValue(ctx, api)
+	if err != nil {
+		return err
+	}
+	api = strings.TrimSpace(api)
+	if api == "" {
+		return fmt.Errorf("subscriptions are registered for a portal API")
+	}
+	return registerConsumerResource(ctx, cleanup.Resource{
+		Kind: kindConsumerSubscriptions, ID: api, Actor: consumerActor, Description: "the consumer's subscriptions to " + api,
+	})
 }

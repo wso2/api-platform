@@ -59,6 +59,8 @@ func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 		s.portalActorSends)
 	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with:$`,
 		s.portalActorSendsWith)
+	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with an empty JSON object$`,
+		s.portalActorSendsEmptyObject)
 	sc.Step(`^the portal administrator creates a resource at "([^"]*)" on the managed API Portal stored as "([^"]*)" with:$`,
 		s.portalAdminCreates)
 	sc.Step(`^I generate a portal handle stored as "([^"]*)"$`, s.generatePortalHandle)
@@ -146,11 +148,20 @@ func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string,
 	if err != nil {
 		return nil, err
 	}
-	return resp, s.publishPortalAnswer(ctx, resp)
+	// An answer can carry a credential, a subscription token or an API key's value, so what is
+	// published has both redacted.
+	published, _ := redactSubscriptionTokens(resp)
+	return resp, s.publishPortalAnswer(ctx, redactJSONField(published, apiKeyValueField))
 }
 
 func (s *Steps) portalActorSends(ctx context.Context, actor, method, path string) error {
 	_, err := s.portalActorCall(ctx, actor, method, path, nil)
+	return err
+}
+
+// portalActorSendsEmptyObject sends {} as the body, which a route can tell from no body at all.
+func (s *Steps) portalActorSendsEmptyObject(ctx context.Context, actor, method, path string) error {
+	_, err := s.portalActorCall(ctx, actor, method, path, map[string]any{})
 	return err
 }
 

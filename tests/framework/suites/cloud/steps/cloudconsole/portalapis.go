@@ -26,8 +26,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 
+	"github.com/cucumber/godog"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 )
@@ -52,6 +54,8 @@ const (
 func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 	sc.Step(`^the portal administrator creates the portal API "([^"]*)" with definition "([^"]*)"(?: and sandbox endpoint "([^"]*)")? on the managed API Portal$`,
 		s.createPortalAPI)
+	sc.Step(`^the portal administrator (creates|updates) the portal API "([^"]*)" with definition "([^"]*)" on the managed API Portal with:$`,
+		s.writePortalAPIWith)
 	sc.Step(`^the (portal administrator|consumer) (POST|PUT)s API content "([^"]*)" for the portal API "([^"]*)" on the managed API Portal$`,
 		s.uploadPortalAPIContent)
 	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal with header "([^"]*)" set to "([^"]*)"$`,
@@ -63,6 +67,28 @@ func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 // may be a refusal. The id is the scenario's, so the API is registered for cleanup before the call
 // and dropped again when the portal refuses it.
 func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox string) error {
+	return s.writePortalAPI(ctx, http.MethodPost, id, definition, sandbox, nil)
+}
+
+// writePortalAPIWith creates or updates a portal API with the table's fields over its usual
+// metadata, such as the plans it offers or its labels.
+func (s *Steps) writePortalAPIWith(ctx context.Context, verb, id, definition string, table *godog.Table) error {
+	overrides, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	method := http.MethodPost
+	if verb == "updates" {
+		method = http.MethodPut
+	}
+	sandbox, _ := overrides["sandboxURL"].(string)
+	delete(overrides, "sandboxURL")
+	return s.writePortalAPI(ctx, method, id, definition, sandbox, overrides)
+}
+
+// writePortalAPI creates (POST) or replaces (PUT) a portal API. A create registers the API for
+// cleanup before the call, and drops it again when the portal refuses it.
+func (s *Steps) writePortalAPI(ctx context.Context, method, id, definition, sandbox string, overrides map[string]any) error {
 	id, err := expandCloudValue(ctx, id)
 	if err != nil {
 		return err
@@ -81,10 +107,14 @@ func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox str
 	if err != nil {
 		return err
 	}
-	metadata, err := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"id": id, "name": id, "version": "v1.0", "type": "REST", "status": "PUBLISHED",
 		"endPoints": map[string]string{"productionURL": portalAPIPublicEndpoint, "sandboxURL": sandbox},
-	})
+	}
+	for name, value := range overrides {
+		fields[name] = value
+	}
+	metadata, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
@@ -95,6 +125,14 @@ func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox str
 	browser, err := portalAdminBrowser(ctx)
 	if err != nil {
 		return err
+	}
+	if method == http.MethodPut {
+		httpx.ClearPublished(ctx)
+		resp, err := browser.apiRawRequest(ctx, http.MethodPut, "/apis/"+url.PathEscape(id), body, multipartType)
+		if err != nil {
+			return err
+		}
+		return s.publishPortalAnswer(ctx, resp)
 	}
 	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: "/apis/" + id, Actor: portalAdminActor,
 		Description: "portal api " + id}
@@ -136,6 +174,12 @@ func portalAPIMultipart(metadata, definition []byte, filename, contentType strin
 	if err := writer.WriteField("metadata", string(metadata)); err != nil {
 		return nil, "", err
 	}
+	if definition == nil {
+		if err := writer.Close(); err != nil {
+			return nil, "", err
+		}
+		return body.Bytes(), writer.FormDataContentType(), nil
+	}
 	header := textproto.MIMEHeader{}
 	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="definition"; filename=%q`, filename))
 	header.Set("Content-Type", contentType)
@@ -153,10 +197,12 @@ func portalAPIMultipart(metadata, definition []byte, filename, contentType strin
 }
 
 // portalDefinition returns a named API definition fixture, as the on-premises suite names them:
-// "rest", and "rest near-limit" or "rest oversized", padded to just under or just over the upload
+// "none" for no definition part, "rest", and "rest near-limit" or "rest oversized", padded to just under or just over the upload
 // limit.
 func portalDefinition(kind string) ([]byte, string, string, error) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "none":
+		return nil, "", "", nil
 	case "rest":
 		return []byte(portalRESTDefinition), "definition.json", "application/json", nil
 	case "rest near-limit":
