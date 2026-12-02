@@ -3230,14 +3230,19 @@
 .pln-policy-row .pln-policy-version { flex: 1; max-width: 120px; }
 .pln-policy-info { color: var(--text-muted); cursor: help; font-size: .8rem; }
 
-/* Settings > Subscriptions */
-.cfg-subs-header { flex-wrap: wrap; gap: 16px; }
+/* Settings > Subscriptions: the filters sit on their own row under the title. */
+.cfg-subs-header { flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 14px; }
 .cfg-subs-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.cfg-subs-filter { width: auto; min-width: 132px; min-height: 38px; font-size: 0.8125rem; }
+/* .form-select is width: 100% (Bootstrap); a filter is only as wide as its longest option. */
+.cfg-subs-controls .form-select.cfg-subs-filter { width: auto; max-width: 240px; min-height: 38px; font-size: 0.8125rem; }
 .cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
 .cfg-subs-type { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
 .cfg-subs-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.875rem; }
+.cfg-subs-table td:nth-child(5) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
+.cfg-subs-table .cfg-row-actions { flex-wrap: nowrap; }
 .cfg-subs-table .cfg-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width: 720px) {
-  .cfg-subs-controls, .cfg-subs-filter { width: 100%; }
+  .cfg-subs-controls .cfg-revenue-search,
+  .cfg-subs-controls .cfg-revenue-search .form-control,
+  .cfg-subs-controls .form-select.cfg-subs-filter { width: 100%; max-width: none; }
 }
