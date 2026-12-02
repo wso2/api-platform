@@ -274,9 +274,9 @@ The router's parameters are passed to it as written. The gateway matches each ch
 2. a target's alias (its `name`, when it has no alias), with no provider or that target's own;
 3. a provider only one target uses;
 4. a model name only one target uses;
-5. otherwise the first target.
+5. otherwise the first target on the provider the router named, or the first target when it named none of the Model's providers.
 
-The request goes to the target matched, asking its provider for the target's `name`. Nothing is checked when the Model is saved: a value that matches no target, such as a misspelt name, sends its requests to the first target.
+The request goes to the target matched, asking its provider for the target's `name`. Nothing is checked when the Model is saved: a value that matches no target, such as a misspelt name, falls through to step 5.
 
 `llm-header-router` names only a provider, so its mappings give the target's provider handle (`provider`, `defaultProvider`). The cost-based router's `modelBudgets[].model` is matched against the model the client asked for, which is the Model's `modelName`, not against a target.
 
