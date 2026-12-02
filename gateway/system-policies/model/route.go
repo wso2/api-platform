@@ -638,8 +638,9 @@ func recordResponseModel(shared *policy.SharedContext, reported string) {
 //  1. the exact (provider, model) pair, which is what a router that names both
 //     chose;
 //  2. the target whose name is the model, when the provider, if any, is that
-//     target's — a router configured with the Model's own names for its targets
-//     (`model: fast`) rather than with their upstream models;
+//     target's — a router configured with the Model's aliases for its targets
+//     (`model: fast`) rather than with their upstream models. A target's name
+//     here is its alias on the Model, or its model name when it sets none;
 //  3. the provider alone, when exactly one target uses it — a router that names
 //     only a provider, such as the header router;
 //  4. the model alone, when exactly one target uses it — a router that names only

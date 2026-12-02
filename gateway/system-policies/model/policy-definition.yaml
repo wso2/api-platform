@@ -115,7 +115,9 @@ parameters:
               name:
                 type: string
                 minLength: 1
-                description: The target's name within the Model.
+                description: >
+                  How routing policies name the target: its alias on the Model, or
+                  its model name when it sets none. Unique within the Model.
               provider:
                 type: string
                 minLength: 1
