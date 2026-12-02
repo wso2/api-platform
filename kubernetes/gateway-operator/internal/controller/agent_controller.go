@@ -77,6 +77,8 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(enqueueAgentsForConfigMap(r.Client)),
 			builder.WithPredicates(configMapMutationPredicate())).
+		Watches(&apiv1.Certificate{},
+			handler.EnqueueRequestsFromMapFunc(enqueueAgentsForCertificate(r.Client))).
 		Complete(r)
 }
 
@@ -97,6 +99,12 @@ func (a *agentAdapter) GetStatus(obj client.Object) *apiv1.ResourceStatus {
 
 func (a *agentAdapter) SetStatusId(obj client.Object, id string) {
 	obj.(*apiv1.Agent).Status.Id = id
+}
+
+// certificateRefs lists the certificates the Agent names, so a deployment rejected
+// before one was uploaded is retried once it is.
+func (a *agentAdapter) certificateRefs(obj client.Object) []string {
+	return agentCertificateRefs(&obj.(*apiv1.Agent).Spec)
 }
 
 func (a *agentAdapter) GatewaySelectionKey(obj client.Object) (string, map[string]string) {

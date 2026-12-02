@@ -236,9 +236,9 @@ func BuildAPIConfigFromHTTPRoute(
 	// map, so ranging it directly yields a random order each reconcile; that makes the
 	// generated APIConfigData/RestApi spec differ every pass, causing the operator to
 	// re-update the CR and the gateway-controller to re-push xDS in a hot loop.
-	upstreamDefs := make([]apiv1.UpstreamDefinition, 0, len(defsByName))
+	upstreamDefs := make([]apiv1.UpstreamDefinitionWithTLS, 0, len(defsByName))
 	for _, d := range defsByName {
-		upstreamDefs = append(upstreamDefs, d)
+		upstreamDefs = append(upstreamDefs, apiv1.UpstreamDefinitionWithTLS{UpstreamDefinition: d})
 	}
 	sort.Slice(upstreamDefs, func(i, j int) bool {
 		return upstreamDefs[i].Name < upstreamDefs[j].Name
