@@ -58,7 +58,7 @@ Feature: Budget spend shared by gateways through Redis
       | accessControl.mode | allow_all                 |
     Then the response status code should be 201
     When I create Budget on the first gateway from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | month                     |
@@ -67,7 +67,7 @@ Feature: Budget spend shared by gateways through Redis
       | spec.limit.blockAt  | 10                        |
     Then the response status code should be 201
     When I create Budget on the second gateway from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | month                     |

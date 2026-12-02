@@ -71,7 +71,7 @@ Feature: Budgets on an agent's LLM proxy
     And I store the JSON response field "apiKey.apiKey" as "agentKey"
 
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:projectBudget}      |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -80,7 +80,7 @@ Feature: Budgets on an agent's LLM proxy
       | spec.limit.blockAt  | 10                        |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:agentBudget}        |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -89,7 +89,7 @@ Feature: Budgets on an agent's LLM proxy
       | spec.limit.blockAt  | 10                        |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:keyBudget}          |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -98,7 +98,7 @@ Feature: Budgets on an agent's LLM proxy
       | spec.limit.blockAt  | 10                        |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:otherAgentBudget}   |
       | amount              | "0.01"                    |
       | period              | day                       |

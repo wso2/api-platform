@@ -48,7 +48,7 @@ Feature: Budgets on an LLM provider secured with jwt-auth
       | spec.policies      | [{"name":"jwt-auth","version":"v1","paths":[{"path":"/*","methods":["*"],"params":{"issuers":["mock-jwks"]}}]}] |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | month                     |

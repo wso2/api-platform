@@ -57,7 +57,7 @@ Feature: Budget properties on analytics events
       | accessControl.mode | allow_all                    |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "100"                     |
       | period              | month                     |
@@ -120,7 +120,7 @@ Feature: Budget properties on analytics events
       | provider.id | ${CTX:providerName}       |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "100"                     |
       | period              | month                     |

@@ -37,7 +37,7 @@ import (
 func seedBudget(t *testing.T, client *Client, id, name string, origin models.Origin) {
 	t.Helper()
 	budget := api.BudgetRequest{
-		ApiVersion: api.BudgetRequestApiVersionGatewayApiPlatformWso2Comv1, Kind: api.BudgetRequestKindBudget,
+		ApiVersion: api.BudgetRequestApiVersionGatewayApiPlatformChoreolabsComv1, Kind: api.BudgetRequestKindBudget,
 		Metadata: api.BudgetMetadata{Name: name},
 	}
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)

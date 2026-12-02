@@ -44,7 +44,7 @@ Feature: Budget management
     Then the response status code should be 201
 
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "500.00"                  |
       | period              | month                     |
@@ -68,7 +68,7 @@ Feature: Budget management
     And the JSON response array "budgets" should contain an item with "metadata.name" equal to "${CTX:budgetName}"
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "750.00"                  |
       | period              | month                     |
@@ -96,7 +96,7 @@ Feature: Budget management
   Scenario: Changing a budget's period is refused and the budget keeps its period
     Given I generate a unique resource name from "bgt-fixed" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "100.00"                  |
       | period              | week                      |
@@ -105,7 +105,7 @@ Feature: Budget management
     Then the response status code should be 201
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "100.00"                  |
       | period              | day                       |
@@ -121,7 +121,7 @@ Feature: Budget management
   Scenario: An invalid budget is rejected with every failing field and nothing is stored
     Given I generate a unique resource name from "bgt-invalid" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "-5"                      |
       | period              | year                      |
@@ -139,7 +139,7 @@ Feature: Budget management
   Scenario: A budget whose name is taken is refused
     Given I generate a unique resource name from "bgt-duplicate" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "10"                      |
       | period              | day                       |
@@ -147,7 +147,7 @@ Feature: Budget management
     Then the response status code should be 201
 
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "20"                      |
       | period              | day                       |
@@ -158,7 +158,7 @@ Feature: Budget management
   Scenario: A budget naming a provider the gateway does not have is rejected
     Given I generate a unique resource name from "bgt-noprovider" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "10"                      |
       | period              | day                       |
@@ -171,7 +171,7 @@ Feature: Budget management
   Scenario: An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted
     Given I generate a unique resource name from "bgt-xds" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "500.00"                  |
       | period              | month                     |
@@ -186,7 +186,7 @@ Feature: Budget management
     And the JSON response array "lazy_resources.resources_by_type.Budget" item with "id" equal to "${CTX:budgetName}" should have "resource.consumers[0].allocation" equal to "separate"
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -198,7 +198,7 @@ Feature: Budget management
     Then the response status code should be 200
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -211,7 +211,7 @@ Feature: Budget management
     Then the response status code should be 200
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -246,7 +246,7 @@ Feature: Budget management
       | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -296,7 +296,7 @@ Feature: Budget management
       | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -344,7 +344,7 @@ Feature: Budget management
       | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -394,7 +394,7 @@ Feature: Budget management
       | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -458,7 +458,7 @@ Feature: Budget management
       | accessControl.mode | allow_all                  |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -515,7 +515,7 @@ Feature: Budget management
       | provider.id | ${CTX:providerName}       |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -550,7 +550,7 @@ Feature: Budget management
   Scenario: A Budget copied from the control plane keeps its control-plane-only fields out of the gateway
     Given I generate a unique resource name from "bgt-cp-fields" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion       | ${CTX:gatewaySpecVersion} |
+      | apiVersion       | ${CTX:budgetSpecVersion} |
       | name             | ${CTX:budgetName}         |
       | amount           | "100.00"                  |
       | period           | month                     |
@@ -618,7 +618,7 @@ Feature: Budget management
 
     # Two llmProvider filters are alternatives: the budget counts providers A and B, one total.
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |

@@ -108,7 +108,7 @@ func TestBudgetDeploy_TargetsTheBudgetsPath(t *testing.T) {
 
 			envelope := budgetEnvelope(t, requests[1])
 			require.Equal(t, "Budget", envelope["kind"])
-			require.Equal(t, gatewayclient.ManagementArtifactAPIVersion, envelope["apiVersion"])
+			require.Equal(t, gatewayclient.BudgetArtifactAPIVersion, envelope["apiVersion"])
 		})
 	}
 }

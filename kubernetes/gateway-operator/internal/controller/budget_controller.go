@@ -106,7 +106,7 @@ func buildBudgetPayload(cr *apiv1.Budget) ([]byte, error) {
 	for _, l := range cr.Spec.Labels {
 		labels = append(labels, string(l))
 	}
-	return gatewayclient.BuildBudgetYAML(gatewayclient.ManagementArtifactAPIVersion,
+	return gatewayclient.BuildBudgetYAML(gatewayclient.BudgetArtifactAPIVersion,
 		gatewayclient.BudgetPayloadMetadata{Name: cr.Name, Labels: labels, Annotations: cr.Annotations}, spec)
 }
 

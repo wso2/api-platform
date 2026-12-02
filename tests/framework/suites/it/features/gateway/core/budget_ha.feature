@@ -34,7 +34,7 @@ Feature: Budgets on a gateway with two controllers
   Scenario: A budget written through one controller reaches the runtime fed by the other and follows its changes
     Given I generate a unique resource name from "bgt-ha-xds" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "500.00"                  |
       | period              | month                     |
@@ -45,7 +45,7 @@ Feature: Budgets on a gateway with two controllers
     Then the JSON response array "lazy_resources.resources_by_type.Budget" item with "id" equal to "${CTX:budgetName}" should have "resource.limit.amount" equal to "500.00"
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -56,7 +56,7 @@ Feature: Budgets on a gateway with two controllers
     Then the response status code should be 200
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -68,7 +68,7 @@ Feature: Budgets on a gateway with two controllers
     Then the response status code should be 200
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "650.00"                  |
       | period              | month                     |
@@ -103,7 +103,7 @@ Feature: Budgets on a gateway with two controllers
       | accessControl.mode | allow_all                  |
     Then the response status code should be 201
     When I create Budget from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "0.01"                    |
       | period              | day                       |
@@ -128,7 +128,7 @@ Feature: Budgets on a gateway with two controllers
     And the JSON response field "budgets[0].budget" should be "${CTX:budgetName}"
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
-      | apiVersion          | ${CTX:gatewaySpecVersion} |
+      | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
       | amount              | "100.00"                  |
       | period              | day                       |

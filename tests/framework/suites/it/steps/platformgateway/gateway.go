@@ -55,6 +55,8 @@ const (
 	adminBasePathV11      = "/api/admin/v0.9"
 	gatewaySpecVersion    = "gateway.api-platform.wso2.com/v1"
 	gatewaySpecVersionV11 = "gateway.api-platform.wso2.com/v1alpha1"
+	// budgetSpecVersion is the apiVersion of a Budget, which has its own group.
+	budgetSpecVersion = "gateway.api-platform.choreolabs.com/v1"
 )
 
 // The headers MCP 2026-07-28 requires a client to mirror its request into. A server that declares
@@ -168,6 +170,8 @@ const (
 	// keyGatewaySpecVersion is the resource apiVersion for the selected Gateway release.
 	// Feature tables use ${CTX:gatewaySpecVersion} rather than hard-coding a release contract.
 	keyGatewaySpecVersion = "gatewaySpecVersion"
+	// keyBudgetSpecVersion is the apiVersion of Budget resources; feature tables use ${CTX:budgetSpecVersion}.
+	keyBudgetSpecVersion = "budgetSpecVersion"
 	// keyGatewayMCPUpstreamPath is the path configured on the MCP testbench upstream.
 	// Gateway 1.1 and older append /mcp to that URL; later releases do not.
 	keyGatewayMCPUpstreamPath = "gatewayMCPUpstreamPath"
@@ -1224,6 +1228,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	// Request state is runner-scoped, so clear it before each scenario.
 	sc.Before(func(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
 		if err := tcontext.Set(ctx, keyGatewaySpecVersion, gatewaySpecVersionForVersion(gatewayVersion(g.topo))); err != nil {
+			return ctx, err
+		}
+		if err := tcontext.Set(ctx, keyBudgetSpecVersion, budgetSpecVersion); err != nil {
 			return ctx, err
 		}
 		if err := tcontext.Set(ctx, keyGatewayMCPUpstreamPath, gatewayMCPUpstreamPathForVersion(gatewayVersion(g.topo))); err != nil {

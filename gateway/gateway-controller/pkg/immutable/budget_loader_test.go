@@ -33,7 +33,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
-const budgetArtifact = `apiVersion: gateway.api-platform.wso2.com/v1
+const budgetArtifact = `apiVersion: gateway.api-platform.choreolabs.com/v1
 kind: Budget
 metadata:
   name: org-daily
@@ -73,7 +73,7 @@ func TestLoadArtifacts_BudgetWithBudgetsDisabledFails(t *testing.T) {
 // A budget the service refuses (here a project listed twice) fails the load and names its file.
 func TestLoadArtifacts_BudgetWithTheSameFilterTwiceFails(t *testing.T) {
 	dir := t.TempDir()
-	writeArtifact(t, dir, "twice.yaml", `apiVersion: gateway.api-platform.wso2.com/v1
+	writeArtifact(t, dir, "twice.yaml", `apiVersion: gateway.api-platform.choreolabs.com/v1
 kind: Budget
 metadata:
   name: twice

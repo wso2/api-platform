@@ -6506,9 +6506,9 @@ components:
         apiVersion:
           type: string
           description: Budget specification version
-          example: gateway.api-platform.wso2.com/v1
+          example: gateway.api-platform.choreolabs.com/v1
           enum:
-            - gateway.api-platform.wso2.com/v1
+            - gateway.api-platform.choreolabs.com/v1
         kind:
           type: string
           description: Budget kind
@@ -6520,7 +6520,7 @@ components:
         spec:
           $ref: '#/components/schemas/BudgetSpec'
       example:
-        apiVersion: gateway.api-platform.wso2.com/v1
+        apiVersion: gateway.api-platform.choreolabs.com/v1
         kind: Budget
         metadata:
           name: research-team-monthly

@@ -26,7 +26,7 @@ import (
 )
 
 func TestBuildBudgetYAML_ShapesTheKind(t *testing.T) {
-	out, err := BuildBudgetYAML(ManagementArtifactAPIVersion,
+	out, err := BuildBudgetYAML(BudgetArtifactAPIVersion,
 		BudgetPayloadMetadata{
 			Name:        "org-daily",
 			Labels:      []string{"finance", "org"},
@@ -37,7 +37,7 @@ func TestBuildBudgetYAML_ShapesTheKind(t *testing.T) {
 
 	var got map[string]interface{}
 	require.NoError(t, yaml.Unmarshal(out, &got))
-	require.Equal(t, "gateway.api-platform.wso2.com/v1", got["apiVersion"])
+	require.Equal(t, "gateway.api-platform.choreolabs.com/v1", got["apiVersion"])
 	require.Equal(t, "Budget", got["kind"])
 	metadata := got["metadata"].(map[interface{}]interface{})
 	require.Equal(t, "org-daily", metadata["name"])
@@ -47,7 +47,7 @@ func TestBuildBudgetYAML_ShapesTheKind(t *testing.T) {
 }
 
 func TestBuildBudgetYAML_OmitsEmptyLabelsAndAnnotations(t *testing.T) {
-	out, err := BuildBudgetYAML(ManagementArtifactAPIVersion, BudgetPayloadMetadata{Name: "org-daily"}, map[string]interface{}{})
+	out, err := BuildBudgetYAML(BudgetArtifactAPIVersion, BudgetPayloadMetadata{Name: "org-daily"}, map[string]interface{}{})
 	require.NoError(t, err)
 
 	var got map[string]interface{}
@@ -60,6 +60,6 @@ func TestBuildBudgetYAML_OmitsEmptyLabelsAndAnnotations(t *testing.T) {
 func TestBuildBudgetYAML_RequiresAnAPIVersionAndAName(t *testing.T) {
 	_, err := BuildBudgetYAML("", BudgetPayloadMetadata{Name: "x"}, nil)
 	require.ErrorContains(t, err, "apiVersion")
-	_, err = BuildBudgetYAML(ManagementArtifactAPIVersion, BudgetPayloadMetadata{Name: " "}, nil)
+	_, err = BuildBudgetYAML(BudgetArtifactAPIVersion, BudgetPayloadMetadata{Name: " "}, nil)
 	require.ErrorContains(t, err, "name")
 }
