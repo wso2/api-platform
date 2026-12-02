@@ -226,9 +226,6 @@ CREATE TABLE dbo.subscription_plans (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE(gateway_id, plan_name)
 );
--- Adds the column to databases created by earlier releases.
-IF COL_LENGTH('dbo.subscription_plans', 'conditions') IS NULL
-ALTER TABLE dbo.subscription_plans ADD conditions NVARCHAR(MAX) NULL;
 
 -- Subscriptions table (application-level subscriptions for REST APIs, even before deployment)
 IF OBJECT_ID(N'dbo.subscriptions', N'U') IS NULL

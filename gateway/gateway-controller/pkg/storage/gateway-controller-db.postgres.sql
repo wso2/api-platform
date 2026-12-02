@@ -186,8 +186,6 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE(gateway_id, plan_name)
 );
--- Adds the column to databases created by earlier releases.
-ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS conditions TEXT;
 
 -- Subscriptions table (application-level subscriptions for REST APIs, even before deployment)
 -- subscription_token_hash: for xDS validation and request validation (Platform-API stores original token)

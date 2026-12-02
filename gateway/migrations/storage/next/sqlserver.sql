@@ -14,3 +14,7 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: IF COL_LENGTH(...) IS NULL, IF OBJECT_ID(...) IS NULL.
+
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+IF COL_LENGTH('dbo.subscription_plans', 'conditions') IS NULL
+ALTER TABLE dbo.subscription_plans ADD conditions NVARCHAR(MAX) NULL;
