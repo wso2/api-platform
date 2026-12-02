@@ -1027,3 +1027,36 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Catalogue search matches whole words in a portal API's metadata and definition"
+  - id: ID_APIP_PORTAL_110
+    title: "A portal API with an invalid definition, no type, the MCP type, no name, an invalid status or agent visibility, a plan or label that does not exist is refused and stores nothing; an update that drops or changes its type is refused and keeps it; a second API with an existing id or the same name and version is refused; requests for an API that does not exist are not found; and an API listing with an invalid limit, offset or parameter is refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-003's first scenario, with the portal administrator
+      # for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid, duplicate and unknown portal API requests are refused and store nothing"
+  - id: ID_APIP_PORTAL_111
+    title: "A portal API with a subscription or an active key cannot be deleted until it ends; anonymous callers can neither list nor create portal APIs; and the consumer can read a portal API but not create, change or delete one."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-003's second scenario, with the portal administrator
+      # for the publisher and the consumer for the developer. A managed portal has no publisher role,
+      # so the active key is the consumer's.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal API in use cannot be deleted, and only the portal administrator can change one"
+  - id: ID_APIP_PORTAL_112
+    title: "GraphQL, SOAP, WebSocket and WebSub portal APIs are created, read, renamed and deleted with their own definitions; a GraphQL API's schema is stored and replaced as its definition; each is refused without a definition; and a GraphQL API cannot be changed into a REST API."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-004, with the portal administrator for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "GraphQL, WebSocket, WebSub and SOAP portal APIs are managed with their own definitions and refused without one"

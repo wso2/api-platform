@@ -7436,6 +7436,10 @@ func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWrit
 		a.portalAPIs = map[string]map[string]any{}
 	}
 	id, _ := metadata["id"].(string)
+	if _, exists := a.portalAPIs[id]; exists {
+		writeJSON(w, http.StatusConflict, map[string]any{"code": 409, "message": "API already exists"})
+		return
+	}
 	a.portalAPIs[id] = metadata
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
@@ -12266,8 +12270,12 @@ func TestPortalAdministratorCreatesAPortalAPIRegisteredBeforeTheCall(t *testing.
 
 	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest", ""))
 	require.Equal(t, portalAPISandboxDefault, site.consumer.portalAPIs["syn-handle-2"]["endPoints"].(map[string]any)["sandboxURL"])
+	// A second create with an existing id is refused, and the existing API stays registered.
+	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest", ""))
+	require.Equal(t, http.StatusConflict, publishedStatusOf(t, ctx))
+	require.Contains(t, pendingOf(registry, kindPortalAdminResource), "/apis/syn-handle-2")
 	require.ErrorContains(t, steps.createPortalAPI(ctx, "a/b", "rest", ""), "without a slash")
-	require.ErrorContains(t, steps.createPortalAPI(ctx, "x", "graphql", ""), "unknown portal API definition")
+	require.ErrorContains(t, steps.createPortalAPI(ctx, "x", "bogus", ""), "unknown portal API definition")
 }
 
 func TestConsumerRequestsAPortalPageWithAHeader(t *testing.T) {
@@ -12396,7 +12404,11 @@ func TestAPIKeyRouteStepPublishesTheAnswerWithoutTheKey(t *testing.T) {
 func TestRedactJSONFieldCoversEverySpellingAndNonObjects(t *testing.T) {
 	answer := &httpx.Response{Body: []byte(`{"id":"k","KEY":"secret","key":"secret"}`)}
 	require.NotContains(t, string(redactJSONField(answer, "key").Body), "secret")
-	require.Equal(t, []byte(redactedValue), redactJSONField(&httpx.Response{Body: []byte(`["secret"]`)}, "key").Body)
+	listed := redactJSONField(&httpx.Response{Body: []byte(`{"list":[{"id":"a","Key":"secret"}],"more":[[{"key":"secret"}]]}`)}, "key")
+	require.NotContains(t, string(listed.Body), "secret", "a key in any item of any list is redacted")
+	require.Contains(t, string(listed.Body), `"id":"a"`)
+	schema := &httpx.Response{Body: []byte("type Query { key: String }")}
+	require.Same(t, schema, redactJSONField(schema, "key"), "an answer that is not JSON has no fields to redact")
 	plain := &httpx.Response{Body: []byte(`{"id":"k"}`)}
 	require.Same(t, plain, redactJSONField(plain, "key"), "an answer without the field is published as it is")
 }
@@ -12477,4 +12489,15 @@ func TestPortalDefinitionTakesATitle(t *testing.T) {
 	require.Equal(t, "Pomegranate ledger x1", definition.Info.Title)
 	_, _, _, err = portalDefinition("rest titled  ")
 	require.ErrorContains(t, err, "unknown portal API definition")
+}
+
+func TestPortalDefinitionCoversTheOtherAPITypes(t *testing.T) {
+	for kind, want := range map[string]string{
+		"graphql": "type Query { hello", "graphql updated": "updatedField", "soap": "schemas.xmlsoap.org/wsdl",
+		"websocket": `"openapi":"3.0.3"`, "websub": `"openapi":"3.0.3"`, "not an OpenAPI document": "not an OpenAPI document",
+	} {
+		content, _, _, err := portalDefinition(kind)
+		require.NoError(t, err, kind)
+		require.Contains(t, string(content), want, kind)
+	}
 }

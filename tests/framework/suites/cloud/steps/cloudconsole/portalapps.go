@@ -124,6 +124,29 @@ func rememberAPIKeyValue(ctx context.Context, resp *httpx.Response, body map[str
 	return tcontext.Set(ctx, current, hex.EncodeToString(sum[:]))
 }
 
+// redactField replaces the named field throughout a JSON value and reports whether it found one.
+func redactField(value any, field string) bool {
+	found := false
+	switch node := value.(type) {
+	case map[string]any:
+		for name, child := range node {
+			if strings.EqualFold(name, field) {
+				node[name] = redactedValue
+				found = true
+			} else if redactField(child, field) {
+				found = true
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if redactField(child, field) {
+				found = true
+			}
+		}
+	}
+	return found
+}
+
 func apiKeyHashKey(id string) string { return "cloudAPIKeyValueHash:" + id }
 
 // assertAPIKeyValueChanged checks that the key's latest value differs from the one before it.
@@ -142,29 +165,18 @@ func (s *Steps) assertAPIKeyValueChanged(ctx context.Context, id string) error {
 	return nil
 }
 
-// redactJSONField returns a copy of the answer with the named field of its JSON object replaced, in
-// any spelling of its name. An answer that is not a JSON object loses its whole body, since it may
-// still carry the value.
+// redactJSONField returns a copy of a JSON answer with the named field replaced wherever it
+// appears, in any spelling of its name, such as in each item of a list. An answer that is not JSON
+// has no fields, so it is published as it is.
 func redactJSONField(resp *httpx.Response, field string) *httpx.Response {
 	if resp == nil || len(resp.Body) == 0 {
 		return resp
 	}
-	copied := *resp
-	var answer map[string]any
-	if json.Unmarshal(resp.Body, &answer) != nil {
-		copied.Body = []byte(redactedValue)
-		return &copied
-	}
-	found := false
-	for name := range answer {
-		if strings.EqualFold(name, field) {
-			answer[name] = redactedValue
-			found = true
-		}
-	}
-	if !found {
+	var answer any
+	if json.Unmarshal(resp.Body, &answer) != nil || !redactField(answer, field) {
 		return resp
 	}
+	copied := *resp
 	redacted, err := json.Marshal(answer)
 	if err != nil {
 		copied.Body = []byte(redactedValue)

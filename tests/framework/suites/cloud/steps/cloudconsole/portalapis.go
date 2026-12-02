@@ -54,7 +54,7 @@ const (
 func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 	sc.Step(`^the portal administrator creates the portal API "([^"]*)" with definition "([^"]*)"(?: and sandbox endpoint "([^"]*)")? on the managed API Portal$`,
 		s.createPortalAPI)
-	sc.Step(`^the portal administrator (creates|updates) the portal API "([^"]*)" with definition "([^"]*)" on the managed API Portal with:$`,
+	sc.Step(`^the (portal administrator|consumer) (creates|updates) the portal API "([^"]*)" with definition "([^"]*)" on the managed API Portal with:$`,
 		s.writePortalAPIWith)
 	sc.Step(`^the (portal administrator|consumer) (POST|PUT)s API content "([^"]*)" for the portal API "([^"]*)" on the managed API Portal$`,
 		s.uploadPortalAPIContent)
@@ -67,12 +67,12 @@ func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 // may be a refusal. The id is the scenario's, so the API is registered for cleanup before the call
 // and dropped again when the portal refuses it.
 func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox string) error {
-	return s.writePortalAPI(ctx, http.MethodPost, id, definition, sandbox, nil)
+	return s.writePortalAPI(ctx, "portal administrator", http.MethodPost, id, definition, sandbox, nil)
 }
 
-// writePortalAPIWith creates or updates a portal API with the table's fields over its usual
-// metadata, such as the plans it offers or its labels.
-func (s *Steps) writePortalAPIWith(ctx context.Context, verb, id, definition string, table *godog.Table) error {
+// writePortalAPIWith creates or updates a portal API, as the portal administrator or the consumer,
+// with the table's fields over its usual metadata, such as the plans it offers or its labels.
+func (s *Steps) writePortalAPIWith(ctx context.Context, actor, verb, id, definition string, table *godog.Table) error {
 	overrides, err := portalAdminBody(ctx, table)
 	if err != nil {
 		return err
@@ -83,12 +83,13 @@ func (s *Steps) writePortalAPIWith(ctx context.Context, verb, id, definition str
 	}
 	sandbox, _ := overrides["sandboxURL"].(string)
 	delete(overrides, "sandboxURL")
-	return s.writePortalAPI(ctx, method, id, definition, sandbox, overrides)
+	return s.writePortalAPI(ctx, actor, method, id, definition, sandbox, overrides)
 }
 
-// writePortalAPI creates (POST) or replaces (PUT) a portal API. A create registers the API for
-// cleanup before the call, and drops it again when the portal refuses it.
-func (s *Steps) writePortalAPI(ctx context.Context, method, id, definition, sandbox string, overrides map[string]any) error {
+// writePortalAPI creates (POST) or replaces (PUT) a portal API as the actor. A create registers the
+// API for cleanup before the call, for the portal administrator to delete, and drops it again when
+// the portal refuses it.
+func (s *Steps) writePortalAPI(ctx context.Context, actor, method, id, definition, sandbox string, overrides map[string]any) error {
 	id, err := expandCloudValue(ctx, id)
 	if err != nil {
 		return err
@@ -125,7 +126,7 @@ func (s *Steps) writePortalAPI(ctx context.Context, method, id, definition, sand
 	if err != nil {
 		return err
 	}
-	browser, err := portalAdminBrowser(ctx)
+	browser, err := portalActorBrowser(ctx, actor)
 	if err != nil {
 		return err
 	}
@@ -147,7 +148,9 @@ func (s *Steps) writePortalAPI(ctx context.Context, method, id, definition, sand
 	if err != nil {
 		return err
 	}
-	if refusedCreate(resp) {
+	// A conflict says an API with that id exists, which may be one the scenario created and
+	// registered before, so its registration stays.
+	if refusedCreate(resp) && resp.StatusCode != http.StatusConflict {
 		deregister(ctx, kindPortalAdminResource, resource.ID)
 	} else if created := createdPortalAPIID(resp.Body); created != "" && created != id {
 		// An id the portal chose over the scenario's is registered too, so it is cleaned up.
@@ -200,8 +203,10 @@ func portalAPIMultipart(metadata, definition []byte, filename, contentType strin
 }
 
 // portalDefinition returns a named API definition fixture, as the on-premises suite names them:
-// "none" for no definition part, "rest", "rest titled <title>" for one with that title, and
-// "rest near-limit" or "rest oversized", padded to just under or just over the upload limit.
+// "none" for no definition part, "rest", "rest titled <title>" for one with that title, "rest
+// near-limit" or "rest oversized", padded to just under or just over the upload limit, "not an
+// OpenAPI document" for text that is no definition, and "graphql", "graphql updated", "soap",
+// "websocket" and "websub" for the other API types.
 func portalDefinition(kind string) ([]byte, string, string, error) {
 	kind = strings.TrimSpace(kind)
 	if title, ok := strings.CutPrefix(kind, "rest titled "); ok && strings.TrimSpace(title) != "" {
@@ -215,8 +220,17 @@ func portalDefinition(kind string) ([]byte, string, string, error) {
 	switch strings.ToLower(kind) {
 	case "none":
 		return nil, "", "", nil
-	case "rest":
+	case "rest", "websocket", "websub":
 		return []byte(portalRESTDefinition), "definition.json", "application/json", nil
+	case "not an openapi document":
+		return []byte("not an OpenAPI document"), "definition.json", "application/json", nil
+	case "graphql":
+		return []byte("type Query { hello: String }"), "schema.graphql", "application/octet-stream", nil
+	case "graphql updated":
+		return []byte("type Query { updatedField: String }"), "schema.graphql", "application/octet-stream", nil
+	case "soap":
+		return []byte(`<?xml version="1.0"?><definitions xmlns="http://schemas.xmlsoap.org/wsdl/"></definitions>`),
+			"definition.wsdl", "application/xml", nil
 	case "rest near-limit":
 		return paddedRESTDefinition(uploadNearLimitBytes)
 	case "rest oversized":
