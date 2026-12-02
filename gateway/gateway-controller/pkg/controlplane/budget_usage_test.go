@@ -168,44 +168,6 @@ func TestBudgetUsage_IgnoresUnlabelledCounters(t *testing.T) {
 	assert.Empty(t, r.entries)
 }
 
-// AI cost stats: the cost, missing-price and usage-unavailable counters of one combination
-// are reported as one costs entry, next to the usages.
-func TestBudgetUsage_ReportsCostTotals(t *testing.T) {
-	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
-	r := usageReporter(&now)
-	month := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	cost := counterproto.KeyFor("ai-cost", "c-1", month)
-	missing := counterproto.KeyFor("ai-cost-missing-price", "c-1", month)
-	unavailable := counterproto.KeyFor("ai-cost-usage-unavailable", "c-1", month)
-	labels := map[string]string{
-		"project": "api-platform", "agent": "support-agent", "apiKey": "support-prod",
-		"llmProvider": "openai", "model": "gpt-4o",
-	}
-	spend := counterproto.KeyFor("budget", "a-1", month)
-
-	r.Observe([]counterproto.Add{
-		{Key: cost, Delta: 2, Labels: labels},
-		{Key: missing, Delta: 1, Labels: labels},
-		{Key: unavailable, Delta: 1, Labels: labels},
-		{Key: spend, Delta: 2, Labels: map[string]string{"budget": "all"}},
-	}, []counterproto.Total{{Key: cost, Total: 80.14}, {Key: missing, Total: 3}, {Key: unavailable, Total: 1}, {Key: spend, Total: 80.14}})
-
-	s := &sentUsage{}
-	r.flush(s.send)
-	require.Len(t, s.messages, 1)
-	assert.Equal(t, []CostUsage{{
-		Month: "2026-11-01", CostKey: "c-1", Project: "api-platform", Agent: "support-agent", APIKey: "support-prod",
-		LLMProvider: "openai", Model: "gpt-4o", Cost: "80.14", MissingPriceRequests: 3, UsageUnavailableRequests: 1,
-	}}, s.messages[0].Payload.Costs)
-	require.Len(t, s.messages[0].Payload.Usages, 1, "usages and costs travel together")
-
-	r.Observe(nil, []counterproto.Total{{Key: missing, Total: 4}})
-	r.flush(s.send)
-	require.Len(t, s.messages, 2)
-	assert.Empty(t, s.messages[1].Payload.Usages)
-	assert.Equal(t, int64(4), s.messages[1].Payload.Costs[0].MissingPriceRequests)
-}
-
 // Without a control plane nothing is sent, so nothing is kept for sending; the labels are
 // kept for the gateway's own budget usage. Counter IDs carry the budget; the control plane
 // gets the usage UUID.
@@ -260,4 +222,22 @@ func TestBudgetUsage_AReconnectDuringASendStillSendsTheSnapshot(t *testing.T) {
 	r.flush(s.send)
 	require.Len(t, s.messages, 1, "the snapshot for the new connection is still sent")
 	assert.Equal(t, "1", s.messages[0].Payload.Usages[0].Spent)
+}
+
+// A usage separated by environment is reported with the environment handle as its value.
+func TestBudgetUsage_ReportsAnEnvironmentUsage(t *testing.T) {
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	r := usageReporter(&now)
+	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	spend := counterproto.KeyFor("budget", "e-1", window)
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 0.5, Labels: map[string]string{"budget": "per-environment", "environment": "production"}}},
+		[]counterproto.Total{{Key: spend, Total: 2.5}})
+
+	s := &sentUsage{}
+	r.flush(s.send)
+	require.Len(t, s.messages, 1)
+	assert.Equal(t, []UsageEntry{{
+		Budget: "per-environment", PeriodStart: "2026-11-01", UsageUUID: "e-1",
+		Usage: map[string]string{"environment": "production"}, Spent: "2.5",
+	}}, s.messages[0].Payload.Usages)
 }

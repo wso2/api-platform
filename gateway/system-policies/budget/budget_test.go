@@ -119,17 +119,18 @@ func testPolicy(t *testing.T, bodies ...map[string]any) (*BudgetSystemPolicy, *f
 
 // call is one request: its provider, token claims and headers.
 type call struct {
-	provider string
-	subject  string
-	claims   map[string]any
-	headers  map[string][]string
-	params   map[string]any // the route's policy parameters
-	project  string         // the route's project ID
-	apiKey   string         // the hash of the API key the request authenticated with
+	provider    string
+	subject     string
+	claims      map[string]any
+	headers     map[string][]string
+	params      map[string]any // the route's policy parameters
+	project     string         // the route's project ID
+	environment string         // the route's environment ID
+	apiKey      string         // the hash of the API key the request authenticated with
 }
 
 func (c call) context() *policy.RequestHeaderContext {
-	shared := &policy.SharedContext{Metadata: map[string]any{}, ProjectID: c.project}
+	shared := &policy.SharedContext{Metadata: map[string]any{}, ProjectID: c.project, EnvironmentID: c.environment}
 	if c.provider != "" {
 		shared.Metadata[metadataProviderName] = c.provider
 	}
@@ -1106,5 +1107,17 @@ func TestAlternativesWithASplitChargeOneUsagePerValue(t *testing.T) {
 	}
 	if _, ok := b.matches("openai", caller{project: "p3", agent: "z"}, nil); ok {
 		t.Error("p3/z was covered")
+	}
+}
+
+// The agent comes from the route's agent-id annotation, which reaches the policy as the
+// shared context's AgentID the way the project does.
+func TestCallerAgentFromSharedContext(t *testing.T) {
+	p, _, _ := testPolicy(t)
+	req := call{provider: "openai", project: "api-platform"}.context()
+	req.SharedContext.AgentID = "support-agent"
+	params := map[string]any{paramRole: roleProxy}
+	if who := p.callerOf(req, readParams(params)); who.project != "api-platform" || who.agent != "support-agent" {
+		t.Errorf("caller = %+v", who)
 	}
 }

@@ -337,7 +337,8 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 
 	if err := s.db.SaveConfig(cfg); err != nil {
 		if storage.IsConflictError(err) {
-			return nil, fmt.Errorf("%w: a budget named %q already exists", storage.ErrConflict, budget.Metadata.Name)
+			return nil, &ConflictError{Field: "metadata.name",
+				Err: fmt.Errorf("%w: a budget named %q already exists", storage.ErrConflict, budget.Metadata.Name)}
 		}
 		return nil, fmt.Errorf("failed to save budget: %w", err)
 	}
@@ -491,8 +492,9 @@ func (s *Service) publish(action, name, correlationID string, log *slog.Logger) 
 func (s *Service) checkIDFree(id string) error {
 	existing, err := s.db.GetConfig(id)
 	if err == nil && existing != nil {
-		return fmt.Errorf("%w: artifact ID %q is already used by %s %q",
-			storage.ErrConflict, id, existing.Kind, existing.Handle)
+		return &ConflictError{Field: "metadata.annotations." + constants.AnnotationArtifactID,
+			Err: fmt.Errorf("%w: artifact ID %q is already used by %s %q",
+				storage.ErrConflict, id, existing.Kind, existing.Handle)}
 	}
 	if err != nil && !storage.IsNotFoundError(err) {
 		return fmt.Errorf("failed to check budget ID %q: %w", id, err)
@@ -509,7 +511,7 @@ func budgetID(metadata api.BudgetMetadata) (string, error) {
 		if err := utils.ValidateUUIDFormat(given); err != nil {
 			return "", &ValidationError{Errors: []config.ValidationError{{
 				Field:   "metadata.annotations." + constants.AnnotationArtifactID,
-				Message: err.Error(),
+				Message: MsgID,
 			}}}
 		}
 		return given, nil
@@ -528,7 +530,7 @@ func artifactID(metadata api.BudgetMetadata) string {
 // fixedFieldChanges lists the fields that differ but cannot change after
 // creation: the artifact-id annotation, period, splitBy and filters.
 func fixedFieldChanges(stored, updated api.BudgetRequest) []config.ValidationError {
-	const message = "cannot be changed after creation; create a new budget instead"
+	const message = MsgChange
 	var errs []config.ValidationError
 	if artifactID(stored.Metadata) != artifactID(updated.Metadata) {
 		errs = append(errs, config.ValidationError{Field: "metadata.annotations." + constants.AnnotationArtifactID, Message: message})
@@ -569,7 +571,7 @@ func (s *Service) checkProviderExists(spec api.BudgetSpec) error {
 		case storage.IsNotFoundError(err):
 			return &ValidationError{Errors: []config.ValidationError{{
 				Field:   fmt.Sprintf("spec.filters[%d].id", i),
-				Message: fmt.Sprintf("no LLM provider named %q on this gateway", *f.Id),
+				Message: MsgProvider,
 			}}}
 		default:
 			return fmt.Errorf("failed to look up LLM provider %q: %w", *f.Id, err)

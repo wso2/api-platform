@@ -35,6 +35,11 @@ import (
 // used it, when no other is configured.
 const DefaultIdleTimeout = 10 * time.Minute
 
+// maxBatch is how many counters one request carries, as many as a cost or usage message
+// to the control plane. A sync of more counters sends one request after another, so that
+// neither a request nor its response outgrows what gRPC accepts.
+const maxBatch = 500
+
 // keepIdleTotalsFor is how long after its window starts an idle counter's last total is
 // kept: the longest window counters are used for (a budget's month). An idle counter
 // stops being synced but keeps its total, so its next use is judged against what was
@@ -166,18 +171,50 @@ func (s *Service) Forget(namespace, idPrefix string) {
 	}
 }
 
-// nextRequest builds the request for this sync: the report in flight, or a new one
-// from the pending adds, and every counter still in use. Counters past their expiry
-// with nothing left to report are no longer synced: their last total is kept for the
-// rest of their window, and the rest are forgotten.
-func (s *Service) nextRequest() *counterproto.SyncRequest {
+// batches lists the counters to sync now, a request's worth at a time. Those of the
+// report in flight come first, on their own, so that it is sent again as it was. Counters
+// past their expiry with nothing left to report are no longer synced: their last total is
+// kept for the rest of their window, and the rest are forgotten.
+func (s *Service) batches() [][]sdkcounters.Key {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	var inflight, others []sdkcounters.Key
+	for key, e := range s.entries {
+		if _, sent := s.inflight[key]; sent {
+			inflight = append(inflight, key)
+			continue
+		}
+		if now.After(e.expiresAt) && e.pending == 0 {
+			if e.synced && !key.Window.IsZero() && now.Before(key.Window.Add(keepIdleTotalsFor)) {
+				continue // idle: not synced, its total kept until it is used again
+			}
+			delete(s.entries, key)
+			continue
+		}
+		others = append(others, key)
+	}
+	var batches [][]sdkcounters.Key
+	if len(inflight) > 0 {
+		batches = append(batches, inflight)
+	}
+	for len(others) > 0 {
+		n := min(maxBatch, len(others))
+		batches = append(batches, others[:n])
+		others = others[n:]
+	}
+	return batches
+}
+
+// request builds the request for one batch: the report in flight, or a new one from the
+// batch's pending adds, and the batch's counters.
+func (s *Service) request(keys []sdkcounters.Key) *counterproto.SyncRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.inflight == nil {
 		report := map[sdkcounters.Key]float64{}
-		for key, e := range s.entries {
-			if e.pending != 0 {
+		for _, key := range keys {
+			if e := s.entries[key]; e != nil && e.pending != 0 {
 				report[key], e.pending = e.pending, 0
 			}
 		}
@@ -197,26 +234,22 @@ func (s *Service) nextRequest() *counterproto.SyncRequest {
 			req.Adds = append(req.Adds, add)
 		}
 	}
-	for key, e := range s.entries {
-		if now.After(e.expiresAt) && e.pending == 0 && s.inflight[key] == 0 {
-			if e.synced && !key.Window.IsZero() && now.Before(key.Window.Add(keepIdleTotalsFor)) {
-				continue // idle: not synced, its total kept until it is used again
-			}
-			delete(s.entries, key)
-			continue
+	for _, key := range keys {
+		if s.entries[key] != nil { // not forgotten since the batch was listed
+			req.Keys = append(req.Keys, wire(key))
 		}
-		req.Keys = append(req.Keys, wire(key))
 	}
 	return req
 }
 
 // apply takes in a response: totals of the counters still in use, and an acknowledged
-// report, now part of those totals.
-func (s *Service) apply(_ *counterproto.SyncRequest, resp *counterproto.SyncResponse) {
+// report, now part of those totals. It reports whether the next batch can be sent: false
+// when the store failed or the report is still unacknowledged.
+func (s *Service) apply(_ *counterproto.SyncRequest, resp *counterproto.SyncResponse) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !resp.OK {
-		return // the store failed; the report stays in flight and is sent again
+		return false // the store failed; the report stays in flight and is sent again
 	}
 	// Totals apply on every sync, with adds or without, so an engine that has nothing
 	// to report still sees what other gateways spend.
@@ -228,6 +261,7 @@ func (s *Service) apply(_ *counterproto.SyncRequest, resp *counterproto.SyncResp
 			e.total, e.synced = t.Total, true
 		}
 	}
+	return s.inflight == nil
 }
 
 // normalize makes keys that name the same window equal.

@@ -80,7 +80,9 @@ type Config struct {
 }
 
 // AICostManagementConfig is the [ai_cost_management] section: cost tracking and budgets,
-// each with its own switch. Both keep what they count in the shared counters ([counters]).
+// each with its own switch. Budget spend is kept in the shared counters ([counters]); cost
+// tracking keeps what it counted only in the controller process's memory, until the control
+// plane acknowledges the increments sent to it.
 type AICostManagementConfig struct {
 	Tracking AICostTrackingConfig `koanf:"tracking"`
 	Budgets  BudgetsConfig        `koanf:"budgets"`
@@ -265,7 +267,9 @@ type BudgetsConfig struct {
 
 // CountersConfig holds the shared counter store the policy engines report to
 // (sdk/core/counters): budgets count spend in it. Without Redis the counters live in
-// this controller's memory, shared by its policy engines only and lost on restart.
+// this controller's memory, shared by its policy engines only and lost on restart. The AI
+// cost counters (cost tracking) are not kept there: they are pending increments in the
+// controller's memory, released when the control plane acknowledges them.
 type CountersConfig struct {
 	// Retention is how long a counter is kept after its last add; 0 means 40 days.
 	Retention time.Duration       `koanf:"retention"`

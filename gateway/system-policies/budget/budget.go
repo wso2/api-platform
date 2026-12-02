@@ -193,7 +193,11 @@ func stampedByProxy(headers map[string][]string, token string) bool {
 func (p *BudgetSystemPolicy) callerOf(reqCtx *policy.RequestHeaderContext, rp routeParams) caller {
 	who := caller{}
 	if rp.role == roleProxy {
-		who.project, who.agent = reqCtx.SharedContext.ProjectID, rp.agent
+		who.project, who.agent = reqCtx.SharedContext.ProjectID, reqCtx.SharedContext.AgentID
+		who.environment = reqCtx.SharedContext.EnvironmentID
+		if who.agent == "" {
+			who.agent = rp.agent // a controller that sets the agent as a parameter
+		}
 	}
 	auth := reqCtx.AuthContext
 	if auth != nil && auth.Authenticated && auth.AuthType == authTypeAPIKey && auth.TokenId != "" && p.apiKeyName != nil {
@@ -275,7 +279,7 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 	if rp.costStats {
 		// Every request is counted in the cost stats, with or without a budget.
 		reqCtx.Metadata[metadataCostCaller] = costCaller{
-			project: who.project, agent: who.agent, apiKey: who.apiKey,
+			project: who.project, agent: who.agent, apiKey: who.apiKey, environment: who.environment,
 			user: tokenSubject(reqCtx.AuthContext), provider: provider,
 		}
 	}
@@ -325,6 +329,9 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 	budgetProp := map[string]any{"names": names, "limits": limits}
 	if agent := who.value(valueTypeAgent); agent != "" {
 		budgetProp["agent"] = agent
+	}
+	if who.environment != "" {
+		budgetProp["environment"] = who.environment
 	}
 	if len(exhausted) > 0 {
 		blocked := make([]any, 0, len(exhausted))
@@ -402,6 +409,9 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 		if caller.project != "" && caller.agent != "" {
 			out["agent"] = caller.project + "/" + caller.agent
 		}
+		if caller.environment != "" {
+			out["environment"] = caller.environment
+		}
 		return map[string]any{analyticsBudget: out}
 	}
 	// A budget deleted while the request ran is not charged: its spend was cleared, and a
@@ -453,7 +463,7 @@ type refusedBudget struct {
 }
 
 // refusalMessage is the refusal's message, in the body and in its fault details.
-const refusalMessage = "Budget used up. Retry after every listed budget resets."
+const refusalMessage = "Budget used up. Retry after budget(s) resets."
 
 // refusal answers 429 with Retry-After until the last listed budget resets. It is a
 // throttling fault: a budget is a custom throttling policy's limit (900806), so fault

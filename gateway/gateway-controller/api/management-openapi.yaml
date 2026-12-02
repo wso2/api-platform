@@ -6754,8 +6754,10 @@ components:
     BudgetSplit:
       type: object
       description: >-
-        Gives each value of the type its own limit: each LLM provider, project, agent or API key,
-        or each value of an attribute expression. Omitted means one shared limit for all matching usage.
+        Gives each value of the type its own limit: each LLM provider, project, agent, environment or
+        API key, or each value of an attribute expression. Omitted means one shared limit for all
+        matching usage. Usage with no value of the type (an environment for a request not sent through
+        an agent's LLM proxy, say) is not counted by the budget.
       additionalProperties: false
       required:
         - type
@@ -6766,6 +6768,7 @@ components:
             - llmProvider
             - project
             - agent
+            - environment
             - apiKey
             - attribute
         expression:
@@ -6784,7 +6787,8 @@ components:
         value twice; a type with named values cannot be the split. Each attribute filter is its
         own condition, and all of them must hold (write OR inside the expression). llmProvider is
         the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy
-        (its project-id and agent-id annotations); apiKey is the
+        (its project-id and agent-id annotations); environment is the environment of an agent's LLM
+        proxy (its environment-id annotation), named by its id (required for a filter); apiKey is the
         name of the API key the request authenticated with; attribute is a CEL condition over the
         request (token claims). A project, agent or apiKey filter without an id matches any one:
         requests that carry that value at all (an agent filter without an id leaves out requests
@@ -6800,12 +6804,14 @@ components:
             - project
             - agent
             - apiKey
+            - environment
             - attribute
         id:
           type: string
           description: >-
-            The LLM provider, project, agent or API key name. Required for llmProvider; omitted
-            for project, agent or apiKey means any one. Not for an attribute.
+            The LLM provider, project, agent, API key or environment name. Required for llmProvider
+            and environment; omitted for project, agent or apiKey means any one. Not for an
+            attribute.
           minLength: 1
           maxLength: 253
         project:
@@ -6824,7 +6830,7 @@ components:
       type: object
       description: >-
         Traffic left out of the budget: an attribute condition (expression), a project (id),
-        an LLM provider or an API key (id), or an agent (id and its project).
+        an LLM provider, an API key or an environment (id), or an agent (id and its project).
       additionalProperties: false
       required:
         - type
@@ -6837,6 +6843,7 @@ components:
             - agent
             - llmProvider
             - apiKey
+            - environment
         expression:
           type: string
           description: attribute only. CEL condition over the request.
@@ -6844,7 +6851,7 @@ components:
           maxLength: 1024
         id:
           type: string
-          description: The project, agent or LLM provider name.
+          description: The project, agent, LLM provider, API key or environment name.
           minLength: 1
         project:
           type: string

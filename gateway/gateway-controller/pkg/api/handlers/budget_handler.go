@@ -31,6 +31,7 @@ import (
 	adminapi "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/admin"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/budget"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -55,7 +56,7 @@ func (s *APIServer) CreateBudget(w http.ResponseWriter, r *http.Request) {
 	stored, err := s.budgetService.Create(budget.CreateParams{Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Logger: log})
 	if err != nil {
 		if storage.IsConflictError(err) {
-			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
+			httputil.WriteJSON(w, http.StatusConflict, budgetConflictResponse(err))
 			return
 		}
 		writeBudgetError(w, log, "create", err)
@@ -157,11 +158,20 @@ func writeBudgetError(w http.ResponseWriter, log *slog.Logger, action string, er
 	case errors.As(err, &invalid):
 		httputil.WriteJSON(w, http.StatusBadRequest, budgetValidationResponse(invalid))
 	case isBudgetRequestError(err):
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
+		// The parser's own text is not shown: the budget is invalid, and a name that is not the
+		// path's is invalid at metadata.name.
+		var nameErr *budget.NameMismatchError
+		if errors.As(err, &nameErr) {
+			httputil.WriteJSON(w, http.StatusBadRequest, budgetValidationResponse(&budget.ValidationError{
+				Errors: []config.ValidationError{{Field: "metadata.name", Message: budget.MsgName}}}))
+			break
+		}
+		log.Warn("Budget request could not be read", slog.Any("error", err))
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: budget.MsgBudget})
 	case errors.Is(err, budget.ErrNotFound):
-		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
+		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: budget.MsgNotFound})
 	case errors.Is(err, budget.ErrReadOnly):
-		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
+		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: budget.MsgReadOnly})
 	case errors.Is(err, budget.ErrPublish):
 		log.Error("Failed to publish budgets", slog.Any("error", err))
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: budget.ErrPublish.Error()})
@@ -232,8 +242,14 @@ func (s *APIServer) GetBudgetUsage(w http.ResponseWriter, r *http.Request, id st
 		offset = *params.Offset
 	}
 	if limit < 1 || limit > budgetUsageMaxLimit || offset < 0 {
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error",
-			Message: fmt.Sprintf("limit must be 1 to %d and offset 0 or more", budgetUsageMaxLimit)})
+		var details []api.ValidationError
+		if limit < 1 || limit > budgetUsageMaxLimit {
+			details = append(details, queryError("limit", "Page size is invalid"))
+		}
+		if offset < 0 {
+			details = append(details, queryError("offset", "Offset is invalid"))
+		}
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: budget.MsgQuery, Errors: &details})
 		return
 	}
 	usage, err := s.budgetService.Usage(id)
@@ -260,6 +276,26 @@ func isBudgetRequestError(err error) bool {
 	return errors.As(err, &parseErr) || errors.As(err, &nameErr)
 }
 
+// queryError is a refusal of one query parameter, for the response's errors list.
+func queryError(field, message string) api.ValidationError {
+	return api.ValidationError{Field: &field, Message: &message}
+}
+
+// budgetConflictResponse is a 409's body: the budget exists, and the field in conflict (its
+// name, or its artifact ID) says which.
+func budgetConflictResponse(err error) api.ErrorResponse {
+	resp := api.ErrorResponse{Status: "error", Message: budget.MsgExists}
+	var conflict *budget.ConflictError
+	if errors.As(err, &conflict) && conflict.Field != "" {
+		message := budget.MsgNameInUse
+		if conflict.Field != "metadata.name" {
+			message = budget.MsgIDInUse
+		}
+		resp.Errors = &[]api.ValidationError{queryError(conflict.Field, message)}
+	}
+	return resp
+}
+
 func budgetValidationResponse(invalid *budget.ValidationError) api.ErrorResponse {
 	details := make([]api.ValidationError, 0, len(invalid.Errors))
 	for _, fe := range invalid.Errors {
@@ -276,7 +312,7 @@ func (s *APIServer) budgetsAvailable(w http.ResponseWriter) bool {
 		return true
 	}
 	httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
-		Status: "error", Message: "Budgets are not enabled on this gateway. Set ai_cost_management.budgets.enabled to use them.",
+		Status: "error", Message: budget.MsgNotEnabled,
 	})
 	return false
 }

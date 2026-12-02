@@ -38,7 +38,9 @@ const (
 
 // Counter namespaces of the AI cost stats ([ai_cost_management.tracking]): USD, and
 // requests charged $0 by reason. The budget system policy counts them; the
-// gateway-controller reports them to the control plane.
+// gateway-controller adds them to a pending accumulator in its process memory (never in
+// the shared counter store or controller database) and sends the increments to the control
+// plane until the control plane acknowledges them.
 const (
 	NamespaceCost                 = "ai-cost"
 	NamespaceCostMissingPrice     = "ai-cost-missing-price"

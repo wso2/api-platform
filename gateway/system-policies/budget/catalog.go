@@ -57,15 +57,17 @@ const (
 	valueTypeAgent       = "agent"
 	valueTypeAPIKey      = "apiKey"
 	valueTypeLLMProvider = "llmProvider"
+	valueTypeEnvironment = "environment"
 )
 
-// caller is who sent a request, as far as budgets can name them: the project and agent of
-// the route (set by the control plane on an agent's hidden LLM proxy) and the name of the
-// API key the request authenticated with. Each is empty when unknown.
+// caller is who sent a request, as far as budgets can name them: the project, agent and
+// environment of the route (set by the control plane on an agent's hidden LLM proxy) and the
+// name of the API key the request authenticated with. Each is empty when unknown.
 type caller struct {
-	project string
-	agent   string
-	apiKey  string
+	project     string
+	agent       string
+	apiKey      string
+	environment string
 }
 
 // value returns the caller's value for a consumer type. An agent is named within its
@@ -81,6 +83,8 @@ func (c caller) value(valueType string) string {
 		return c.project + "/" + c.agent
 	case valueTypeAPIKey:
 		return c.apiKey
+	case valueTypeEnvironment:
+		return c.environment
 	}
 	return ""
 }
@@ -503,7 +507,7 @@ func (b *budget) addConsumer(c consumer) {
 // consumer compiles one consumer or exemption. A type left out is an attribute, as budgets
 // published before typed consumers were. A shared project, agent or API key consumer
 // without an id is any one; an agent takes its id and project, or neither. An exemption
-// names its project, agent or API key.
+// names its project, agent, API key or environment.
 func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (consumer, error) {
 	valueType := str(entry["type"])
 	if valueType == "" {
@@ -522,9 +526,16 @@ func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (cons
 	case valueTypeLLMProvider:
 		// Only an exemption names a provider here: a provider filter or split is read apart.
 		if !exemption {
-			return consumer{}, fmt.Errorf("type %q is not attribute, project, agent or apiKey", valueType)
+			return consumer{}, fmt.Errorf("type %q is not attribute, project, agent, apiKey or environment", valueType)
 		}
 		cons.id = str(entry["id"])
+	case valueTypeEnvironment:
+		// A filter or an exemption names its environment, never any one; a split takes no id
+		// and gives each environment its own usage.
+		cons.id = str(entry["id"])
+		if !separate && cons.id == "" {
+			return consumer{}, fmt.Errorf("an environment needs its id")
+		}
 	case valueTypeAgent:
 		project, agent := str(entry["project"]), str(entry["id"])
 		if !separate && (project == "") != (agent == "") {
@@ -537,7 +548,7 @@ func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (cons
 			cons.id = project + "/" + agent
 		}
 	default:
-		return consumer{}, fmt.Errorf("type %q is not attribute, project, agent or apiKey", valueType)
+		return consumer{}, fmt.Errorf("type %q is not attribute, project, agent, apiKey or environment", valueType)
 	}
 	if exemption && valueType != valueTypeAttribute && cons.id == "" {
 		return consumer{}, fmt.Errorf("a %s exemption needs its id", valueType)

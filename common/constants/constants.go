@@ -12,6 +12,10 @@ const (
 	// plane beside the proxy's project-id annotation. The budget system policy on that
 	// route matches agent budget consumers by it.
 	AnnotationAgentID = "gateway.api-platform.wso2.com/agent-id"
+	// AnnotationEnvironmentID names the environment an artifact is deployed to, set by the
+	// control plane beside the project-id annotation. It reaches the policy engine as
+	// SharedContext.EnvironmentID, the way the project does.
+	AnnotationEnvironmentID = "gateway.api-platform.wso2.com/environment-id"
 )
 
 const (

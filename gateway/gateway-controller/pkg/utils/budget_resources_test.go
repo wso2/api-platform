@@ -248,6 +248,18 @@ func TestEngineSelection_MapsFiltersAndSplitToTheEngineModel(t *testing.T) {
 			},
 		},
 		{
+			name: "environment filters are named consumers, shared",
+			filters: []api.BudgetFilter{
+				{Type: api.BudgetFilterTypeEnvironment, Id: s("production")},
+				{Type: api.BudgetFilterTypeEnvironment, Id: s("staging")},
+			},
+			resource: map[string]interface{}{"type": "llmProvider", "allocation": "shared"},
+			consumers: []interface{}{
+				map[string]interface{}{"type": "environment", "allocation": "shared", "id": "production"},
+				map[string]interface{}{"type": "environment", "allocation": "shared", "id": "staging"},
+			},
+		},
+		{
 			name:     "agent split",
 			filters:  []api.BudgetFilter{{Type: api.BudgetFilterTypeProject, Id: s("online-shop")}},
 			split:    &api.BudgetSplit{Type: api.BudgetSplitTypeAgent},

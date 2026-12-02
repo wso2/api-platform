@@ -225,6 +225,7 @@ func TestCreate_RejectsInvalidBudgets(t *testing.T) {
 				fields = append(fields, fe.Field)
 			}
 			assert.Contains(t, fields, tc.field, "errors: %v", invalid.Errors)
+			assertGenericErrors(t, invalid.Errors)
 		})
 	}
 }
@@ -398,7 +399,7 @@ func TestCreate_RejectsUnknownProvider(t *testing.T) {
 	var invalid *ValidationError
 	require.True(t, errors.As(err, &invalid), "got %v", err)
 	assert.Equal(t, "spec.filters[0].id", invalid.Errors[0].Field)
-	assert.Contains(t, invalid.Errors[0].Message, `"mistral"`)
+	assert.Equal(t, MsgProvider, invalid.Errors[0].Message)
 }
 
 // budgetShape is one kind of budget the design offers, written as the spec a user sends.
@@ -463,6 +464,14 @@ func supportedBudgetShapes() []budgetShape {
 		{"any agent split by project", map[string]any{"limit": splitLimit("25", "day", "block", map[string]any{"type": "project"}),
 			"filters": []any{map[string]any{"type": "agent"}}}},
 		{"most filters allowed", map[string]any{"limit": limit("300", "week", "block"), "filters": attributeFilters(20)}},
+		{"environment filters and exemption", map[string]any{"limit": limit("100", "month", "block"),
+			"filters":    []any{map[string]any{"type": "environment", "id": "production"}, map[string]any{"type": "environment", "id": "staging"}},
+			"exemptions": []any{map[string]any{"type": "environment", "id": "development"}}}},
+		{"split by environment", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "environment"})}},
+		{"project filter split by environment", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "environment"}),
+			"filters": []any{map[string]any{"type": "project", "id": "online-shop"}}, "exemptions": []any{map[string]any{"type": "environment", "id": "development"}}}},
+		{"environment filter split by agent", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "agent"}),
+			"filters": []any{map[string]any{"type": "environment", "id": "production"}, map[string]any{"type": "agent"}}}},
 		// Exemptions.
 		{"one exemption", map[string]any{"limit": limit("1000", "month", "block"), "filters": oneProvider, "exemptions": attributeExemptions(1)}},
 		{"most exemptions allowed", map[string]any{"limit": limit("1000", "month", "block"), "filters": oneProvider, "exemptions": attributeExemptions(100)}},
@@ -644,6 +653,17 @@ func TestBudgetShapes_RejectsUnsupported(t *testing.T) {
 		{"split without type", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{})}, "spec.limit.splitBy.type"},
 		{"agent exemption without its project", map[string]any{"limit": day,
 			"exemptions": []any{map[string]any{"type": "agent", "id": "hotel-booking"}}}, "spec.exemptions[0]"},
+		{"environment filter without an id", map[string]any{"limit": day,
+			"filters": []any{map[string]any{"type": "environment"}}}, "spec.filters[0].id"},
+		{"environment filter with a project", map[string]any{"limit": day,
+			"filters": []any{map[string]any{"type": "environment", "id": "production", "project": "p"}}}, "spec.filters[0].project"},
+		{"environment filter twice", map[string]any{"limit": day,
+			"filters": []any{map[string]any{"type": "environment", "id": "production"}, map[string]any{"type": "environment", "id": "production"}}}, "spec.filters[1]"},
+		{"split by environment with an environment filter", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "environment"}),
+			"filters": []any{map[string]any{"type": "environment", "id": "production"}}}, "spec.limit.splitBy.type"},
+		{"split by environment with an id", map[string]any{"limit": splitLimit("10", "day", "block", map[string]any{"type": "environment", "id": "production"})}, "spec.limit.splitBy"},
+		{"environment exemption without an id", map[string]any{"limit": day,
+			"exemptions": []any{map[string]any{"type": "environment"}}}, "spec.exemptions[0]"},
 		{"too many filters", map[string]any{"limit": day, "filters": attributeFilters(21)}, "spec.filters"},
 		{"too many exemptions", map[string]any{"limit": day, "exemptions": attributeExemptions(101)}, "spec.exemptions"},
 		{"amount too large", map[string]any{"limit": limit("1000000000000", "day", "block")}, "spec.limit.amount"},
@@ -666,6 +686,7 @@ func TestBudgetShapes_RejectsUnsupported(t *testing.T) {
 				fields = append(fields, fe.Field)
 			}
 			assert.Contains(t, fields, tc.field, "errors: %v", invalid.Errors)
+			assertGenericErrors(t, invalid.Errors)
 			stored, err := db.GetAllConfigsByKind(models.KindBudget)
 			require.NoError(t, err)
 			assert.Empty(t, stored, "a rejected budget was stored")
@@ -695,6 +716,7 @@ func TestBudgetShapes_KeepsLabelsAndChecksTheirKeys(t *testing.T) {
 		var invalid *ValidationError
 		require.True(t, errors.As(err, &invalid), "%s: got %v", name, err)
 		assert.Contains(t, invalid.Errors[0].Field, "metadata.labels", name)
+		assertGenericErrors(t, invalid.Errors)
 	}
 }
 

@@ -168,6 +168,8 @@ type Client struct {
 	budgetApplier   utils.ControlPlaneBudgetApplier
 	// budgetUsage reports budget spend; nil when budgets are not reported.
 	budgetUsage *BudgetUsageReporter
+	// costReporter sends AI cost as acknowledged increments; nil when cost tracking is off.
+	costReporter *CostReporter
 	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
 	pricingWarned   atomic.Bool
 	pricingRejected atomic.Bool
@@ -400,12 +402,25 @@ func (c *Client) Start() error {
 		}()
 	}
 
+	if c.costReporter != nil {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.costReporter.Run(c.stopChan)
+		}()
+	}
+
 	return nil
 }
 
 // Stop gracefully stops the control plane client
 func (c *Client) Stop() {
 	c.logger.Info("Stopping control plane client")
+
+	// One last attempt to get pending AI cost acknowledged, while the connection is open.
+	if c.costReporter != nil {
+		c.costReporter.Flush(costFlushTimeout)
+	}
 
 	// Signal shutdown
 	close(c.stopChan)
@@ -539,6 +554,10 @@ func (c *Client) Connect() error {
 	// connection was down, or lost with the replica it was on, reaches the control plane.
 	if c.budgetUsage != nil {
 		c.budgetUsage.Resync()
+	}
+	// A cost batch still waiting for its ack is sent again, unchanged, on this connection.
+	if c.costReporter != nil {
+		c.costReporter.Reconnected()
 	}
 
 	// Capture a stable gateway ID for background sync work to avoid
@@ -1480,6 +1499,14 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.logger.Warn("Message missing 'type' field",
 			slog.String("message", string(message)),
 		)
+		return
+	}
+
+	// A cost acknowledgement arrives for every batch (about one a second): not logged as an event.
+	if eventType == costAckType {
+		if c.costReporter != nil {
+			c.costReporter.HandleAck(message)
+		}
 		return
 	}
 

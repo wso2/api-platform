@@ -24,10 +24,11 @@
 // controller's policy server, encoded as JSON by Codec, so the contract needs no
 // generated code.
 //
-// Every second the engine sends a SyncRequest: the amounts added since its last
-// acknowledged request, under a ReportID, and the keys it reads. The controller applies
-// the adds once per ReportID (a resent request is not applied again) and answers with
-// a SyncResponse carrying the totals of those keys, which include every gateway's adds.
+// Every second the engine syncs the counters it uses, in as many SyncRequests as they
+// need, one after another: each carries the keys it reads and the amounts added to them
+// since their last acknowledged request, under a ReportID. The controller applies the adds
+// once per ReportID (a resent request is not applied again) and answers with a
+// SyncResponse carrying the totals of those keys, which include every gateway's adds.
 package counterproto
 
 import (

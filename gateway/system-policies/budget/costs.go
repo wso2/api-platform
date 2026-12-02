@@ -45,16 +45,18 @@ const (
 	costLabelUser                 = "user"
 	costLabelLLMProvider          = "llmProvider"
 	costLabelModel                = "model"
+	costLabelEnvironment          = "environment"
 	usageModelField               = "Model"
 )
 
 // costNamespace keys the cost counters: a UUIDv5 of the values, so every gateway counts
-// the same combination in the same counter.
+// the same combination under the same key (the control plane adds the increments of every
+// gateway up).
 var costNamespace = uuid.MustParse("4b8a2f61-9c3e-5d7a-b1f4-0e6c8a2d9f53")
 
 // costCaller is who sent a request and to which provider, taken when it is admitted.
 type costCaller struct {
-	project, agent, apiKey, user, provider string
+	project, agent, apiKey, user, provider, environment string
 }
 
 // costLabels are a request's values, labelling its cost counters for the controller's
@@ -63,7 +65,7 @@ func (c costCaller) costLabels(model string) map[string]string {
 	labels := map[string]string{costLabelLLMProvider: c.provider}
 	for k, v := range map[string]string{
 		costLabelProject: c.project, costLabelAgent: c.agent, costLabelAPIKey: c.apiKey,
-		costLabelUser: c.user, costLabelModel: model,
+		costLabelUser: c.user, costLabelModel: model, costLabelEnvironment: c.environment,
 	} {
 		if v != "" {
 			labels[k] = v
@@ -77,6 +79,10 @@ func costID(labels map[string]string) string {
 	parts := make([]string, 0, len(labels))
 	for _, k := range []string{costLabelAgent, costLabelAPIKey, costLabelLLMProvider, costLabelModel, costLabelProject, costLabelUser} {
 		parts = append(parts, k+"="+url.QueryEscape(labels[k]))
+	}
+	// Only when set, so the ID of a counter without an environment is what it was.
+	if env := labels[costLabelEnvironment]; env != "" {
+		parts = append(parts, costLabelEnvironment+"="+url.QueryEscape(env))
 	}
 	return uuid.NewSHA1(costNamespace, []byte(strings.Join(parts, "|"))).String()
 }

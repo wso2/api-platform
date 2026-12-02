@@ -632,3 +632,19 @@ func TestTranslateSkipsNilChainsAndRoutesWithoutPanicking(t *testing.T) {
 	assert.NotContains(t, resources[PolicyChainTypeURL], "GET|/nil|h")
 	assert.NotContains(t, resources[RouteConfigTypeURL], "GET|/nil|h")
 }
+
+// An artifact stamped with agent and environment carries them in its route metadata,
+// beside the project; one without them emits exactly the golden content above.
+func TestRouteMetadataCarriesAgentAndEnvironmentWhenStamped(t *testing.T) {
+	rdc := restRDC()
+	rdc.Metadata.AgentID = "support-agent"
+	rdc.Metadata.EnvironmentID = "production"
+	resources, err := testTranslator().TranslateRuntimeConfigs([]*models.RuntimeDeployConfig{rdc})
+	require.NoError(t, err)
+
+	got := decodeRouteConfig(t, resources[RouteConfigTypeURL]["GET|/petstore/v1/pets|localhost"])
+	meta, _ := got["metadata"].(map[string]interface{})
+	assert.Equal(t, "proj-1", meta["project_id"])
+	assert.Equal(t, "support-agent", meta["agent_id"])
+	assert.Equal(t, "production", meta["environment_id"])
+}

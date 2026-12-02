@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func TestBudgetAPIAnswers404WhenBudgetsAreDisabled(t *testing.T) {
 	server.budgetsEnabled = false
 	rec := postBudget(server, `{"apiVersion":"gateway.api-platform.wso2.com/v1","kind":"Budget","metadata":{"name":"x"},"spec":{"limit":{"amount":"1","period":"day","action":"allow"}}}`)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Contains(t, rec.Body.String(), "ai_cost_management.budgets.enabled")
+	assert.Contains(t, rec.Body.String(), budget.MsgNotEnabled)
 
 	list := httptest.NewRecorder()
 	server.ListBudgets(list, httptest.NewRequest(http.MethodGet, "/budgets", nil))
@@ -127,7 +128,7 @@ func TestCreateBudget_ValidationErrorsListFields(t *testing.T) {
 	require.NotNil(t, got.Errors)
 	require.NotEmpty(t, *got.Errors)
 	assert.Equal(t, "spec.filters[0].type", *(*got.Errors)[0].Field)
-	assert.Contains(t, *(*got.Errors)[0].Message, "allowed values")
+	assert.Equal(t, budget.MsgFilter, *(*got.Errors)[0].Message)
 }
 
 func budgetRequest(server *APIServer, method, id, body string) *httptest.ResponseRecorder {
@@ -336,4 +337,63 @@ spec:
 			}
 		})
 	}
+}
+
+// errorBody reads a response as the management API's error: the top-level message and the
+// errors list's fields and messages.
+func errorBody(t *testing.T, rec *httptest.ResponseRecorder) (message string, fields, details []string) {
+	t.Helper()
+	var got api.ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got), rec.Body.String())
+	if got.Errors != nil {
+		for _, e := range *got.Errors {
+			fields = append(fields, *e.Field)
+			details = append(details, *e.Message)
+		}
+	}
+	return got.Message, fields, details
+}
+
+// Every error the budget API answers with is a short generic text, with where it is in
+// errors[].field: no values, names, parser or schema-library wording, config keys or field paths.
+func TestBudgetAPIErrorsAreGeneric(t *testing.T) {
+	server := newBudgetTestServer(t)
+	require.Equal(t, http.StatusCreated, postBudget(server, testBudgetBody).Code)
+
+	// The words these texts may be made of (the service's, and the API's own).
+	allowed := map[string]bool{
+		budget.MsgBudget: true, budget.MsgName: true, budget.MsgNotFound: true, budget.MsgExists: true,
+		budget.MsgReadOnly: true, budget.MsgQuery: true, budget.MsgNotEnabled: true,
+		budget.MsgNameInUse: true, budget.MsgIDInUse: true, "Budget validation failed": true,
+		"Page size is invalid": true, "Offset is invalid": true,
+	}
+	noWording := regexp.MustCompile(`\d|["'` + "`" + `]|\b(?:spec|metadata|limit|offset)\.|ai_cost_management|\bparse|\bCEL\b`)
+	check := func(label string, rec *httptest.ResponseRecorder, status int) (fields []string) {
+		t.Helper()
+		require.Equal(t, status, rec.Code, label+": "+rec.Body.String())
+		message, fields, details := errorBody(t, rec)
+		for _, text := range append([]string{message}, details...) {
+			assert.True(t, allowed[text], "%s: not a generic text: %q", label, text)
+			assert.NotRegexp(t, noWording, text, label)
+		}
+		return fields
+	}
+
+	check("unknown budget", budgetRequest(server, http.MethodGet, "missing", ""), http.StatusNotFound)
+	assert.Equal(t, []string{"metadata.name"}, check("taken name", postBudget(server, testBudgetBody), http.StatusConflict))
+	check("not a document", postBudget(server, "{not json"), http.StatusBadRequest)
+	assert.Equal(t, []string{"metadata.name"}, check("name is not the path's",
+		budgetRequest(server, http.MethodPut, "other-name", testBudgetBody), http.StatusBadRequest))
+
+	limit := 500
+	rec := httptest.NewRecorder()
+	server.GetBudgetUsage(rec, httptest.NewRequest(http.MethodGet, "/", nil), "research-team-monthly", api.GetBudgetUsageParams{Limit: &limit})
+	assert.Equal(t, []string{"limit"}, check("page size", rec, http.StatusBadRequest))
+
+	rec = httptest.NewRecorder()
+	writeBudgetError(rec, slog.New(slog.NewTextHandler(io.Discard, nil)), "update", budget.ErrReadOnly)
+	check("read-only", rec, http.StatusConflict)
+
+	server.budgetsEnabled = false
+	check("budgets off", postBudget(server, testBudgetBody), http.StatusNotFound)
 }

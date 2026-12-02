@@ -38,26 +38,16 @@ import (
 // again (a snapshot), so totals lost with a connection or a control-plane replica reach
 // the control plane. Totals are running totals: a repeated or lost message is harmless.
 
-// Counter namespaces the budget system policy charges: budget spend, and the AI cost
-// stats ([ai_cost_management.tracking]), which count every request's cost by its values.
+// Counter namespaces the budget system policy charges for budget spend. AI cost counters
+// are not reported here: they are sent as exactly-once increments (cost_report.go).
 const (
 	usageNamespaceSpend    = budgetspend.NamespaceSpend
 	usageNamespaceUnpriced = budgetspend.NamespaceUnpriced
 	usageLabelBudget       = "budget"
-
-	usageNamespaceCost                 = budgetspend.NamespaceCost
-	usageNamespaceCostMissingPrice     = budgetspend.NamespaceCostMissingPrice
-	usageNamespaceCostUsageUnavailable = budgetspend.NamespaceCostUsageUnavailable
 )
 
 // usageMessageType is the type of the usage message, as the control plane takes it.
 const usageMessageType = "budget.usage"
-
-// Kinds of usage entries.
-const (
-	usageKindUsage = "usage"
-	usageKindCost  = "cost"
-)
 
 const (
 	// usageRetryInterval is how soon totals a failed send left unsent are tried again.
@@ -72,30 +62,9 @@ type BudgetUsageMessage struct {
 	Payload BudgetUsagePayload `json:"payload"`
 }
 
-// BudgetUsagePayload carries usage totals and cost totals.
+// BudgetUsagePayload carries usage totals.
 type BudgetUsagePayload struct {
 	Usages []UsageEntry `json:"usages,omitempty"`
-	Costs  []CostUsage  `json:"costs,omitempty"`
-}
-
-// CostUsage is what one combination of values cost in one month, across every gateway
-// sharing the counter store. The control plane keeps the higher totals.
-type CostUsage struct {
-	// Month is the month's first day, UTC.
-	Month string `json:"month"`
-	// CostKey keys the combination; the other fields are its values, empty when unknown.
-	CostKey     string `json:"costKey"`
-	Project     string `json:"project,omitempty"`
-	Agent       string `json:"agent,omitempty"`
-	APIKey      string `json:"apiKey,omitempty"`
-	User        string `json:"user,omitempty"`
-	LLMProvider string `json:"llmProvider"`
-	Model       string `json:"model,omitempty"`
-	Cost        string `json:"cost"`
-	// MissingPriceRequests and UsageUnavailableRequests count requests charged $0 because
-	// the model had no price, or the response reported no token usage.
-	MissingPriceRequests     int64 `json:"missingPriceRequests"`
-	UsageUnavailableRequests int64 `json:"usageUnavailableRequests"`
 }
 
 // UsageEntry is one usage's total in one period, across every gateway sharing
@@ -109,40 +78,28 @@ type UsageEntry struct {
 	UsageUUID string            `json:"usageUuid"`
 	Usage     map[string]string `json:"usage"`
 	Spent     string            `json:"spent"`
-	// UnpricedRequests counts the usage's requests charged $0, for any reason; a cost
-	// entry splits the same kind of count by reason (MissingPriceRequests,
-	// UsageUnavailableRequests).
+	// UnpricedRequests counts the usage's requests charged $0, for any reason.
 	UnpricedRequests int64 `json:"unpricedRequests"`
 }
 
-// usageKey names one usage in one period, or one cost combination in one month.
+// usageKey names one usage in one period.
 type usageKey struct {
-	kind   string
 	usage  string
 	window int64
 }
 
 type usageEntry struct {
-	budget   string
-	usage    map[string]string // an usage's values, or a cost combination's
-	spent    float64
-	unpriced float64
-	// missingPrice and usageUnavailable count a cost combination's requests charged $0.
-	missingPrice     float64
-	usageUnavailable float64
-	writtenAt        time.Time
-	dirty            bool
+	budget    string
+	usage     map[string]string // the usage's values
+	spent     float64
+	unpriced  float64
+	writtenAt time.Time
+	dirty     bool
 }
 
-// usageKindOf returns the kind of entry a counter namespace feeds, or "" for others.
-func usageKindOf(namespace string) string {
-	switch namespace {
-	case usageNamespaceSpend, usageNamespaceUnpriced:
-		return usageKindUsage
-	case usageNamespaceCost, usageNamespaceCostMissingPrice, usageNamespaceCostUsageUnavailable:
-		return usageKindCost
-	}
-	return ""
+// isUsageNamespace reports whether a counter namespace feeds a usage entry.
+func isUsageNamespace(namespace string) bool {
+	return namespace == usageNamespaceSpend || namespace == usageNamespaceUnpriced
 }
 
 // BudgetUsageReporter collects usage totals from the counter stream and sends them
@@ -193,46 +150,35 @@ func (r *BudgetUsageReporter) Observe(adds []counterproto.Add, totals []counterp
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, add := range adds {
-		kind := usageKindOf(add.Key.Namespace)
-		if kind == "" || len(add.Labels) == 0 || (kind == usageKindUsage && add.Labels[usageLabelBudget] == "") {
+		if !isUsageNamespace(add.Key.Namespace) || add.Labels[usageLabelBudget] == "" {
 			continue
 		}
-		if kind == usageKindUsage {
-			r.label(add)
-		}
+		r.label(add)
 		if !r.sending {
 			continue
 		}
-		key := usageKey{kind, add.Key.ID, add.Key.Window}
+		key := usageKey{add.Key.ID, add.Key.Window}
 		e := r.entries[key]
 		if e == nil {
 			e = &usageEntry{}
 			r.entries[key] = e
 		}
 		e.usage = maps.Clone(add.Labels)
-		if kind == usageKindUsage {
-			e.budget = add.Labels[usageLabelBudget]
-			delete(e.usage, usageLabelBudget)
-		}
+		e.budget = add.Labels[usageLabelBudget]
+		delete(e.usage, usageLabelBudget)
 	}
 	now, changed := r.now(), false
 	for _, t := range totals {
-		kind := usageKindOf(t.Key.Namespace)
-		if kind == "" {
+		if !isUsageNamespace(t.Key.Namespace) {
 			continue
 		}
-		e := r.entries[usageKey{kind, t.Key.ID, t.Key.Window}]
+		e := r.entries[usageKey{t.Key.ID, t.Key.Window}]
 		if e == nil {
 			continue
 		}
 		field := &e.spent
-		switch t.Key.Namespace {
-		case usageNamespaceUnpriced:
+		if t.Key.Namespace == usageNamespaceUnpriced {
 			field = &e.unpriced
-		case usageNamespaceCostMissingPrice:
-			field = &e.missingPrice
-		case usageNamespaceCostUsageUnavailable:
-			field = &e.usageUnavailable
 		}
 		if t.Total != *field {
 			*field = t.Total
@@ -322,16 +268,6 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 		var payload BudgetUsagePayload
 		for _, p := range batch[start:end] {
 			e, day := p.sent, time.Unix(p.key.window, 0).UTC().Format(time.DateOnly)
-			if p.key.kind == usageKindCost {
-				payload.Costs = append(payload.Costs, CostUsage{
-					Month: day, CostKey: p.key.usage,
-					Project: e.usage["project"], Agent: e.usage["agent"], APIKey: e.usage["apiKey"],
-					User: e.usage["user"], LLMProvider: e.usage["llmProvider"], Model: e.usage["model"],
-					Cost: budgetspend.FormatUSD(e.spent), MissingPriceRequests: int64(e.missingPrice),
-					UsageUnavailableRequests: int64(e.usageUnavailable),
-				})
-				continue
-			}
 			payload.Usages = append(payload.Usages, UsageEntry{
 				Budget: e.budget, PeriodStart: day, UsageUUID: budgetspend.Usage(p.key.usage),
 				Usage: maps.Clone(e.usage), Spent: budgetspend.FormatUSD(e.spent), UnpricedRequests: int64(e.unpriced),
@@ -355,8 +291,7 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 		}
 		for _, p := range batch[start:end] {
 			// A total that changed while sending is still marked.
-			if e := r.entries[p.key]; e != nil && e.spent == p.sent.spent && e.unpriced == p.sent.unpriced &&
-				e.missingPrice == p.sent.missingPrice && e.usageUnavailable == p.sent.usageUnavailable {
+			if e := r.entries[p.key]; e != nil && e.spent == p.sent.spent && e.unpriced == p.sent.unpriced {
 				e.dirty = false
 			}
 		}
@@ -419,7 +354,7 @@ func (r *BudgetUsageReporter) Forget(budget string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, e := range r.entries {
-		if key.kind == usageKindUsage && e.budget == budget {
+		if e.budget == budget {
 			delete(r.entries, key)
 		}
 	}

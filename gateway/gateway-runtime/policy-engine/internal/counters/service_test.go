@@ -20,6 +20,7 @@ package counters
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -142,6 +143,14 @@ func TestKeysForTheSameWindowAreEqual(t *testing.T) {
 	assert.Equal(t, 1.0, total)
 }
 
+// nextRequest is the first request of a sync, the only one while the counters are few.
+func (s *Service) nextRequest() *counterproto.SyncRequest {
+	if batches := s.batches(); len(batches) > 0 {
+		return s.request(batches[0])
+	}
+	return &counterproto.SyncRequest{Source: s.source}
+}
+
 // stubController is a counter store behind a real gRPC stream.
 type stubController struct {
 	mu      sync.Mutex
@@ -149,6 +158,7 @@ type stubController struct {
 	applied map[string]bool
 	drop    int // acknowledgements to drop
 	seen    int // sync requests received
+	largest int // the most keys or adds one request carried
 }
 
 func (c *stubController) requests() int {
@@ -168,6 +178,7 @@ func (c *stubController) sync(_ any, stream grpc.ServerStream) error {
 		}
 		c.mu.Lock()
 		c.seen++
+		c.largest = max(c.largest, len(req.Keys), len(req.Adds))
 		marker := req.Source + "/" + req.ReportID
 		if len(req.Adds) > 0 && !c.applied[marker] {
 			c.applied[marker] = true
@@ -427,4 +438,42 @@ func TestSyncerGivesUpOnAConnectionThatDoesNotOpen(t *testing.T) {
 
 	require.Eventually(t, func() bool { return attempts.Load() >= 3 }, 5*time.Second, 10*time.Millisecond,
 		"each attempt should end after ConnectTimeout and be retried after InitialBackoff, not wait for the hour-long Interval")
+}
+
+// One request and response for all of these would be over gRPC's 4 MiB default, which the
+// engine and the stub controller keep.
+func TestManyCountersSyncInBatches(t *testing.T) {
+	stub := &stubController{totals: map[counterproto.Key]float64{}, applied: map[string]bool{}, drop: 1}
+	dialer := startStub(t, stub)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewService("engine-1", 0)
+	keys := make([]sdkcounters.Key, 30000)
+	for i := range keys {
+		keys[i] = key(fmt.Sprintf("per-user-monthly/%0200d", i))
+		s.Add(keys[i], 0.25)
+	}
+	syncer := &Syncer{
+		Service: s, ServerAddress: "passthrough:///bufnet", Credentials: insecureCredentials,
+		Interval: 20 * time.Millisecond, Timeout: 5 * time.Second, MaxBackoff: 100 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), dialer: dialer,
+	}
+	go syncer.Run(ctx)
+
+	require.Eventually(t, func() bool {
+		for _, k := range keys {
+			if total, ok := s.Total(k); !ok || total != 0.25 {
+				return false
+			}
+		}
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		return len(stub.totals) == len(keys)
+	}, 20*time.Second, 100*time.Millisecond, "every counter is added once, although an acknowledgement was lost")
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	assert.Equal(t, maxBatch, stub.largest)
+	for _, k := range keys {
+		require.Equal(t, 0.25, stub.totals[wire(k)])
+	}
 }

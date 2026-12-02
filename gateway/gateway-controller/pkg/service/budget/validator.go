@@ -101,7 +101,7 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 	if budget.Spec.Limit.Action == api.Allow {
 		if blockAtGiven {
 			return nil, &ValidationError{Errors: []config.ValidationError{{
-				Field: "spec.limit.blockAt", Message: "applies only to the block action",
+				Field: "spec.limit.blockAt", Message: MsgBlockPoint,
 			}}}
 		}
 		budget.Spec.Limit.BlockAt = nil
@@ -169,9 +169,9 @@ func selectionShapes(spec api.BudgetSpec) []config.ValidationError {
 				key := string(f.Type) + "|" + deref(f.Project) + "|" + deref(f.Id)
 				switch {
 				case seen[key]:
-					add(field, "is listed twice")
+					add(field, MsgFilter)
 				case listed[f.Type] > 0 && (!set(f.Id) || anyValue[f.Type]):
-					add(field, "a type is either one entry for any value, or entries that each name a value: they cannot be mixed")
+					add(field, MsgFilter)
 				}
 				seen[key] = true
 				listed[f.Type]++
@@ -184,26 +184,29 @@ func selectionShapes(spec api.BudgetSpec) []config.ValidationError {
 			switch f.Type {
 			case api.BudgetFilterTypeAttribute:
 				if !set(f.Expression) {
-					add(field+".expression", "is required for an attribute")
+					add(field+".expression", MsgExpression)
 				}
 				if f.Id != nil || f.Project != nil {
-					add(field, "an attribute takes an expression, not id or project")
+					add(field, MsgFilter)
 				}
 			default:
 				if f.Expression != nil {
-					add(field+".expression", "applies only to an attribute")
+					add(field+".expression", MsgFilter)
 				}
 				if f.Type == api.BudgetFilterTypeLlmProvider && !set(f.Id) {
-					add(field+".id", "is required for an llmProvider")
+					add(field+".id", MsgFilter)
+				}
+				if f.Type == api.BudgetFilterTypeEnvironment && !set(f.Id) {
+					add(field+".id", MsgFilter)
 				}
 				if f.Type == api.BudgetFilterTypeAgent && set(f.Id) && !set(f.Project) {
-					add(field+".project", "is required with an agent id: agent names are unique only per project")
+					add(field+".project", MsgFilter)
 				}
 				if f.Type == api.BudgetFilterTypeAgent && !set(f.Id) && f.Project != nil {
-					add(field+".id", "is required with project: give both for one agent, or neither for any agent")
+					add(field+".id", MsgFilter)
 				}
 				if f.Type != api.BudgetFilterTypeAgent && f.Project != nil {
-					add(field+".project", "applies only to an agent")
+					add(field+".project", MsgFilter)
 				}
 			}
 		}
@@ -212,14 +215,14 @@ func selectionShapes(spec api.BudgetSpec) []config.ValidationError {
 		const field = "spec.limit.splitBy"
 		if split.Type == api.BudgetSplitTypeAttribute {
 			if !set(split.Expression) {
-				add(field+".expression", "is required for an attribute")
+				add(field+".expression", MsgExpression)
 			}
 		} else {
 			if split.Expression != nil {
-				add(field+".expression", "applies only to an attribute")
+				add(field+".expression", MsgSplit)
 			}
 			if pinned[api.BudgetFilterType(split.Type)] {
-				add(field+".type", "cannot be a type a filter narrows to named values: only any value can be split")
+				add(field+".type", MsgSplit)
 			}
 		}
 	}
@@ -229,19 +232,19 @@ func selectionShapes(spec api.BudgetSpec) []config.ValidationError {
 			switch e.Type {
 			case api.BudgetExemptionTypeAttribute:
 				if !set(e.Expression) || e.Id != nil || e.Project != nil {
-					add(field, "an attribute exemption takes only an expression")
+					add(field, MsgExemption)
 				}
 			case api.BudgetExemptionTypeProject:
 				if !set(e.Id) || e.Expression != nil || e.Project != nil {
-					add(field, "a project exemption takes only its id")
+					add(field, MsgExemption)
 				}
-			case api.BudgetExemptionTypeLlmProvider, api.BudgetExemptionTypeApiKey:
+			case api.BudgetExemptionTypeLlmProvider, api.BudgetExemptionTypeApiKey, api.BudgetExemptionTypeEnvironment:
 				if !set(e.Id) || e.Expression != nil || e.Project != nil {
-					add(field, "an "+string(e.Type)+" exemption takes only its id")
+					add(field, MsgExemption)
 				}
 			case api.BudgetExemptionTypeAgent:
 				if !set(e.Id) || !set(e.Project) || e.Expression != nil {
-					add(field, "an agent exemption takes its id and project")
+					add(field, MsgExemption)
 				}
 			}
 		}
@@ -264,18 +267,58 @@ func schemaErrors(err error) []config.ValidationError {
 		}
 		var se *openapi3.SchemaError
 		if errors.As(e, &se) {
-			message := se.Reason
-			if se.SchemaField == "pattern" && se.Schema != nil && se.Schema.Description != "" {
-				message = "has an invalid format: " + se.Schema.Description
-			}
-			out = append(out, config.ValidationError{Field: fieldPath(se.JSONPointer()), Message: message})
+			field := fieldPath(se.JSONPointer())
+			out = append(out, config.ValidationError{Field: field, Message: schemaMessage(field)})
 			return
 		}
-		out = append(out, config.ValidationError{Message: e.Error()})
+		out = append(out, config.ValidationError{Message: MsgBudget})
 	}
 	walk(err)
 	return out
 }
+
+// schemaMessage is the generic text for a schema refusal at field: the schema library's own
+// wording (its reasons, regular expressions, allowed values) is not shown; the field says where.
+func schemaMessage(field string) string {
+	f := strings.TrimPrefix(field, "spec.")
+	f = indexPattern.ReplaceAllString(f, "[]")
+	switch {
+	case f == "metadata.name":
+		return MsgName
+	case f == "metadata.labels":
+		return MsgLabels
+	case strings.HasPrefix(f, "metadata.labels"):
+		return MsgLabel
+	case strings.HasPrefix(f, "metadata.annotations"):
+		return MsgAnnotation
+	case f == "status":
+		return MsgStatus
+	case f == "limit.amount":
+		return MsgAmount
+	case f == "limit.period":
+		return MsgPeriod
+	case f == "limit.action":
+		return MsgAction
+	case f == "limit.blockAt":
+		return MsgBlockPoint
+	case strings.HasSuffix(f, ".expression"):
+		return MsgExpression
+	case strings.HasPrefix(f, "limit.splitBy"):
+		return MsgSplit
+	case f == "filters":
+		return MsgFilters
+	case strings.HasPrefix(f, "filters["):
+		return MsgFilter
+	case f == "exemptions":
+		return MsgExemptions
+	case strings.HasPrefix(f, "exemptions["):
+		return MsgExemption
+	}
+	return MsgBudget
+}
+
+// indexPattern matches a list index in a field path: filters[0].
+var indexPattern = regexp.MustCompile(`\[\d+\]`)
 
 func fieldPath(pointer []string) string {
 	var b strings.Builder
@@ -305,13 +348,13 @@ var celEnv = sync.OnceValues(func() (*cel.Env, error) {
 func expressionErrors(spec api.BudgetSpec) []config.ValidationError {
 	env, err := celEnv()
 	if err != nil {
-		return []config.ValidationError{{Field: "spec", Message: "expressions cannot be checked: " + err.Error()}}
+		return []config.ValidationError{{Field: "spec", Message: MsgExpression}}
 	}
 	var errs []config.ValidationError
 	check := func(field, expression string, split bool) {
 		ast, issues := env.Compile(expression)
 		if issues != nil && issues.Err() != nil {
-			errs = append(errs, config.ValidationError{Field: field, Message: "does not compile: " + issues.Err().Error()})
+			errs = append(errs, config.ValidationError{Field: field, Message: MsgExpression})
 			return
 		}
 		out := ast.OutputType()
@@ -319,14 +362,14 @@ func expressionErrors(spec api.BudgetSpec) []config.ValidationError {
 			return
 		}
 		if split && out != types.StringType && out.Kind() != types.ListKind {
-			errs = append(errs, config.ValidationError{Field: field, Message: fmt.Sprintf("must return a string or a list of strings for a split, not %s", out)})
+			errs = append(errs, config.ValidationError{Field: field, Message: MsgExpression})
 		}
 		if !split && out != types.BoolType {
-			errs = append(errs, config.ValidationError{Field: field, Message: fmt.Sprintf("must return bool, not %s", out)})
+			errs = append(errs, config.ValidationError{Field: field, Message: MsgExpression})
 			return
 		}
 		if tooCostly(env, ast) {
-			errs = append(errs, config.ValidationError{Field: field, Message: "is too costly to run on every request"})
+			errs = append(errs, config.ValidationError{Field: field, Message: MsgExpression})
 		}
 	}
 	if spec.Filters != nil {
@@ -380,11 +423,8 @@ func labelKeyErrors(labels *[]string) []config.ValidationError {
 	seen := map[string]bool{}
 	for _, l := range *labels {
 		switch {
-		case !labelWord.MatchString(l):
-			errs = append(errs, config.ValidationError{Field: "metadata.labels", Message: fmt.Sprintf(
-				"label %q must be one word of 1-63 letters, digits, '.', '_' or '-', starting and ending with a letter or digit", l)})
-		case seen[l]:
-			errs = append(errs, config.ValidationError{Field: "metadata.labels", Message: fmt.Sprintf("label %q is listed twice", l)})
+		case !labelWord.MatchString(l), seen[l]:
+			errs = append(errs, config.ValidationError{Field: "metadata.labels", Message: MsgLabel})
 		}
 		seen[l] = true
 	}

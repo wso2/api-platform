@@ -1013,7 +1013,16 @@ max_body_bytes = 16777216
 # =============================================================================
 # AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
 # =============================================================================
-# Both keep what they count in the shared counters ([counters]).
+# Budget spend is kept in the shared counters ([counters]). Cost tracking is not: the
+# gateway-controller keeps what it counted only in process memory (never in Redis or the
+# controller database) until the control plane acknowledges it. It sends the increments
+# over the control-plane connection about every second (batches of at most 500 keys, one in
+# flight, resent unchanged if no acknowledgement arrives within 10 s) and releases them when
+# acknowledged. While the control plane is unreachable the data stays in memory (a warning
+# once a minute while more than 100000 keys wait). A graceful stop spends up to 3 s sending
+# what is pending and waiting for its acknowledgement; a crash, or a stop while the control
+# plane is unreachable, loses what was not yet acknowledged. Without a control plane token, or against a control plane that does not
+# acknowledge, nothing is released and the data stays in memory.
 [ai_cost_management.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,
@@ -1033,7 +1042,8 @@ enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED" "false" }}'
 [counters]
 # Counters any policy can use (sdk/core/counters), kept by the gateway-controller and
 # synced with its policy engines; budgets keep their spend in them. A policy engine
-# connects to sync them only once a policy uses a counter.
+# connects to sync them only once a policy uses a counter. The AI cost counters of cost
+# tracking are not kept here (see [ai_cost_management.tracking]).
 # How long a counter is kept after its last add (gateway-controller).
 retention = "960h"
 # How long a counter keeps being synced after a policy engine last used it. Longer keeps
@@ -1058,7 +1068,8 @@ max_reconnect_delay = "60s"
 [counters.redis]
 # Without Redis the counters live in the gateway-controller's memory: shared only by its
 # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway sharing
-# it sees the same totals. Only gateway-controllers connect to it.
+# it sees the same totals. Only gateway-controllers connect to it. Redis holds budget spend
+# only; AI cost is never written to it.
 # Counters are keyed by budget name under key_prefix. Gateways of one organization share a
 # prefix; gateways of different organizations must not share a Redis with the same prefix
 # (the same budget name would add up across them), so give each organization its own.

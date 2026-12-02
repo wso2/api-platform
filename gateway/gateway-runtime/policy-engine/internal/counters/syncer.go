@@ -36,8 +36,9 @@ func init() {
 	encoding.RegisterCodec(counterproto.Codec{})
 }
 
-// Syncer keeps a Service in step with the controller: one request and its response
-// every Interval on a long-lived stream, reconnecting with backoff when it breaks.
+// Syncer keeps a Service in step with the controller: every Interval it syncs the
+// counters in use, a request and its response per batch, on a long-lived stream,
+// reconnecting with backoff when it breaks.
 type Syncer struct {
 	Service       *Service
 	ServerAddress string
@@ -157,16 +158,29 @@ func (s *Syncer) connect(ctx context.Context, conn *grpc.ClientConn) error {
 	return nil
 }
 
-// syncOnce sends one request and applies its response.
+// syncOnce syncs the counters in use, one batch after another. A policy engine whose
+// routes use no counters (no budgets) sends nothing.
 func (s *Syncer) syncOnce(stream grpc.ClientStream) error {
-	req := s.Service.nextRequest()
-	if len(req.Adds) == 0 && len(req.Keys) == 0 {
-		// Nothing counted: a policy engine whose routes use no counters (no budgets)
-		// sends nothing.
-		return nil
+	for _, keys := range s.Service.batches() {
+		req := s.Service.request(keys)
+		if len(req.Adds) == 0 && len(req.Keys) == 0 {
+			continue // every counter of the batch was forgotten meanwhile
+		}
+		resp, err := s.exchange(stream, req)
+		if err != nil {
+			return err
+		}
+		if !s.Service.apply(req, resp) {
+			return nil // the rest waits for the next sync
+		}
 	}
+	return nil
+}
+
+// exchange sends one request and waits for its response.
+func (s *Syncer) exchange(stream grpc.ClientStream, req *counterproto.SyncRequest) (*counterproto.SyncResponse, error) {
 	if err := stream.SendMsg(req); err != nil {
-		return fmt.Errorf("sending counters: %w", err)
+		return nil, fmt.Errorf("sending counters: %w", err)
 	}
 	resp := &counterproto.SyncResponse{}
 	done := make(chan error, 1)
@@ -174,11 +188,10 @@ func (s *Syncer) syncOnce(stream grpc.ClientStream) error {
 	select {
 	case err := <-done:
 		if err != nil {
-			return fmt.Errorf("receiving counter totals: %w", err)
+			return nil, fmt.Errorf("receiving counter totals: %w", err)
 		}
 	case <-time.After(s.Timeout):
-		return fmt.Errorf("no counter totals within %s", s.Timeout)
+		return nil, fmt.Errorf("no counter totals within %s", s.Timeout)
 	}
-	s.Service.apply(req, resp)
-	return nil
+	return resp, nil
 }
