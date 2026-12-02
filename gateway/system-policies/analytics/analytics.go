@@ -975,25 +975,10 @@ func (a *AnalyticsPolicy) OnResponseBody(_ context.Context, ctx *policy.Response
 	case policy.APIKindRestApi:
 		// Collect analytics data for REST API specific scenario
 	case policy.APIKindGraphQL:
-		// GraphQL responses are always a single buffered JSON object (never SSE/streaming
-		// in this gateway), so only the buffered OnResponseBody path needs this check.
-		if ctx != nil && ctx.ResponseBody != nil && len(ctx.ResponseBody.Content) > 0 {
-			trimmed := bytes.TrimSpace(ctx.ResponseBody.Content)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				var graphqlResponsePayload map[string]interface{}
-				if err := json.Unmarshal(trimmed, &graphqlResponsePayload); err != nil {
-					slog.Warn("Failed to unmarshal GraphQL response body for analytics", "error", err)
-				} else {
-					props := extractGraphQLResponseAnalyticsProps(graphqlResponsePayload)
-					if props != nil {
-						if data, err := json.Marshal(props); err != nil {
-							slog.Error("Failed to marshal GraphQL response analytics properties", "error", err)
-						} else {
-							analyticsMetadata["graphql_response_properties"] = string(data)
-						}
-					}
-				}
-			}
+		// A response that arrives whole (Content-Length) comes here; a chunked one goes
+		// through OnResponseBodyChunk, which adds the same properties at the end of the stream.
+		if ctx != nil && ctx.ResponseBody != nil {
+			addGraphQLResponseAnalyticsMetadata(analyticsMetadata, ctx.ResponseBody.Content)
 		}
 	case policy.APIKindLlmProvider, policy.APIKindLlmProxy:
 		templateHandle, ok := ctx.SharedContext.Metadata["template_handle"].(string)
@@ -1130,7 +1115,8 @@ func (a *AnalyticsPolicy) OnResponseBodyChunk(_ context.Context, ctx *policy.Res
 	case policy.APIKindRestApi:
 		// No body analytics for REST API
 	case policy.APIKindGraphQL:
-		// No streaming-body analytics for GraphQL API (GraphQL responses aren't SSE).
+		// A chunked GraphQL response is still one JSON object; read it once it is complete.
+		addGraphQLResponseAnalyticsMetadata(analyticsMetadata, accumulated)
 	case policy.APIKindLlmProvider, policy.APIKindLlmProxy:
 		templateHandle, ok := ctx.SharedContext.Metadata["template_handle"].(string)
 		if ok && templateHandle != "" {
@@ -2486,6 +2472,32 @@ func extractMCPResponseAnalyticsProps(payload map[string]interface{}) *McpRespon
 		return &props
 	}
 	return nil
+}
+
+// addGraphQLResponseAnalyticsMetadata adds the error and partial-success properties of a
+// complete GraphQL response body to analyticsMetadata as graphql_response_properties. It adds
+// nothing for an empty body, a body that is not a JSON object, or a response with no error
+// information, and it never changes the body.
+func addGraphQLResponseAnalyticsMetadata(analyticsMetadata map[string]any, body []byte) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return
+	}
+	var graphqlResponsePayload map[string]interface{}
+	if err := json.Unmarshal(trimmed, &graphqlResponsePayload); err != nil {
+		slog.Warn("Failed to unmarshal GraphQL response body for analytics", "error", err)
+		return
+	}
+	props := extractGraphQLResponseAnalyticsProps(graphqlResponsePayload)
+	if props == nil {
+		return
+	}
+	data, err := json.Marshal(props)
+	if err != nil {
+		slog.Error("Failed to marshal GraphQL response analytics properties", "error", err)
+		return
+	}
+	analyticsMetadata["graphql_response_properties"] = string(data)
 }
 
 // extractGraphQLResponseAnalyticsProps derives GraphQL-level error info from a parsed
