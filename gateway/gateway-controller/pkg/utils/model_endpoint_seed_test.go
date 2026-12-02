@@ -54,7 +54,7 @@ func TestModelEndpointSeedTransformers_AreValid(t *testing.T) {
 
 	// With versions written, the entries pass the endpoint's own validation.
 	for i := range seed {
-		seed[i].Version = ptrTo("v0")
+		seed[i].Version = api.Ptr("v0")
 	}
 	assert.Empty(t, config.ValidateModelEndpointTransformers("spec.transformers", &seed))
 }
@@ -65,7 +65,7 @@ func TestModelEndpointSeedTransformers_MatchTheTemplates(t *testing.T) {
 	seed, err := ModelEndpointSeedTransformers()
 	require.NoError(t, err)
 	for i := range seed {
-		seed[i].Version = ptrTo("v0")
+		seed[i].Version = api.Ptr("v0")
 	}
 	endpoint := modelgateway.Endpoint{Handle: "openai", InboundTemplate: "openai", InboundGroup: "wso2-openai",
 		Transformers: seed, DispatchPaths: []string{"/chat/completions"}}
@@ -104,13 +104,13 @@ func TestModelEndpointSeedTransformers_MatchTheTemplates(t *testing.T) {
 			}
 			provider := api.LLMProviderConfiguration{
 				Metadata: api.Metadata{Name: "p"},
-				Spec: api.LLMProviderConfigData{DisplayName: "p", Version: "v1.0", Template: tc.template, Context: ptrTo("/p"),
+				Spec: api.LLMProviderConfigData{DisplayName: "p", Version: "v1.0", Template: tc.template, Context: api.Ptr("/p"),
 					AccessControl: &api.LLMAccessControl{Mode: api.DenyAll, Exceptions: &[]api.RouteException{{
 						Path: tc.allowedPath, Methods: []api.RouteExceptionMethods{"POST"},
 					}}}},
 			}
 			if tc.apiVersion != "" {
-				provider.Spec.Upstream.ApiVersion = ptrTo(tc.apiVersion)
+				provider.Spec.Upstream.ApiVersion = api.Ptr(tc.apiVersion)
 			}
 			// Routed, so the paths are checked against the provider route.
 			m := &modelgateway.Model{Handle: "m", ModelName: "m", Targets: []modelgateway.Target{{
@@ -147,7 +147,7 @@ func TestModelKeyScopes(t *testing.T) {
 	addEndpoint := func(handle, inbound string) {
 		e := api.ModelEndpointConfiguration{Metadata: api.Metadata{Name: handle}}
 		if inbound != "" {
-			e.Spec.InboundTemplate = ptrTo(inbound)
+			e.Spec.InboundTemplate = api.Ptr(inbound)
 		}
 		require.NoError(t, store.Add(&models.StoredConfig{UUID: models.ModelEndpointUUID(handle),
 			Kind: models.KindModelEndpoint, Handle: handle, DisplayName: handle, Version: "v1.0", SourceConfiguration: e}))
