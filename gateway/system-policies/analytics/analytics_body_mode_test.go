@@ -139,6 +139,26 @@ func TestMode_LlmProviderAndProxy_BodyCaptureDisabled_StillNeedsBody(t *testing.
 	}
 }
 
+// GraphQL analytics read the operation from the request body and errors from the response
+// body unconditionally, so both bodies are still requested when capture is off.
+func TestMode_GraphQL_BodyCaptureDisabled_StillNeedsBody(t *testing.T) {
+	p, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"request_body":  false,
+		"response_body": false,
+		"api_kind":      string(policy.APIKindGraphQL),
+	})
+	if err != nil {
+		t.Fatalf("GetPolicy returned error: %v", err)
+	}
+	mode := p.Mode()
+	if mode.RequestBodyMode != policy.BodyModeBuffer {
+		t.Errorf("RequestBodyMode = %v, want %v (GraphQL needs the body regardless of capture config)", mode.RequestBodyMode, policy.BodyModeBuffer)
+	}
+	if mode.ResponseBodyMode != policy.BodyModeStream {
+		t.Errorf("ResponseBodyMode = %v, want %v (GraphQL needs the body regardless of capture config)", mode.ResponseBodyMode, policy.BodyModeStream)
+	}
+}
+
 // When api_kind is absent (a caller bypassing the standard controller injection path),
 // Mode() must fail safe to today's unconditional Buffer/Stream rather than guess.
 func TestMode_UnknownAPIKind_FallsBackToBufferStream(t *testing.T) {

@@ -862,6 +862,19 @@ func reloadingSave(ctx context.Context, page playwright.Page, toast string, acti
 	}, func(done bool) bool { return done }, "waiting for the page to reload")
 }
 
+var planIDUnsupported = regexp.MustCompile(`[^a-z0-9]+`)
+
+// planIDFromName is the ID the plan form suggests from a plan's name: the slug the label and view
+// forms make (lowercase, runs of anything but letters and digits as one hyphen, no hyphen at either
+// end), cut to the 40 characters a new plan's ID may have.
+func planIDFromName(name string) string {
+	id := strings.Trim(planIDUnsupported.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-"), "-")
+	if len(id) > 40 {
+		id = id[:40]
+	}
+	return strings.TrimRight(id, "-")
+}
+
 // openNewPlan opens the plan form with a unique name, and returns the name.
 func (u *Steps) openNewPlan(ctx context.Context, page playwright.Page, prefix string) (string, error) {
 	id, err := unique.Unique(ctx, prefix)
@@ -875,7 +888,14 @@ func (u *Steps) openNewPlan(ctx context.Context, page playwright.Page, prefix st
 	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-save")).ToBeDisabled(); err != nil {
 		return "", fmt.Errorf("Add plan should wait for a name: %w", err)
 	}
-	return name, fillAndCheck(page, "#pol-display", name)
+	if err := fillAndCheck(page, "#pol-display", name); err != nil {
+		return "", err
+	}
+	// The ID is suggested from the name until the user edits it.
+	if err := u.expect.Locator(page.Locator("#pol-id")).ToHaveValue(planIDFromName(name)); err != nil {
+		return "", fmt.Errorf("the plan ID should be suggested from the name: %w", err)
+	}
+	return name, nil
 }
 
 // registerPlan registers the plan with the display name for cleanup, and stores it for later steps.
@@ -891,6 +911,13 @@ func (u *Steps) registerPlan(ctx context.Context, page playwright.Page, name str
 	planID := strings.TrimPrefix(rowID, "cfg-plan-row-")
 	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalSubscriptionPlan, ID: planID, Actor: u.topo.Admin.Username}); err != nil {
 		return err
+	}
+	// The plan was saved with the suggested ID, and the table shows it.
+	if want := planIDFromName(name); planID != want {
+		return fmt.Errorf("plan %q was saved with the ID %q, want the suggested %q", name, planID, want)
+	}
+	if err := u.expect.Locator(row.Locator(".cfg-name-chip")).ToHaveText(planID); err != nil {
+		return fmt.Errorf("the plans table should show the plan's ID: %w", err)
 	}
 	if err := tcontext.Set(ctx, keyBillingPlan, planID); err != nil {
 		return err
@@ -1089,6 +1116,9 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-title")).ToHaveText("Edit subscription plan"); err != nil {
 		return err
+	}
+	if err := u.expect.Locator(page.Locator("#pol-id")).ToHaveAttribute("readonly", ""); err != nil {
+		return fmt.Errorf("a saved plan's ID should be read-only: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#pol-pricing-fields input").First()).ToBeDisabled(); err != nil {
 		return fmt.Errorf("a saved plan's pricing should be read-only: %w", err)
