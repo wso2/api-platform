@@ -21,7 +21,6 @@ package budget
 import (
 	"context"
 	"encoding/json"
-	"github.com/wso2/api-platform/common/budgetspend"
 	"maps"
 	"net/http"
 	"strings"
@@ -208,8 +207,8 @@ func TestAllowBudgetNeverRefuses(t *testing.T) {
 			t.Fatal("an Allow budget refused")
 		}
 	}
-	shared := sharedUsage("watch")
-	if got := p.tracker.spentIn(spendKey{budgetspend.SpendID("watch"), shared, periodStart(periodDay, wednesdayNoon)}); got != 15 {
+	shared := sharedUsage
+	if got := p.tracker.spentIn(spendKey{"watch", shared, periodStart(periodDay, wednesdayNoon)}); got != 15 {
 		t.Fatalf("spent %v, want 15", got)
 	}
 }
@@ -331,14 +330,12 @@ func TestSeparateProviders(t *testing.T) {
 	}
 }
 
-func TestUsageUUIDs(t *testing.T) {
-	b := &budget{name: "team", spendID: budgetspend.SpendID("team")}
-	if got, want := b.usageUUID(nil), uuid.NewSHA1(b.spendID, []byte("")).String(); got != want {
-		t.Fatalf("shared %s, want %s", got, want)
+func TestUsageIDs(t *testing.T) {
+	if got := usageID(nil); got != sharedUsage {
+		t.Fatalf("shared %s", got)
 	}
-	got := b.usageUUID([]allocated{{valueTypeLLMProvider, "openai"}, {valueTypeAttribute, "alice@wso2.com"}})
-	want := uuid.NewSHA1(b.spendID, []byte("attribute=alice%40wso2.com|llmProvider=openai")).String()
-	if got != want {
+	got := usageID([]allocated{{valueTypeLLMProvider, "openai"}, {valueTypeAttribute, "alice@wso2.com"}})
+	if want := "attribute=alice@wso2.com|llmProvider=openai"; got != want {
 		t.Fatalf("separate %s, want %s", got, want)
 	}
 }
@@ -363,7 +360,7 @@ func TestUnpricedRequestsChargeNothingButAreCounted(t *testing.T) {
 	req.Metadata[metadataLLMCostStatus] = "not_calculated"
 	p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil)
 
-	key := spendKey{budgetspend.SpendID("all"), sharedUsage("all"), periodStart(periodDay, wednesdayNoon)}
+	key := spendKey{"all", sharedUsage, periodStart(periodDay, wednesdayNoon)}
 	if p.tracker.spentIn(key) != 0 || p.tracker.unpricedIn(key) != 1 {
 		t.Fatalf("spent %v unpriced %d", p.tracker.spentIn(key), p.tracker.unpricedIn(key))
 	}
@@ -379,7 +376,7 @@ func TestARequestIsChargedOnce(t *testing.T) {
 	p.OnResponseBodyChunk(context.Background(), &policy.ResponseStreamContext{SharedContext: req.SharedContext}, &policy.StreamBody{EndOfStream: true}, nil)
 	p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil)
 
-	key := spendKey{budgetspend.SpendID("all"), sharedUsage("all"), periodStart(periodDay, wednesdayNoon)}
+	key := spendKey{"all", sharedUsage, periodStart(periodDay, wednesdayNoon)}
 	if got := p.tracker.spentIn(key); got != 1 {
 		t.Fatalf("spent %v, want 1", got)
 	}
@@ -395,8 +392,8 @@ func TestChargedToThePeriodItWasAdmittedIn(t *testing.T) {
 	req.Metadata[metadataLLMCostStatus] = costStatusCalculated
 	p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil)
 
-	shared := sharedUsage("all")
-	if got := p.tracker.spentIn(spendKey{budgetspend.SpendID("all"), shared, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)}); got != 3 {
+	shared := sharedUsage
+	if got := p.tracker.spentIn(spendKey{"all", shared, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)}); got != 3 {
 		t.Fatalf("admitted period spent %v, want 3", got)
 	}
 }
@@ -618,10 +615,8 @@ func equalAny(got any, want []any) bool {
 	return true
 }
 
-// sharedUsage is the usage ID of a shared budget, from its name.
-func sharedUsage(name string) string {
-	return uuid.NewSHA1(budgetspend.SpendID(name), nil).String()
-}
+// sharedUsage is the usage of a shared budget in its counter IDs.
+const sharedUsage = "all"
 
 func TestSpendIsSharedByNameNotUUID(t *testing.T) {
 	// The same budget created on two gateways: one name, two UUIDs.
@@ -629,19 +624,20 @@ func TestSpendIsSharedByNameNotUUID(t *testing.T) {
 	other, _, _ := testPolicy(t, budgetBody("team", otherUUID, "1", "day", "block", allProviders, nil))
 	renamed, _, _ := testPolicy(t, budgetBody("team-2", testBudgetUUID, "1", "day", "block", allProviders, nil))
 	ids := func(p *BudgetSystemPolicy) []string {
-		usages, _ := p.catalog.current()[0].matches("openai", caller{}, func() map[string]any { return activation(nil, "", "", nil, nil) })
+		b := p.catalog.current()[0]
+		usages, _ := b.matches("openai", caller{}, func() map[string]any { return activation(nil, "", "", nil, nil) })
 		names := make([]string, len(usages))
 		for i, a := range usages {
-			names[i] = a.id
+			names[i] = spendCounter(spendKey{budget: b.name, usage: a.id}).ID
 		}
 		return names
 	}
 
 	if a, b := ids(one), ids(other); len(a) != 1 || len(b) != 1 || a[0] != b[0] {
-		t.Fatalf("same name, different UUIDs: usages %v and %v differ", a, b)
+		t.Fatalf("same name, different UUIDs: counters %v and %v differ", a, b)
 	}
 	if a, c := ids(one), ids(renamed); a[0] == c[0] {
-		t.Fatal("different names share an usage")
+		t.Fatal("different names share a counter")
 	}
 }
 
@@ -723,7 +719,7 @@ func TestConsumersWithoutAnIDMatchAnyValueOfTheirType(t *testing.T) {
 	// A shared consumer adds nothing to the usage: its ID is the shared budget's.
 	for _, b := range p.catalog.current() {
 		usages, ok := b.matches("openai", caller{project: "api-platform", agent: "support-agent", apiKey: "support-agent-prod"}, nil)
-		if !ok || len(usages) != 1 || usages[0].id != b.usageUUID(nil) {
+		if !ok || len(usages) != 1 || usages[0].id != usageID(nil) {
 			t.Errorf("budget %s charged %v", b.name, usages)
 		}
 	}
@@ -829,7 +825,7 @@ func TestAProviderRouteNamesNoProject(t *testing.T) {
 	}
 }
 
-func TestChargedCountersAreDescribedForTheControlPlane(t *testing.T) {
+func TestChargedCountersNameTheBudgetAndUsage(t *testing.T) {
 	p, _, _ := testPolicy(t, budgetBody("per-agent", testBudgetUUID, "10", "day", "block", allProviders,
 		consumers(map[string]any{"type": "project", "allocation": "shared", "id": "api-platform"},
 			map[string]any{"type": "agent", "allocation": "separate"})))
@@ -847,20 +843,14 @@ func TestChargedCountersAreDescribedForTheControlPlane(t *testing.T) {
 	if len(usages) != 1 {
 		t.Fatalf("usages %v", usages)
 	}
-	key := spendKey{spendID: budgetspend.SpendID("per-agent"), usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}
-	want := map[string]string{"budget": "per-agent", "agent": "api-platform/support-agent"}
+	key := spendKey{budget: "per-agent", usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}
 	for _, counter := range []counters.Key{spendCounter(key), unpricedCounter(key)} {
-		if got := mem.Labels(counter); len(got) != 2 || got["budget"] != want["budget"] || got["agent"] != want["agent"] {
-			t.Fatalf("%s labels %v, want %v", counter.Namespace, got, want)
+		if want := "per-agent:agent=api-platform/support-agent"; counter.ID != want {
+			t.Fatalf("%s counter ID %s, want %s", counter.Namespace, counter.ID, want)
 		}
 	}
-}
-
-func TestUsageLabelsNumberRepeatedTypes(t *testing.T) {
-	a := usage{values: []allocated{{valueTypeAttribute, "R&D"}, {valueTypeAttribute, "alice@wso2.com"}, {valueTypeLLMProvider, "openai"}}}
-	got := a.labels("team")
-	if got["budget"] != "team" || got["attribute"] != "R&D" || got["attribute.2"] != "alice@wso2.com" || got["llmProvider"] != "openai" {
-		t.Fatalf("labels %v", got)
+	if spent, _ := mem.Total(spendCounter(key)); spent != 2 {
+		t.Fatalf("spent %v, want 2", spent)
 	}
 }
 
@@ -896,7 +886,7 @@ func TestDeletedBudgetSpendIsForgotten(t *testing.T) {
 	}
 	p, source, _ := testPolicy(t, team(testBudgetUUID, "10"))
 	spent := func() float64 {
-		return p.tracker.spentIn(spendKey{budgetspend.SpendID("team"), sharedUsage("team"), periodStart(periodDay, wednesdayNoon)})
+		return p.tracker.spentIn(spendKey{"team", sharedUsage, periodStart(periodDay, wednesdayNoon)})
 	}
 	send(t, p, call{provider: "openai"}, "4.0")
 	if spent() != 4 {
@@ -932,7 +922,7 @@ func TestARequestEndingAfterItsBudgetWasDeletedIsNotCharged(t *testing.T) {
 		return budgetBody("team", id, "10", "day", "allow", allProviders, nil)
 	}
 	p, source, _ := testPolicy(t, team(testBudgetUUID))
-	key := spendKey{budgetspend.SpendID("team"), sharedUsage("team"), periodStart(periodDay, wednesdayNoon)}
+	key := spendKey{"team", sharedUsage, periodStart(periodDay, wednesdayNoon)}
 
 	req := call{provider: "openai"}.context()
 	p.OnRequestHeaders(context.Background(), req, nil) // admitted under the first budget

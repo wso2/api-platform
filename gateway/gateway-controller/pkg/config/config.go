@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -276,31 +277,12 @@ type CountersConfig struct {
 	Redis     CountersRedisConfig `koanf:"redis"`
 }
 
-// CountersRedisConfig connects the counter store to Redis (or Valkey), shared by
-// every gateway-controller that should see the same totals.
-type CountersRedisConfig struct {
-	Enabled     bool          `koanf:"enabled"`
-	Address     string        `koanf:"address"` // host:port
-	Username    string        `koanf:"username"`
-	Password    string        `koanf:"password"`
-	DB          int           `koanf:"db"`
-	KeyPrefix   string        `koanf:"key_prefix"`
-	TLS         bool          `koanf:"tls"`
-	DialTimeout time.Duration `koanf:"dial_timeout"`
-	// Retry is the reconnect while Redis cannot be reached; counting goes on in memory.
-	Retry CountersRedisRetryConfig `koanf:"retry_config"`
-}
+// CountersRedisConfig is [counters.redis]: the Redis (or Valkey) every gateway that should
+// see the same totals shares. While it cannot be reached, this controller counts in memory.
+type CountersRedisConfig = counterstore.Config
 
-// CountersRedisRetryConfig controls reconnecting to Redis after it cannot be reached, at
-// start or later. Meanwhile the counters are kept in this controller's memory, from the
-// last totals Redis returned. The wait before each attempt starts at InitialDuration and is
-// multiplied by ProgressionFactor after every attempt, up to MaxDuration; attempts go on
-// until Redis is back.
-type CountersRedisRetryConfig struct {
-	InitialDuration   time.Duration `koanf:"initial_duration"`   // Wait before the first attempt (default: 1s)
-	ProgressionFactor float64       `koanf:"progression_factor"` // Factor the wait is multiplied by after each attempt; 1 = constant (default: 2)
-	MaxDuration       time.Duration `koanf:"max_duration"`       // Longest wait between attempts (default: 30s)
-}
+// CountersRedisRetryConfig is [counters.redis.retry_config].
+type CountersRedisRetryConfig = counterstore.RetryConfig
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -1700,17 +1682,8 @@ func defaultConfig() *Config {
 			},
 		},
 		Counters: CountersConfig{
-			Retention: 40 * 24 * time.Hour,
-			Redis: CountersRedisConfig{
-				Address:     "localhost:6379",
-				KeyPrefix:   "apip:counters:",
-				DialTimeout: 5 * time.Second,
-				Retry: CountersRedisRetryConfig{
-					InitialDuration:   1 * time.Second,
-					ProgressionFactor: 2,
-					MaxDuration:       30 * time.Second,
-				},
-			},
+			Retention: counterstore.DefaultRetention,
+			Redis:     counterstore.DefaultConfig(),
 		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
@@ -3153,25 +3126,5 @@ func (c *Config) validateHTTPListenerConfig() error {
 
 // validate checks the counter store settings.
 func (c CountersConfig) validate() error {
-	// Redis expiries are whole seconds: under a second would delete counters at once.
-	if c.Retention < 0 || (c.Retention > 0 && c.Retention < time.Second) {
-		return fmt.Errorf("counters.retention must be 0 (40 days) or at least 1s, got %s", c.Retention)
-	}
-	if c.Redis.Enabled && strings.TrimSpace(c.Redis.Address) == "" {
-		return fmt.Errorf("counters.redis.address is required when counters.redis.enabled is true")
-	}
-	if !c.Redis.Enabled {
-		return nil
-	}
-	r := c.Redis.Retry
-	if r.InitialDuration <= 0 {
-		return fmt.Errorf("counters.redis.retry_config.initial_duration must be positive, got: %s", r.InitialDuration)
-	}
-	if r.ProgressionFactor < 1 {
-		return fmt.Errorf("counters.redis.retry_config.progression_factor must be at least 1, got: %g", r.ProgressionFactor)
-	}
-	if r.MaxDuration < r.InitialDuration {
-		return fmt.Errorf("counters.redis.retry_config.max_duration (%s) must be at least counters.redis.retry_config.initial_duration (%s)", r.MaxDuration, r.InitialDuration)
-	}
-	return nil
+	return counterstore.ValidateSettings(c.Retention, c.Redis)
 }

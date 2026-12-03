@@ -15,6 +15,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -648,7 +649,8 @@ func main() {
 	}
 	// The counter store the policy engines report to: budget spend in the configured
 	// store (Redis or memory), AI cost counters only in this controller process's memory.
-	counterStore, costStore := newCounterStore(cfg, log)
+	// With Redis, engines that reach it write both there themselves.
+	counterStore, costStore, inRedis := newCounterStore(cfg, log)
 	defer func() { _ = counterStore.Close() }()
 	serverOpts = append(serverOpts, policyxds.WithCounterStore(counterStore))
 	// Budget spend is reported to the control plane only when budgets are on. AI cost is
@@ -656,6 +658,9 @@ func main() {
 	var budgetUsage *controlplane.BudgetUsageReporter
 	if cfg.AICostManagement.Budgets.Enabled {
 		budgetUsage = controlplane.NewBudgetUsageReporter(log)
+		if inRedis != nil {
+			budgetUsage.SetRedis(inRedis)
+		}
 		serverOpts = append(serverOpts, policyxds.WithCounterObserver(budgetUsage))
 	}
 	policyXDSServer := policyxds.NewServer(policySnapshotManager, apiKeySnapshotManager, lazyResourceSnapshotManager, subscriptionSnapshotManager, nil, cfg.Controller.PolicyServer.Port, log, serverOpts...)
@@ -739,6 +744,9 @@ func main() {
 	}
 	if costStore != nil {
 		cpClient.ReportCost(costStore)
+		if inRedis != nil {
+			cpClient.ReportStoredCost(inRedis)
+		}
 	}
 	if err := cpClient.Start(); err != nil {
 		log.Error("Failed to start control plane client", slog.Any("error", err))
@@ -845,11 +853,11 @@ func main() {
 	apiServer.SetEncryptionManager(encryptionProviderManager)
 	if cfg.AICostManagement.Budgets.Enabled {
 		// Budget usage reads spend from the counter store; deleting a budget clears it.
-		var labels budget.UsageLabels
+		var reported budget.UsageForgetter
 		if budgetUsage != nil {
-			labels = budgetUsage
+			reported = budgetUsage
 		}
-		apiServer.SetBudgetSpend(counterStore, labels)
+		apiServer.SetBudgetSpend(counterStore, reported)
 	}
 
 	// Recompute certificate metrics and expiry warnings at startup and then
@@ -1352,24 +1360,28 @@ func deprecatedManagementPathMiddleware(newBasePath string) api.MiddlewareFunc {
 // newCounterStore returns the store the policy engines report to. Budget spend goes to
 // Redis when it is enabled, and otherwise to memory shared only by this controller's policy
 // engines; while Redis cannot be reached, at start or later, the Redis store counts in
-// memory and reconnects. With cost tracking on, the AI cost counters go to a separate
-// pending accumulator in this controller process's memory (the second result), never to
-// Redis or the controller database: it is released only when the control plane acknowledges
-// the increments, which are sent under this process's own source.
-func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore) {
+// memory and reconnects. With cost tracking on, the AI cost counters engines report here go
+// to a separate pending accumulator in this controller process's memory (the second
+// result), never to Redis or the controller database: it is released only when the control
+// plane acknowledges the increments, which are sent under this process's own source. With
+// Redis enabled, the third result returns the store in Redis while it can be reached, for
+// sending on what engines wrote there; otherwise it is nil.
+func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis) {
 	var shared counters.Store
+	var inRedis func() *counterstore.Redis
 	if !cfg.Counters.Redis.Enabled {
 		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
 		shared = counters.NewMemory(cfg.Counters.Retention)
 	} else {
 		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
-		shared = counters.NewFailover(cfg.Counters.Redis, cfg.Counters.Retention, log)
+		failover := counters.NewFailover(cfg.Counters.Redis, cfg.Counters.Retention, log)
+		shared, inRedis = failover, failover.Redis
 	}
 	if !cfg.AICostManagement.Tracking.Enabled {
-		return shared, nil
+		return shared, nil, inRedis
 	}
 	costStore := counters.NewCostStore(log)
-	log.Info("AI cost counters are kept only in this controller process's memory",
+	log.Info("AI cost counters reported to this controller are kept only in its memory",
 		slog.String("source", costStore.Source()))
-	return counters.NewRouting(shared, costStore), costStore
+	return counters.NewRouting(shared, costStore), costStore, inRedis
 }

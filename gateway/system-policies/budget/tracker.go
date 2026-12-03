@@ -21,7 +21,6 @@ package budget
 import (
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/sdk/core/counters"
 )
@@ -40,8 +39,8 @@ var (
 
 // spendKey names one usage in one period.
 type spendKey struct {
-	spendID     uuid.UUID // the budget's: its counters are found and cleared by it
-	usage       string
+	budget      string // its name: its counters are found and cleared by it
+	usage       string // whose spend, as usage.id
 	periodStart time.Time
 }
 
@@ -55,7 +54,6 @@ const (
 type counterService interface {
 	Add(key counters.Key, delta float64)
 	Total(key counters.Key) (float64, bool)
-	Describe(key counters.Key, labels map[string]string)
 	Forget(namespace, idPrefix string)
 }
 
@@ -66,10 +64,7 @@ type installedCounters struct{}
 
 func (installedCounters) Add(key counters.Key, delta float64)    { counters.Add(key, delta) }
 func (installedCounters) Total(key counters.Key) (float64, bool) { return counters.Total(key) }
-func (installedCounters) Describe(key counters.Key, labels map[string]string) {
-	counters.Describe(key, labels)
-}
-func (installedCounters) Forget(namespace, idPrefix string) { counters.Forget(namespace, idPrefix) }
+func (installedCounters) Forget(namespace, idPrefix string)      { counters.Forget(namespace, idPrefix) }
 
 // tracker charges spend per usage and period to the shared counters.
 type tracker struct {
@@ -81,11 +76,11 @@ func newTracker(c counterService) *tracker {
 }
 
 func spendCounter(key spendKey) counters.Key {
-	return counters.Key{Namespace: namespaceSpend, ID: budgetspend.CounterID(key.spendID, key.usage), Window: key.periodStart}
+	return counters.Key{Namespace: namespaceSpend, ID: budgetspend.CounterID(key.budget, key.usage), Window: key.periodStart}
 }
 
 func unpricedCounter(key spendKey) counters.Key {
-	return counters.Key{Namespace: namespaceUnpriced, ID: budgetspend.CounterID(key.spendID, key.usage), Window: key.periodStart}
+	return counters.Key{Namespace: namespaceUnpriced, ID: budgetspend.CounterID(key.budget, key.usage), Window: key.periodStart}
 }
 
 // spentIn returns the USD charged to key so far, across every gateway sharing the store,
@@ -102,22 +97,17 @@ func (t *tracker) unpricedIn(key spendKey) int64 {
 	return int64(total)
 }
 
-// charge adds cost to every key, describing each counter so the gateway-controller can
-// report the usage's spend to the control plane.
+// charge adds cost to every key.
 func (t *tracker) charge(keys []admitted, cost float64) {
 	for _, key := range keys {
-		counter := spendCounter(key.spendKey)
-		t.counters.Describe(counter, key.labels)
-		t.counters.Add(counter, cost)
+		t.counters.Add(spendCounter(key.spendKey), cost)
 	}
 }
 
 // countUnpriced records one request charged $0 against every key.
 func (t *tracker) countUnpriced(keys []admitted) {
 	for _, key := range keys {
-		counter := unpricedCounter(key.spendKey)
-		t.counters.Describe(counter, key.labels)
-		t.counters.Add(counter, 1)
+		t.counters.Add(unpricedCounter(key.spendKey), 1)
 	}
 }
 

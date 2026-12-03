@@ -169,7 +169,9 @@ type Client struct {
 	// budgetUsage reports budget spend; nil when budgets are not reported.
 	budgetUsage *BudgetUsageReporter
 	// costReporter sends AI cost as acknowledged increments; nil when cost tracking is off.
-	costReporter *CostReporter
+	// storedCostReporter does so for the cost kept in Redis; nil without Redis.
+	costReporter       *CostReporter
+	storedCostReporter *CostReporter
 	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
 	pricingWarned   atomic.Bool
 	pricingRejected atomic.Bool
@@ -402,11 +404,11 @@ func (c *Client) Start() error {
 		}()
 	}
 
-	if c.costReporter != nil {
+	for _, r := range c.costReporters() {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			c.costReporter.Run(c.stopChan)
+			r.Run(c.stopChan)
 		}()
 	}
 
@@ -556,8 +558,8 @@ func (c *Client) Connect() error {
 		c.budgetUsage.Resync()
 	}
 	// A cost batch still waiting for its ack is sent again, unchanged, on this connection.
-	if c.costReporter != nil {
-		c.costReporter.Reconnected()
+	for _, r := range c.costReporters() {
+		r.Reconnected()
 	}
 
 	// Capture a stable gateway ID for background sync work to avoid
@@ -1504,8 +1506,8 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 
 	// A cost acknowledgement arrives for every batch (about one a second): not logged as an event.
 	if eventType == costAckType {
-		if c.costReporter != nil {
-			c.costReporter.HandleAck(message)
+		for _, r := range c.costReporters() {
+			r.HandleAck(message) // each takes only the ack of its own batch
 		}
 		return
 	}

@@ -16,13 +16,19 @@
  * under the License.
  */
 
-// Package budgetspend names budget spend in the shared counters, for the budget system
-// policy that counts it and the gateway-controller that reports and clears it.
+// Package budgetspend names budget spend and AI cost in the shared counters, for the
+// budget system policy that counts them and the gateway-controller that reports and clears
+// them. A counter ID is readable and says whose it is: "<budget name>:<who>" for budget
+// spend, "<who>" for AI cost. <who> is type=value parts sorted by type and joined by "|",
+// or "all" when no value sets the counter apart; "%", ":" and "|" inside a name or a
+// value are written %25, %3A and %7C.
 package budgetspend
 
 import (
 	"context"
 	"math"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,31 +48,143 @@ const (
 // the shared counter store or controller database) and sends the increments to the control
 // plane until the control plane acknowledges them.
 const (
-	NamespaceCost                 = "ai-cost"
-	NamespaceCostMissingPrice     = "ai-cost-missing-price"
-	NamespaceCostUsageUnavailable = "ai-cost-usage-unavailable"
+	NamespaceCost                 = "cost"
+	NamespaceCostMissingPrice     = "cost-missing-price"
+	NamespaceCostUsageUnavailable = "cost-usage-unavailable"
 )
 
-// spendNamespace roots the IDs spend is counted under. Never change it: every gateway
-// sharing a counter store must derive the same IDs.
-var spendNamespace = uuid.MustParse("8d740d5b-3b73-4e13-84a6-5336674f813f")
-
-// SpendID roots a budget's counters: a UUIDv5 of its name, so the same budget on every
-// gateway counts against one total whatever UUID each gateway gave it, and the shared
-// store's keys hold no names.
-func SpendID(name string) uuid.UUID {
-	return uuid.NewSHA1(spendNamespace, []byte(name))
+// IsCostNamespace reports whether namespace holds AI cost counters.
+func IsCostNamespace(namespace string) bool {
+	switch namespace {
+	case NamespaceCost, NamespaceCostMissingPrice, NamespaceCostUsageUnavailable:
+		return true
+	}
+	return false
 }
 
-// CounterID is the ID of one usage's counters: the budget's spend ID, then the
-// usage, so every counter of a budget can be found (and cleared) by its prefix.
-func CounterID(spendID uuid.UUID, usage string) string {
-	return spendID.String() + "/" + usage
+// spendNamespace and costNamespace root the IDs usages and costs have at the control
+// plane. Never change them: every gateway must derive the same IDs, so the control plane
+// puts what they report together.
+var (
+	spendNamespace = uuid.MustParse("8d740d5b-3b73-4e13-84a6-5336674f813f")
+	costNamespace  = uuid.MustParse("4b8a2f61-9c3e-5d7a-b1f4-0e6c8a2d9f53")
+)
+
+// Value is one value that sets a counter apart: one a budget usage is separated by, or one
+// known about a request's cost.
+type Value struct {
+	Type  string // e.g. "agent" or "llmProvider"
+	Value string
 }
 
-// CounterIDPrefix is the prefix of every counter ID of the budget named name.
-func CounterIDPrefix(name string) string {
-	return SpendID(name).String() + "/"
+// everyone is the <who> of a counter no value sets apart: a shared budget's.
+const everyone = "all"
+
+var (
+	partEscaper   = strings.NewReplacer("%", "%25", ":", "%3A", "|", "%7C")
+	partUnescaper = strings.NewReplacer("%25", "%", "%3A", ":", "%7C", "|")
+)
+
+// sortedByType returns values sorted by type; values of one type keep their order.
+func sortedByType(values []Value) []Value {
+	sorted := slices.Clone(values)
+	slices.SortStableFunc(sorted, func(a, b Value) int { return strings.Compare(a.Type, b.Type) })
+	return sorted
+}
+
+// Who writes values as the <who> of a counter ID.
+func Who(values []Value) string {
+	if len(values) == 0 {
+		return everyone
+	}
+	sorted := sortedByType(values)
+	parts := make([]string, len(sorted))
+	for i, v := range sorted {
+		parts[i] = v.Type + "=" + partEscaper.Replace(v.Value)
+	}
+	return strings.Join(parts, "|")
+}
+
+// ParseWho reads a <who> back, its values sorted by type. ok is false when who is not one.
+func ParseWho(who string) (values []Value, ok bool) {
+	if who == everyone {
+		return nil, true
+	}
+	for _, part := range strings.Split(who, "|") {
+		valueType, value, found := strings.Cut(part, "=")
+		if !found || valueType == "" {
+			return nil, false
+		}
+		values = append(values, Value{valueType, partUnescaper.Replace(value)})
+	}
+	return values, true
+}
+
+// CounterID is the ID of one usage's counters: the budget's name, then who, so every
+// counter of a budget can be found (and cleared) by its prefix.
+func CounterID(budget, who string) string {
+	return CounterIDPrefix(budget) + who
+}
+
+// CounterIDPrefix is the prefix of every counter ID of the budget named budget.
+func CounterIDPrefix(budget string) string {
+	return partEscaper.Replace(budget) + ":"
+}
+
+// ParseCounterID reads a budget counter ID back: the budget's name and the usage's values.
+func ParseCounterID(id string) (budget string, values []Value, ok bool) {
+	name, who, found := strings.Cut(id, ":")
+	if !found || name == "" {
+		return "", nil, false
+	}
+	if values, ok = ParseWho(who); !ok {
+		return "", nil, false
+	}
+	return partUnescaper.Replace(name), values, true
+}
+
+// Labels names values by type, as reports to the control plane carry them; a second value
+// of a type gets a numbered name ("attribute.2").
+func Labels(values []Value) map[string]string {
+	out := make(map[string]string, len(values))
+	for _, v := range values {
+		name := v.Type
+		for n := 2; out[name] != ""; n++ {
+			name = v.Type + "." + strconv.Itoa(n)
+		}
+		out[name] = v.Value
+	}
+	return out
+}
+
+// UsageUUID is a usage's ID at the control plane: a UUIDv5, under one rooted in the
+// budget's name, of its values sorted by type and written type=value, percent-encoded,
+// joined by "|". A shared budget has the UUID of the empty text.
+func UsageUUID(budget string, values []Value) string {
+	sorted := sortedByType(values)
+	parts := make([]string, len(sorted))
+	for i, v := range sorted {
+		parts[i] = v.Type + "=" + url.QueryEscape(v.Value)
+	}
+	root := uuid.NewSHA1(spendNamespace, []byte(budget))
+	return uuid.NewSHA1(root, []byte(strings.Join(parts, "|"))).String()
+}
+
+// costIDTypes are the values every cost ID is made of, in order, known or not.
+var costIDTypes = []string{"agent", "apiKey", "llmProvider", "model", "project", "user"}
+
+// CostID is the ID one combination of cost values has at the control plane, which adds up
+// the increments of every gateway under it.
+func CostID(values map[string]string) string {
+	parts := make([]string, 0, len(costIDTypes)+1)
+	for _, t := range costIDTypes {
+		parts = append(parts, t+"="+url.QueryEscape(values[t]))
+	}
+	// Only when set, so the ID of a cost without an environment is what it was.
+	if env := values["environment"]; env != "" {
+		parts = append(parts, "environment="+url.QueryEscape(env))
+	}
+	return uuid.NewSHA1(costNamespace, []byte(strings.Join(parts, "|"))).String()
 }
 
 // CounterDeleter deletes the counters of a namespace whose ID starts with a prefix.
@@ -84,14 +202,6 @@ func DeleteSpend(ctx context.Context, counters CounterDeleter, name string) erro
 		}
 	}
 	return nil
-}
-
-// Usage returns the usage UUID of a counter ID; the ID itself when it has none.
-func Usage(counterID string) string {
-	if _, usage, ok := strings.Cut(counterID, "/"); ok {
-		return usage
-	}
-	return counterID
 }
 
 // Budget periods.

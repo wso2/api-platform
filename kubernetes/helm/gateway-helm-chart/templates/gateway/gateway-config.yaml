@@ -887,10 +887,6 @@ data:
 
     [counters.sync]
     interval = {{ .interval | default "1s" | quote }}
-    connect_timeout = {{ .connect_timeout | default "10s" | quote }}
-    request_timeout = {{ .request_timeout | default "5s" | quote }}
-    initial_reconnect_delay = {{ .initial_reconnect_delay | default "1s" | quote }}
-    max_reconnect_delay = {{ .max_reconnect_delay | default "60s" | quote }}
     {{- end }}
     {{- with .redis }}
 
@@ -900,9 +896,12 @@ data:
     username = {{ .username | default "" | quote }}
     {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
     password = {{ $redisSecret.token }}
+    {{- else if $redisSecret.inUse }}
+    # The gateway runtime's mount; controller-secrets.toml replaces it for the controller.
+    password = '{{ "{{" }} file "/secrets/gateway-runtime/redis/{{ $redisSecret.key }}" {{ "}}" }}'
     {{- end }}
     db = {{ .db | default 0 | int }}
-    key_prefix = {{ .key_prefix | default "apip:counters:" | quote }}
+    key_prefix = {{ .key_prefix | default "{apip}:" | quote }}
     tls = {{ .tls | default false }}
     dial_timeout = {{ .dial_timeout | default "5s" | quote }}
     {{- with .retry_config }}

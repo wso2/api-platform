@@ -59,8 +59,17 @@ func sendWithUsage(t *testing.T, p *BudgetSystemPolicy, c call, cost, status, us
 	return resp.AnalyticsMetadata
 }
 
-func costKey(namespace string, labels map[string]string) counters.Key {
-	return counters.Key{Namespace: namespace, ID: costID(labels), Window: monthStart(wednesdayNoon)}
+// costWho is the counter ID of the cost of requests with these values.
+func costWho(values map[string]string) string {
+	var list []budgetspend.Value
+	for t, v := range values {
+		list = append(list, budgetspend.Value{Type: t, Value: v})
+	}
+	return budgetspend.Who(list)
+}
+
+func costKey(namespace string, values map[string]string) counters.Key {
+	return counters.Key{Namespace: namespace, ID: costWho(values), Window: monthStart(wednesdayNoon)}
 }
 
 func TestCostStatsCountEveryRequestWithoutABudget(t *testing.T) {
@@ -80,8 +89,8 @@ func TestCostStatsCountEveryRequestWithoutABudget(t *testing.T) {
 	if total, _ := mem.Total(key); total != 2 {
 		t.Fatalf("cost %v, want 2", total)
 	}
-	if got := mem.Labels(key); len(got) != len(labels) || got[costLabelModel] != "gpt-4o" || got[costLabelAgent] != "support-agent" {
-		t.Fatalf("labels %v, want %v", got, labels)
+	if want := "agent=support-agent|llmProvider=openai|model=gpt-4o|project=api-platform|user=alice@wso2.com"; key.ID != want {
+		t.Fatalf("counter ID %s, want %s", key.ID, want)
 	}
 	// No budget covered it: analytics still gets the cost and the agent, for spend per agent.
 	if budgetProp(analytics)["agent"] != "api-platform/support-agent" || budgetProp(analytics)["costStatus"] != costStatusPriced {
@@ -104,7 +113,7 @@ func TestCostStatsAreOffUnlessTheRouteAsks(t *testing.T) {
 	labels := map[string]string{
 		costLabelProject: "api-platform", costLabelAgent: "support-agent", costLabelLLMProvider: "openai", costLabelModel: "gpt-4o",
 	}
-	if total, _ := mem.Total(costKey(namespaceCost, labels)); total != 0 || mem.Labels(costKey(namespaceCost, labels)) != nil {
+	if total, _ := mem.Total(costKey(namespaceCost, labels)); total != 0 {
 		t.Fatal("counted without costStats on the route")
 	}
 }
@@ -146,7 +155,7 @@ func TestABudgetAndTheCostStatsAreBothCharged(t *testing.T) {
 		t.Fatalf("analytics %v", analytics)
 	}
 	usages, _ := p.catalog.current()[0].matches("openai", caller{}, nil)
-	spent, _ := mem.Total(spendCounter(spendKey{spendID: budgetspend.SpendID("all"), usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}))
+	spent, _ := mem.Total(spendCounter(spendKey{budget: "all", usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}))
 	if spent != 3 {
 		t.Fatalf("budget spend %v, want 3", spent)
 	}

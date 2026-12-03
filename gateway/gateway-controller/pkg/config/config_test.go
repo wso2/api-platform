@@ -3184,7 +3184,7 @@ address = "redis:6379"
 	assert.True(t, cfg.Counters.Redis.Enabled)
 	assert.Equal(t, defaultRedisRetry, cfg.Counters.Redis.Retry, "the reconnect defaults apply when the file leaves them out")
 	assert.Equal(t, "redis:6379", cfg.Counters.Redis.Address)
-	assert.Equal(t, "apip:counters:", cfg.Counters.Redis.KeyPrefix, "defaults kept")
+	assert.Equal(t, "{apip}:", cfg.Counters.Redis.KeyPrefix, "defaults kept")
 
 	empty := filepath.Join(t.TempDir(), "empty.toml")
 	require.NoError(t, os.WriteFile(empty, nil, 0o644))

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 )
 
@@ -51,18 +52,19 @@ func (s *sentUsage) send(data []byte) error {
 	return nil
 }
 
-func TestBudgetUsage_ReportsLabelledUsageTotals(t *testing.T) {
+func TestBudgetUsage_ReportsUsageTotals(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
 	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	spend := counterproto.KeyFor("budget", "a-1", window)
-	unpriced := counterproto.KeyFor("budget-unpriced", "a-1", window)
-	labels := map[string]string{"budget": "per-agent", "agent": "api-platform/support-agent"}
+	values := []budgetspend.Value{{Type: "agent", Value: "api-platform/support-agent"}}
+	id := budgetspend.CounterID("per-agent", budgetspend.Who(values))
+	spend := counterproto.KeyFor("budget", id, window)
+	unpriced := counterproto.KeyFor("budget-unpriced", id, window)
 	other := counterproto.KeyFor("ratelimit", "x", time.Time{})
 
 	r.Observe([]counterproto.Add{
-		{Key: spend, Delta: 0.5, Labels: labels},
-		{Key: unpriced, Delta: 1, Labels: labels},
+		{Key: spend, Delta: 0.5},
+		{Key: unpriced, Delta: 1},
 		{Key: other, Delta: 1},
 	}, []counterproto.Total{{Key: spend, Total: 80.14000000000001}, {Key: unpriced, Total: 3}, {Key: other, Total: 9}})
 
@@ -71,7 +73,7 @@ func TestBudgetUsage_ReportsLabelledUsageTotals(t *testing.T) {
 	require.Len(t, s.messages, 1)
 	assert.Equal(t, "budget.usage", s.messages[0].Type)
 	assert.Equal(t, []UsageEntry{{
-		Budget: "per-agent", PeriodStart: "2026-11-01", UsageUUID: "a-1",
+		Budget: "per-agent", PeriodStart: "2026-11-01", UsageUUID: budgetspend.UsageUUID("per-agent", values),
 		Usage: map[string]string{"agent": "api-platform/support-agent"},
 		Spent: "80.14", UnpricedRequests: 3,
 	}}, s.messages[0].Payload.Usages)
@@ -89,8 +91,8 @@ func TestBudgetUsage_ReportsLabelledUsageTotals(t *testing.T) {
 func TestBudgetUsage_KeepsTotalsUntilSentAndResendsThemOnConnect(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
-	spend := counterproto.KeyFor("budget", "a-1", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
-	r.Observe([]counterproto.Add{{Key: spend, Delta: 1, Labels: map[string]string{"budget": "daily"}}},
+	spend := counterproto.KeyFor("budget", "daily:all", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}},
 		[]counterproto.Total{{Key: spend, Total: 1}})
 
 	r.flush(func([]byte) error { return errors.New("not connected") })
@@ -108,8 +110,8 @@ func TestBudgetUsage_KeepsTotalsUntilSentAndResendsThemOnConnect(t *testing.T) {
 	assert.Equal(t, "1", s.messages[1].Payload.Usages[0].Spent)
 
 	now = now.Add(33 * 24 * time.Hour)
-	other := counterproto.KeyFor("budget", "a-2", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC))
-	r.Observe([]counterproto.Add{{Key: other, Delta: 1, Labels: map[string]string{"budget": "daily"}}},
+	other := counterproto.KeyFor("budget", "daily:apiKey=red", time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC))
+	r.Observe([]counterproto.Add{{Key: other, Delta: 1}},
 		[]counterproto.Total{{Key: other, Total: 1}})
 	assert.Len(t, r.entries, 1, "a sent total whose window is long over is forgotten")
 }
@@ -117,8 +119,7 @@ func TestBudgetUsage_KeepsTotalsUntilSentAndResendsThemOnConnect(t *testing.T) {
 func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
-	spend := counterproto.KeyFor("budget", "a-1", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
-	labels := map[string]string{"budget": "daily"}
+	spend := counterproto.KeyFor("budget", "daily:all", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
 
 	sent := make(chan BudgetUsageMessage, 10)
 	release := make(chan struct{})
@@ -138,7 +139,7 @@ func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 		return nil
 	})
 
-	r.Observe([]counterproto.Add{{Key: spend, Delta: 1, Labels: labels}}, []counterproto.Total{{Key: spend, Total: 1}})
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}}, []counterproto.Total{{Key: spend, Total: 1}})
 	time.Sleep(50 * time.Millisecond) // the first send is now in flight
 	for total := 2.0; total <= 5; total++ {
 		r.Observe(nil, []counterproto.Total{{Key: spend, Total: total}})
@@ -160,7 +161,7 @@ func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 	}
 }
 
-func TestBudgetUsage_IgnoresUnlabelledCounters(t *testing.T) {
+func TestBudgetUsage_IgnoresCountersThatNameNoBudget(t *testing.T) {
 	now := time.Now()
 	r := usageReporter(&now)
 	spend := counterproto.KeyFor("budget", "a-1", time.Time{})
@@ -168,34 +169,24 @@ func TestBudgetUsage_IgnoresUnlabelledCounters(t *testing.T) {
 	assert.Empty(t, r.entries)
 }
 
-// Without a control plane nothing is sent, so nothing is kept for sending; the labels are
-// kept for the gateway's own budget usage. Counter IDs carry the budget; the control plane
-// gets the usage UUID.
-func TestBudgetUsage_StandaloneKeepsOnlyLabels(t *testing.T) {
+// Without a control plane nothing is sent, so nothing is kept for sending.
+func TestBudgetUsage_StandaloneKeepsNothing(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
 	r.sending = false
-	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	key := counterproto.KeyFor("budget", "spend-id/usage-1", window)
-	r.Observe([]counterproto.Add{{Key: key, Delta: 1, Labels: map[string]string{"budget": "team", "apiKey": "red"}}},
-		[]counterproto.Total{{Key: key, Total: 1}})
+	key := counterproto.KeyFor("budget", "team:apiKey=red", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	r.Observe([]counterproto.Add{{Key: key, Delta: 1}}, []counterproto.Total{{Key: key, Total: 1}})
 	assert.Empty(t, r.entries)
-	assert.Equal(t, map[string]map[string]string{"spend-id/usage-1": {"apiKey": "red"}}, r.Labels("team"))
-
-	r.Forget("team")
-	assert.Empty(t, r.Labels("team"))
 }
 
 func TestBudgetUsage_SendsTheUsageUUIDAndForgetsDeletedBudgets(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
 	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	gone := counterproto.KeyFor("budget", "spend-a/usage-1", window)
-	kept := counterproto.KeyFor("budget", "spend-b/usage-2", window)
-	r.Observe([]counterproto.Add{
-		{Key: gone, Delta: 1, Labels: map[string]string{"budget": "a"}},
-		{Key: kept, Delta: 2, Labels: map[string]string{"budget": "b"}},
-	}, []counterproto.Total{{Key: gone, Total: 1}, {Key: kept, Total: 2}})
+	gone := counterproto.KeyFor("budget", "a:all", window)
+	kept := counterproto.KeyFor("budget", "b:apiKey=red", window)
+	r.Observe([]counterproto.Add{{Key: gone, Delta: 1}, {Key: kept, Delta: 2}},
+		[]counterproto.Total{{Key: gone, Total: 1}, {Key: kept, Total: 2}})
 
 	r.Forget("a")
 	var s sentUsage
@@ -203,14 +194,15 @@ func TestBudgetUsage_SendsTheUsageUUIDAndForgetsDeletedBudgets(t *testing.T) {
 	require.Len(t, s.messages, 1)
 	require.Len(t, s.messages[0].Payload.Usages, 1)
 	assert.Equal(t, "b", s.messages[0].Payload.Usages[0].Budget)
-	assert.Equal(t, "usage-2", s.messages[0].Payload.Usages[0].UsageUUID)
+	assert.Equal(t, map[string]string{"apiKey": "red"}, s.messages[0].Payload.Usages[0].Usage)
+	assert.Equal(t, budgetspend.UsageUUID("b", []budgetspend.Value{{Type: "apiKey", Value: "red"}}), s.messages[0].Payload.Usages[0].UsageUUID)
 }
 
 func TestBudgetUsage_AReconnectDuringASendStillSendsTheSnapshot(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
-	spend := counterproto.KeyFor("budget", "a-1", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
-	r.Observe([]counterproto.Add{{Key: spend, Delta: 1, Labels: map[string]string{"budget": "daily"}}},
+	spend := counterproto.KeyFor("budget", "daily:all", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}},
 		[]counterproto.Total{{Key: spend, Total: 1}})
 
 	// The send goes out on a dying connection; the client reconnects (Resync) meanwhile.
@@ -229,15 +221,16 @@ func TestBudgetUsage_ReportsAnEnvironmentUsage(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
 	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	spend := counterproto.KeyFor("budget", "e-1", window)
-	r.Observe([]counterproto.Add{{Key: spend, Delta: 0.5, Labels: map[string]string{"budget": "per-environment", "environment": "production"}}},
+	values := []budgetspend.Value{{Type: "environment", Value: "production"}}
+	spend := counterproto.KeyFor("budget", budgetspend.CounterID("per-environment", budgetspend.Who(values)), window)
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 0.5}},
 		[]counterproto.Total{{Key: spend, Total: 2.5}})
 
 	s := &sentUsage{}
 	r.flush(s.send)
 	require.Len(t, s.messages, 1)
 	assert.Equal(t, []UsageEntry{{
-		Budget: "per-environment", PeriodStart: "2026-11-01", UsageUUID: "e-1",
+		Budget: "per-environment", PeriodStart: "2026-11-01", UsageUUID: budgetspend.UsageUUID("per-environment", values),
 		Usage: map[string]string{"environment": "production"}, Spent: "2.5",
 	}}, s.messages[0].Payload.Usages)
 }

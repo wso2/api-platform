@@ -163,7 +163,7 @@ func (l *EventListener) SetWebhookSecretHandler(h WebhookSecretEventHandler) {
 }
 
 // BudgetForgetter drops what this replica keeps for a deleted budget: the usage totals it
-// reports to the control plane and the usages' labels.
+// reports to the control plane.
 type BudgetForgetter interface {
 	Forget(budget string)
 }

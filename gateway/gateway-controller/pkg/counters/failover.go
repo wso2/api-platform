@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
 
@@ -34,8 +35,8 @@ import (
 const flushTimeout = 10 * time.Second
 
 // Failover is the Redis store that keeps counting in this controller's memory while Redis
-// cannot be reached, at start or later. Memory starts from the last totals Redis returned,
-// so a limit is not reset by an outage. Meanwhile it reconnects, waiting longer after each
+// cannot be reached, at start or later. Memory starts from the last totals read from Redis,
+// by this controller or by an engine (StartFrom), so a limit is not reset by an outage. Meanwhile it reconnects, waiting longer after each
 // failed attempt (counters.redis.retry_config). Once Redis is back, what was counted meanwhile is
 // added to it once and Redis is used again.
 //
@@ -43,7 +44,7 @@ const flushTimeout = 10 * time.Second
 // again after every controller has caught up; until then a controller sees only its own
 // engines' spend on top of the last totals.
 type Failover struct {
-	connect func(ctx context.Context) (*Redis, error)
+	connect func(ctx context.Context) (*counterstore.Redis, error)
 	retry   config.CountersRedisRetryConfig
 	logger  *slog.Logger
 	now     func() time.Time
@@ -51,13 +52,13 @@ type Failover struct {
 	sleep func(d time.Duration, stop <-chan struct{}) bool
 
 	mu           sync.Mutex
-	redis        *Redis // nil until the first connection
+	redis        *counterstore.Redis // nil until the first connection
 	down         bool
 	reconnecting bool
 	stop         chan struct{}
 	closed       bool
 
-	// last holds the latest total Redis returned for each key, and when it was read.
+	// last holds the latest total read from Redis for each key, and when it was heard of.
 	last map[counterproto.Key]memoryCounter
 	// queued are reports to add to Redis, in order, each under its own report ID so a
 	// report Redis applied before failing is not applied twice.
@@ -86,12 +87,12 @@ const failoverSource = "failover"
 // NewFailover connects to Redis and returns the store. When Redis cannot be reached it
 // still returns the store, counting in memory and reconnecting in the background.
 func NewFailover(cfg config.CountersRedisConfig, retention time.Duration, logger *slog.Logger) *Failover {
-	f := newFailover(func(context.Context) (*Redis, error) { return NewRedis(cfg, retention) }, cfg.Retry, retention, logger)
+	f := newFailover(func(context.Context) (*counterstore.Redis, error) { return counterstore.NewRedis(cfg, retention) }, cfg.Retry, retention, logger)
 	f.start()
 	return f
 }
 
-func newFailover(connect func(context.Context) (*Redis, error), retry config.CountersRedisRetryConfig, retention time.Duration, logger *slog.Logger) *Failover {
+func newFailover(connect func(context.Context) (*counterstore.Redis, error), retry config.CountersRedisRetryConfig, retention time.Duration, logger *slog.Logger) *Failover {
 	if retention <= 0 {
 		retention = DefaultRetention
 	}
@@ -165,6 +166,33 @@ func (f *Failover) Sync(ctx context.Context, source, reportID string, adds []cou
 	}
 	f.mu.Unlock()
 	return f.memoryTotals(keys), nil
+}
+
+// Redis is the store in Redis while it can be reached, and nil while this controller
+// counts in memory.
+func (f *Failover) Redis() *counterstore.Redis {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down {
+		return nil
+	}
+	return f.redis
+}
+
+// StartFrom takes totals an engine last read from Redis, where it counts itself while it
+// can reach it, as places to count from if this controller cannot reach Redis either. The
+// higher of the two readings is kept; whatever Redis answers replaces it.
+func (f *Failover) StartFrom(inRedis []counterproto.Total) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	for _, t := range inRedis {
+		total := t.Total
+		if known, ok := f.last[t.Key]; ok {
+			total = max(total, known.total)
+		}
+		f.last[t.Key] = memoryCounter{total: total, touched: now}
+	}
 }
 
 // Totals returns the matching counters: from Redis, or from memory while it cannot be

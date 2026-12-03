@@ -233,6 +233,11 @@ there as well.
 | SQL Server password | `gateway.controller.sqlserver.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/sqlserver` |
 | Redis password (shared counters, when `gateway.config.counters.redis.enabled`) | `gateway.controller.redis.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/redis` |
 
+The gateway runtime connects to the same Redis, so it gets the Redis password too: as the same env
+var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. In that case
+`config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
+for the controller.
+
 ```bash
 helm install gateway . \
   --set gateway.controller.encryptionKeys.enabled=true \

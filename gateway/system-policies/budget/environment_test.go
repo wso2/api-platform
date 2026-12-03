@@ -76,9 +76,9 @@ func TestEnvironmentFilterAndExemptionAreNamedOnly(t *testing.T) {
 	}
 }
 
-// The environment labels cost rows only when the route names one; a counter without it
-// keeps its ID.
-func TestCostLabelsCarryTheEnvironmentOnlyWhenSet(t *testing.T) {
+// The environment is part of a cost counter only when the route names one; a cost without it
+// keeps its control plane ID.
+func TestCostCountersCarryTheEnvironmentOnlyWhenSet(t *testing.T) {
 	p, _, _ := testPolicy(t)
 	mem := counters.NewMemory()
 	p.tracker = newTracker(mem)
@@ -90,17 +90,17 @@ func TestCostLabelsCarryTheEnvironmentOnlyWhenSet(t *testing.T) {
 		costLabelProject: "api-platform", costLabelAgent: "support-agent", costLabelLLMProvider: "openai",
 		costLabelModel: "gpt-4o", costLabelEnvironment: "production",
 	}
-	if got := mem.Labels(costKey(namespaceCost, with)); got[costLabelEnvironment] != "production" {
-		t.Fatalf("labels %v, want the environment", got)
+	if total, _ := mem.Total(costKey(namespaceCost, with)); total != 2 {
+		t.Fatalf("cost with the environment %v, want 2", total)
 	}
 	without := map[string]string{costLabelProject: "api-platform", costLabelAgent: "support-agent", costLabelLLMProvider: "openai", costLabelModel: "gpt-4o"}
-	if costID(without) == costID(with) {
-		t.Fatal("the environment does not change the counter's ID")
+	if budgetspend.CostID(without) == budgetspend.CostID(with) {
+		t.Fatal("the environment does not change the cost's ID")
 	}
 	sendWithUsage(t, p, call{provider: "openai", project: "api-platform", params: params},
 		"1", costStatusCalculated, usageStatusExtracted, "gpt-4o")
-	if got := mem.Labels(costKey(namespaceCost, without)); got == nil || got[costLabelEnvironment] != "" {
-		t.Fatalf("labels %v: the request without an environment carries one, or is not counted", got)
+	if total, _ := mem.Total(costKey(namespaceCost, without)); total != 1 {
+		t.Fatalf("cost without an environment %v, want 1: counted apart", total)
 	}
 }
 
@@ -128,8 +128,8 @@ func TestSeparateByEnvironment(t *testing.T) {
 	}
 }
 
-// A usage separated by environment is described to the control plane with the environment.
-func TestSeparateEnvironmentUsageLabels(t *testing.T) {
+// A usage separated by environment names the environment in its counters.
+func TestSeparateEnvironmentUsageIDs(t *testing.T) {
 	p, _, _ := testPolicy(t, budgetBody("per-environment", testBudgetUUID, "10", "day", "block", allProviders,
 		consumers(map[string]any{"type": "environment", "allocation": "separate"})))
 	mem := counters.NewMemory()
@@ -142,10 +142,10 @@ func TestSeparateEnvironmentUsageLabels(t *testing.T) {
 	if len(usages) != 1 {
 		t.Fatalf("usages %v", usages)
 	}
-	key := spendKey{spendID: budgetspend.SpendID("per-environment"), usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}
+	key := spendKey{budget: "per-environment", usage: usages[0].id, periodStart: periodStart(periodDay, wednesdayNoon)}
 	for _, counter := range []counters.Key{spendCounter(key), unpricedCounter(key)} {
-		if got := mem.Labels(counter); len(got) != 2 || got["budget"] != "per-environment" || got["environment"] != "production" {
-			t.Fatalf("%s labels %v, want budget and environment", counter.Namespace, got)
+		if want := "per-environment:environment=production"; counter.ID != want {
+			t.Fatalf("%s counter ID %s, want %s", counter.Namespace, counter.ID, want)
 		}
 	}
 }

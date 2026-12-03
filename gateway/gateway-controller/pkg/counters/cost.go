@@ -131,21 +131,17 @@ func (s *CostStore) addLocked(add counterproto.Add) {
 	if math.IsNaN(add.Delta) || math.IsInf(add.Delta, 0) || add.Delta <= 0 {
 		return
 	}
-	if len(add.Labels) == 0 {
-		s.logger.Debug("Cost add without labels ignored", slog.String("namespace", add.Key.Namespace))
+	// The counter's ID names what is known about the cost.
+	values, ok := budgetspend.ParseWho(add.Key.ID)
+	if !ok || len(values) == 0 {
+		s.logger.Debug("Cost add ignored: its counter names nothing", slog.String("namespace", add.Key.Namespace))
 		return
 	}
 	key := pendingKey{add.Key.ID, add.Key.Window}
 	p := s.pending[key]
 	if p == nil {
-		p = &pendingCost{}
+		p = &pendingCost{labels: budgetspend.Labels(values)}
 		s.pending[key] = p
-	}
-	if p.labels == nil {
-		p.labels = make(map[string]string, len(add.Labels))
-		for k, v := range add.Labels {
-			p.labels[k] = v
-		}
 	}
 	switch add.Key.Namespace {
 	case budgetspend.NamespaceCost:
@@ -176,25 +172,74 @@ func (s *CostStore) Take(max int) []CostRow {
 		if len(rows) >= max {
 			break
 		}
-		micros := int64(math.Round(p.cost * 1e6))
-		if micros == 0 && p.missing == 0 && p.unavailable == 0 {
+		row, ok := p.row(key)
+		if !ok {
 			continue
 		}
-		row := CostRow{
-			Month:   time.Unix(key.window, 0).UTC().Format(time.DateOnly),
-			CostKey: key.id, Micros: micros, MissingPriceRequests: p.missing, UsageUnavailableRequests: p.unavailable,
-			Project: p.labels["project"], Agent: p.labels["agent"], APIKey: p.labels["apiKey"],
-			User: p.labels["user"], LLMProvider: p.labels["llmProvider"], Model: p.labels["model"],
-			Environment: p.labels["environment"],
-		}
 		rows = append(rows, row)
-		p.cost -= float64(micros) / 1e6
+		p.cost -= float64(row.Micros) / 1e6
 		p.missing, p.unavailable = 0, 0
 		if math.Abs(p.cost) < remainderEpsilon {
 			delete(s.pending, key)
 		}
 	}
 	return rows
+}
+
+// row is the increment what is pending for key makes now: the cost in whole micro-dollars
+// and the unpriced counts. ok is false while that is nothing. A cost rounded up leaves a
+// negative remainder, which later cost makes up; it is never taken as an increment, or a
+// half micro-dollar would round back and forth without end.
+func (p *pendingCost) row(key pendingKey) (CostRow, bool) {
+	micros := max(int64(math.Round(p.cost*1e6)), 0)
+	if micros == 0 && p.missing == 0 && p.unavailable == 0 {
+		return CostRow{}, false
+	}
+	return CostRow{
+		Month:   time.Unix(key.window, 0).UTC().Format(time.DateOnly),
+		CostKey: budgetspend.CostID(p.labels), Micros: micros, MissingPriceRequests: p.missing, UsageUnavailableRequests: p.unavailable,
+		Project: p.labels["project"], Agent: p.labels["agent"], APIKey: p.labels["apiKey"],
+		User: p.labels["user"], LLMProvider: p.labels["llmProvider"], Model: p.labels["model"],
+		Environment: p.labels["environment"],
+	}, true
+}
+
+// CostIncrements turns the cost waiting in counters, as Redis keeps it, into at most max
+// rows, and lists what those rows take from each counter. The rows are made as
+// CostStore.Take makes them.
+func CostIncrements(unsent []counterproto.Total, maxRows int, logger *slog.Logger) (rows []CostRow, taken []counterproto.Add) {
+	waiting := NewCostStore(logger)
+	for _, t := range unsent {
+		if t.Total > 0 { // a negative remainder waits for later cost
+			waiting.addLocked(counterproto.Add{Key: t.Key, Delta: t.Total})
+		}
+	}
+	for key, p := range waiting.pending {
+		if len(rows) >= maxRows {
+			break
+		}
+		row, ok := p.row(key)
+		if !ok {
+			continue
+		}
+		rows = append(rows, row)
+		for _, part := range []struct {
+			namespace string
+			amount    float64
+		}{
+			{budgetspend.NamespaceCost, float64(row.Micros) / 1e6},
+			{budgetspend.NamespaceCostMissingPrice, float64(row.MissingPriceRequests)},
+			{budgetspend.NamespaceCostUsageUnavailable, float64(row.UsageUnavailableRequests)},
+		} {
+			if part.amount != 0 {
+				taken = append(taken, counterproto.Add{
+					Key:   counterproto.Key{Namespace: part.namespace, ID: key.id, Window: key.window},
+					Delta: part.amount,
+				})
+			}
+		}
+	}
+	return rows, taken
 }
 
 // Totals returns nothing: cost is not kept as running totals.

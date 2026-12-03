@@ -229,14 +229,11 @@ func (p *BudgetSystemPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
-// admitted is one usage a request was admitted against, in the period it was admitted
-// in, with the labels that describe it to the control plane.
+// admitted is one usage a request was admitted against, in the period it was admitted in.
 type admitted struct {
 	spendKey
-	labels map[string]string
-	// budget and budgetUUID name the budget it was admitted under, so a charge that arrives
-	// after the budget was deleted (or made again) is not counted against its name.
-	budget     string
+	// budgetUUID is the budget it was admitted under, so a charge that arrives after the
+	// budget was deleted (or made again) is not counted against its name.
 	budgetUUID uuid.UUID
 }
 
@@ -312,8 +309,7 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		start := periodStart(b.period, now)
 		used := false
 		for _, a := range usages {
-			key := admitted{spendKey: spendKey{spendID: b.spendID, usage: a.id, periodStart: start}, labels: a.labels(b.name),
-				budget: b.name, budgetUUID: b.uuid}
+			key := admitted{spendKey: spendKey{budget: b.name, usage: a.id, periodStart: start}, budgetUUID: b.uuid}
 			keys = append(keys, key)
 			if b.action == actionBlock && p.tracker.spentIn(key.spendKey) >= b.blockPoint() {
 				used = true

@@ -59,9 +59,10 @@ type Service struct {
 	// pusher pushes this gateway's own budgets to the control plane; nil until
 	// SetResourcePusher.
 	pusher utils.ResourcePusher
-	// counters and labels hold budget spend; nil until SetSpend (budgets off).
+	// counters hold budget spend; nil until SetSpend (budgets off). reported keeps the
+	// totals reported to the control plane; nil when none are.
 	counters CounterStore
-	labels   UsageLabels
+	reported UsageForgetter
 	now      func() time.Time
 }
 
@@ -71,18 +72,17 @@ type CounterStore interface {
 	Delete(ctx context.Context, namespace, idPrefix string) error
 }
 
-// UsageLabels knows the values of the usages this gateway has served.
-type UsageLabels interface {
-	// Labels returns the values of each usage of the budget, by counter ID.
-	Labels(budget string) map[string]map[string]string
+// UsageForgetter keeps usage totals to report.
+type UsageForgetter interface {
 	// Forget drops what is kept for a deleted budget.
 	Forget(budget string)
 }
 
-// SetSpend wires the counter store budget spend is kept in, and what names usages:
-// the budget usage reads them, and deleting a budget clears its spend.
-func (s *Service) SetSpend(counters CounterStore, labels UsageLabels) {
-	s.counters, s.labels = counters, labels
+// SetSpend wires the counter store budget spend is kept in and, when it is reported,
+// what keeps the totals to report: the budget usage reads spend, and deleting a budget
+// clears it.
+func (s *Service) SetSpend(counters CounterStore, reported UsageForgetter) {
+	s.counters, s.reported = counters, reported
 }
 
 // spendTimeout bounds reading or clearing spend in the counter store.
@@ -100,8 +100,8 @@ var spendSweepDelay = 5 * time.Second
 // budget of that name exists again by then. With a shared store this clears the name's
 // spend for every gateway sharing it.
 func (s *Service) clearSpend(name string, log *slog.Logger) {
-	if s.labels != nil {
-		s.labels.Forget(name)
+	if s.reported != nil {
+		s.reported.Forget(name)
 	}
 	if s.counters == nil {
 		return
@@ -111,8 +111,8 @@ func (s *Service) clearSpend(name string, log *slog.Logger) {
 		if _, err := s.db.GetConfigByKindAndHandle(models.KindBudget, name); err == nil {
 			return // made again: its spend is its own now
 		}
-		if s.labels != nil {
-			s.labels.Forget(name)
+		if s.reported != nil {
+			s.reported.Forget(name)
 		}
 		s.deleteSpend(name, log)
 	})
@@ -131,8 +131,7 @@ func (s *Service) deleteSpend(name string, log *slog.Logger) {
 
 // UsageEntry is one usage's spend in the current period.
 type UsageEntry struct {
-	// Usage holds the values it is separated by; empty when shared, or when this
-	// gateway has not served it.
+	// Usage holds the values it is separated by; empty when shared.
 	Usage    map[string]string
 	Spent    float64
 	Unpriced int64
@@ -209,7 +208,8 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 	row := func(id string) *UsageEntry {
 		a := byID[id]
 		if a == nil {
-			a = &UsageEntry{Usage: map[string]string{}}
+			_, values, _ := budgetspend.ParseCounterID(id)
+			a = &UsageEntry{Usage: budgetspend.Labels(values)}
 			byID[id] = a
 		}
 		return a
@@ -224,15 +224,8 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 			row(t.Key.ID).Unpriced += int64(t.Total)
 		}
 	}
-	var labels map[string]map[string]string
-	if s.labels != nil && len(byID) > 0 {
-		labels = s.labels.Labels(cfg.Handle)
-	}
 	ids := make([]string, 0, len(byID))
 	for id := range byID {
-		if values, ok := labels[id]; ok {
-			byID[id].Usage = values
-		}
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool {

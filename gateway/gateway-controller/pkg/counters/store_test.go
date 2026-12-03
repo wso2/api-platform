@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/counterstore/storetest"
 )
 
 var (
@@ -39,7 +41,7 @@ func stores(t *testing.T) map[string]Store {
 	t.Helper()
 	return map[string]Store{
 		"memory": NewMemory(0),
-		"redis":  newRedisWithBackend(newMockRedis(), "test:", time.Hour),
+		"redis":  counterstore.NewRedisWithBackend(storetest.New(), "test:", time.Hour),
 	}
 }
 
@@ -92,15 +94,15 @@ func TestStoreKeepsKeysApart(t *testing.T) {
 }
 
 func TestRedisKeysExpireAfterRetention(t *testing.T) {
-	mock := newMockRedis()
-	store := newRedisWithBackend(mock, "test:", time.Hour)
+	mock := storetest.New()
+	store := counterstore.NewRedisWithBackend(mock, "test:", time.Hour)
 	key := counterproto.KeyFor("budget", "alice", november)
 
 	_, err := store.Sync(context.Background(), "e", "r1", []counterproto.Add{{Key: key, Delta: 1}}, nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, time.Hour, mock.ttl(store.key(key)), "the script sets the retention as the counter's expiry")
-	mock.advance(time.Hour + time.Second)
+	assert.Equal(t, time.Hour, mock.TTL(store.Key(key)), "the script sets the retention as the counter's expiry")
+	mock.Advance(time.Hour + time.Second)
 	totals, err := store.Sync(context.Background(), "e", "", nil, []counterproto.Key{key})
 	require.NoError(t, err)
 	assert.Equal(t, 0.0, totals[0].Total)

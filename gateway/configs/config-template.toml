@@ -1013,16 +1013,16 @@ max_body_bytes = 16777216
 # =============================================================================
 # AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
 # =============================================================================
-# Budget spend is kept in the shared counters ([counters]). Cost tracking is not: the
-# gateway-controller keeps what it counted only in process memory (never in Redis or the
-# controller database) until the control plane acknowledges it. It sends the increments
-# over the control-plane connection about every second (batches of at most 500 keys, one in
-# flight, resent unchanged if no acknowledgement arrives within 10 s) and releases them when
-# acknowledged. While the control plane is unreachable the data stays in memory (a warning
-# once a minute while more than 100000 keys wait). A graceful stop spends up to 3 s sending
-# what is pending and waiting for its acknowledgement; a crash, or a stop while the control
-# plane is unreachable, loses what was not yet acknowledged. Without a control plane token, or against a control plane that does not
-# acknowledge, nothing is released and the data stays in memory.
+# Budget spend and AI cost are counted in the shared counters ([counters]). With Redis, AI
+# cost waits there until the control plane acknowledges it, and one of the
+# gateway-controllers sharing it sends it. Without Redis, or while a policy engine cannot
+# reach it, the gateway-controller keeps it only in process memory (never in its database):
+# a crash, or a stop while the control plane is unreachable, loses it. Either way the
+# increments go over the control-plane connection about every second (batches of at most 500
+# keys, one in flight, resent unchanged if not acknowledged within 10 s) and are released
+# when acknowledged. In memory, a warning appears once a minute while more than 100000 keys
+# wait, and a graceful stop spends up to 3 s sending them. Without a control plane token, or
+# against a control plane that does not acknowledge, nothing is released.
 [ai_cost_management.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,
@@ -1040,53 +1040,46 @@ enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED" "false" }}'
 # SHARED COUNTERS CONFIGURATION
 # =============================================================================
 [counters]
-# Counters any policy can use (sdk/core/counters), kept by the gateway-controller and
-# synced with its policy engines; budgets keep their spend in them. A policy engine
-# connects to sync them only once a policy uses a counter. The AI cost counters of cost
-# tracking are not kept here (see [ai_cost_management.tracking]).
-# How long a counter is kept after its last add (gateway-controller).
+# Counters any policy can use (sdk/core/counters); budgets keep their spend in them and
+# cost tracking its AI cost. A policy engine syncs them once a policy uses one: with Redis
+# when [counters.redis] is enabled, otherwise through the gateway-controller.
+# How long a counter is kept after its last add.
 retention = "960h"
 # How long a counter keeps being synced after a policy engine last used it. Longer keeps
 # totals fresh across pauses in traffic; shorter means fewer reads (policy engine).
 idle_timeout = "10m"
 
-# The policy engine's stream to the gateway-controller that carries the sync. The timeouts
-# and reconnect delays mean what they do in [policy_engine.xds] above, with the same
-# defaults; the TLS identity is the xDS one. Reconnect attempts go on until the controller
-# is back (policy engine).
+# Without Redis, or while it cannot be reached, the sync goes over a stream to the
+# gateway-controller on the xDS server, with the timeouts, reconnect delays (at most 5m)
+# and TLS identity of [policy_engine.xds] above (policy engine).
 [counters.sync]
 # How often spend is reported and totals are read. Shorter means other gateways see spend
-# sooner, so a budget is overspent less, at the cost of more requests to the controller.
+# sooner, so a budget is overspent less, at the cost of more requests to Redis or the
+# controller.
 interval = "1s"
-connect_timeout = "10s"
-request_timeout = "5s"
-initial_reconnect_delay = "1s"
-# At most 5m: the gateway-controller remembers an applied report for 10 minutes so a resend
-# is not counted twice.
-max_reconnect_delay = "60s"
 
 [counters.redis]
 # Without Redis the counters live in the gateway-controller's memory: shared only by its
-# own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway sharing
-# it sees the same totals. Only gateway-controllers connect to it. Redis holds budget spend
-# only; AI cost is never written to it.
+# own policy engines and lost on restart. With Redis (or Valkey), every gateway sharing it
+# sees the same totals. Policy engines and gateway-controllers both connect, with these
+# settings. Unsent AI cost waits there: keep persistence on and eviction off.
 # Counters are keyed by budget name under key_prefix. Gateways of one organization share a
 # prefix; gateways of different organizations must not share a Redis with the same prefix
 # (the same budget name would add up across them), so give each organization its own.
+# The braces of the default prefix keep every key in one Redis Cluster slot.
 enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
 address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
 username = '{{ env "APIP_GW_COUNTERS_REDIS_USERNAME" "" }}'
 password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
 db = 0
-key_prefix = "apip:counters:"
+key_prefix = "{apip}:"
 tls = false
 dial_timeout = "5s"
 
-# Reconnect while Redis cannot be reached, at start or later. Meanwhile the counters are
-# kept in the gateway-controller's memory, from the last totals Redis returned, and what
-# was counted is added to Redis once it is back. The wait before each attempt starts at
-# initial_duration and is multiplied by progression_factor after every attempt, up to
-# max_duration; attempts go on until Redis is back.
+# Reconnect while Redis cannot be reached, at start or later. Meanwhile policy engines sync
+# through the gateway-controller, and a controller that cannot reach Redis either counts in
+# memory and adds that to Redis once it is back. The wait starts at initial_duration and is
+# multiplied by progression_factor after every attempt, up to max_duration.
 [counters.redis.retry_config]
 # Wait before the first attempt
 initial_duration = "1s"

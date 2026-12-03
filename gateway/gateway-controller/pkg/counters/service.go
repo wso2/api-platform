@@ -19,6 +19,7 @@
 package counters
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -26,6 +27,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/encoding"
 
+	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/tlsauth"
 )
@@ -36,11 +38,16 @@ func init() {
 	encoding.RegisterCodec(counterproto.Codec{})
 }
 
-// Observer is told of every applied report: its adds, with the labels the engine gave
-// them, and the totals returned. Budgets use it to report spend per usage to the
+// Observer is told of every counted request: its adds and the totals returned. Budgets use it to report spend per usage to the
 // control plane. It must not block.
 type Observer interface {
 	Observe(adds []counterproto.Add, totals []counterproto.Total)
+}
+
+// outageStore is a Store that, while it cannot reach Redis, counts from the totals last
+// read there, by itself or by an engine.
+type outageStore interface {
+	StartFrom(inRedis []counterproto.Total)
 }
 
 // service serves the counter stream.
@@ -68,9 +75,8 @@ func Register(server *grpc.Server, store Store, allowed map[string]bool, observe
 	}, s)
 }
 
-// sync answers each SyncRequest with the totals of its keys, after applying its adds.
-// When the store fails, the response is not OK and carries no ReportID, so the engine
-// keeps the adds and sends them again.
+// sync answers each SyncRequest with the totals of its counters, after counting its adds.
+// When the store fails, the response is not OK, so the engine sends the request again.
 func (s *service) sync(_ any, stream grpc.ServerStream) error {
 	ctx := stream.Context()
 	if s.allowed != nil {
@@ -86,29 +92,42 @@ func (s *service) sync(_ any, stream grpc.ServerStream) error {
 			}
 			return err
 		}
-		resp := &counterproto.SyncResponse{}
-		if len(req.Adds) == 0 && len(req.Keys) == 0 {
-			// An idle engine: nothing to apply or read, so the store is not called.
-			resp.OK = true
-			if err := stream.SendMsg(resp); err != nil {
-				return err
-			}
-			continue
-		}
-		totals, err := s.store.Sync(ctx, req.Source, req.ReportID, req.Adds, req.Keys)
-		if err != nil {
-			s.logger.Error("Failed to sync counters", slog.String("source", req.Source),
-				slog.String("report_id", req.ReportID), slog.Any("error", err))
-		} else {
-			resp.OK = true
-			resp.ReportID = req.ReportID
-			resp.Totals = totals
-			if s.observer != nil {
-				s.observer.Observe(req.Adds, totals)
-			}
-		}
-		if err := stream.SendMsg(resp); err != nil {
+		if err := stream.SendMsg(s.count(ctx, req)); err != nil {
 			return err
 		}
 	}
 }
+
+// count counts a request in the store and answers it.
+func (s *service) count(ctx context.Context, req *counterproto.SyncRequest) *counterproto.SyncResponse {
+	resp := &counterproto.SyncResponse{ID: req.ID}
+	if len(req.Counters) == 0 {
+		// Nothing to count or read, so the store is not called.
+		resp.OK = true
+		return resp
+	}
+	adds, keys, unreadable := req.Parts(readBack)
+	for _, text := range unreadable {
+		// Sending it again would not help, so the rest is counted without it.
+		s.logger.Error("Counter ignored: its key cannot be read", slog.String("key", text))
+	}
+	source, number := counterproto.SplitID(req.ID)
+	if store, ok := s.store.(outageStore); ok {
+		if inRedis := req.InRedis(); len(inRedis) > 0 {
+			store.StartFrom(inRedis)
+		}
+	}
+	totals, err := s.store.Sync(ctx, source, number, adds, keys)
+	if err != nil {
+		s.logger.Error("Failed to sync counters", slog.String("request", req.ID), slog.Any("error", err))
+		return resp
+	}
+	if s.observer != nil {
+		s.observer.Observe(adds, totals)
+	}
+	return counterproto.Counted(req.ID, totals)
+}
+
+// readBack reports whether an engine reads a counter's total: AI cost counters are only
+// added to.
+func readBack(key counterproto.Key) bool { return !budgetspend.IsCostNamespace(key.Namespace) }

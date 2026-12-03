@@ -188,7 +188,7 @@ func (cp *stubCP) handle(sc *stubConn, m CostReportMessage, body string) bool {
 func (cp *stubCP) total(key string) int64 {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
-	return cp.micros[key]
+	return cp.micros[costKeyOf(key)]
 }
 
 func (cp *stubCP) receipts() []stubReceipt {
@@ -329,19 +329,27 @@ var costMonth = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 var costReportCounter atomic.Int64
 
-// addCost adds micros of cost, and optionally missing-price requests, for key id the way the
-// engine's report does.
+// costValuesOf is what is known about the cost a test calls id.
+func costValuesOf(id string) []budgetspend.Value {
+	return []budgetspend.Value{{Type: "agent", Value: "support-" + id}, {Type: "llmProvider", Value: "openai"}, {Type: "model", Value: "gpt-4o"}}
+}
+
+// costKeyOf is the key the control plane knows that cost by.
+func costKeyOf(id string) string { return budgetspend.CostID(budgetspend.Labels(costValuesOf(id))) }
+
+// addCost adds micros of cost, and optionally missing-price requests, for the cost id the way
+// the engine's report does.
 func addCost(t testing.TB, s *counters.CostStore, id string, micros int64, missing int) {
 	t.Helper()
-	labels := map[string]string{"llmProvider": "openai", "model": "gpt-4o", "agent": "support-" + id}
+	counter := budgetspend.Who(costValuesOf(id))
 	adds := []counterproto.Add{{
-		Key:   counterproto.KeyFor(budgetspend.NamespaceCost, id, costMonth),
-		Delta: float64(micros) / 1e6, Labels: labels,
+		Key:   counterproto.KeyFor(budgetspend.NamespaceCost, counter, costMonth),
+		Delta: float64(micros) / 1e6,
 	}}
 	if missing > 0 {
 		adds = append(adds, counterproto.Add{
-			Key:   counterproto.KeyFor(budgetspend.NamespaceCostMissingPrice, id, costMonth),
-			Delta: float64(missing), Labels: labels,
+			Key:   counterproto.KeyFor(budgetspend.NamespaceCostMissingPrice, counter, costMonth),
+			Delta: float64(missing),
 		})
 	}
 	_, err := s.Sync(context.Background(), "engine", fmt.Sprintf("r%d", costReportCounter.Add(1)), adds, nil)
@@ -431,7 +439,7 @@ func TestCostReport_LostAckResendGetsDuplicate(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Equal(t, got[0].seq, got[1].seq)
 	assert.Equal(t, int64(2_000_000), cp.total("k1"))
-	assert.Equal(t, uint64(1), cp.missing["k1"])
+	assert.Equal(t, uint64(1), cp.missing[costKeyOf("k1")])
 	assert.Contains(t, rig.logs.String(), "status=duplicate")
 }
 
@@ -537,7 +545,7 @@ func TestCostReport_CostAddedWhileInFlightIsNotLostOrDoubled(t *testing.T) {
 	require.Eventually(t, rig.drained, 10*time.Second, 10*time.Millisecond)
 	assert.Equal(t, want.Load(), cp.total("shared"))
 	cp.mu.Lock()
-	assert.Equal(t, uint64(600), cp.missing["shared"])
+	assert.Equal(t, uint64(600), cp.missing[costKeyOf("shared")])
 	assert.Zero(t, cp.overlap)
 	cp.mu.Unlock()
 }
@@ -874,10 +882,9 @@ func TestCostReport_WireShape(t *testing.T) {
 func TestBudgetUsage_MessageHasNoCosts(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
-	spend := counterproto.KeyFor("budget", "a-1", costMonth)
-	cost := counterproto.KeyFor(budgetspend.NamespaceCost, "c-1", costMonth)
-	labels := map[string]string{"budget": "daily", "llmProvider": "openai"}
-	r.Observe([]counterproto.Add{{Key: spend, Delta: 1, Labels: labels}, {Key: cost, Delta: 1, Labels: labels}},
+	spend := counterproto.KeyFor("budget", "daily:all", costMonth)
+	cost := counterproto.KeyFor(budgetspend.NamespaceCost, "llmProvider=openai", costMonth)
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}, {Key: cost, Delta: 1}},
 		[]counterproto.Total{{Key: spend, Total: 1}, {Key: cost, Total: 9}})
 	var raw []byte
 	r.flush(func(b []byte) error { raw = b; return nil })

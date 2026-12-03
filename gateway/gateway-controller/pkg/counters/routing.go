@@ -26,16 +26,6 @@ import (
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 )
 
-// isCostNamespace reports whether namespace holds AI cost counters: kept in this
-// controller only, never in the shared store.
-func isCostNamespace(namespace string) bool {
-	switch namespace {
-	case budgetspend.NamespaceCost, budgetspend.NamespaceCostMissingPrice, budgetspend.NamespaceCostUsageUnavailable:
-		return true
-	}
-	return false
-}
-
 // Routing sends the AI cost counters to the controller-local pending accumulator (memory
 // only) and every other counter (budget spend) to the configured store (Redis or memory).
 // Cost never reaches the shared store, and a failure of the shared store never reaches cost.
@@ -56,14 +46,14 @@ func (r *Routing) Sync(ctx context.Context, source, reportID string, adds []coun
 	var sharedAdds, costAdds []counterproto.Add
 	var sharedKeys, costKeys []counterproto.Key
 	for _, a := range adds {
-		if isCostNamespace(a.Key.Namespace) {
+		if budgetspend.IsCostNamespace(a.Key.Namespace) {
 			costAdds = append(costAdds, a)
 		} else {
 			sharedAdds = append(sharedAdds, a)
 		}
 	}
 	for _, k := range keys {
-		if isCostNamespace(k.Namespace) {
+		if budgetspend.IsCostNamespace(k.Namespace) {
 			costKeys = append(costKeys, k)
 		} else {
 			sharedKeys = append(sharedKeys, k)
@@ -89,6 +79,14 @@ func (r *Routing) Sync(ctx context.Context, source, reportID string, adds []coun
 	return totals, nil
 }
 
+// StartFrom passes the totals an engine last read from Redis to the shared store, if it
+// has a use for them.
+func (r *Routing) StartFrom(inRedis []counterproto.Total) {
+	if shared, ok := r.shared.(outageStore); ok {
+		shared.StartFrom(inRedis)
+	}
+}
+
 // Totals reads from the store that holds namespace.
 func (r *Routing) Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error) {
 	return r.storeOf(namespace).Totals(ctx, namespace, idPrefix)
@@ -105,7 +103,7 @@ func (r *Routing) Close() error {
 }
 
 func (r *Routing) storeOf(namespace string) Store {
-	if isCostNamespace(namespace) {
+	if budgetspend.IsCostNamespace(namespace) {
 		return r.cost
 	}
 	return r.shared

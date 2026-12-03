@@ -215,10 +215,10 @@ func (s *APIServer) budgetWithUsage(cfg *models.StoredConfig, log *slog.Logger) 
 	return budgetResponse(cfg, usage)
 }
 
-// SetBudgetSpend wires the counter store budget spend is kept in and what names its
-// usages, for the budget usage and for clearing a deleted budget's spend.
-func (s *APIServer) SetBudgetSpend(counters budget.CounterStore, labels budget.UsageLabels) {
-	s.budgetService.SetSpend(counters, labels)
+// SetBudgetSpend wires the counter store budget spend is kept in and what keeps its
+// totals to report, for the budget usage and for clearing a deleted budget's spend.
+func (s *APIServer) SetBudgetSpend(counters budget.CounterStore, reported budget.UsageForgetter) {
+	s.budgetService.SetSpend(counters, reported)
 }
 
 // Budget usage page bounds, as the control plane's.

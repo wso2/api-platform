@@ -21,12 +21,10 @@ package budget
 import (
 	"fmt"
 	"log/slog"
-	"net/url"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 
 	"cel.dev/cel-go/cel"
@@ -106,11 +104,9 @@ type resourceSource interface {
 // budget is one active budget, ready to match requests.
 type budget struct {
 	uuid uuid.UUID
-	name string
-	// spendID roots the budget's usage IDs: a UUIDv5 of its name, so the same budget on
-	// every gateway counts against one total whatever UUID each gateway gave it, and the
-	// shared store's keys hold no names.
-	spendID uuid.UUID
+	// name keys the budget's counters, so the same budget on every gateway counts against
+	// one total whatever UUID each gateway gave it.
+	name    string
 	amount  float64
 	limit   string // the amount as written, for refusals
 	period  string
@@ -175,30 +171,12 @@ type allocated struct {
 	value     string
 }
 
-// usage is one usage a request is charged to: its UUID and the values it is
-// separated by (none for a shared budget).
+// usage is one usage a request is charged to: the part of its counters' IDs that says
+// whose it is, and the values it is separated by (none for a shared budget).
 type usage struct {
 	id     string
 	values []allocated
 }
-
-// labels describe the usage for the control plane: the budget's name and the
-// allocated values, by type ("agent" is project/agent). A second value of the same type
-// gets a numbered key ("attribute.2").
-func (a usage) labels(budgetName string) map[string]string {
-	out := map[string]string{labelBudget: budgetName}
-	for _, v := range a.values {
-		key := v.valueType
-		for n := 2; out[key] != ""; n++ {
-			key = v.valueType + "." + strconv.Itoa(n)
-		}
-		out[key] = v.value
-	}
-	return out
-}
-
-// labelBudget is the label naming an usage's budget.
-const labelBudget = "budget"
 
 // matches reports whether the budget covers the request, and the usages it charges:
 // one when nothing is separate, otherwise one per combination of separate values.
@@ -251,22 +229,18 @@ func (b *budget) matches(provider string, who caller, activation func() map[stri
 
 	usages := make([]usage, 0, len(combinations))
 	for _, combination := range combinations {
-		usages = append(usages, usage{id: b.usageUUID(combination), values: combination})
+		usages = append(usages, usage{id: usageID(combination), values: combination})
 	}
 	return usages, true
 }
 
-// usageUUID is the UUIDv5, under the budget's spendID, of the allocated values sorted
-// by type (stable, so consumers keep their order) and written type=value, percent-encoded,
-// joined by "|". A shared budget has the UUID of the empty name.
-func (b *budget) usageUUID(values []allocated) string {
-	sorted := append([]allocated{}, values...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].valueType < sorted[j].valueType })
-	parts := make([]string, len(sorted))
-	for i, v := range sorted {
-		parts[i] = v.valueType + "=" + url.QueryEscape(v.value)
+// usageID writes the allocated values as budgetspend names whose a counter is.
+func usageID(values []allocated) string {
+	list := make([]budgetspend.Value, len(values))
+	for i, v := range values {
+		list[i] = budgetspend.Value{Type: v.valueType, Value: v.value}
 	}
-	return uuid.NewSHA1(b.spendID, []byte(strings.Join(parts, "|"))).String()
+	return budgetspend.Who(list)
 }
 
 // evalBool runs a condition. An error, such as a missing claim, or a non-bool is false.
@@ -435,7 +409,6 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 	if b.name == "" {
 		return nil, fmt.Errorf("name is required")
 	}
-	b.spendID = budgetspend.SpendID(b.name)
 	switch b.period {
 	case periodDay, periodWeek, periodMonth:
 	default:

@@ -3405,7 +3405,7 @@ One usage's spend this period
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|usage|object|true|none|The allocated values, e.g. {"apiKey":"team-red"}; empty when shared, or when this gateway has not served the usage|
+|usage|object|true|none|The allocated values, e.g. {"apiKey":"team-red"}; empty when shared|
 |» **additionalProperties**|string|false|none|none|
 |spent|string|true|none|USD|
 |unpricedRequests|integer(int64)|true|none|none|

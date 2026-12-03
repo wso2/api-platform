@@ -4153,8 +4153,7 @@ paths:
       description: >-
         The budget's spend in the current period, one row per usage, highest spend
         first: the same as the control plane's budget usage. Totals include every gateway
-        sharing the counter store; an usage's values are known once this gateway has
-        served it, and are empty otherwise (and for a shared usage).
+        sharing the counter store; a shared usage has no values.
       operationId: getBudgetUsage
       x-basicauth-roles: [admin]
       tags:
@@ -6617,8 +6616,7 @@ components:
         usage:
           type: object
           description: >-
-            The allocated values, e.g. {"apiKey":"team-red"}; empty when shared, or when this
-            gateway has not served the usage
+            The allocated values, e.g. {"apiKey":"team-red"}; empty when shared
           additionalProperties:
             type: string
         spent:

@@ -28,15 +28,15 @@ import (
 	"time"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
-// DefaultRetention is how long a counter is kept after its last add when the
-// configuration gives none.
-const DefaultRetention = 40 * 24 * time.Hour
-
-// appliedReportTTL is how long a ReportID is remembered so a resent report is not
-// applied twice. Engines resend within seconds.
-const appliedReportTTL = 10 * time.Minute
+// DefaultRetention and appliedReportTTL are those of the Redis store, so the memory
+// stores behave like it.
+const (
+	DefaultRetention = counterstore.DefaultRetention
+	appliedReportTTL = counterstore.AppliedReportTTL
+)
 
 // Store applies reported adds and returns totals.
 type Store interface {

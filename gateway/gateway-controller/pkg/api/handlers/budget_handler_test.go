@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,13 +216,17 @@ func TestConfigDumpListsBudgets(t *testing.T) {
 	assert.NotNil(t, budgets[1].Id)
 }
 
-// fakeLabels names usages as the usage reporter does.
-type fakeLabels struct {
-	byBudget map[string]map[string]map[string]string
+// fakeReported records the deleted budgets the usage reporter is told to forget.
+type fakeReported struct {
+	mu        sync.Mutex
+	forgotten []string
 }
 
-func (f *fakeLabels) Labels(b string) map[string]map[string]string { return f.byBudget[b] }
-func (f *fakeLabels) Forget(b string)                              { delete(f.byBudget, b) }
+func (f *fakeReported) Forget(b string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, b)
+}
 
 // The budget shows its spend this period, its usage lists each usage highest first,
 // and deleting it clears its spend, so a budget made again under its name starts at $0.
@@ -229,18 +234,17 @@ func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
 	server := newBudgetTestServer(t)
 	store := counters.NewMemory(0)
 	prefix := budgetspend.CounterIDPrefix("research-team-monthly")
-	labels := &fakeLabels{byBudget: map[string]map[string]map[string]string{
-		"research-team-monthly": {prefix + "a": {"attribute": "alice@wso2.com"}},
-	}}
-	server.SetBudgetSpend(store, labels)
+	alice, bob := prefix+"attribute=alice@wso2.com", prefix+"attribute=bob@wso2.com"
+	reported := &fakeReported{}
+	server.SetBudgetSpend(store, reported)
 	require.Equal(t, http.StatusCreated, postBudget(server, testBudgetBody).Code)
 
 	month := budgetspend.PeriodStart("month", time.Now())
 	adds := []counterproto.Add{
-		{Key: counterproto.KeyFor("budget", prefix+"a", month), Delta: 1.5},
-		{Key: counterproto.KeyFor("budget", prefix+"b", month), Delta: 2.25},
-		{Key: counterproto.KeyFor("budget-unpriced", prefix+"b", month), Delta: 3},
-		{Key: counterproto.KeyFor("budget", prefix+"a", month.AddDate(0, -1, 0)), Delta: 100}, // last month
+		{Key: counterproto.KeyFor("budget", alice, month), Delta: 1.5},
+		{Key: counterproto.KeyFor("budget", bob, month), Delta: 2.25},
+		{Key: counterproto.KeyFor("budget-unpriced", bob, month), Delta: 3},
+		{Key: counterproto.KeyFor("budget", alice, month.AddDate(0, -1, 0)), Delta: 100}, // last month
 	}
 	_, err := store.Sync(context.Background(), "engine-1", "r1", adds, nil)
 	require.NoError(t, err)
@@ -264,7 +268,7 @@ func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
 	assert.Equal(t, 2, page.Total)
 	require.Len(t, page.Usages, 1)
 	assert.Equal(t, "2.25", page.Usages[0].Spent, "highest spend first")
-	assert.Empty(t, page.Usages[0].Usage, "values not known on this gateway")
+	assert.Equal(t, map[string]string{"attribute": "bob@wso2.com"}, page.Usages[0].Usage, "named from its counter")
 
 	bad := 101
 	rec = httptest.NewRecorder()
@@ -277,7 +281,9 @@ func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
 	left, err := store.Totals(context.Background(), "budget", prefix)
 	require.NoError(t, err)
 	assert.Empty(t, left, "the deleted budget's spend is cleared")
-	assert.Empty(t, labels.byBudget, "and its usage names")
+	reported.mu.Lock()
+	assert.Contains(t, reported.forgotten, "research-team-monthly", "and the totals to report")
+	reported.mu.Unlock()
 
 	require.Equal(t, http.StatusCreated, postBudget(server, testBudgetBody).Code)
 	rec = httptest.NewRecorder()

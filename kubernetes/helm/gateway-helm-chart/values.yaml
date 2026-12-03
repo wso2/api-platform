@@ -776,31 +776,28 @@ gateway:
 
     # Shared counters ([counters]) any policy can use; budgets keep their spend in them.
     counters:
-      # How long a counter is kept after its last add (gateway-controller).
+      # How long a counter is kept after its last add.
       retention: 960h
       # How long a counter keeps being synced after a policy engine last used it.
       idle_timeout: 10m
-      # The policy engine's stream to the gateway-controller that carries the sync. The
-      # timeouts and reconnect delays mean what they do in policy_engine.xds.
+      # Without Redis, or while it cannot be reached, the policy engine syncs over a stream
+      # to the gateway-controller, with the timeouts and reconnect delays (at most 5m) of
+      # policy_engine.xds.
       sync:
         # How often spend is reported and totals are read.
         interval: 1s
-        connect_timeout: 10s
-        request_timeout: 5s
-        initial_reconnect_delay: 1s
-        # At most 5m (the controller remembers an applied report for 10 minutes).
-        max_reconnect_delay: 60s
       # Without Redis the counters live in the gateway-controller's memory: shared only by its
-      # own policy engines and lost on restart. Enable Redis (or Valkey) so every gateway
-      # sharing it sees the same totals. Gateways of different organizations must not share a
-      # Redis with the same key_prefix: give each organization its own. The password comes from
-      # gateway.controller.redis.passwordSecretRef, never from here.
+      # own policy engines and lost on restart. With Redis (or Valkey), the gateway runtime and
+      # controller both connect, and every gateway sharing it sees the same totals. Unsent AI
+      # cost waits there: keep persistence on and eviction off. Gateways of different
+      # organizations must not share a Redis with the same key_prefix: give each its own. The
+      # password comes from gateway.controller.redis.passwordSecretRef, never from here.
       redis:
         enabled: false
         address: localhost:6379
         username: ""
         db: 0
-        key_prefix: "apip:counters:"
+        key_prefix: "{apip}:"
         tls: false
         dial_timeout: 5s
         # Reconnect backoff while Redis cannot be reached.
@@ -1081,10 +1078,12 @@ gateway:
         mountPath: /secrets/gateway-controller/sqlserver
     # Redis password secret reference for the shared counters (used when
     # gateway.config.counters.redis.enabled is true and the Redis needs a password), in one of
-    # two ways (source), like the database passwords above:
-    #   env  (default) - injected as the env var APIP_GW_COUNTERS_REDIS_PASSWORD
-    #   file - the Secret key is mounted read-only at <mountPath>/<key> and the controller reads
-    #          it with a {{ file }} token in controller-secrets.toml
+    # two ways (source), like the database passwords above. The controller and the gateway
+    # runtime both get it:
+    #   env  (default) - injected into both as the env var APIP_GW_COUNTERS_REDIS_PASSWORD
+    #   file - the Secret key is mounted read-only at <mountPath>/<key> in the controller and
+    #          at /secrets/gateway-runtime/redis/<key> in the runtime, and each reads its own
+    #          with a {{ file }} token
     redis:
       passwordSecretRef:
         name: ""

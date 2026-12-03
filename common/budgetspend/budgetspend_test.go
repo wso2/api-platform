@@ -20,24 +20,84 @@ package budgetspend
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestCounterIDsCarryTheBudget(t *testing.T) {
-	id := CounterID(SpendID("team-a"), "0b0d4f0e-1111-5222-8333-444455556666")
-	if !strings.HasPrefix(id, CounterIDPrefix("team-a")) {
-		t.Fatalf("%s does not start with the budget's prefix", id)
+func TestCounterIDsAreReadableAndCarryTheBudget(t *testing.T) {
+	values := []Value{{"llmProvider", "openai"}, {"apiKey", "support-key"}, {"agent", "online-shop/support-assistant"}}
+	id := CounterID("online-shop-monthly", Who(values))
+	if want := "online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai"; id != want {
+		t.Fatalf("CounterID = %s, want %s", id, want)
 	}
-	if strings.HasPrefix(id, CounterIDPrefix("team-b")) {
-		t.Fatal("another budget's prefix matches")
+	if got := CounterID("online-shop-team", Who(nil)); got != "online-shop-team:all" {
+		t.Fatalf("shared CounterID = %s", got)
 	}
-	if got := Usage(id); got != "0b0d4f0e-1111-5222-8333-444455556666" {
-		t.Fatalf("Usage = %s", got)
+	if !strings.HasPrefix(id, CounterIDPrefix("online-shop-monthly")) || strings.HasPrefix(id, CounterIDPrefix("online-shop")) {
+		t.Fatal("the prefix does not pick out exactly the budget's counters")
 	}
-	if SpendID("team-a") != SpendID("team-a") {
-		t.Fatal("spend ID is not stable")
+}
+
+// What is read back from a counter ID is what was written, separators included.
+func TestCounterIDsParseBack(t *testing.T) {
+	values := []Value{{"attribute", "R&D: a|b=c 50%"}, {"attribute", "%3A"}, {"llmProvider", "openai"}}
+	for _, name := range []string{"research", "a:b|c%"} {
+		budget, got, ok := ParseCounterID(CounterID(name, Who(values)))
+		if !ok || budget != name || !slices.Equal(got, values) {
+			t.Fatalf("parsed %q %v %v, want %q %v", budget, got, ok, name, values)
+		}
+	}
+	if budget, got, ok := ParseCounterID("team:all"); !ok || budget != "team" || got != nil {
+		t.Fatalf("shared: %q %v %v", budget, got, ok)
+	}
+	for _, bad := range []string{"", "team", ":all", "team:", "team:openai", "team:=x"} {
+		if _, _, ok := ParseCounterID(bad); ok {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+	want := map[string]string{"attribute": "R&D: a|b=c 50%", "attribute.2": "%3A", "llmProvider": "openai"}
+	if got := Labels(values); !maps.Equal(got, want) {
+		t.Fatalf("Labels = %v", got)
+	}
+}
+
+// The control plane already holds spend and cost under these IDs: they were produced by
+// the code that counted under UUID keys, and must not change.
+func TestControlPlaneIDsAreUnchanged(t *testing.T) {
+	usages := []struct {
+		budget string
+		values []Value
+		want   string
+	}{
+		{"online-shop-monthly", []Value{{"agent", "online-shop/support-assistant"}, {"apiKey", "support-key"}, {"llmProvider", "openai"}},
+			"11403fc5-3477-5d64-b985-1933410340e8"},
+		{"online-shop-team", nil, "5bacfde5-ebca-56b3-a3d7-a5b20c27b4cf"},
+		{"research", []Value{{"attribute", "R&D: a|b=c 50%"}, {"attribute", "alice@wso2.com"}, {"llmProvider", "openai"}},
+			"9de5ef70-d91e-56d1-9f56-f47c207a0f70"},
+	}
+	for _, u := range usages {
+		_, parsed, ok := ParseCounterID(CounterID(u.budget, Who(u.values)))
+		if got := UsageUUID(u.budget, parsed); !ok || got != u.want {
+			t.Errorf("%s: usage ID %s, want %s", u.budget, got, u.want)
+		}
+	}
+	costs := []struct {
+		values []Value
+		want   string
+	}{
+		{[]Value{{"agent", "support-assistant"}, {"apiKey", "support-key"}, {"llmProvider", "openai"}, {"model", "gpt-4o"}, {"project", "online-shop"}},
+			"adc7adf8-8e54-57f0-b807-4cf41a7a36f9"},
+		{[]Value{{"llmProvider", "openai"}, {"model", "ft:gpt-4o:wso2:support"}, {"user", "alice@wso2.com"}, {"environment", "prod"}},
+			"49c730d9-c356-5e3a-97e0-f3960a9a407d"},
+	}
+	for _, c := range costs {
+		parsed, ok := ParseWho(Who(c.values))
+		if got := CostID(Labels(parsed)); !ok || got != c.want {
+			t.Errorf("cost ID %s, want %s", got, c.want)
+		}
 	}
 }
 

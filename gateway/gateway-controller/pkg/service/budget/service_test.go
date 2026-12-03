@@ -35,8 +35,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/counterstore/storetest"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
@@ -1052,6 +1055,45 @@ func TestDelete_ClearsSpendAndSweepsAgainUnlessMadeAgain(t *testing.T) {
 	require.NoError(t, err)
 	time.Sleep(200 * time.Millisecond)
 	assert.Equal(t, 6, counters.count(), "no sweep for a budget made again under the name")
+}
+
+// Policy engines write spend to Redis themselves: usage is read there, with each usage
+// named by its counter, and deleting the budget removes it and takes it off the list of
+// totals to send.
+func TestUsageAndDelete_WithSpendAPolicyEngineWroteToRedis(t *testing.T) {
+	old := spendSweepDelay
+	spendSweepDelay = 20 * time.Millisecond
+	t.Cleanup(func() { spendSweepDelay = old })
+	ctx := context.Background()
+	svc, _ := newTestService(t, false)
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	store := counterstore.NewRedisWithBackend(storetest.New(), "{apip}:", time.Hour)
+	svc.SetSpend(store, nil)
+	_, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	spend := counterproto.KeyFor(budgetspend.NamespaceSpend, budgetspend.CounterID("research-team-monthly", "user=jane"), window)
+	engineWrites := func(report string) {
+		_, err := store.Sync(ctx, "engine", report, []counterproto.Add{{Key: spend, Delta: 2.5}}, nil)
+		require.NoError(t, err)
+	}
+	engineWrites("1")
+
+	usage, err := svc.Usage("research-team-monthly")
+	require.NoError(t, err)
+	assert.Equal(t, []UsageEntry{{Usage: map[string]string{"user": "jane"}, Spent: 2.5}}, usage.Usages)
+
+	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	engineWrites("2") // an engine that had not heard of the delete yet
+
+	require.Eventually(t, func() bool {
+		totals, err := store.Totals(ctx, budgetspend.NamespaceSpend, "")
+		return err == nil && len(totals) == 0
+	}, 2*time.Second, 10*time.Millisecond, "the second sweep clears it")
+	changed, err := store.TakeChangedSpend(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, changed, "nothing of it is left to send")
 }
 
 func TestCreate_ReadsTheBodyAsItsContentTypeSays(t *testing.T) {

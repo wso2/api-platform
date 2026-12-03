@@ -71,42 +71,73 @@ func openStream(t *testing.T, store Store) grpc.ClientStream {
 
 func TestServiceAcknowledgesReportsAndReturnsTotals(t *testing.T) {
 	stream := openStream(t, NewMemory(0))
-	key := counterproto.KeyFor("budget", "alice", november)
+	key := counterproto.KeyFor("budget", "team:all", november).Text()
 
-	for i, want := range []float64{2, 2} { // the second send is the same report again
-		require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{
-			Source: "engine-1", ReportID: "r1",
-			Adds: []counterproto.Add{{Key: key, Delta: 2}}, Keys: []counterproto.Key{key},
-		}))
+	for i, want := range []float64{2, 2} { // the second send is the same request again
+		require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{ID: "engine-1/1",
+			Counters: map[string]counterproto.Counter{key: {Add: 2}}}))
 		resp := &counterproto.SyncResponse{}
 		require.NoError(t, stream.RecvMsg(resp), "round %d", i)
 		assert.True(t, resp.OK)
-		assert.Equal(t, "r1", resp.ReportID)
-		require.Len(t, resp.Totals, 1)
-		assert.Equal(t, want, resp.Totals[0].Total)
+		assert.Equal(t, "engine-1/1", resp.ID)
+		assert.Equal(t, map[string]float64{key: want}, resp.Totals)
 	}
 }
 
 func TestServiceDoesNotAcknowledgeWhenTheStoreFails(t *testing.T) {
 	stream := openStream(t, failingStore{})
 
-	require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{Source: "engine-1", ReportID: "r1",
-		Adds: []counterproto.Add{{Key: counterproto.Key{Namespace: "budget", ID: "a"}, Delta: 1}}}))
+	require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{ID: "engine-1/1",
+		Counters: map[string]counterproto.Counter{"budget:team:all:2026-11-01": {Add: 1}}}))
 	resp := &counterproto.SyncResponse{}
 	require.NoError(t, stream.RecvMsg(resp))
 
-	assert.False(t, resp.OK)
-	assert.Empty(t, resp.ReportID, "the engine must keep the adds and send them again")
+	assert.False(t, resp.OK, "the engine must send the request again")
+	assert.Equal(t, "engine-1/1", resp.ID)
 	assert.Empty(t, resp.Totals)
 }
 
 func TestServiceAnswersAnEmptySyncWithoutTheStore(t *testing.T) {
 	stream := openStream(t, failingStore{}) // any store call would fail
 
-	require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{Source: "engine-1"}))
+	require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{ID: "engine-1/1"}))
 	resp := &counterproto.SyncResponse{}
 	require.NoError(t, stream.RecvMsg(resp))
 
-	assert.True(t, resp.OK, "an idle engine's sync is answered without touching the store")
+	assert.True(t, resp.OK, "nothing to count: the store is not called")
 	assert.Empty(t, resp.Totals)
+}
+
+// The contract's example: budget counters come back with their totals, cost counters are
+// counted and not read back.
+func TestServiceCountsTheContractExample(t *testing.T) {
+	const (
+		monthly  = "budget:online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai:2026-12-01"
+		unpriced = "budget-unpriced:online-shop-team:all:2026-12-01"
+		idle     = "budget:online-shop-monthly:agent=online-shop/order-tracker|apiKey=tracker-key|llmProvider=openai:2026-12-01"
+		cost     = "cost:agent=support-assistant|apiKey=support-key|llmProvider=openai|model=gpt-4o|project=online-shop:2026-12-01"
+		missing  = "cost-missing-price:agent=support-assistant|apiKey=support-key|llmProvider=openai|model=ft%3Agpt-4o%3Awso2%3Asupport|project=online-shop:2026-12-01"
+	)
+	pending := NewCostStore(quiet)
+	stream := openStream(t, NewRouting(NewMemory(0), pending))
+
+	require.NoError(t, stream.SendMsg(&counterproto.SyncRequest{ID: "6c1e0a52-5b0e-4a8e-9a7b-2f4f0f1d9c33/1841",
+		Counters: map[string]counterproto.Counter{
+			monthly: {Add: 0.0135}, unpriced: {Add: 1}, idle: {}, cost: {Add: 0.0135}, missing: {Add: 1},
+			"nonsense": {Add: 5},
+		}}))
+	resp := &counterproto.SyncResponse{}
+	require.NoError(t, stream.RecvMsg(resp))
+
+	assert.True(t, resp.OK, "a key that cannot be read is left out, not sent again for ever")
+	assert.Equal(t, map[string]float64{monthly: 0.0135, unpriced: 1, idle: 0}, resp.Totals)
+	rows := pending.Take(500)
+	require.Len(t, rows, 2)
+	byModel := map[string]CostRow{}
+	for _, r := range rows {
+		byModel[r.Model] = r
+	}
+	assert.Equal(t, int64(13_500), byModel["gpt-4o"].Micros)
+	assert.Equal(t, uint64(1), byModel["ft:gpt-4o:wso2:support"].MissingPriceRequests)
+	assert.Equal(t, "online-shop", byModel["gpt-4o"].Project)
 }

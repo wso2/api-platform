@@ -32,8 +32,11 @@ import (
 )
 
 // AI cost reaches the control plane as exactly-once increments over the control-plane
-// WebSocket. The gateway-controller keeps what it counted only in process memory, in a
-// pending accumulator (counters.CostStore), until the control plane acknowledges it:
+// WebSocket. Cost that policy engines reported to this gateway-controller is kept only in
+// process memory, in a pending accumulator (counters.CostStore), until the control plane
+// acknowledges it. Cost they wrote to Redis themselves waits there and follows the same
+// rules, with the batch, its source and number kept in Redis (cost_report_store.go). In
+// memory:
 //
 //   - Every second, when no batch is in flight and something is pending, up to 500 keys are
 //     moved out of pending into one batch: {"type":"cost.report","payload":{"source","seq","rows"}}.
@@ -148,9 +151,10 @@ type costPending interface {
 
 // costBatch is the batch in flight: built once, resent unchanged until acknowledged.
 type costBatch struct {
-	seq  uint64
-	data []byte
-	rows int
+	source string
+	seq    uint64
+	data   []byte
+	rows   int
 	// nextAt is when it may be sent (again); zero means now.
 	nextAt time.Time
 	// awaiting is set while a successful send waits for its ack, until nextAt.
@@ -159,10 +163,25 @@ type costBatch struct {
 	fails int
 }
 
+// costOutbox is where batches are kept when that is not this process (cost_report_store.go).
+type costOutbox interface {
+	// mine reports whether this controller is the one to send now.
+	mine() bool
+	// next is the batch to send: the one still kept, or a new one; nil when there is none.
+	next() *costBatch
+	// release forgets a batch the control plane has or has refused; false to try again.
+	release(b *costBatch) bool
+	// close lets another controller send at once.
+	close()
+}
+
 // CostReporter sends the pending AI cost as exactly-once batches (see above).
 type CostReporter struct {
+	// source and store are the cost counted in this process; outbox, when set, replaces
+	// them.
 	source  string
 	store   costPending
+	outbox  costOutbox
 	send    func([]byte) error
 	connect func() bool // whether a connection is up
 	active  func() bool // false when the control plane does not take cost (on-prem)
@@ -176,10 +195,12 @@ type CostReporter struct {
 	jitter func(time.Duration) time.Duration
 
 	// stepMu serializes building and sending, so there is one batch in flight.
-	stepMu   sync.Mutex
-	mu       sync.Mutex // guards seq, batch
-	seq      uint64
-	batch    *costBatch
+	stepMu sync.Mutex
+	mu     sync.Mutex // guards seq, batch, finished
+	seq    uint64
+	batch  *costBatch
+	// finished is an acknowledged batch the outbox has not forgotten yet.
+	finished *costBatch
 	lastWarn time.Time
 	wake     chan struct{}
 	acked    chan struct{}
@@ -206,6 +227,11 @@ func (r *CostReporter) Run(done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
+			if r.outbox != nil {
+				r.stepMu.Lock()
+				r.outbox.close()
+				r.stepMu.Unlock()
+			}
 			return
 		case <-ticker.C:
 		case <-r.wake:
@@ -266,7 +292,11 @@ func (r *CostReporter) step() (inflight, built bool) {
 	r.stepMu.Lock()
 	defer r.stepMu.Unlock()
 	now := r.now()
-	r.warnBacklog(now)
+	if r.outbox == nil {
+		r.warnBacklog(now)
+	} else if !r.takeTurn() {
+		return false, false
+	}
 
 	r.mu.Lock()
 	b := r.batch
@@ -284,27 +314,16 @@ func (r *CostReporter) step() (inflight, built bool) {
 		if !r.connect() {
 			return false, false
 		}
-		// Taking the rows and publishing the batch happen under mu, so no observer sees the
-		// rows neither pending nor in flight.
-		r.mu.Lock()
-		rows := r.store.Take(costMaxRows)
-		if len(rows) == 0 {
+		if r.outbox != nil {
+			if b = r.outbox.next(); b == nil {
+				return false, false
+			}
+			r.mu.Lock()
+			r.batch = b
 			r.mu.Unlock()
-			return false, false
+		} else if b, built = r.take(); b == nil {
+			return false, built
 		}
-		r.seq++
-		seq := r.seq
-		data, err := json.Marshal(CostReportMessage{Type: costReportType, Payload: CostReportPayload{
-			Source: r.source, Seq: seq, Rows: wireRows(rows),
-		}})
-		if err != nil {
-			r.mu.Unlock()
-			r.logger.Error("Failed to encode cost batch; its rows are dropped", slog.Any("error", err))
-			return false, true
-		}
-		b = &costBatch{seq: seq, data: data, rows: len(rows)}
-		r.batch = b
-		r.mu.Unlock()
 		built = true
 	}
 
@@ -318,6 +337,63 @@ func (r *CostReporter) step() (inflight, built bool) {
 	inflight = r.batch == b
 	r.mu.Unlock()
 	return inflight, built
+}
+
+// take moves rows out of this process's pending cost into a new batch. dropped is true
+// when rows were taken but could not be made into one.
+func (r *CostReporter) take() (b *costBatch, dropped bool) {
+	// Taking the rows and publishing the batch happen under mu, so no observer sees the
+	// rows neither pending nor in flight.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.store.Take(costMaxRows)
+	if len(rows) == 0 {
+		return nil, false
+	}
+	r.seq++
+	b, err := newCostBatch(r.source, r.seq, rows)
+	if err != nil {
+		r.logger.Error("Failed to encode cost batch; its rows are dropped", slog.Any("error", err))
+		return nil, true
+	}
+	r.batch = b
+	return b, false
+}
+
+// newCostBatch is the batch numbered seq of source.
+func newCostBatch(source string, seq uint64, rows []counters.CostRow) (*costBatch, error) {
+	data, err := json.Marshal(CostReportMessage{Type: costReportType, Payload: CostReportPayload{
+		Source: source, Seq: seq, Rows: wireRows(rows),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return &costBatch{source: source, seq: seq, data: data, rows: len(rows)}, nil
+}
+
+// takeTurn reports whether this controller may send from the outbox now: it is its turn,
+// and an acknowledged batch has been forgotten. A batch in hand is let go otherwise; the
+// outbox keeps it.
+func (r *CostReporter) takeTurn() bool {
+	if !r.outbox.mine() {
+		r.mu.Lock()
+		r.batch, r.finished = nil, nil
+		r.mu.Unlock()
+		return false
+	}
+	r.mu.Lock()
+	finished := r.finished
+	r.mu.Unlock()
+	if finished == nil {
+		return true
+	}
+	if !r.outbox.release(finished) {
+		return false
+	}
+	r.mu.Lock()
+	r.finished = nil
+	r.mu.Unlock()
+	return true
 }
 
 // attempt writes the batch; the ack timeout or the backoff starts from now.
@@ -350,7 +426,7 @@ func (r *CostReporter) HandleAck(message []byte) {
 	p := ack.Payload
 	r.mu.Lock()
 	b := r.batch
-	if b == nil || p.Source != r.source || p.Seq != b.seq {
+	if b == nil || p.Source != b.source || p.Seq != b.seq {
 		r.mu.Unlock()
 		r.logger.Debug("Stale or unknown cost.ack ignored", slog.String("source", p.Source),
 			slog.Uint64("seq", p.Seq), slog.String("status", p.Status))
@@ -359,6 +435,9 @@ func (r *CostReporter) HandleAck(message []byte) {
 	switch p.Status {
 	case costAckApplied, costAckDuplicate, costAckRejected:
 		r.batch = nil
+		if r.outbox != nil {
+			r.finished = b // forgotten there by the next step
+		}
 	default:
 		r.mu.Unlock()
 		r.logger.Warn("cost.ack with an unknown status ignored", slog.Uint64("seq", p.Seq), slog.String("status", p.Status))
@@ -375,6 +454,11 @@ func (r *CostReporter) HandleAck(message []byte) {
 			r.logger.Warn("Control plane skipped rows of a cost batch", slog.Uint64("seq", p.Seq),
 				slog.Int("applied", p.Applied), slog.Int("skipped", p.Skipped))
 		}
+		if r.outbox != nil {
+			r.logger.Debug("Cost batch acknowledged; it is removed from Redis", slog.Uint64("seq", p.Seq),
+				slog.String("status", p.Status), slog.Int("rows", b.rows))
+			break
+		}
 		r.logger.Debug("Cost batch acknowledged and released from memory", slog.Uint64("seq", p.Seq),
 			slog.String("status", p.Status), slog.Int("rows", b.rows), slog.Int("pending_keys", r.store.Len()))
 	}
@@ -382,7 +466,7 @@ func (r *CostReporter) HandleAck(message []byte) {
 	case r.acked <- struct{}{}:
 	default:
 	}
-	if r.store.Len() >= costMaxRows {
+	if (r.store != nil && r.store.Len() >= costMaxRows) || (r.outbox != nil && b.rows == costMaxRows) {
 		r.signal() // a backlog: the next batch follows at once
 	}
 }

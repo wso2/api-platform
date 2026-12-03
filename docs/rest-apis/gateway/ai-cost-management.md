@@ -572,7 +572,7 @@ curl -X GET http://localhost:9090/api/management/v1/budgets/{id}/usage \
 
 ```
 
-The budget's spend in the current period, one row per usage, highest spend first: the same as the control plane's budget usage. Totals include every gateway sharing the counter store; an usage's values are known once this gateway has served it, and are empty otherwise (and for a shared usage).
+The budget's spend in the current period, one row per usage, highest spend first: the same as the control plane's budget usage. Totals include every gateway sharing the counter store; a shared usage has no values.
 
 ### Authentication
 

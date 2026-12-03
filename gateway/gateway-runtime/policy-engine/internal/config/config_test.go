@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 // validConfig returns a valid configuration for testing
@@ -2692,76 +2693,37 @@ func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(
 	}
 }
 
-// [counters.sync] has the options of the xDS connection, with the same defaults, and is
-// validated like it; the reconnect delay is also bounded by what the controller remembers.
+// [counters.sync] has only the sync interval; the stream's timeouts are those of xDS.
 func TestLoad_CountersSyncSection(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "empty.toml")
 	require.NoError(t, os.WriteFile(empty, nil, 0644))
 	defaults, err := Load(empty)
 	require.NoError(t, err)
-	assert.Equal(t, CountersSyncConfig{
-		Interval: time.Second, ConnectTimeout: 10 * time.Second, RequestTimeout: 5 * time.Second,
-		InitialReconnectDelay: time.Second, MaxReconnectDelay: time.Minute,
-	}, defaults.Counters.Sync)
-	assert.Equal(t, defaults.PolicyEngine.XDS.ConnectTimeout, defaults.Counters.Sync.ConnectTimeout)
-	assert.Equal(t, defaults.PolicyEngine.XDS.MaxReconnectDelay, defaults.Counters.Sync.MaxReconnectDelay)
+	assert.Equal(t, CountersSyncConfig{Interval: time.Second}, defaults.Counters.Sync)
 
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte(`
 [counters.sync]
 interval = "250ms"
-connect_timeout = "3s"
-request_timeout = "2s"
-initial_reconnect_delay = "500ms"
-max_reconnect_delay = "20s"
 `), 0644))
 	cfg, err := Load(configPath)
 	require.NoError(t, err)
-	assert.Equal(t, CountersSyncConfig{
-		Interval: 250 * time.Millisecond, ConnectTimeout: 3 * time.Second, RequestTimeout: 2 * time.Second,
-		InitialReconnectDelay: 500 * time.Millisecond, MaxReconnectDelay: 20 * time.Second,
-	}, cfg.Counters.Sync)
-	// The xDS connection is not changed by it.
-	assert.Equal(t, defaults.PolicyEngine.XDS.RequestTimeout, cfg.PolicyEngine.XDS.RequestTimeout)
+	assert.Equal(t, CountersSyncConfig{Interval: 250 * time.Millisecond}, cfg.Counters.Sync)
 }
 
 func TestCountersSyncConfigValidate(t *testing.T) {
-	valid := func() CountersSyncConfig { return defaultCountersSync() }
-	cases := map[string]struct {
-		mutate func(*CountersSyncConfig)
-		errMsg string
-	}{
-		"interval":                {func(s *CountersSyncConfig) { s.Interval = 0 }, "counters.sync.interval must be positive"},
-		"connect_timeout":         {func(s *CountersSyncConfig) { s.ConnectTimeout = 0 }, "counters.sync.connect_timeout must be positive"},
-		"request_timeout":         {func(s *CountersSyncConfig) { s.RequestTimeout = 0 }, "counters.sync.request_timeout must be positive"},
-		"initial_reconnect_delay": {func(s *CountersSyncConfig) { s.InitialReconnectDelay = 0 }, "counters.sync.initial_reconnect_delay must be positive"},
-		"max_reconnect_delay":     {func(s *CountersSyncConfig) { s.MaxReconnectDelay = 0 }, "counters.sync.max_reconnect_delay must be positive"},
-		"max_reconnect_delay cap": {func(s *CountersSyncConfig) { s.MaxReconnectDelay = MaxCountersSyncReconnectDelay + time.Second }, "must be at most 5m0s"},
-	}
-	require.NoError(t, valid().validate())
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			s := valid()
-			tc.mutate(&s)
-			err := s.validate()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.errMsg)
-		})
-	}
-	s := valid()
-	s.MaxReconnectDelay = MaxCountersSyncReconnectDelay
-	assert.NoError(t, s.validate())
+	assert.NoError(t, CountersSyncConfig{Interval: time.Second}.validate())
+	err := CountersSyncConfig{}.validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "counters.sync.interval must be positive")
 }
 
 func defaultCountersSync() CountersSyncConfig {
-	return CountersSyncConfig{
-		Interval: time.Second, ConnectTimeout: 10 * time.Second, RequestTimeout: 5 * time.Second,
-		InitialReconnectDelay: time.Second, MaxReconnectDelay: time.Minute,
-	}
+	return CountersSyncConfig{Interval: time.Second}
 }
 
 // The policy engine reads the shared [counters] section: how long it keeps syncing an idle
-// counter. The controller's keys there (retention, redis) are ignored.
+// counter, and the retention and Redis it shares with the controller.
 func TestLoad_CountersSection(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	configContent := `
@@ -2778,10 +2740,20 @@ address = "redis:6379"
 	cfg, err := Load(configPath)
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Minute, cfg.Counters.IdleTimeout)
+	assert.Equal(t, 48*time.Hour, cfg.Counters.Retention)
+	assert.True(t, cfg.Counters.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Counters.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Counters.Redis.KeyPrefix)
 
 	empty := filepath.Join(t.TempDir(), "empty.toml")
 	require.NoError(t, os.WriteFile(empty, nil, 0644))
 	defaults, err := Load(empty)
 	require.NoError(t, err)
 	assert.Equal(t, 10*time.Minute, defaults.Counters.IdleTimeout)
+	assert.Equal(t, counterstore.DefaultRetention, defaults.Counters.Retention)
+	assert.Equal(t, counterstore.DefaultConfig(), defaults.Counters.Redis)
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[counters.redis]\nenabled = true\naddress = \"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "counters.redis.address is required")
 }

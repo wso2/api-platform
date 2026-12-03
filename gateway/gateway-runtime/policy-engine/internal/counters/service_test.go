@@ -56,15 +56,15 @@ func TestTotalCombinesSharedInflightAndPending(t *testing.T) {
 	assert.False(t, ok, "no shared total has come back yet")
 
 	req := s.nextRequest()
-	require.Equal(t, "1", req.ReportID)
-	require.Len(t, req.Adds, 1)
+	require.Equal(t, "engine-1/1", req.ID)
+	require.Equal(t, map[string]counterproto.Counter{text(key("a")): {Add: 1}}, req.Counters)
 	s.Add(key("a"), 2) // while the report is in flight
 
 	total, _ = s.Total(key("a"))
 	assert.Equal(t, 3.0, total, "in flight and pending both count")
 
 	// The controller applied the report and other engines' spend: total 10.
-	s.apply(req, &counterproto.SyncResponse{OK: true, ReportID: "1", Totals: []counterproto.Total{{Key: wire(key("a")), Total: 10}}})
+	s.apply(viaController, &counterproto.SyncResponse{ID: req.ID, OK: true, Totals: map[string]float64{text(key("a")): 10}})
 
 	total, ok = s.Total(key("a"))
 	assert.Equal(t, 12.0, total, "shared 10 plus the 2 not yet reported")
@@ -76,9 +76,7 @@ func TestForgetDropsTotalsPendingAndInflight(t *testing.T) {
 	s.Add(key("gone/1"), 1)
 	s.Add(key("kept/1"), 1)
 	req := s.nextRequest() // both in flight
-	s.apply(req, &counterproto.SyncResponse{OK: true, Totals: []counterproto.Total{
-		{Key: wire(key("gone/1")), Total: 7}, {Key: wire(key("kept/1")), Total: 7},
-	}})
+	s.apply(viaController, &counterproto.SyncResponse{OK: true, Totals: map[string]float64{text(key("gone/1")): 7, text(key("kept/1")): 7}})
 	s.Add(key("gone/1"), 2) // pending
 
 	s.Forget("budget", "gone/")
@@ -90,10 +88,8 @@ func TestForgetDropsTotalsPendingAndInflight(t *testing.T) {
 	assert.Equal(t, 8.0, total, "other counters keep their totals and in-flight adds")
 
 	again := s.nextRequest()
-	assert.Equal(t, req.ReportID, again.ReportID, "the report in flight keeps its ID")
-	for _, add := range again.Adds {
-		assert.NotEqual(t, "gone/1", add.Key.ID, "the forgotten counter's adds are not sent")
-	}
+	assert.Equal(t, req.ID, again.ID, "the report in flight keeps its ID")
+	assert.Zero(t, again.Counters[text(key("gone/1"))].Add, "the forgotten counter's adds are not sent")
 }
 
 func TestForgetEndsAReportLeftEmpty(t *testing.T) {
@@ -103,7 +99,7 @@ func TestForgetEndsAReportLeftEmpty(t *testing.T) {
 	s.Forget("budget", "gone/")
 	s.Add(key("kept/1"), 1)
 	next := s.nextRequest()
-	assert.Equal(t, "2", next.ReportID, "a new report, not an empty one resent")
+	assert.Equal(t, "engine-1/2", next.ID, "a new report, not an empty one resent")
 }
 
 func TestReportIsResentUntilAcknowledged(t *testing.T) {
@@ -112,17 +108,16 @@ func TestReportIsResentUntilAcknowledged(t *testing.T) {
 	first := s.nextRequest()
 
 	s.Add(key("a"), 5)
-	s.apply(first, &counterproto.SyncResponse{}) // the store failed: no acknowledgement
+	s.apply(viaController, &counterproto.SyncResponse{ID: first.ID}) // the store failed: not counted
 	again := s.nextRequest()
 
-	assert.Equal(t, first.ReportID, again.ReportID)
-	assert.Equal(t, first.Adds, again.Adds, "the same adds, so the store applies them once")
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, first.Counters, again.Counters, "the same adds, so the store counts them once")
 
-	s.apply(again, &counterproto.SyncResponse{OK: true, ReportID: again.ReportID})
+	s.apply(viaController, &counterproto.SyncResponse{ID: again.ID, OK: true})
 	next := s.nextRequest()
-	assert.Equal(t, "2", next.ReportID)
-	require.Len(t, next.Adds, 1)
-	assert.Equal(t, 5.0, next.Adds[0].Delta)
+	assert.Equal(t, "engine-1/2", next.ID)
+	assert.Equal(t, 5.0, next.Counters[text(key("a"))].Add)
 }
 
 func TestIdleCountersStopBeingSynced(t *testing.T) {
@@ -130,11 +125,11 @@ func TestIdleCountersStopBeingSynced(t *testing.T) {
 	now := november
 	s.now = func() time.Time { return now }
 	s.Total(key("a"))
-	assert.Len(t, s.nextRequest().Keys, 1)
+	assert.Len(t, s.nextRequest().Counters, 1)
 
 	now = now.Add(DefaultIdleTimeout + time.Second)
 
-	assert.Empty(t, s.nextRequest().Keys)
+	assert.Empty(t, s.nextRequest().Counters)
 }
 
 func TestKeysForTheSameWindowAreEqual(t *testing.T) {
@@ -146,11 +141,14 @@ func TestKeysForTheSameWindowAreEqual(t *testing.T) {
 
 // nextRequest is the first request of a sync, the only one while the counters are few.
 func (s *Service) nextRequest() *counterproto.SyncRequest {
-	if batches := s.batches(); len(batches) > 0 {
-		return s.request(batches[0])
+	if batches := s.batches(viaController); len(batches) > 0 {
+		return s.request(viaController, batches[0])
 	}
-	return &counterproto.SyncRequest{Source: s.source}
+	return &counterproto.SyncRequest{}
 }
+
+// text is the key text of a counter, as messages name it.
+func text(k sdkcounters.Key) string { return wire(k).Text() }
 
 // stubController is a counter store behind a real gRPC stream.
 type stubController struct {
@@ -159,7 +157,7 @@ type stubController struct {
 	applied map[string]bool
 	drop    int // acknowledgements to drop
 	seen    int // sync requests received
-	largest int // the most keys or adds one request carried
+	largest int // the most counters one request carried
 }
 
 func (c *stubController) requests() int {
@@ -179,19 +177,25 @@ func (c *stubController) sync(_ any, stream grpc.ServerStream) error {
 		}
 		c.mu.Lock()
 		c.seen++
-		c.largest = max(c.largest, len(req.Keys), len(req.Adds))
-		marker := req.Source + "/" + req.ReportID
-		if len(req.Adds) > 0 && !c.applied[marker] {
-			c.applied[marker] = true
-			for _, a := range req.Adds {
-				c.totals[a.Key] += a.Delta
+		c.largest = max(c.largest, len(req.Counters))
+		hasAdds := false
+		for _, counter := range req.Counters {
+			hasAdds = hasAdds || counter.Add != 0
+		}
+		resp := &counterproto.SyncResponse{ID: req.ID, OK: true, Totals: map[string]float64{}}
+		for keyText, counter := range req.Counters {
+			k, ok := counterproto.ParseKey(keyText)
+			if !ok {
+				c.mu.Unlock()
+				return fmt.Errorf("unreadable key %q", keyText)
 			}
+			if !c.applied[req.ID] {
+				c.totals[k] += counter.Add
+			}
+			resp.Totals[keyText] = c.totals[k]
 		}
-		resp := &counterproto.SyncResponse{OK: true, ReportID: req.ReportID}
-		for _, k := range req.Keys {
-			resp.Totals = append(resp.Totals, counterproto.Total{Key: k, Total: c.totals[k]})
-		}
-		if c.drop > 0 && req.ReportID != "" {
+		c.applied[req.ID] = true
+		if c.drop > 0 && hasAdds {
 			c.drop--
 			resp = &counterproto.SyncResponse{}
 		}
@@ -254,15 +258,14 @@ func TestAnEngineWithNothingToReportStillGetsTotals(t *testing.T) {
 	_, known := s.Total(key("a")) // used, but never added to
 	require.False(t, known)
 	req := s.nextRequest()
-	require.Empty(t, req.ReportID)
-	require.Len(t, req.Keys, 1)
+	require.Equal(t, map[string]counterproto.Counter{text(key("a")): {}}, req.Counters, "read, nothing added")
 
-	s.apply(req, &counterproto.SyncResponse{OK: true, Totals: []counterproto.Total{{Key: wire(key("a")), Total: 9}}})
+	s.apply(viaController, &counterproto.SyncResponse{ID: req.ID, OK: true, Totals: map[string]float64{text(key("a")): 9}})
 	total, known := s.Total(key("a"))
 	assert.True(t, known)
 	assert.Equal(t, 9.0, total, "another gateway's spend arrives without this engine adding")
 
-	s.apply(s.nextRequest(), &counterproto.SyncResponse{})
+	s.apply(viaController, &counterproto.SyncResponse{ID: s.nextRequest().ID})
 	total, _ = s.Total(key("a"))
 	assert.Equal(t, 9.0, total, "a failed sync keeps the last total")
 }
@@ -312,10 +315,10 @@ func TestIdleTimeoutIsConfigurableAndUsePushesItForward(t *testing.T) {
 	now = now.Add(50 * time.Second)
 	s.Total(key("a")) // used again: expiry moves to 50s + 1m
 	now = now.Add(50 * time.Second)
-	assert.Len(t, s.nextRequest().Keys, 1, "still in use 50s after its last use")
+	assert.Len(t, s.nextRequest().Counters, 1, "still in use 50s after its last use")
 
 	now = now.Add(11 * time.Second)
-	assert.Empty(t, s.nextRequest().Keys, "forgotten a minute after its last use")
+	assert.Empty(t, s.nextRequest().Counters, "forgotten a minute after its last use")
 	_, synced := s.Total(key("a"))
 	assert.False(t, synced, "a forgotten counter starts again without a shared total")
 }
@@ -326,44 +329,27 @@ func TestAnExpiredCounterWithUnreportedSpendIsKept(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.Add(key("a"), 1)
 	first := s.nextRequest()
-	require.Len(t, first.Adds, 1)
+	require.Equal(t, 1.0, first.Counters[text(key("a"))].Add)
 
 	now = now.Add(2 * time.Minute)
 	again := s.nextRequest() // not acknowledged yet
-	assert.Equal(t, first.ReportID, again.ReportID)
-	assert.Len(t, again.Keys, 1, "kept until its spend is acknowledged")
+	assert.Equal(t, first.ID, again.ID)
+	assert.Len(t, again.Counters, 1, "kept until its spend is acknowledged")
 
-	s.apply(again, &counterproto.SyncResponse{OK: true, ReportID: again.ReportID})
-	assert.Empty(t, s.nextRequest().Keys)
+	s.apply(viaController, &counterproto.SyncResponse{ID: again.ID, OK: true})
+	assert.Empty(t, s.nextRequest().Counters)
 }
 
-func TestDescribedCountersSendTheirLabelsWithTheirAdds(t *testing.T) {
+// Counters are named by their key text, whichever policy counts them.
+func TestRequestsNameCountersByTheirKeyText(t *testing.T) {
 	s := NewService("engine-1", time.Minute)
-	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	described := sdkcounters.Key{Namespace: "budget", ID: "a-1", Window: window}
-	plain := sdkcounters.Key{Namespace: "ratelimit", ID: "x"}
-	labels := map[string]string{"budget": "per-agent", "agent": "api-platform/support-agent"}
-	s.Describe(described, labels)
-	labels["budget"] = "changed after Describe"
-	s.Add(described, 0.5)
-	s.Add(plain, 1)
+	s.Add(sdkcounters.Key{Namespace: "budget", ID: "per-agent:agent=api-platform/support-agent", Window: november}, 0.5)
+	s.Add(sdkcounters.Key{Namespace: "ratelimit", ID: "x"}, 1)
 
-	req := s.nextRequest()
-	if len(req.Adds) != 2 {
-		t.Fatalf("adds %+v", req.Adds)
-	}
-	for _, add := range req.Adds {
-		switch add.Key.Namespace {
-		case "budget":
-			if add.Labels["budget"] != "per-agent" || add.Labels["agent"] != "api-platform/support-agent" {
-				t.Fatalf("labels %v", add.Labels)
-			}
-		default:
-			if add.Labels != nil {
-				t.Fatalf("an undescribed counter carries labels %v", add.Labels)
-			}
-		}
-	}
+	assert.Equal(t, map[string]counterproto.Counter{
+		"budget:per-agent:agent=api-platform/support-agent:2026-11-01": {Add: 0.5},
+		"ratelimit:x:0": {Add: 1},
+	}, s.nextRequest().Counters)
 }
 
 // An engine whose policies count nothing does not connect to its controller; the first
@@ -402,17 +388,17 @@ func TestAnIdleCounterKeepsItsTotalForItsWindow(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.Total(key("a"))
 	req := s.nextRequest()
-	s.apply(req, &counterproto.SyncResponse{OK: true, Totals: []counterproto.Total{{Key: wire(key("a")), Total: 12.5}}})
+	s.apply(viaController, &counterproto.SyncResponse{ID: req.ID, OK: true, Totals: map[string]float64{text(key("a")): 12.5}})
 
 	now = now.Add(2 * time.Minute)
-	assert.Empty(t, s.nextRequest().Keys, "idle: no longer synced")
+	assert.Empty(t, s.nextRequest().Counters, "idle: no longer synced")
 	total, synced := s.Total(key("a"))
 	assert.True(t, synced, "its last total is still known")
 	assert.Equal(t, 12.5, total)
-	assert.Len(t, s.nextRequest().Keys, 1, "used again: synced again")
+	assert.Len(t, s.nextRequest().Counters, 1, "used again: synced again")
 
 	now = november.Add(keepIdleTotalsFor + time.Hour)
-	assert.Empty(t, s.nextRequest().Keys)
+	assert.Empty(t, s.nextRequest().Counters)
 	_, synced = s.Total(key("a"))
 	assert.False(t, synced, "forgotten once its window can no longer be current")
 }

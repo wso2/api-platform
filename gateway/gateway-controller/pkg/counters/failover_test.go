@@ -21,6 +21,7 @@ package counters
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/counterstore/storetest"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
 
@@ -41,7 +44,7 @@ var spendKey = counterproto.Key{Namespace: "budget", ID: "project-x-monthly", Wi
 // the waits it asked for are recorded.
 type failoverHarness struct {
 	f     *Failover
-	redis *mockRedis
+	redis *storetest.Redis
 	next  chan bool
 	mu    sync.Mutex
 	waits []time.Duration
@@ -51,12 +54,12 @@ type failoverHarness struct {
 // works; a test flips it to bring Redis back.
 func newFailoverHarness(t *testing.T, reachable *atomic.Bool) *failoverHarness {
 	t.Helper()
-	h := &failoverHarness{redis: newMockRedis(), next: make(chan bool)}
-	connect := func(context.Context) (*Redis, error) {
+	h := &failoverHarness{redis: storetest.New(), next: make(chan bool)}
+	connect := func(context.Context) (*counterstore.Redis, error) {
 		if !reachable.Load() {
 			return nil, errors.New("connection refused")
 		}
-		return newRedisWithBackend(h.redis, "test:", time.Hour), nil
+		return counterstore.NewRedisWithBackend(h.redis, "test:", time.Hour), nil
 	}
 	h.f = newFailover(connect, testRetry, time.Hour, nil)
 	h.f.sleep = func(d time.Duration, stop <-chan struct{}) bool {
@@ -96,8 +99,8 @@ func (h *failoverHarness) isDown() bool {
 // redisTotal reads the total straight from Redis.
 func (h *failoverHarness) redisTotal(t *testing.T) float64 {
 	t.Helper()
-	h.redis.setDown(false) // read even while the store is taken away
-	r := newRedisWithBackend(h.redis, "test:", time.Hour)
+	h.redis.SetDown(false) // read even while the store is taken away
+	r := counterstore.NewRedisWithBackend(h.redis, "test:", time.Hour)
 	totals, err := r.Sync(context.Background(), "reader", "", nil, []counterproto.Key{spendKey})
 	require.NoError(t, err)
 	return totals[0].Total
@@ -135,7 +138,7 @@ func TestFailoverKeepsCountingFromTheLastTotalsWhenRedisGoesAway(t *testing.T) {
 	require.False(t, h.isDown())
 	assert.Equal(t, 100.0, h.sync(t, "r1", 100))
 
-	h.redis.setDown(true)
+	h.redis.SetDown(true)
 	reachable.Store(false)
 	assert.Equal(t, 120.0, h.sync(t, "r2", 20), "counted from the last Redis total")
 	require.True(t, h.isDown())
@@ -143,7 +146,7 @@ func TestFailoverKeepsCountingFromTheLastTotalsWhenRedisGoesAway(t *testing.T) {
 	assert.Equal(t, 125.0, h.sync(t, "r3", 5), "a resent report is counted once")
 	assert.Equal(t, 125.0, h.sync(t, "", 0), "a read only returns the total")
 
-	h.redis.setDown(false)
+	h.redis.SetDown(false)
 	reachable.Store(true)
 	h.next <- true
 	require.Eventually(t, func() bool { return !h.isDown() }, time.Second, time.Millisecond)
@@ -206,7 +209,7 @@ func TestFailoverDeleteWhileRedisIsAway(t *testing.T) {
 	h := newFailoverHarness(t, &reachable)
 	assert.Equal(t, 100.0, h.sync(t, "r1", 100))
 
-	h.redis.setDown(true)
+	h.redis.SetDown(true)
 	reachable.Store(false)
 	assert.Equal(t, 105.0, h.sync(t, "r2", 5))
 	require.True(t, h.isDown())
@@ -215,7 +218,7 @@ func TestFailoverDeleteWhileRedisIsAway(t *testing.T) {
 	assert.Equal(t, 0.0, h.sync(t, "", 0), "cleared in memory at once")
 	assert.Equal(t, 2.0, h.sync(t, "r3", 2), "counting starts again from nothing")
 
-	h.redis.setDown(false)
+	h.redis.SetDown(false)
 	reachable.Store(true)
 	h.next <- true
 	require.Eventually(t, func() bool { return !h.isDown() }, time.Second, time.Millisecond)
@@ -225,31 +228,31 @@ func TestFailoverDeleteWhileRedisIsAway(t *testing.T) {
 // slowRedis makes the first sync (the one that adds what was counted meanwhile) wait until
 // released, like a slow Redis.
 type slowRedis struct {
-	*mockRedis
+	*storetest.Redis
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (s *slowRedis) sync(ctx context.Context, keys []string, args []any) ([]string, error) {
+func (s *slowRedis) Sync(ctx context.Context, keys []string, args []any) ([]string, error) {
 	s.once.Do(func() {
 		close(s.entered)
 		<-s.release
 	})
-	return s.mockRedis.sync(ctx, keys, args)
+	return s.Redis.Sync(ctx, keys, args)
 }
 
 // While the controller adds what it counted to a slow Redis, reports keep being counted
 // in memory without waiting for it.
 func TestFailoverKeepsCountingWhileFlushingToASlowRedis(t *testing.T) {
 	var reachable atomic.Bool
-	mock := newMockRedis()
-	slow := &slowRedis{mockRedis: mock, entered: make(chan struct{}), release: make(chan struct{})}
-	connect := func(context.Context) (*Redis, error) {
+	mock := storetest.New()
+	slow := &slowRedis{Redis: mock, entered: make(chan struct{}), release: make(chan struct{})}
+	connect := func(context.Context) (*counterstore.Redis, error) {
 		if !reachable.Load() {
 			return nil, errors.New("connection refused")
 		}
-		return newRedisWithBackend(slow, "test:", time.Hour), nil
+		return counterstore.NewRedisWithBackend(slow, "test:", time.Hour), nil
 	}
 	f := newFailover(connect, testRetry, time.Hour, nil)
 	next := make(chan bool)
@@ -285,8 +288,46 @@ func TestFailoverKeepsCountingWhileFlushingToASlowRedis(t *testing.T) {
 	close(slow.release)
 	require.Eventually(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.down }, 2*time.Second, time.Millisecond)
 
-	r := newRedisWithBackend(mock, "test:", time.Hour)
+	r := counterstore.NewRedisWithBackend(mock, "test:", time.Hour)
 	totals, err := r.Sync(context.Background(), "reader", "", nil, []counterproto.Key{spendKey})
 	require.NoError(t, err)
 	assert.Equal(t, 15.0, totals[0].Total, "what was counted during the flush is added too")
+}
+
+// An engine that counted in Redis itself sends the totals it read there: a controller that
+// cannot reach Redis counts from them, so a limit is not reset, and adds only what it
+// counted to Redis once it is back.
+func TestFailoverCountsFromWhatAnEngineReadInRedis(t *testing.T) {
+	var reachable atomic.Bool
+	h := newFailoverHarness(t, &reachable)
+	engine := &service{store: NewRouting(h.f, NewCostStore(slog.Default())), logger: slog.Default()}
+	read := 42.5
+	count := func(id string, add float64) float64 {
+		t.Helper()
+		resp := engine.count(context.Background(), &counterproto.SyncRequest{ID: id,
+			Counters: map[string]counterproto.Counter{spendKey.Text(): {Add: add, InRedis: &read}}})
+		require.True(t, resp.OK)
+		return resp.Totals[spendKey.Text()]
+	}
+
+	assert.Equal(t, 43.0, count("engine-1/1", 0.5))
+	assert.Equal(t, 43.75, count("engine-1/2", 0.75), "the same reading again adds nothing")
+	read = 40 // an engine that read earlier does not lower it
+	assert.Equal(t, 43.75, count("engine-1/3", 0))
+
+	reachable.Store(true)
+	h.next <- true
+	require.Eventually(t, func() bool { return !h.isDown() }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, 1.25, h.redisTotal(t), "what the engine read is already there")
+}
+
+// The outage may show first on the very report that carries the engine's reading.
+func TestFailoverCountsFromTheReadingWhenTheSameReportFindsRedisGone(t *testing.T) {
+	var reachable atomic.Bool
+	reachable.Store(true)
+	h := newFailoverHarness(t, &reachable)
+	h.redis.SetDown(true)
+	h.f.StartFrom([]counterproto.Total{{Key: spendKey, Total: 10}})
+
+	assert.Equal(t, 11.0, h.sync(t, "1", 1))
 }

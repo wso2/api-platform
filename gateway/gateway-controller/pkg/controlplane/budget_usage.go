@@ -20,6 +20,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"sync"
@@ -27,13 +28,14 @@ import (
 
 	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 // Budget spend reaches the control plane the way deployment acknowledgements do: a
-// usage message on the control-plane connection. The budget system
-// policy labels each usage's counters with the budget and the allocated values;
-// the counter stream tells BudgetUsageReporter of every applied report, and it sends the
-// changed totals at once. Totals that change while a message is being sent go in the
+// usage message on the control-plane connection. A usage counter's ID names the budget and
+// the allocated values. With Redis, totals are read there (budget_usage_store.go).
+// Otherwise the counter stream tells BudgetUsageReporter of every applied report, and it
+// sends the changed totals at once. Totals that change while a message is being sent go in the
 // next one, so messages never pile up. On every (re)connect it sends every current total
 // again (a snapshot), so totals lost with a connection or a control-plane replica reach
 // the control plane. Totals are running totals: a repeated or lost message is harmless.
@@ -43,7 +45,6 @@ import (
 const (
 	usageNamespaceSpend    = budgetspend.NamespaceSpend
 	usageNamespaceUnpriced = budgetspend.NamespaceUnpriced
-	usageLabelBudget       = "budget"
 )
 
 // usageMessageType is the type of the usage message, as the control plane takes it.
@@ -90,6 +91,7 @@ type usageKey struct {
 
 type usageEntry struct {
 	budget    string
+	usageUUID string
 	usage     map[string]string // the usage's values
 	spent     float64
 	unpriced  float64
@@ -110,62 +112,56 @@ type BudgetUsageReporter struct {
 	// sending is set once run starts: without a control plane nothing is sent, so no
 	// entries are kept for it.
 	sending bool
-	// labels are each usage counter's budget and values, kept while its window can
-	// still be current, so the gateway's budget usage can name usages.
-	labels    map[string]*usageLabels
-	lastPrune time.Time
 	// lastEntryPrune is when old totals were last forgotten.
 	lastEntryPrune time.Time
 	// resyncs counts Resync calls: a send that started before one must not clear what it
 	// marked, since the snapshot is meant for the new connection.
 	resyncs uint64
+	// redis returns the store spend is sent from while Redis can be reached; nil when
+	// none is set up. snapshot asks for all of it to be sent again, and nothing is read
+	// from it before retryAt.
+	redis    func() *counterstore.Redis
+	snapshot bool
+	retryAt  time.Time
 	// wake tells run that totals changed; one pending signal is enough.
 	wake   chan struct{}
 	now    func() time.Time
 	logger *slog.Logger
 }
 
-type usageLabels struct {
-	budget string
-	values map[string]string
-	window int64 // the latest window it was labelled in
-}
-
-// labelsKeptFor is how long after its window starts an usage's labels are kept, as
-// policy engines keep an idle counter's total.
-const labelsKeptFor = 32 * 24 * time.Hour
+// totalsKeptFor is how long after its window starts a sent total is kept, as policy
+// engines keep an idle counter's total.
+const totalsKeptFor = 32 * 24 * time.Hour
 
 // NewBudgetUsageReporter returns an empty reporter.
 func NewBudgetUsageReporter(logger *slog.Logger) *BudgetUsageReporter {
 	return &BudgetUsageReporter{
-		entries: map[usageKey]*usageEntry{}, labels: map[string]*usageLabels{},
-		wake: make(chan struct{}, 1), now: time.Now, logger: logger,
+		entries: map[usageKey]*usageEntry{},
+		wake:    make(chan struct{}, 1), now: time.Now, logger: logger,
 	}
 }
 
-// Observe records the totals of budget usages: an usage is known once an add
-// labels it, and its totals are taken from every later report, including spend from
-// other gateways sharing the store.
+// Observe records the totals of budget usages: an usage is known once an add names it,
+// and its totals are taken from every later report, including spend from other gateways
+// sharing the store.
 func (r *BudgetUsageReporter) Observe(adds []counterproto.Add, totals []counterproto.Total) {
+	if r.inRedis() != nil {
+		return // it is in Redis and sent from there
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, add := range adds {
-		if !isUsageNamespace(add.Key.Namespace) || add.Labels[usageLabelBudget] == "" {
+		if !r.sending || !isUsageNamespace(add.Key.Namespace) {
 			continue
 		}
-		r.label(add)
-		if !r.sending {
+		budget, values, ok := budgetspend.ParseCounterID(add.Key.ID)
+		if !ok {
 			continue
 		}
 		key := usageKey{add.Key.ID, add.Key.Window}
-		e := r.entries[key]
-		if e == nil {
-			e = &usageEntry{}
-			r.entries[key] = e
+		if r.entries[key] == nil {
+			r.entries[key] = &usageEntry{budget: budget, usageUUID: budgetspend.UsageUUID(budget, values), usage: budgetspend.Labels(values)}
 		}
-		e.usage = maps.Clone(add.Labels)
-		e.budget = add.Labels[usageLabelBudget]
-		delete(e.usage, usageLabelBudget)
 	}
 	now, changed := r.now(), false
 	for _, t := range totals {
@@ -200,7 +196,7 @@ func (r *BudgetUsageReporter) signal() {
 	}
 }
 
-// Resync marks every kept total for sending, so the next message is a snapshot of them.
+// Resync marks every total for sending, so the next send is a snapshot of them.
 // The client calls it on every (re)connect.
 func (r *BudgetUsageReporter) Resync() {
 	r.mu.Lock()
@@ -208,19 +204,20 @@ func (r *BudgetUsageReporter) Resync() {
 		e.dirty = true
 	}
 	r.resyncs++
+	r.snapshot, r.retryAt = true, time.Time{}
 	r.mu.Unlock()
 	r.signal()
 }
 
 // pruneEntries forgets, once an hour, sent totals whose window started longer ago than a
-// period can last, as for labels. Callers hold mu.
+// period can last. Callers hold mu.
 func (r *BudgetUsageReporter) pruneEntries(now time.Time) {
 	if now.Sub(r.lastEntryPrune) < time.Hour {
 		return
 	}
 	r.lastEntryPrune = now
 	for key, e := range r.entries {
-		if !e.dirty && now.Sub(time.Unix(key.window, 0)) > labelsKeptFor {
+		if !e.dirty && now.Sub(time.Unix(key.window, 0)) > totalsKeptFor {
 			delete(r.entries, key)
 		}
 	}
@@ -234,7 +231,11 @@ func (r *BudgetUsageReporter) run(done <-chan struct{}, send func([]byte) error)
 	r.mu.Lock()
 	r.sending = true
 	r.mu.Unlock()
-	retry := time.NewTicker(usageRetryInterval)
+	interval := usageRetryInterval
+	if r.redis != nil {
+		interval = usagePollInterval // engines write to Redis without telling
+	}
+	retry := time.NewTicker(interval)
 	defer retry.Stop()
 	for {
 		select {
@@ -249,6 +250,10 @@ func (r *BudgetUsageReporter) run(done <-chan struct{}, send func([]byte) error)
 
 // flush sends the changed totals; on failure they stay marked and are sent later.
 func (r *BudgetUsageReporter) flush(send func([]byte) error) {
+	if store := r.inRedis(); store != nil {
+		r.sendStored(store, send)
+		return
+	}
 	type pending struct {
 		key  usageKey
 		sent usageEntry
@@ -265,20 +270,12 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 
 	for start := 0; start < len(batch); start += usageMaxPerMessage {
 		end := min(start+usageMaxPerMessage, len(batch))
-		var payload BudgetUsagePayload
+		var entries []UsageEntry
 		for _, p := range batch[start:end] {
-			e, day := p.sent, time.Unix(p.key.window, 0).UTC().Format(time.DateOnly)
-			payload.Usages = append(payload.Usages, UsageEntry{
-				Budget: e.budget, PeriodStart: day, UsageUUID: budgetspend.Usage(p.key.usage),
-				Usage: maps.Clone(e.usage), Spent: budgetspend.FormatUSD(e.spent), UnpricedRequests: int64(e.unpriced),
-			})
+			e := p.sent
+			entries = append(entries, newUsageEntry(e.budget, p.key.window, e.usageUUID, maps.Clone(e.usage), e.spent, e.unpriced))
 		}
-		data, err := json.Marshal(BudgetUsageMessage{Type: usageMessageType, Payload: payload})
-		if err != nil {
-			r.logger.Error("Failed to encode usage", slog.Any("error", err))
-			return
-		}
-		if err := send(data); err != nil {
+		if err := r.sendEntries(entries, send); err != nil {
 			r.logger.Debug("Usage not sent; will retry", slog.Any("error", err))
 			return
 		}
@@ -299,6 +296,24 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 	}
 }
 
+// newUsageEntry is one usage's totals in the period starting at window, as the message
+// carries them.
+func newUsageEntry(budget string, window int64, usageUUID string, usage map[string]string, spent, unpriced float64) UsageEntry {
+	return UsageEntry{
+		Budget: budget, PeriodStart: time.Unix(window, 0).UTC().Format(time.DateOnly), UsageUUID: usageUUID,
+		Usage: usage, Spent: budgetspend.FormatUSD(spent), UnpricedRequests: int64(unpriced),
+	}
+}
+
+// sendEntries sends one usage message.
+func (r *BudgetUsageReporter) sendEntries(entries []UsageEntry, send func([]byte) error) error {
+	data, err := json.Marshal(BudgetUsageMessage{Type: usageMessageType, Payload: BudgetUsagePayload{Usages: entries}})
+	if err != nil {
+		return fmt.Errorf("encoding usage: %w", err)
+	}
+	return send(data)
+}
+
 // SetBudgetUsageReporter makes the client send budget spend to the control plane. Call
 // before Start.
 func (c *Client) SetBudgetUsageReporter(r *BudgetUsageReporter) {
@@ -313,54 +328,14 @@ func (c *Client) sendBudgetUsage(data []byte) error {
 	return c.sendMessage(data)
 }
 
-// label keeps an usage counter's budget and values. Callers hold mu.
-func (r *BudgetUsageReporter) label(add counterproto.Add) {
-	values := maps.Clone(add.Labels)
-	budget := values[usageLabelBudget]
-	delete(values, usageLabelBudget)
-	if l := r.labels[add.Key.ID]; l != nil && l.window > add.Key.Window {
-		return
-	}
-	r.labels[add.Key.ID] = &usageLabels{budget: budget, values: values, window: add.Key.Window}
-	now := r.now()
-	if now.Sub(r.lastPrune) < time.Hour {
-		return
-	}
-	r.lastPrune = now
-	for id, l := range r.labels {
-		if now.Sub(time.Unix(l.window, 0)) > labelsKeptFor {
-			delete(r.labels, id)
-		}
-	}
-}
-
-// Labels returns the values of each usage of budget this gateway has served, by
-// counter ID.
-func (r *BudgetUsageReporter) Labels(budget string) map[string]map[string]string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := map[string]map[string]string{}
-	for id, l := range r.labels {
-		if l.budget == budget {
-			out[id] = maps.Clone(l.values)
-		}
-	}
-	return out
-}
-
-// Forget drops everything kept for a deleted budget, so none of it is sent again or
-// shown for a budget made again under its name.
+// Forget drops everything kept for a deleted budget, so none of it is sent again for a
+// budget made again under its name.
 func (r *BudgetUsageReporter) Forget(budget string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, e := range r.entries {
 		if e.budget == budget {
 			delete(r.entries, key)
-		}
-	}
-	for id, l := range r.labels {
-		if l.budget == budget {
-			delete(r.labels, id)
 		}
 	}
 }
