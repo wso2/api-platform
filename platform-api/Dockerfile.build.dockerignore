@@ -1,0 +1,3 @@
+# The compile context is this directory; skip build output and local data.
+target/
+data/
