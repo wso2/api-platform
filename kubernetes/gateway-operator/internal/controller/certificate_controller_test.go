@@ -33,6 +33,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
@@ -237,9 +238,7 @@ func TestCertificateDeployLeavesUploadedUpstreamCertificateAlone(t *testing.T) {
 			srv, reqs := fakeCertificateGateway(t, http.StatusOK)
 			cr := upstreamCertCR()
 			cr.Status.Id = "existing-id"
-			if recorded != "" {
-				cr.Annotations = map[string]string{certificateContentAnn: recorded}
-			}
+			cr.Status.UploadedSHA256 = recorded
 			c := certTestClient(t, cr)
 
 			res, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
@@ -266,7 +265,7 @@ func TestCertificateDeployReportsChangeAfterUpload(t *testing.T) {
 			cr.Spec.Usage = usage
 			cr.Spec.Certificate = *secretRef("ca-pem", "tls.crt")
 			cr.Status.Id = "existing-id"
-			cr.Annotations = map[string]string{certificateContentAnn: certificateContentFingerprint(testCertPEM, "")}
+			cr.Status.UploadedSHA256 = certificateContentFingerprint(testCertPEM, "")
 			c := certTestClient(t, cr, tlsSecretWith("ca-pem", "4", "-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n", ""))
 
 			_, err := (&certificateAdapter{}).Deploy(context.Background(), c, srv.URL, cr, nil)
@@ -296,10 +295,8 @@ func TestCertificateNeedsRedeployWhenContentChanges(t *testing.T) {
 	ctx := context.Background()
 	ad := &certificateAdapter{}
 	deployed := certificateContentFingerprint(testCertPEM, testKeyPEM)
-	withAnn := func(cr *apiv1.Certificate, fp string) *apiv1.Certificate {
-		if fp != "" {
-			cr.Annotations = map[string]string{certificateContentAnn: fp}
-		}
+	uploaded := func(cr *apiv1.Certificate, fp string) *apiv1.Certificate {
+		cr.Status.UploadedSHA256 = fp
 		return cr
 	}
 	renewedSecret := tlsSecretWith("gateway-billing-tls", "9", "-----BEGIN CERTIFICATE-----\nrenewed\n-----END CERTIFICATE-----\n", testKeyPEM)
@@ -309,11 +306,11 @@ func TestCertificateNeedsRedeployWhenContentChanges(t *testing.T) {
 		secret *corev1.Secret
 		want   bool
 	}{
-		"content unchanged":          {withAnn(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "7"), false},
-		"only Secret metadata moved": {withAnn(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "8"), false},
-		"identity renewed":           {withAnn(identityCertCR(), deployed), renewedSecret, true},
+		"content unchanged":          {uploaded(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "7"), false},
+		"only Secret metadata moved": {uploaded(identityCertCR(), deployed), tlsSecret("gateway-billing-tls", "8"), false},
+		"identity renewed":           {uploaded(identityCertCR(), deployed), renewedSecret, true},
 		"nothing recorded yet":       {identityCertCR(), tlsSecret("gateway-billing-tls", "7"), true},
-		"Secret missing":             {withAnn(identityCertCR(), deployed), nil, false},
+		"Secret missing":             {uploaded(identityCertCR(), deployed), nil, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -331,7 +328,7 @@ func TestCertificateNeedsRedeployWhenContentChanges(t *testing.T) {
 	// after upload rather than leaving Programmed True for content the gateway lacks.
 	up := upstreamCertCR()
 	up.Spec.Certificate = *secretRef("backend-ca-pem", "tls.crt")
-	withAnn(up, certificateContentFingerprint(testCertPEM, ""))
+	uploaded(up, certificateContentFingerprint(testCertPEM, ""))
 	need, err := ad.needsRedeployForExternalDeps(ctx, certTestClient(t, up,
 		tlsSecretWith("backend-ca-pem", "3", "-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n", "")), up)
 	require.NoError(t, err)
@@ -351,14 +348,11 @@ func TestCertificateObserveTreatsMissingSecretAsAState(t *testing.T) {
 }
 
 func TestCertificateRecordsDeployedContent(t *testing.T) {
-	ctx := context.Background()
 	cr := identityCertCR()
-	c := certTestClient(t, tlsSecret("gateway-billing-tls", "7"), cr)
-
-	require.NoError(t, (&certificateAdapter{}).onExternalDepsApplied(ctx, c, cr, "sha256:1"))
-	var got apiv1.Certificate
-	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cr), &got))
-	require.Equal(t, "sha256:1", got.Annotations[certificateContentAnn])
+	ad := &certificateAdapter{}
+	require.True(t, ad.recordDeployedContent(cr, "sha256:1"))
+	require.Equal(t, "sha256:1", cr.Status.UploadedSHA256)
+	require.False(t, ad.recordDeployedContent(cr, "sha256:1"), "an unchanged record is no status change")
 }
 
 func TestEnqueueCertificatesReferencingSecret(t *testing.T) {
@@ -388,4 +382,26 @@ func TestFinalizerPatchSendsOnlyMetadata(t *testing.T) {
 	require.Contains(t, patch, certificateFinalizer)
 	require.Contains(t, patch, `"resourceVersion":"42"`)
 	require.False(t, strings.Contains(patch, "spec"), "patch must not carry spec: %s", patch)
+}
+
+// TestCertificateSecretWatchPredicate covers the Secret events the Certificate watch
+// takes: every change to a Secret that can hold a certificate, and none from service
+// account token Secrets or generic events.
+func TestCertificateSecretWatchPredicate(t *testing.T) {
+	p := secretMutationPredicate()
+	tlsSec := tlsSecret("gateway-billing-tls", "1")
+	tlsSec.Type = corev1.SecretTypeTLS
+	opaque := tlsSecret("backend-ca-pem", "1")
+	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sa-token", Namespace: "demo"}, Type: corev1.SecretTypeServiceAccountToken}
+
+	for _, s := range []*corev1.Secret{tlsSec, opaque} {
+		renewed := s.DeepCopy()
+		renewed.ResourceVersion = "2"
+		require.True(t, p.Create(event.CreateEvent{Object: s}), "%s create", s.Type)
+		require.True(t, p.Update(event.UpdateEvent{ObjectOld: s, ObjectNew: renewed}), "%s update", s.Type)
+		require.True(t, p.Delete(event.DeleteEvent{Object: s}), "%s delete", s.Type)
+		require.False(t, p.Generic(event.GenericEvent{Object: s}), "%s generic", s.Type)
+	}
+	require.False(t, p.Create(event.CreateEvent{Object: token}))
+	require.False(t, p.Update(event.UpdateEvent{ObjectOld: token, ObjectNew: token.DeepCopy()}))
 }

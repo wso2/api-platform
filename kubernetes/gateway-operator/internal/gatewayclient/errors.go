@@ -33,6 +33,8 @@ func (e *RetryableError) Error() string {
 type NonRetryableError struct {
 	Err        error
 	StatusCode int
+	// Body is the gateway's response body, when the error is a gateway response.
+	Body []byte
 }
 
 func (e *NonRetryableError) Error() string {

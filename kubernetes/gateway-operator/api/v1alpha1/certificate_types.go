@@ -51,6 +51,7 @@ const (
 )
 
 // CertificateMatch narrows a role relay entry to the connections it vouches for.
+// +kubebuilder:validation:MinProperties=1
 type CertificateMatch struct {
 	// DNSSANs lists the accepted DNS subject alternative names.
 	// +optional
@@ -123,7 +124,7 @@ type CertificateSpec struct {
 	Role CertificateRole `json:"role,omitempty"`
 
 	// Match narrows a role relay entry to the connections it vouches for. Only
-	// valid with role relay. Immutable.
+	// valid with role relay, and lists at least one of dnsSANs and uriSANs. Immutable.
 	// +optional
 	Match *CertificateMatch `json:"match,omitempty"`
 
@@ -135,11 +136,24 @@ type CertificateSpec struct {
 	PrivateKey *SecretValueSource `json:"privateKey,omitempty"`
 }
 
+// CertificateStatus is the observed state of a Certificate.
+type CertificateStatus struct {
+	ResourceStatus `json:",inline"`
+
+	// UploadedSHA256 is a SHA-256 over the certificate, and for usage identity the
+	// private key, that the gateway accepted. The operator writes it in the same
+	// status update as id and compares the Secret against it to detect a change
+	// after upload.
+	// +optional
+	UploadedSHA256 string `json:"uploadedSHA256,omitempty"`
+}
+
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
 //+kubebuilder:resource:path=certificates,singular=certificate,shortName=cert
 //+kubebuilder:printcolumn:name="Usage",type=string,JSONPath=`.spec.usage`
 //+kubebuilder:printcolumn:name="Role",type=string,JSONPath=`.spec.role`
+//+kubebuilder:printcolumn:name="Programmed",type=string,JSONPath=`.status.conditions[?(@.type=="Programmed")].status`
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // The API server drops status on create, so the name rule checks new resources only
 // and a Certificate stored before the rule existed stays writable. The certificate
@@ -152,8 +166,8 @@ type Certificate struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   CertificateSpec `json:"spec,omitempty"`
-	Status ResourceStatus  `json:"status,omitempty"`
+	Spec   CertificateSpec   `json:"spec,omitempty"`
+	Status CertificateStatus `json:"status,omitempty"`
 }
 
 //+kubebuilder:object:root=true

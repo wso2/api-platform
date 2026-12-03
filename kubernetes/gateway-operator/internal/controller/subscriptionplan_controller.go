@@ -58,6 +58,7 @@ func NewSubscriptionPlanReconciler(c client.Client, cfg *config.OperatorConfig, 
 
 // SetupWithManager registers the controller with mgr.
 func (r *SubscriptionPlanReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.bindEventRecorder(mgr)
 	opts := controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles(r.Config.Reconciliation.MaxConcurrentReconciles)}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("subscriptionplan").

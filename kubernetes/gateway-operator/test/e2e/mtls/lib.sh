@@ -348,6 +348,20 @@ check_patch_rejected() { # check_patch_rejected <id> <desc> <substring> <kind> <
   case "$out" in *"$3"*) record PASS "$1" "$2" ;; *) record FAIL "$1" "$2" "$(printf '%s' "$out" | tail -c 300)" ;; esac
 }
 
+# check_deletion_blocked <id> <desc> <certificate> <substring>: the Certificate's
+# DeletionBlocked condition and a DeletionBlocked Event both carry the gateway's reason.
+check_deletion_blocked() {
+  local cond events
+  cond=$(kc -n "$NS" get "$GWCERT" "$3" -o jsonpath='{.status.conditions[?(@.type=="DeletionBlocked")].message}' 2>/dev/null || true)
+  events=$(kc -n "$NS" get events --field-selector "involvedObject.name=$3,reason=DeletionBlocked" -o jsonpath='{.items[*].message}' 2>/dev/null || true)
+  case "$cond" in *"$4"*) ;; *) record FAIL "$1" "$2" "condition: $(printf '%s' "$cond" | head -c 300)"; return 0 ;; esac
+  case "$events" in *"$4"*) record PASS "$1" "$2" ;; *) record FAIL "$1" "$2" "events: $(printf '%s' "$events" | head -c 300)" ;; esac
+}
+
+# absent <kind> <name>...: deletes what an earlier run left in a kept namespace, for
+# a case that needs these resources not to exist yet.
+absent() { kc -n "$NS" delete "$@" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 || true; }
+
 # wait_gone <kind> <name> [timeout]
 wait_gone() {
   local deadline=$(($(date +%s) + ${3:-$SYNC_TIMEOUT}))

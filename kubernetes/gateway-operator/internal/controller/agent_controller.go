@@ -63,6 +63,7 @@ func NewAgentReconciler(c client.Client, cfg *config.OperatorConfig, logger *slo
 
 // SetupWithManager registers the controller with mgr.
 func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.bindEventRecorder(mgr)
 	opts := controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles(r.Config.Reconciliation.MaxConcurrentReconciles)}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("agent").
