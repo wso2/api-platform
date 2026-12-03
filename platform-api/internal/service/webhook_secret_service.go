@@ -289,6 +289,21 @@ func (s *WebhookSecretService) PortalSecretByHash(ctx context.Context, orgID, ha
 	return plaintext, nil
 }
 
+// PortalSecretOwner returns the PORTAL secret whose hash a delivery names, and the UUID of the
+// organization that owns it: the organization the delivery is for. It returns "" for both when no
+// retained version has that hash, and model.ErrWebhookSecretHashAmbiguous when more than one has.
+func (s *WebhookSecretService) PortalSecretOwner(ctx context.Context, hash string) (string, string, error) {
+	version, orgID, err := s.repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, hash)
+	if err != nil || version == nil {
+		return "", "", err
+	}
+	plaintext, err := s.vault.Decrypt(ctx, version.SecretEnc)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to decrypt webhook secret version: %w", err)
+	}
+	return plaintext, orgID, nil
+}
+
 // PortalSecrets decrypts every retained version of every PORTAL secret in an organization,
 // newest first. Used only for deliveries from a portal that predates secret_hash.
 func (s *WebhookSecretService) PortalSecrets(ctx context.Context, orgID string) ([]string, error) {

@@ -580,6 +580,10 @@ type WebhookSecretRepository interface {
 	// GetVersionByHash returns the version of an organization's secret of the given type whose
 	// secret_hash equals hash, or nil when there is none.
 	GetVersionByHash(orgID, secretType, hash string) (*model.WebhookSecret, error)
+	// GetVersionOwnerByHash returns the version of a secret of the given type whose secret_hash equals
+	// hash, in any organization, with the UUID of the organization that owns it. It returns nil and ""
+	// when there is none, and model.ErrWebhookSecretHashAmbiguous when more than one secret has it.
+	GetVersionOwnerByHash(secretType, hash string) (*model.WebhookSecret, string, error)
 	// DeleteVersion removes one version; the last remaining version is refused.
 	DeleteVersion(secretUUID string, version int, actor string) error
 	Delete(orgID, handle string) error

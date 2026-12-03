@@ -104,6 +104,21 @@ func (f *fakeWebhookSecretRepo) GetVersionByHash(orgID, _, hash string) (*model.
 	return nil, nil
 }
 
+func (f *fakeWebhookSecretRepo) GetVersionOwnerByHash(_, hash string) (*model.WebhookSecret, string, error) {
+	if f.lookupErr != nil {
+		return nil, "", f.lookupErr
+	}
+	if f.info == nil {
+		return nil, "", nil
+	}
+	for _, v := range f.versions {
+		if v.SecretHash == hash {
+			return v, f.info.OrganizationID, nil
+		}
+	}
+	return nil, "", nil
+}
+
 func (f *fakeWebhookSecretRepo) ListVersions(string) ([]*model.WebhookSecret, error) {
 	return f.versions, nil
 }
@@ -370,6 +385,17 @@ func TestWebhookSecretService_StoresThePortalCompatibleHashAndResolvesByIt(t *te
 	}
 	if got, _ := svc.PortalSecretByHash(ctx, "org-2", utils.WebhookSecretHash(first.Secret)); got != "" {
 		t.Fatal("a hash must not resolve in another organization")
+	}
+
+	// By hash alone, a secret resolves with the organization that owns it.
+	for _, want := range []string{first.Secret, second.Secret} {
+		got, orgID, err := svc.PortalSecretOwner(ctx, utils.WebhookSecretHash(want))
+		if err != nil || got != want || orgID != "org-1" {
+			t.Fatalf("owner by hash: got %q, %q, %v; want the secret and org-1", got, orgID, err)
+		}
+	}
+	if got, orgID, err := svc.PortalSecretOwner(ctx, utils.WebhookSecretHash("whsec_unknown")); err != nil || got != "" || orgID != "" {
+		t.Fatalf("an unknown hash must resolve to nothing, got %q, %q, %v", got, orgID, err)
 	}
 }
 

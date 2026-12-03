@@ -229,6 +229,43 @@ func (r *WebhookSecretRepo) GetVersionByHash(orgID, secretType, hash string) (*m
 	return w, nil
 }
 
+func (r *WebhookSecretRepo) GetVersionOwnerByHash(secretType, hash string) (*model.WebhookSecret, string, error) {
+	query := r.db.Rebind(`SELECT w.uuid, w.secret_uuid, w.secret_version, w.secret_enc,
+	       w.secret_hash, w.masked_secret, w.created_by, w.created_at, i.organization_uuid
+	FROM webhook_secrets w
+	JOIN webhook_secrets_metadata i ON i.uuid = w.secret_uuid
+	WHERE i.type = ? AND w.secret_hash = ?`)
+	rows, err := r.db.Query(query, secretType, hash)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to look up webhook secret by hash: %w", err)
+	}
+	defer rows.Close()
+	var found *model.WebhookSecret
+	var orgID string
+	for rows.Next() {
+		if found != nil {
+			return nil, "", model.ErrWebhookSecretHashAmbiguous
+		}
+		w := &model.WebhookSecret{}
+		var createdBy sql.NullString
+		var createdAt sql.NullTime
+		if err := rows.Scan(&w.UUID, &w.SecretID, &w.Version, &w.SecretEnc,
+			&w.SecretHash, &w.MaskedSecret, &createdBy, &createdAt, &orgID); err != nil {
+			return nil, "", fmt.Errorf("failed to scan webhook secret version: %w", err)
+		}
+		w.CreatedBy = createdBy.String
+		w.CreatedAt = createdAt.Time
+		found = w
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("failed to look up webhook secret by hash: %w", err)
+	}
+	if found == nil {
+		return nil, "", nil
+	}
+	return found, orgID, nil
+}
+
 // lockMetadata takes a write lock on the webhook_secrets_metadata row so concurrent rotations
 // and deletions of the same secret serialize on the version count.
 func (r *WebhookSecretRepo) lockMetadata(tx *sql.Tx, secretUUID, actor string) error {

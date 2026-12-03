@@ -34,16 +34,23 @@ import (
 )
 
 // fakePortalSecrets holds the retained portal secrets per organization UUID and resolves them the
-// way the service does: by hash, within one organization.
+// way the service does: by hash alone, in whichever organization holds it.
 type fakePortalSecrets map[string][]string
 
-func (f fakePortalSecrets) PortalSecretByHash(_ context.Context, orgID, hash string) (string, error) {
-	for _, s := range f[orgID] {
-		if SecretHash(s) == hash {
-			return s, nil
+func (f fakePortalSecrets) PortalSecretOwner(_ context.Context, hash string) (string, string, error) {
+	secret, owner := "", ""
+	for orgID, secrets := range f {
+		for _, s := range secrets {
+			if SecretHash(s) != hash {
+				continue
+			}
+			if owner != "" {
+				return "", "", model.ErrWebhookSecretHashAmbiguous
+			}
+			secret, owner = s, orgID
 		}
 	}
-	return "", nil
+	return secret, owner, nil
 }
 
 func (f fakePortalSecrets) PortalSecrets(_ context.Context, orgID string) ([]string, error) {
@@ -118,7 +125,6 @@ func TestReceiver_RejectsADeliveryWhoseSecretHashNamesNoHeldSecret(t *testing.T)
 
 	cases := map[string]struct{ signWith, hash string }{
 		"unknown secret":                   {"whsec_deleted", SecretHash("whsec_deleted")},
-		"another org's secret":             {"whsec_other_org", SecretHash("whsec_other_org")},
 		"hash of a held secret, wrong key": {"whsec_forged", SecretHash("whsec_newest")},
 		"garbage hash":                     {"whsec_newest", "not-a-hash"},
 		// The hash names the older version but the signature is by the newer one: the named
@@ -168,7 +174,7 @@ func TestReceiver_DecryptorFollowsTheSecretThatVerified(t *testing.T) {
 
 	body := []byte(`{"event_id":"e","event_type":"x","secret_hash":"` + SecretHash("whsec_older") + `","org":{"ref_id":"org-a"},"data":{}}`)
 	header := sign("whsec_older", time.Now().Unix(), body)
-	d, err := r.authenticate(context.Background(), header, body)
+	d, _, err := r.authenticate(context.Background(), header, body)
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
@@ -181,8 +187,8 @@ func TestReceiver_DecryptorFollowsTheSecretThatVerified(t *testing.T) {
 // failingPortalSecrets answers every lookup with a store error.
 type failingPortalSecrets struct{ fakePortalSecrets }
 
-func (failingPortalSecrets) PortalSecretByHash(context.Context, string, string) (string, error) {
-	return "", errors.New("connection refused")
+func (failingPortalSecrets) PortalSecretOwner(context.Context, string) (string, string, error) {
+	return "", "", errors.New("connection refused")
 }
 
 // A store outage is the platform's failure, not the portal's, so it is classified (and logged) as
@@ -232,20 +238,96 @@ func (failingOrgResolver) GetOrganizationByHandle(string) (*model.Organization, 
 	return nil, errors.New("db down")
 }
 
+// The organization of a delivery signed with a stored secret comes from the secret, so an outage of
+// the organization lookup only affects deliveries whose organization is named by org.ref_id: those
+// signed with the shared secret.
 func TestReceiver_AnOrganizationLookupFailureIsAServerErrorNotAnAuthenticationFailure(t *testing.T) {
 	r, cfg := newPortalSecretReceiver(t)
 	r.orgs = failingOrgResolver{}
 
-	for name, secret := range map[string]string{"known secret": "whsec_newest", "unknown secret": "whsec_x"} {
-		err := deliver(t, r, cfg, secret, SecretHash(secret))
-		if got := errorCode(err); got != apperror.CodeCommonInternalError {
-			t.Errorf("%s: an org lookup outage must be %s, got %q (%v)", name, apperror.CodeCommonInternalError, got, err)
+	if err := deliver(t, r, cfg, "whsec_newest", SecretHash("whsec_newest")); !authenticated(err) ||
+		errorCode(err) == apperror.CodeCommonInternalError {
+		t.Errorf("a stored secret needs no org lookup, got %q (%v)", errorCode(err), err)
+	}
+	if got := errorCode(deliver(t, r, cfg, "whsec_x", SecretHash("whsec_x"))); got != apperror.CodeCommonUnauthorized {
+		t.Errorf("an unknown secret is still unauthorized, got %q", got)
+	}
+	// The shared secret authenticates without the lookup, and then needs it for the organization.
+	signature, body := signedDelivery("global-secret", SecretHash("global-secret"))
+	if _, _, err := r.authenticate(context.Background(), signature, body); err != nil {
+		t.Errorf("global secret must authenticate without the org lookup: %v", err)
+	}
+	if got := errorCode(deliver(t, r, cfg, "global-secret", SecretHash("global-secret"))); got != apperror.CodeCommonInternalError {
+		t.Errorf("an org lookup outage for a shared-secret delivery must be %s, got %q", apperror.CodeCommonInternalError, got)
+	}
+}
+
+// orgOfDelivery posts body signed with signWith and returns the organization the event was handled
+// for, or the delivery's error when it was not handled.
+func orgOfDelivery(t *testing.T, r *Receiver, cfg config.Webhook, signWith string, body []byte) (string, error) {
+	t.Helper()
+	handledFor := ""
+	r.handlers["portal.secret.test"] = func(_ context.Context, env *Envelope) error {
+		handledFor = env.OrgID
+		return nil
+	}
+	req := httptest.NewRequest(http.MethodPost, RoutePath, bytes.NewReader(body))
+	req.Header.Set(cfg.SignatureHeader, sign(signWith, time.Now().Unix(), body))
+	err := r.ReceiveEvent(httptest.NewRecorder(), req)
+	return handledFor, err
+}
+
+func eventBody(secretHash, org string) []byte {
+	return []byte(`{"event_id":"evt-1","event_type":"portal.secret.test","secret_hash":"` + secretHash + `",` + org + `"data":{}}`)
+}
+
+// A stored secret names its organization: the delivery is for the organization that owns the
+// secret, whatever org.ref_id says, and org.ref_id may be left out.
+func TestReceiver_AStoredSecretGivesTheDeliveryItsOrganization(t *testing.T) {
+	r, cfg := newPortalSecretReceiver(t)
+
+	for name, org := range map[string]string{
+		"ref_id names the owner":   `"org":{"ref_id":"org-b"},`,
+		"ref_id names another org": `"org":{"ref_id":"org-a"},`,
+		"ref_id unknown":           `"org":{"ref_id":"no-such-org"},`,
+		"no org":                   ``,
+	} {
+		got, err := orgOfDelivery(t, r, cfg, "whsec_other_org", eventBody(SecretHash("whsec_other_org"), org))
+		if err != nil || got != readOnlyTestOrgB {
+			t.Errorf("%s: want the secret's organization %s, got %q (%v)", name, readOnlyTestOrgB, got, err)
 		}
 	}
-	// The shared secret never needs the org lookup. ReceiveEvent resolves the org after
-	// authenticating, so check authentication itself rather than the delivery's outcome.
-	signature, body := signedDelivery("global-secret", SecretHash("global-secret"))
-	if _, err := r.authenticate(context.Background(), signature, body); err != nil {
-		t.Errorf("global secret must authenticate without the org lookup: %v", err)
+	got, err := orgOfDelivery(t, r, cfg, "whsec_older", eventBody(SecretHash("whsec_older"), ``))
+	if err != nil || got != readOnlyTestOrgA {
+		t.Errorf("org-a's secret: want %s, got %q (%v)", readOnlyTestOrgA, got, err)
+	}
+}
+
+// The shared secret belongs to no organization, so a delivery signed with it is for the
+// organization org.ref_id names, which it must name.
+func TestReceiver_TheSharedSecretTakesTheOrganizationFromRefID(t *testing.T) {
+	r, cfg := newPortalSecretReceiver(t)
+
+	got, err := orgOfDelivery(t, r, cfg, "global-secret", eventBody(SecretHash("global-secret"), `"org":{"ref_id":"org-a"},`))
+	if err != nil || got != readOnlyTestOrgA {
+		t.Fatalf("shared secret: want the org ref_id names (%s), got %q (%v)", readOnlyTestOrgA, got, err)
+	}
+	if got, err := orgOfDelivery(t, r, cfg, "global-secret", eventBody(SecretHash("global-secret"), ``)); got != "" ||
+		errorCode(err) != apperror.CodeCommonValidationFailed {
+		t.Fatalf("shared secret without org.ref_id: want a validation failure, got %q (%v)", got, err)
+	}
+	if got, err := orgOfDelivery(t, r, cfg, "global-secret", eventBody(SecretHash("global-secret"), `"org":{"ref_id":"no-such-org"},`)); got != "" || err == nil {
+		t.Fatalf("shared secret naming an unknown org must not be handled, got %q (%v)", got, err)
+	}
+}
+
+// A hash two stored secrets share names neither: the delivery is refused rather than given to one
+// of the organizations.
+func TestReceiver_RefusesAHashMoreThanOneStoredSecretHas(t *testing.T) {
+	r, cfg := newPortalSecretReceiver(t)
+	r.SetPortalSecrets(fakePortalSecrets{readOnlyTestOrgA: {"whsec_shared"}, readOnlyTestOrgB: {"whsec_shared"}})
+
+	if got := errorCode(deliver(t, r, cfg, "whsec_shared", SecretHash("whsec_shared"))); got != apperror.CodeCommonUnauthorized {
+		t.Fatalf("an ambiguous hash must be unauthorized, got %q", got)
 	}
 }
