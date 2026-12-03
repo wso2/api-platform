@@ -24,17 +24,19 @@ KUBE_CONTEXT=kind-dev kubernetes/gateway-operator/test/e2e/mtls/run.sh
 | Variable | Default | |
 |---|---|---|
 | `KUBE_CONTEXT` | current context | |
-| `MTLS_E2E_NAMESPACE` | `mtls-e2e` | Everything the suite creates goes here. |
+| `MTLS_E2E_NAMESPACE` | `mtls-e2e` | Everything the suite creates goes here. Name a namespace that does not exist: `setup` creates it. |
 | `GATEWAY_CONTROLLER_IMAGE`, `GATEWAY_RUNTIME_IMAGE` | the operator's | `repo:tag` overrides, as CI uses for locally built images. |
 | `GATEWAY_IMAGE_PULL_POLICY` | `IfNotPresent` | |
 | `PHASES` | all | Space-separated subset, in order. |
 | `MTLS_E2E_WORKDIR` | a temp dir | PKI, port-forward logs and `results.tsv`. Reuse it to run phases one at a time. |
 | `KEEP_RESOURCES=1` | | Leave the namespace in place. It is also kept when a check fails, unless `FORCE_CLEANUP=1`. |
 
-The `setup` phase deletes the namespace first if an earlier run left it, so a full run never
-sees resources from another run or certificates uploaded from another PKI. For a phase rerun on
-its own in a kept namespace, a case that needs a resource not to exist yet first deletes any
-copy an earlier run left.
+`setup` creates the namespace with the label `api-platform.wso2.com/e2e-suite=mtls`, and the suite
+deletes no namespace without that label. If the namespace already exists without it, `setup`
+stops and `cleanup` leaves it in place. If an earlier run left a labelled namespace, `setup`
+deletes it first, so a full run never sees resources from another run or certificates uploaded
+from another PKI. For a phase rerun on its own in a kept namespace, a case that needs a resource
+not to exist yet first deletes any copy an earlier run left.
 
 The suite exits non-zero when any check fails and prints every failure with its reason.
 CI runs it in `.github/workflows/operator-integration-test.yml`.
