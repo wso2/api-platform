@@ -66,29 +66,37 @@ type recorder struct {
 	built   func(clusterNames []string)
 	applied func()
 
-	// snapshot is, by cluster name, what the last applied snapshot holds (nil before the first),
-	// and violations lists every moment a record named a cluster that snapshot lacked, or one
-	// built from a revision with another base path: the moments a request could have paired one
-	// revision's base path with another's endpoints, or reached no cluster.
+	// snapshot is, by cluster name, what the last applied snapshot holds (empty before the first).
+	// held lists every record the policy engine may hold: after a successful push, exactly the
+	// staged records; after a failed one, also those it held before, which the push may not have
+	// replaced. violations lists every moment a held record named a cluster that snapshot lacked,
+	// or one built from a revision with another base path: the moments a request could have
+	// paired one revision's base path with another's endpoints, or reached no cluster.
 	snapshot   map[string]*models.StoredBackend
+	held       []heldRecord
 	violations []string
+}
+
+// heldRecord is a record as a push sent it to the policy engine.
+type heldRecord struct{ id, cluster, basePath string }
+
+func recordOf(resource *storage.LazyResource) heldRecord {
+	cluster, _ := resource.Resource["clusterName"].(string)
+	basePath, _ := resource.Resource["basePath"].(string)
+	return heldRecord{id: resource.ID, cluster: cluster, basePath: basePath}
 }
 
 // checkPaired records a violation if the record does not name a cluster of the last applied
 // snapshot built from a revision with the record's base path. The caller holds r.mu.
-func (r *recorder) checkPaired(when string, resource *storage.LazyResource) {
-	if r.snapshot == nil {
-		return
-	}
-	cluster, _ := resource.Resource["clusterName"].(string)
-	basePath, _ := resource.Resource["basePath"].(string)
+func (r *recorder) checkPaired(when string, record heldRecord) {
+	cluster, basePath := record.cluster, record.basePath
 	backend, ok := r.snapshot[cluster]
 	switch {
 	case !ok:
-		r.violations = append(r.violations, fmt.Sprintf("%s: record %s names %s, which the snapshot lacks", when, resource.ID, cluster))
+		r.violations = append(r.violations, fmt.Sprintf("%s: record %s names %s, which the snapshot lacks", when, record.id, cluster))
 	case backend.BasePath() != basePath:
 		r.violations = append(r.violations, fmt.Sprintf("%s: record %s has base path %q, its cluster %s was built with %q",
-			when, resource.ID, basePath, cluster, backend.BasePath()))
+			when, record.id, basePath, cluster, backend.BasePath()))
 	}
 }
 
@@ -122,7 +130,7 @@ func (r *recorder) GetResourcesByType(resourceType string) map[string]*storage.L
 func (r *recorder) StoreResource(resource *storage.LazyResource, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.checkPaired("record push", resource)
+	r.checkPaired("record push", recordOf(resource))
 	r.resources[resource.ID] = resource
 	return r.push("record+" + resource.ID)
 }
@@ -140,14 +148,22 @@ func (r *recorder) RefreshSnapshot() error {
 	return r.push("refresh")
 }
 
-// push records a push to the policy engine, or fails it. Either way the store has changed.
+// push records a push to the policy engine, or fails it. Either way the store has changed. A
+// successful push leaves the policy engine holding exactly the staged records; after a failed
+// one it may hold those it held before or the staged ones.
 func (r *recorder) push(op string) error {
+	staged := make([]heldRecord, 0, len(r.resources))
+	for _, resource := range r.resources {
+		staged = append(staged, recordOf(resource))
+	}
 	if r.failPushes > 0 {
 		r.failPushes--
 		r.ops = append(r.ops, "failed:"+op)
+		r.held = append(r.held, staged...)
 		return errors.New("snapshot update failed")
 	}
 	r.ops = append(r.ops, op)
+	r.held = staged
 	return nil
 }
 
@@ -179,8 +195,8 @@ func (r *recorder) UpdateSnapshot(context.Context, string) error {
 	}
 	r.ops = append(r.ops, "snapshot["+names+"]")
 	r.snapshot = snapshot
-	for _, resource := range r.resources {
-		r.checkPaired("snapshot", resource)
+	for _, record := range r.held {
+		r.checkPaired("snapshot", record)
 	}
 	if r.applied != nil {
 		r.applied()
@@ -377,7 +393,7 @@ func TestService_DeleteIsRefusedWhileADeployedAPINamesTheBackendAsItsFixedTarget
 	header := map[string]interface{}{"backendExpression": "request.Headers['x-backend'][0]"}
 	f.deployed = []*models.StoredConfig{
 		restAPIWithPolicies("orders-v1.0", nil, []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &fixed}}),
-		restAPIWithPolicies("catalog-v1.0", []api.Policy{{Name: "dynamic-endpoint", Params: &header}}, nil),
+		restAPIWithPolicies("catalog-v1.0", []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &header}}, nil),
 	}
 
 	_, err = f.svc.Delete("tenant-a", "corr-2")
@@ -481,6 +497,34 @@ func TestSyncer_ReplicaEventsConvergeOnTheDatabase(t *testing.T) {
 	_, ok = replicaStore.Get("tenant-a")
 	assert.False(t, ok)
 	assert.Empty(t, replicaRec.resources)
+}
+
+// A replica can hear of a Backend created again under a deleted one's name before it hears of
+// the delete. If the snapshot with the replacement's cluster then fails, the deleted Backend's
+// record is withdrawn rather than left routing to the deleted endpoints.
+func TestSyncer_AReplacementWhoseSnapshotFailsWithdrawsTheDeletedBackendsRecord(t *testing.T) {
+	f := newFixture(t)
+	stored, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	replicaStore := storage.NewBackendStore()
+	replicaRec := newRecorder(replicaStore)
+	replica := NewSyncer(f.db, replicaStore, replicaRec, NewPublisher(replicaStore, replicaRec), logger)
+	replicaRec.wire(replica)
+	replica.HandleBackendEvent(eventhub.Event{Action: "CREATE", EntityID: stored.UUID, EventID: "e1"})
+	require.Contains(t, replicaRec.resources, "tenant-a")
+
+	_, err = f.svc.Delete("tenant-a", "corr-del")
+	require.NoError(t, err)
+	replacement, err := f.svc.Create(yamlReq(strings.Replace(tenantA, "basePath: /v1", "basePath: /v9", 1)))
+	require.NoError(t, err)
+	require.NotEqual(t, stored.UUID, replacement.UUID)
+
+	replicaRec.failSnapshots = 1
+	replica.HandleBackendEvent(eventhub.Event{Action: "CREATE", EntityID: replacement.UUID, EventID: "e2"})
+	assert.NotContains(t, replicaRec.resources, "tenant-a",
+		"the deleted tenant-a's record stayed published for its replacement")
 }
 
 func TestSyncer_LoadAllAndPublishAtStartup(t *testing.T) {
@@ -1105,4 +1149,52 @@ func (r *recorder) lastResource(t *testing.T, id string) map[string]interface{} 
 	res, ok := r.resources[id]
 	require.True(t, ok, "no record stored for %s", id)
 	return res.Resource
+}
+
+// Every operation publishes its own event ID, even without a correlation ID, so an event store
+// that keeps one event per ID never drops a second update to the same Backend.
+func TestService_EachOperationWithoutACorrelationIDGetsItsOwnEventID(t *testing.T) {
+	f := newFixture(t)
+	req := func(body string) Request { return Request{Body: []byte(body), ContentType: "application/yaml"} }
+	_, err := f.svc.Create(req(tenantA))
+	require.NoError(t, err)
+	_, err = f.svc.Update("tenant-a", req(strings.Replace(tenantA, "basePath: /v1", "basePath: /v2", 1)))
+	require.NoError(t, err)
+	_, err = f.svc.Update("tenant-a", req(strings.Replace(tenantA, "basePath: /v1", "basePath: /v3", 1)))
+	require.NoError(t, err)
+
+	require.Len(t, f.events.sent, 3)
+	ids := map[string]bool{}
+	for _, e := range f.events.sent {
+		require.NotEmpty(t, e.EventID)
+		assert.NotEqual(t, e.EntityID, e.EventID, "the Backend's UUID is the same for every operation on it")
+		ids[e.EventID] = true
+	}
+	assert.Len(t, ids, 3)
+}
+
+// A revision the gateway keeps serving after a failed snapshot update is still in service, so a
+// certificate only that revision names is not free to delete.
+func TestService_RevisionsInServiceIncludeOneKeptAfterAFailedSnapshot(t *testing.T) {
+	f := newFixture(t)
+	first, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	f.rec.failSnapshots = 1
+	second, err := f.svc.Update("tenant-a", yamlReq(strings.Replace(tenantA, "basePath: /v1", "basePath: /v2", 1)))
+	require.NoError(t, err)
+	require.NotEqual(t, first.ClusterName(), second.ClusterName())
+
+	stored, err := f.svc.List()
+	require.NoError(t, err)
+	require.Len(t, stored, 1, "the store holds only the new revision")
+
+	inService, err := f.svc.RevisionsInService()
+	require.NoError(t, err)
+	clusters := map[string]bool{}
+	for _, b := range inService {
+		clusters[b.ClusterName()] = true
+	}
+	assert.True(t, clusters[first.ClusterName()], "the installed previous revision is still served")
+	assert.True(t, clusters[second.ClusterName()])
 }

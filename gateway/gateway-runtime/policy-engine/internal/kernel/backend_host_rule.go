@@ -19,8 +19,8 @@
 package kernel
 
 import (
+	"encoding/json"
 	"net"
-	"strings"
 	"sync"
 
 	"github.com/wso2/api-platform/httpkit/netguard"
@@ -37,6 +37,17 @@ type compiledHostRule struct {
 	ok   bool
 }
 
+// hostRuleKey identifies a rule unambiguously: the mode and the hostname list JSON-encoded, so no
+// two different lists share a key however their patterns are written (a pattern may contain any
+// character, a newline or a comma included).
+func hostRuleKey(rule *policy.BackendHostRule) string {
+	key, _ := json.Marshal(struct {
+		Mode      string   `json:"mode"`
+		Hostnames []string `json:"hostnames"`
+	}{rule.Mode, rule.Hostnames})
+	return string(key)
+}
+
 // templatedHostAllowed reports whether the host a templated Backend's key expanded to passes
 // the network access control's hostname rule: the same netguard rule the controller checks an
 // upstream URL against when it is saved. authority is host or host:port. No rule permits every
@@ -45,7 +56,7 @@ func templatedHostAllowed(rule *policy.BackendHostRule, authority string) bool {
 	if rule == nil {
 		return true
 	}
-	key := rule.Mode + "\n" + strings.Join(rule.Hostnames, "\n")
+	key := hostRuleKey(rule)
 	cached, found := compiledHostRules.Load(key)
 	if !found {
 		compiled, err := netguard.CompileHostRule(rule.Mode, rule.Hostnames)

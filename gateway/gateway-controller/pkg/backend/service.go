@@ -274,6 +274,30 @@ func (s *Service) List() ([]*models.StoredBackend, error) {
 	return s.db.GetAllBackends()
 }
 
+// RevisionsInService returns the stored Backends and every other revision the gateway still
+// serves: one kept installed after a failed snapshot update, or one whose record the policy
+// engine may still hold. A certificate any of them names is still in use.
+func (s *Service) RevisionsInService() ([]*models.StoredBackend, error) {
+	revisions, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	if s.syncer == nil {
+		return revisions, nil
+	}
+	seen := map[string]bool{}
+	for _, backend := range revisions {
+		seen[backend.ClusterName()] = true
+	}
+	for _, backend := range s.syncer.ServedRevisions() {
+		if !seen[backend.ClusterName()] {
+			seen[backend.ClusterName()] = true
+			revisions = append(revisions, backend)
+		}
+	}
+	return revisions, nil
+}
+
 // Warnings returns the non-fatal findings for a stored Backend, reported in the create and update
 // responses: tls settings that weaken verification, an expired identity, or no trust source.
 func (s *Service) Warnings(stored *models.StoredBackend) []clientca.Warning {
@@ -406,12 +430,14 @@ func (s *Service) policyRefs(apiHandle, prefix string, policies *[]api.Policy, n
 
 // propagate applies a stored change on this replica right away, so the response reflects a live
 // Backend, and publishes it so every other replica applies it too.
-func (s *Service) propagate(action, uuid, correlationID string) {
+func (s *Service) propagate(action, entityID, correlationID string) {
+	// The event ID must be unique per operation: an event store that keeps one event per ID
+	// would drop a second update that reused the first one's, and other replicas would miss it.
 	if correlationID == "" {
-		correlationID = uuid
+		correlationID = uuid.New().String()
 	}
 	if s.syncer != nil {
-		s.syncer.HandleBackendEvent(eventhub.Event{Action: action, EntityID: uuid, EventID: correlationID})
+		s.syncer.HandleBackendEvent(eventhub.Event{Action: action, EntityID: entityID, EventID: correlationID})
 	}
 	if s.events == nil {
 		return
@@ -421,13 +447,13 @@ func (s *Service) propagate(action, uuid, correlationID string) {
 		OriginatedTimestamp: s.now(),
 		EventType:           eventhub.EventTypeBackend,
 		Action:              action,
-		EntityID:            uuid,
+		EntityID:            entityID,
 		EventID:             correlationID,
 		EventData:           eventhub.EmptyEventData,
 	}
 	if err := s.events.PublishEvent(s.gatewayID, event); err != nil {
 		s.logger.Error("Failed to publish backend event",
-			slog.String("action", action), slog.String("entity_id", uuid), slog.Any("error", err))
+			slog.String("action", action), slog.String("entity_id", entityID), slog.Any("error", err))
 	}
 }
 

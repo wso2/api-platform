@@ -490,8 +490,9 @@ func TestCheck_ParameterSchemaShapes(t *testing.T) {
 }
 
 // A templated Backend endpoint is checked, never skipped as an unparseable URL. Its host is chosen
-// per request, so the scheme and the hostname rules apply to the template's fixed part, and no DNS
-// lookup happens: the sample host need not exist.
+// per request, so the scheme is checked, and the hostname rules only in deny mode, against the
+// host with a sample key; in allow mode they are left to the per-request check. No DNS lookup
+// happens: the sample host need not exist.
 func TestCheckArtifact_TemplatedBackendEndpoint(t *testing.T) {
 	backend := func(url string) map[string]any {
 		return map[string]any{"spec": map[string]any{"endpoints": []any{map[string]any{"url": url}}}}
@@ -509,8 +510,17 @@ func TestCheckArtifact_TemplatedBackendEndpoint(t *testing.T) {
 	if err := allow.CheckArtifact(string(models.KindBackend), backend("https://url-{key}.url.fr")); err != nil {
 		t.Fatalf("allow mode permits a template whose fixed domain is allowed: %v", err)
 	}
-	if got := refusedField(t, allow.CheckArtifact(string(models.KindBackend), backend("https://api-{key}.example.com"))); got != "spec.endpoints[0].url" {
-		t.Errorf("allow mode: refused field = %q, want spec.endpoints[0].url", got)
+	// An entry that admits some keys and not the sample: refusing it would refuse a Backend
+	// whose hosts are all allowed.
+	narrow := guard(t, netguard.GuardConfig{Enabled: true, Mode: netguard.ModeAllow, Hostnames: []string{`env-(dev|prod)\.example\.com`}})
+	if err := narrow.CheckArtifact(string(models.KindBackend), backend("https://env-{env}.example.com")); err != nil {
+		t.Fatalf("allow mode permits a template an entry admits for some keys: %v", err)
+	}
+	// Allow mode still checks the scheme.
+	allowHTTPS := guard(t, netguard.GuardConfig{Enabled: true, Mode: netguard.ModeAllow, Hostnames: []string{`[a-z0-9-]+\.url\.fr`},
+		AllowedSchemes: []string{"https"}})
+	if got := refusedField(t, allowHTTPS.CheckArtifact(string(models.KindBackend), backend("http://url-{key}.url.fr"))); got != "spec.endpoints[0].url" {
+		t.Errorf("allow mode, allowed schemes: refused field = %q, want spec.endpoints[0].url", got)
 	}
 
 	schemes := guard(t, netguard.GuardConfig{Enabled: true, AllowedSchemes: []string{"https"}})
