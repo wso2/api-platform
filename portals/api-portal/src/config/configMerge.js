@@ -119,7 +119,7 @@ const CONFIG_PATH_ENV_VAR = 'APIP_AP_CONFIG_PATH';
  * The config files to load, in merge order: the file named by APIP_AP_CONFIG_PATH
  * (when set and non-empty) first, then every `--config` flag from argv. So in the
  * image `docker run <image> --config overlay.toml` layers the overlay over the
- * base file, as the old docker-entrypoint.sh did. Outside the image the variable
+ * base file, as docker-entrypoint.sh always has. Outside the image the variable
  * is normally unset and only the `--config` flags count.
  */
 function resolveConfigPaths(argv, env) {
