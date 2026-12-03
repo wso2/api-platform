@@ -141,10 +141,11 @@ func runListCommand(cmd *cobra.Command) error {
 		return fmt.Errorf("failed to read response: %w", err)
 	}
 
-	// If the gateway returned 404, treat as "no APIs"
+	// A gateway that serves SOAP APIs answers the collection with 200 and an empty list,
+	// never 404; a 404 means the gateway has no /soap-apis endpoint at all, i.e. it is a
+	// release without SOAP API support.
 	if resp.StatusCode == http.StatusNotFound {
-		fmt.Println("No SOAP APIs found on the gateway.")
-		return nil
+		return fmt.Errorf("the gateway does not support SOAP APIs (GET %s returned 404); upgrade it to a release that includes them", utils.GatewaySoapAPIsPath)
 	}
 
 	if resp.StatusCode != http.StatusOK {

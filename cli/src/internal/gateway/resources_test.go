@@ -64,3 +64,16 @@ func TestGetResourceHandler_UnknownKind(t *testing.T) {
 		t.Errorf("GetResourceHandler(unknown) = %v, want nil", handler)
 	}
 }
+
+// A SoapApi handle with characters that are special in a URL path is escaped, so the
+// lookup and update reach that handle and not a truncated one.
+func TestSoapAPIHandler_EscapesTheHandle(t *testing.T) {
+	handler := GetResourceHandler(ResourceKindSoapAPI)
+	want := fmt.Sprintf(utils.GatewaySoapAPIByIDPath, "calculator%23blue")
+	if got := handler.GetEndpoint("calculator#blue"); got != want {
+		t.Errorf("GetEndpoint() = %q, want %q", got, want)
+	}
+	if got := handler.UpdateEndpoint("calculator#blue"); got != want {
+		t.Errorf("UpdateEndpoint() = %q, want %q", got, want)
+	}
+}
