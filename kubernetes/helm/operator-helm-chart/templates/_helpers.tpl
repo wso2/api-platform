@@ -403,6 +403,22 @@ previous values predate healthProbe.
 {{- end -}}
 
 {{/*
+Deployment strategy: the explicit strategy, else on hostNetwork a rolling update that
+stops an old pod before starting its replacement (a surge pod cannot schedule on a node
+whose operator pod still holds the webhook and health host ports), else unset.
+*/}}
+{{- define "gateway-operator.strategy" -}}
+{{- if .Values.strategy -}}
+{{- toYaml .Values.strategy -}}
+{{- else if .Values.hostNetwork -}}
+type: RollingUpdate
+rollingUpdate:
+  maxSurge: 0
+  maxUnavailable: 1
+{{- end -}}
+{{- end -}}
+
+{{/*
 Pod DNS policy: the explicit dnsPolicy, else ClusterFirstWithHostNet on hostNetwork
 (ClusterFirst would fall back to the node's resolver there), else unset.
 */}}
