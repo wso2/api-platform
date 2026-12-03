@@ -51,6 +51,9 @@ FROM scratch AS bin
 COPY platform-api/bin/ /
 
 FROM ubuntu:24.04
+# Root for the setup steps below; some base images default to a non-root user.
+# The image runs as $USERNAME (USER at the end).
+USER 0
 
 # Set by `docker buildx build --platform ...`: amd64 or arm64.
 ARG TARGETARCH
@@ -72,7 +75,7 @@ RUN apt-get update && apt-get upgrade -y \
 WORKDIR /app
 
 # Create non-root user
-RUN groupadd -g $USER_UID appgroup && \
+RUN groupadd -g $USER_GID appgroup && \
     useradd -u $USER_UID -g appgroup -s /bin/bash -m $USERNAME
 
 # The binary for this CPU, and the files it reads at runtime

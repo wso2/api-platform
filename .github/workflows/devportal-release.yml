@@ -168,7 +168,7 @@ jobs:
           if ! gh release download "platform-api/v${version}" --repo "${{ github.repository }}" \
                  --pattern "${zip}" --dir portals/api-portal/target; then
             echo "Error: ${zip} not found on the platform-api/v${version} release." >&2
-            echo "Release Platform API ${version} with the binary-zip workflow first." >&2
+            echo "Run the Platform API release workflow for ${version} first." >&2
             exit 1
           fi
           echo "zip=${zip}" >> "$GITHUB_OUTPUT"
