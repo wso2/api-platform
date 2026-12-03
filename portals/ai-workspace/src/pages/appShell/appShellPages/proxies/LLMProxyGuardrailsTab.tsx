@@ -1557,7 +1557,8 @@ export default function LLMProxyGuardrailsTab() {
                           )}
                         </Box>
                         <Typography variant="caption" color="text.secondary">
-                          {toMajorVersionLabel(selectedGuardrailPolicy?.version)}
+                          {selectedGuardrailPolicy?.version &&
+                            toMajorVersionLabel(selectedGuardrailPolicy.version)}
                         </Typography>
                       </Box>
                       <Card>

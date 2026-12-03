@@ -1639,7 +1639,8 @@ export default function ServiceProviderGuardrailsTab() {
                           )}
                         </Box>
                         <Typography variant="caption" color="text.secondary">
-                          {toMajorVersionLabel(selectedGuardrailPolicy?.version)}
+                          {selectedGuardrailPolicy?.version &&
+                            toMajorVersionLabel(selectedGuardrailPolicy.version)}
                         </Typography>
                       </Box>
                       <Card>
