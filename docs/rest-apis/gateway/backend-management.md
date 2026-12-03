@@ -347,7 +347,7 @@ curl -X PUT http://localhost:9090/api/management/v1/backends/{id} \
 
 ```
 
-Update a gateway-wide Backend. A change to its endpoints, weights, base path, TLS settings or timeout is a new revision: the gateway adds the new revision's cluster next to the previous one, switches the record the policy engine reads (name, cluster, base path and labels) to it, and only then removes the previous cluster, so a request never pairs one revision's base path with another's endpoints. A request the policy engine routed to the previous cluster just before its removal can reach the router just after, in a window of milliseconds, and gets the router's own 503 (response flag NC). A change to labels alone updates the record only. The APIs that route to the Backend pick up the change without being edited or redeployed.
+Update a gateway-wide Backend. A change to its endpoints, weights, base path, TLS settings or timeout is a new revision: the gateway adds the new revision's cluster next to the previous one, switches the record the policy engine reads (name, cluster, base path and labels) to it, and only then removes the previous cluster, so a request never pairs one revision's base path with another's endpoints. The gateway sends each step without waiting for Envoy or the policy engine to apply the one before, so a request can name a cluster the router doesn't hold: the new one, when the policy engine applies the new record before Envoy adds its cluster, or the previous one, when Envoy removes it before the policy engine stops routing to it. Such a request gets the router's own 503 (response flag NC). How long this can last depends on how quickly Envoy and the policy engine apply configuration; the gateway sets no bound on it. A change to labels alone updates the record only. The APIs that route to the Backend pick up the change without being edited or redeployed.
 
 > Payload
 
@@ -453,7 +453,7 @@ curl -X DELETE http://localhost:9090/api/management/v1/backends/{id} \
 
 ```
 
-Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. A request whose backendExpression names a deleted Backend never reaches its endpoints: dynamic-endpoint's onNoMatch decides, and by default (reject) the request gets 503.
+Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. Once the policy engine applies the withdrawal of the Backend's record, a request whose backendExpression names the deleted Backend no longer reaches its endpoints: dynamic-endpoint's onNoMatch decides, and by default (reject) the request gets 503. If sending the withdrawal fails, the delete still succeeds, and the Backend's record and cluster stay in service until a later Backend change withdraws them.
 
 ### Authentication
 
