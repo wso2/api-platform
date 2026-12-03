@@ -232,6 +232,14 @@ func CompileHostRule(mode string, patterns []string) (*HostRule, error) {
 	return rule, nil
 }
 
+// Mode returns ModeDeny or ModeAllow. The nil rule, which permits every hostname, is ModeDeny.
+func (r *HostRule) Mode() string {
+	if r == nil {
+		return ModeDeny
+	}
+	return r.mode
+}
+
 // Allows reports whether host is permitted. host may be a raw URL hostname:
 // it is normalized first (see NormalizeHost), and a host that cannot be
 // normalized is refused.

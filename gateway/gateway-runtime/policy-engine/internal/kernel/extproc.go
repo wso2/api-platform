@@ -1000,10 +1000,10 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	ec.upstreamDefinitionPaths = routeMetadata.UpstreamDefinitionPaths
 	ec.defaultUpstream = routeMetadata.DefaultUpstream
 	if ec.defaultBackend != "" {
-		// The route's own upstream is a Backend: policies see its current record as the
-		// default upstream. A Backend that doesn't exist leaves an empty one; routing then
-		// fails closed.
-		ec.defaultUpstream = defaultBackendUpstream(ec.defaultBackend)
+		// The route's own upstream is a Backend: policies see the revision the request is
+		// bound to as the default upstream, and routing holds the request to that revision. A
+		// Backend that doesn't exist leaves no default upstream; routing then fails closed.
+		ec.defaultUpstream, ec.defaultBackendPin = defaultBackendBinding(ec.defaultBackend)
 	}
 	ec.buildRequestContexts(req.GetRequestHeaders(), routeMetadata)
 

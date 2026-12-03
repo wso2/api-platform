@@ -203,8 +203,8 @@ func (h *RestAPIHandler) UpdateRestAPI(w http.ResponseWriter, r *http.Request, i
 }
 
 // buildDeployResponse builds the create/update response body, adding the
-// accept-list echo and warnings for a RestAPI. The hostname warnings come
-// from the rendered configuration the translator uses.
+// accept-list echo and warnings for a RestAPI. The hostname and Backend
+// warnings come from the rendered configuration the translator uses.
 func (h *RestAPIHandler) buildDeployResponse(sourceConfig any, stored *models.StoredConfig) any {
 	var source api.RestAPI
 	switch cfg := sourceConfig.(type) {
@@ -220,12 +220,15 @@ func (h *RestAPIHandler) buildDeployResponse(sourceConfig any, stored *models.St
 	}
 
 	resolved, warnings := h.service.ResolveMtlsAuthForResponse(source)
+	// The Backend checks read upstream.*.ref as the translator does: rendered.
+	backendSpec := source.Spec
 	if rendered, ok := renderedRestAPI(stored); ok {
 		warnings = append(warnings, h.service.ResolveHostnameScopeWarnings(rendered)...)
+		backendSpec = rendered.Spec
 	}
 	warnings = append(warnings, h.service.ResolveUpstreamTLSWarnings(resolved)...)
 	if h.backendWarnings != nil {
-		warnings = append(warnings, h.backendWarnings(source.Spec)...)
+		warnings = append(warnings, h.backendWarnings(backendSpec)...)
 	}
 	h.logDeployWarnings(stored, warnings)
 	return buildRestAPIResourceResponseWithWarnings(resolved, stored, warnings)

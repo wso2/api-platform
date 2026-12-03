@@ -2678,6 +2678,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body exceeds the maximum allowed size (256 KiB)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
           content:
@@ -2760,8 +2766,11 @@ paths:
         TLS settings or timeout is a new revision: the gateway adds the new revision's
         cluster next to the previous one, switches the record the policy engine reads
         (name, cluster, base path and labels) to it, and only then removes the previous
-        cluster, so every request uses one revision's base path and endpoints together.
-        A change to labels alone updates the record only. The APIs that route to the
+        cluster, so a request never pairs one revision's base path with another's
+        endpoints. A request the policy engine routed to the previous cluster just before
+        its removal can reach the router just after, in a window of milliseconds, and gets
+        the router's own 503 (response flag NC). A change to labels alone updates the
+        record only. The APIs that route to the
         Backend pick up the change without being edited or redeployed.
       operationId: updateBackend
       x-basicauth-roles: [admin]
@@ -2803,6 +2812,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body exceeds the maximum allowed size (256 KiB)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
           content:
@@ -2817,8 +2832,8 @@ paths:
         deployed API names the Backend as a fixed target, in dynamic-endpoint's
         targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and
         has no upstream definition of that name. A request whose backendExpression names a
-        deleted Backend is never sent elsewhere: dynamic-endpoint's onNoMatch decides, and
-        by default the request gets 503.
+        deleted Backend never reaches its endpoints: dynamic-endpoint's onNoMatch decides,
+        and by default (reject) the request gets 503.
       operationId: deleteBackend
       x-basicauth-roles: [admin]
       tags:

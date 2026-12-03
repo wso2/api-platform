@@ -106,6 +106,7 @@ Required roles: `admin`
 |201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|Backend created successfully|[Backend](schemas.md#schemabackend)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Invalid configuration (validation failed)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - a Backend with the same name already exists|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|413|[Payload Too Large](https://tools.ietf.org/html/rfc7231#section-6.5.11)|Request body exceeds the maximum allowed size (256 KiB)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ## List global backends
@@ -346,7 +347,7 @@ curl -X PUT http://localhost:9090/api/management/v1/backends/{id} \
 
 ```
 
-Update a gateway-wide Backend. A change to its endpoints, weights, base path, TLS settings or timeout is a new revision: the gateway adds the new revision's cluster next to the previous one, switches the record the policy engine reads (name, cluster, base path and labels) to it, and only then removes the previous cluster, so every request uses one revision's base path and endpoints together. A change to labels alone updates the record only. The APIs that route to the Backend pick up the change without being edited or redeployed.
+Update a gateway-wide Backend. A change to its endpoints, weights, base path, TLS settings or timeout is a new revision: the gateway adds the new revision's cluster next to the previous one, switches the record the policy engine reads (name, cluster, base path and labels) to it, and only then removes the previous cluster, so a request never pairs one revision's base path with another's endpoints. A request the policy engine routed to the previous cluster just before its removal can reach the router just after, in a window of milliseconds, and gets the router's own 503 (response flag NC). A change to labels alone updates the record only. The APIs that route to the Backend pick up the change without being edited or redeployed.
 
 > Payload
 
@@ -433,6 +434,7 @@ Required roles: `admin`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Backend updated successfully|[Backend](schemas.md#schemabackend)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Invalid configuration (validation failed)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Backend not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|413|[Payload Too Large](https://tools.ietf.org/html/rfc7231#section-6.5.11)|Request body exceeds the maximum allowed size (256 KiB)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ## Delete a global backend
@@ -451,7 +453,7 @@ curl -X DELETE http://localhost:9090/api/management/v1/backends/{id} \
 
 ```
 
-Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. A request whose backendExpression names a deleted Backend is never sent elsewhere: dynamic-endpoint's onNoMatch decides, and by default the request gets 503.
+Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. A request whose backendExpression names a deleted Backend never reaches its endpoints: dynamic-endpoint's onNoMatch decides, and by default (reject) the request gets 503.
 
 ### Authentication
 
