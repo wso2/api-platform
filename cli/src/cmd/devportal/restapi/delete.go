@@ -20,6 +20,7 @@ package restapi
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -88,6 +89,9 @@ func runDeleteCommand() error {
 	resp, err := client.Delete(path)
 	if err != nil {
 		return internaldevportal.WrapRequestError("delete api artifact", err, deleteInsecure)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return utils.FormatHTTPError("delete api artifact", resp, "DevPortal")
 	}
 
 	return internaldevportal.PrintJSONResponse(resp)

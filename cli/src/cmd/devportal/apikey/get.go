@@ -21,7 +21,6 @@ package apikey
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
@@ -50,7 +49,7 @@ var (
 var getCmd = &cobra.Command{
 	Use:     GetCmdLiteral,
 	Short:   "List DevPortal API keys",
-	Long:    "Lists API keys for an API. The --api-id flag is required and is resolved to the control-plane API reference.",
+	Long:    "Lists API keys for an API. The --api-id flag is required.",
 	Example: GetCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runGetCommand(); err != nil {
@@ -85,7 +84,7 @@ func runGetCommand() error {
 	}
 
 	client := internaldevportal.NewClientWithOptions(devPortal, getInsecure)
-	path := internaldevportal.ResourcePath("api-keys?apiId=" + url.QueryEscape(apiID))
+	path := apiKeysPath(apiID, "")
 	resp, err := client.Get(path)
 	if err != nil {
 		return internaldevportal.WrapRequestError("get API keys", err, getInsecure)
