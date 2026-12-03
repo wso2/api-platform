@@ -128,7 +128,8 @@ sends the policy engine the new record, then removes the previous cluster. The g
 wait for Envoy or the policy engine to apply one step before sending the next. So a request can
 name a cluster Envoy doesn't hold yet, or one it has already removed. Envoy then answers with its
 own `503` (response flag `NC`, no cluster), without a `905008` body. How long this can last
-depends on how quickly Envoy and the policy engine apply configuration.
+depends on how quickly Envoy and the policy engine apply configuration; the gateway sets no bound
+on it, so while either of them hasn't applied the update, these `503`s continue.
 
 A templated Backend's host is resolved per request. When it does not resolve, or resolves only to
 addresses the gateway's network access control refuses, the router answers `503`, and fault
