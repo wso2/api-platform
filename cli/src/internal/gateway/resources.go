@@ -20,6 +20,7 @@ package gateway
 
 import (
 	"fmt"
+	"net/url"
 
 	"github.com/wso2/api-platform/cli/utils"
 )
@@ -147,8 +148,10 @@ func (h *BudgetHandler) UpdateEndpoint(handle string) string {
 // SoapAPIHandler handles SoapApi kind resources
 type SoapAPIHandler struct{}
 
+// The handle is escaped into the path, as `ap gateway soap-api get` and `delete` do, so a
+// handle such as "calculator#blue" addresses that API rather than "calculator".
 func (h *SoapAPIHandler) GetEndpoint(handle string) string {
-	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, handle)
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, url.PathEscape(handle))
 }
 
 func (h *SoapAPIHandler) CreateEndpoint() string {
@@ -156,7 +159,7 @@ func (h *SoapAPIHandler) CreateEndpoint() string {
 }
 
 func (h *SoapAPIHandler) UpdateEndpoint(handle string) string {
-	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, handle)
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, url.PathEscape(handle))
 }
 
 // GetResourceHandler returns the appropriate handler for a resource kind
