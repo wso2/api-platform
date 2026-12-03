@@ -19,6 +19,9 @@
 
 KUBECTL=${KUBECTL:-kubectl}
 NS=${MTLS_E2E_NAMESPACE:-mtls-e2e}
+# setup labels the namespace it creates; the suite deletes no namespace without it.
+SUITE_NS_LABEL_KEY=api-platform.wso2.com/e2e-suite
+SUITE_NS_LABEL_VALUE=mtls
 GW_LABEL=e2e.api-platform.wso2.com/gateway
 GWCERT=certificates.gateway.api-platform.wso2.com
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-12}  # retry window for a check on a settled route

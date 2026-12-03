@@ -93,6 +93,11 @@ setup() {
   # A namespace an earlier run kept holds resources that checks expect not to exist yet,
   # and certificates uploaded from that run's PKI, which this run replaces.
   if kc get namespace "$NS" >/dev/null 2>&1; then
+    if ! suite_owns_namespace; then
+      echo "namespace $NS exists but this suite did not create it (no $SUITE_NS_LABEL_KEY=$SUITE_NS_LABEL_VALUE label)." >&2
+      echo "Set MTLS_E2E_NAMESPACE to a namespace that does not exist, or delete $NS yourself." >&2
+      exit 1
+    fi
     info "removing $NS, left by an earlier run"
     remove_everything
     if kc get namespace "$NS" >/dev/null 2>&1; then
@@ -100,7 +105,13 @@ setup() {
       exit 1
     fi
   fi
-  kc create namespace "$NS" --dry-run=client -o yaml | apply
+  apply <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: $NS
+  labels: {$SUITE_NS_LABEL_KEY: $SUITE_NS_LABEL_VALUE}
+EOF
   head -c 32 /dev/urandom >"$WORK/aes.bin"
   kc -n "$NS" create secret generic gateway-encryption-keys \
     --from-file=default-aesgcm256-v1.bin="$WORK/aes.bin" --dry-run=client -o yaml | apply
@@ -914,13 +925,29 @@ cleanup() {
     info "a check failed: leaving $NS in place for inspection (FORCE_CLEANUP=1 removes it)"
     return
   fi
+  if ! kc get namespace "$NS" >/dev/null 2>&1; then info "$NS does not exist"; return; fi
+  if ! suite_owns_namespace; then
+    pf_stop_all
+    info "leaving $NS in place: this suite did not create it (no $SUITE_NS_LABEL_KEY=$SUITE_NS_LABEL_VALUE label)"
+    return
+  fi
   remove_everything
   info "removed $NS"
 }
 
-# remove_everything deletes the namespace. APIs go first so that the gateways release
-# the certificates they name, and the gateways last so that the certificates leave them.
+# suite_owns_namespace: the namespace exists and carries the label setup creates it with.
+suite_owns_namespace() {
+  [ -n "$(kc get namespace -l "$SUITE_NS_LABEL_KEY=$SUITE_NS_LABEL_VALUE" --field-selector "metadata.name=$NS" -o name 2>/dev/null)" ]
+}
+
+# remove_everything deletes the namespace, and only one this suite created. APIs go first
+# so that the gateways release the certificates they name, and the gateways last so that
+# the certificates leave them.
 remove_everything() {
+  if ! suite_owns_namespace; then
+    echo "refusing to delete namespace $NS: it lacks the $SUITE_NS_LABEL_KEY=$SUITE_NS_LABEL_VALUE label" >&2
+    return 1
+  fi
   kc -n "$NS" delete restapi,agent --all --wait=true --timeout=300s >/dev/null 2>&1 || true
   kc -n "$NS" delete "$GWCERT" --all --wait=true --timeout=300s >/dev/null 2>&1 || true
   kc -n "$NS" delete apigateway --all --wait=true --timeout=300s >/dev/null 2>&1 || true
