@@ -105,7 +105,7 @@ setup() {
       exit 1
     fi
   fi
-  apply <<EOF
+  kc create -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Namespace
 metadata:
