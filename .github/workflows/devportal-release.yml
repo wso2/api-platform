@@ -109,6 +109,38 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: true
 
+      # The Dockerfiles customers build this release's images with. A GA release copies
+      # docker/api-portal/next to docker/api-portal/<version> in the release commit, so the
+      # tag and, through the version-bump PR, main hold it; a milestone release links to
+      # docker/api-portal/next at its tag. Done before anything is published, so an
+      # existing folder for this version stops the run first.
+      - name: Add the Dockerfiles folder for this version
+        id: dockerfiles
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [[ "${VERSION}" == *-* ]]; then
+            echo "dir=docker/api-portal/next" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dest="docker/api-portal/${VERSION}"
+          if [ -e "${dest}" ]; then
+            echo "Error: ${dest} already exists." >&2
+            exit 1
+          fi
+          cp -R docker/api-portal/next "${dest}"
+          # next's READMEs write the version as X.Y.Z and mark the lines only true of
+          # next with <!-- next:start --> / <!-- next:end -->.
+          find "${dest}" -name README.md | while read -r f; do
+            sed -e '/<!-- next:start -->/,/<!-- next:end -->/d' \
+                -e "s#docker/api-portal/next/#${dest}/#g" \
+                -e "s/X\.Y\.Z/${VERSION}/g" \
+                -e "1s/.*(next release)\$/# API Portal ${VERSION} Dockerfiles/" "$f" | cat -s > "$f.tmp"
+            mv "$f.tmp" "$f"
+          done
+          git add "${dest}"
+          echo "dir=${dest}" >> "$GITHUB_OUTPUT"
+
       # Every release archive is built before anything is published, so a failure here
       # (e.g. the Platform API zip missing from its release) stops the run before the
       # image and the tag are pushed.
@@ -196,7 +228,7 @@ jobs:
             built from, and `platform-api/`, the prebuilt Platform API binaries (linux/amd64,
             linux/arm64) of the version this distribution pins, with the files they read at runtime.
             Build the images from it with the Dockerfiles in
-            [`docker/api-portal/`](https://github.com/${{ github.repository }}/tree/main/docker/api-portal).
+            [`${{ steps.dockerfiles.outputs.dir }}`](https://github.com/${{ github.repository }}/tree/api-portal/v${{ steps.version.outputs.version }}/${{ steps.dockerfiles.outputs.dir }}).
           files: |
             portals/api-portal/target/wso2apip-api-portal-${{ steps.version.outputs.version }}.zip
             portals/api-portal/target/api-portal-binary-${{ steps.version.outputs.version }}.zip
