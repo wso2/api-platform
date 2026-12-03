@@ -166,6 +166,13 @@ type PolicyExecutionContext struct {
 	// a policy's fixed target is. Empty for every other route.
 	defaultBackend string
 
+	// defaultBackendPin is the cluster of the defaultBackend revision this request was bound
+	// to: the revision policies saw as the default upstream. Routing to the default Backend
+	// holds the request to it, as a policy's check pins a Backend it chose; empty when the
+	// Backend didn't exist at binding, which no revision matches, so the request fails closed
+	// rather than following one created later.
+	defaultBackendPin string
+
 	// Upstream base path for the main upstream (e.g., /anything)
 	upstreamBasePath string
 

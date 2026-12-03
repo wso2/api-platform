@@ -18,6 +18,7 @@
 package policyv1alpha2
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -166,21 +167,37 @@ func TestBackendInfo_MatchesLabels(t *testing.T) {
 
 func TestLookupBackend_ConcurrentWithUpdates(t *testing.T) {
 	store := NewLazyResourceStore()
-	_ = store.StoreResource(backendResource("tenant-a", "/v1", nil))
-	done := make(chan struct{})
+	if err := store.StoreResource(backendResource("tenant-a", "/v1", nil)); err != nil {
+		t.Fatalf("store tenant-a: %v", err)
+	}
+	// The writer reports its first failure, then stops; the channel closes when it returns.
+	// Cleanup joins it, so it never outlives the test, even when a lookup below fails.
+	writerErr := make(chan error, 1)
 	go func() {
-		defer close(done)
+		defer close(writerErr)
 		for i := 0; i < 500; i++ {
-			_ = store.StoreResource(backendResource("tenant-z", "/z", nil))
-			_ = store.RemoveResourceByIDAndType("tenant-z", LazyResourceTypeBackend)
+			if err := store.StoreResource(backendResource("tenant-z", "/z", nil)); err != nil {
+				writerErr <- fmt.Errorf("store tenant-z (iteration %d): %w", i, err)
+				return
+			}
+			if err := store.RemoveResourceByIDAndType("tenant-z", LazyResourceTypeBackend); err != nil {
+				writerErr <- fmt.Errorf("remove tenant-z (iteration %d): %w", i, err)
+				return
+			}
 		}
 	}()
+	t.Cleanup(func() {
+		for range writerErr {
+		}
+	})
 	for i := 0; i < 500; i++ {
 		if _, ok := store.LookupBackend("tenant-a"); !ok {
 			t.Fatal("tenant-a must stay resolvable while other Backends change")
 		}
 	}
-	<-done
+	if err := <-writerErr; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A record names the cluster of the revision it describes. A clusterName that is not one of that

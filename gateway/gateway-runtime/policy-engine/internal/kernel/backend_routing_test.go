@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocconfigv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
@@ -779,8 +780,19 @@ func TestBackendRouting_OnlyTheEngineSetsTheTargetHost(t *testing.T) {
 		resp, err := TranslateRequestHeaderActions(headerPhase(policySet, keyedTo("env-router", "dev")),
 			&registry.PolicyChain{}, clientSent())
 		require.NoError(t, err)
-		host, _ := headerSet(requestHeaderMutation(resp), constants.TargetUpstreamHostHeader)
-		assert.Equal(t, "url-dev.url.fr", host)
+		// The dynamic forward proxy uses the header's first value, so the engine's value must
+		// replace the client's and the policy's, not be appended after them: exactly one
+		// mutation for the header, and it overwrites.
+		var options []*corev3.HeaderValueOption
+		for _, h := range requestHeaderMutation(resp).GetSetHeaders() {
+			if h.GetHeader().GetKey() == constants.TargetUpstreamHostHeader {
+				options = append(options, h)
+			}
+		}
+		require.Len(t, options, 1)
+		assert.Equal(t, "url-dev.url.fr", string(options[0].GetHeader().GetRawValue()))
+		assert.Equal(t, corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD, options[0].GetAppendAction())
+		assert.False(t, options[0].GetAppend().GetValue(), "the deprecated append flag must not add a value")
 	})
 
 	t.Run("not sent and not set: no op", func(t *testing.T) {
@@ -853,6 +865,8 @@ func newDefaultBackendExecCtx(backend string) *PolicyExecutionContext {
 	execCtx.defaultUpstreamCluster = ""
 	execCtx.upstreamBasePath = ""
 	execCtx.defaultBackend = backend
+	// Bound as the server binds a request: to the Backend revision current now.
+	execCtx.defaultUpstream, execCtx.defaultBackendPin = defaultBackendBinding(backend)
 	return execCtx
 }
 
@@ -952,12 +966,76 @@ func TestDefaultBackend_AMissingBackendIsDecidedInABufferedBodyPhase(t *testing.
 }
 
 // Policies see the route's Backend as the default upstream.
-func TestDefaultBackendUpstream(t *testing.T) {
+func TestDefaultBackendBinding(t *testing.T) {
 	withBackends(t, map[string]string{"catalog": "", "billing": "/v3"})
-	assert.Equal(t, "backend_catalog", defaultBackendUpstream("catalog").ClusterName)
-	assert.Equal(t, "/", defaultBackendUpstream("catalog").BasePath)
-	assert.Equal(t, "/v3", defaultBackendUpstream("billing").BasePath)
-	assert.Empty(t, defaultBackendUpstream("gone").ClusterName)
+	info, pin := defaultBackendBinding("catalog")
+	require.NotNil(t, info)
+	assert.Equal(t, "backend_catalog", info.ClusterName)
+	assert.Equal(t, "/", info.BasePath)
+	assert.Equal(t, "backend_catalog", pin)
+	info, _ = defaultBackendBinding("billing")
+	assert.Equal(t, "/v3", info.BasePath)
+
+	// A Backend that doesn't exist gives policies no default upstream, and an empty pin.
+	info, pin = defaultBackendBinding("gone")
+	assert.Nil(t, info)
+	assert.Empty(t, pin)
+	execCtx := newDefaultBackendExecCtx("gone")
+	assert.Nil(t, execCtx.defaultUpstream)
+}
+
+// The request is held to the revision it was bound to, the one policies saw as the default
+// upstream: a Backend that moves to another revision before routing gets the revision-changed
+// 503, never the new revision's base path and endpoints.
+func TestDefaultBackend_RoutingKeepsTheRevisionTheRequestWasBoundTo(t *testing.T) {
+	publish := publishBackends(t)
+	publish("catalog", "backend_catalog_aaaaaaaaaaaa", "/v1")
+
+	t.Run("unchanged revision routes", func(t *testing.T) {
+		resp, err := TranslateRequestHeaderActions(headerPhase(policy.UpstreamRequestHeaderModifications{}),
+			&registry.PolicyChain{}, newDefaultBackendExecCtx("catalog"))
+		require.NoError(t, err)
+		assert.Equal(t, "backend_catalog_aaaaaaaaaaaa", targetUpstreamHeader(t, resp))
+	})
+
+	t.Run("a new revision before routing fails closed", func(t *testing.T) {
+		execCtx := newDefaultBackendExecCtx("catalog")
+		require.Equal(t, "/v1", execCtx.defaultUpstream.BasePath, "policies see the bound revision")
+		publish("catalog", "backend_catalog_bbbbbbbbbbbb", "/v2")
+		_, err := TranslateRequestHeaderActions(headerPhase(policy.UpstreamRequestHeaderModifications{}),
+			&registry.PolicyChain{}, execCtx)
+		var changed *backendUnavailableError
+		require.True(t, errors.As(err, &changed), "got %v", err)
+		assert.True(t, changed.revisionChanged)
+	})
+
+	t.Run("a new revision before a buffered body phase fails closed there", func(t *testing.T) {
+		publish("catalog", "backend_catalog_cccccccccccc", "/v3")
+		bufferedChain := &registry.PolicyChain{RequiresRequestBody: true}
+		execCtx := newDefaultBackendExecCtx("catalog")
+		execCtx.policyChain = bufferedChain
+		_, err := TranslateRequestHeaderActions(headerPhase(policy.UpstreamRequestHeaderModifications{}), bufferedChain, execCtx)
+		require.NoError(t, err)
+		publish("catalog", "backend_catalog_dddddddddddd", "/v4")
+		_, err = translateRequestActionsCore(&executor.RequestExecutionResult{}, execCtx)
+		var changed *backendUnavailableError
+		require.True(t, errors.As(err, &changed), "got %v", err)
+		assert.True(t, changed.revisionChanged)
+	})
+}
+
+// A Backend that didn't exist when the request was bound is not followed if it appears before
+// routing: policies saw no default upstream, so the request fails closed.
+func TestDefaultBackend_ABackendCreatedAfterBindingIsNotFollowed(t *testing.T) {
+	publish := publishBackends(t)
+	execCtx := newDefaultBackendExecCtx("catalog")
+	require.Nil(t, execCtx.defaultUpstream)
+	publish("catalog", "backend_catalog_aaaaaaaaaaaa", "/v1")
+	_, err := TranslateRequestHeaderActions(headerPhase(policy.UpstreamRequestHeaderModifications{}),
+		&registry.PolicyChain{}, execCtx)
+	var missing *backendUnavailableError
+	require.True(t, errors.As(err, &missing), "got %v", err)
+	assert.Equal(t, "catalog", missing.name)
 }
 
 // publishTemplatedWithHostRule publishes a templated Backend whose record carries the network
@@ -1039,4 +1117,15 @@ func TestTemplatedHostAllowed(t *testing.T) {
 	allow := &policy.BackendHostRule{Mode: "allow", Hostnames: []string{`api-[a-z]+\.example\.com`}}
 	assert.True(t, templatedHostAllowed(allow, "api-dev.example.com"))
 	assert.False(t, templatedHostAllowed(allow, "api-1x.example.com"))
+}
+
+// Two hostname lists that a newline-joined cache key would have conflated each compile and apply
+// on their own: ["kc-x\nkc-y.example.com"] is one pattern no hostname matches, while
+// ["kc-x", "kc-y.example.com"] denies the host kc-x.
+func TestTemplatedHostAllowed_DistinctRulesNeverShareACacheEntry(t *testing.T) {
+	onePattern := &policy.BackendHostRule{Mode: "deny", Hostnames: []string{"kc-x\nkc-y.example.com"}}
+	twoPatterns := &policy.BackendHostRule{Mode: "deny", Hostnames: []string{"kc-x", "kc-y.example.com"}}
+	assert.True(t, templatedHostAllowed(onePattern, "kc-x"), "no hostname contains a newline, so nothing is denied")
+	assert.False(t, templatedHostAllowed(twoPatterns, "kc-x"), "the second list is compiled on its own")
+	assert.NotEqual(t, hostRuleKey(onePattern), hostRuleKey(twoPatterns))
 }

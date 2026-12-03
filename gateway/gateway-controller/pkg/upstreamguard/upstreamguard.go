@@ -240,8 +240,8 @@ func collectBackendEndpoints(spec map[string]any) []target {
 		}
 		path := fmt.Sprintf("spec.endpoints[%d].url", i)
 		if models.IsEndpointTemplate(url) {
-			// The host is chosen per request, so the template's fixed part is what can be
-			// checked here; the router checks every address it resolves at request time.
+			// The host is chosen per request, so the template is checked with a sample key
+			// (see checkTemplateURL); the policy engine checks each request's host.
 			if tmpl, err := models.ParseEndpointTemplate(strings.TrimSpace(url)); err == nil {
 				out = append(out, target{path: path, url: tmpl.Sample(), template: true})
 			}
@@ -356,14 +356,25 @@ func collectURLParams(path string, value any, schema map[string]any, out *[]targ
 	}
 }
 
-// checkTemplateURL checks a templated Backend endpoint, given as the template's sample URL.
-// The host a request reaches is chosen per request and always ends in the template's fixed
-// domain, so the scheme and the hostname rules are checked against that fixed part, without a
-// DNS lookup: the sample host need not exist. At request time the policy engine checks the
-// expanded host against the same hostname rules (published with the Backend's record), and the
-// router enforces the address rules on every address it resolves for it.
+// checkTemplateURL checks a templated Backend endpoint, given as its sample URL: the template
+// with a sample key in its placeholder. The host a request reaches is chosen per request, and the
+// policy engine checks each one against the hostnames rules (published with the Backend's record),
+// so at save time:
+//   - the scheme is checked;
+//   - in deny mode, the sample host is checked, so an entry that covers the template's fixed
+//     domain refuses the template;
+//   - in allow mode, the hostnames rules are not applied: an entry may admit some keys and not
+//     the sample (env-(dev|prod)\.example\.com admits env-dev and env-prod), so only the
+//     per-request check can apply them.
+//
+// There is no DNS lookup, since the sample host need not exist; the router enforces the address
+// rules on every address it resolves for the Backend.
 func (g *Guard) checkTemplateURL(path, sample string) error {
-	if err := g.policy.CheckURL(context.Background(), sample, false); errors.Is(err, netguard.ErrDestinationNotAllowed) {
+	policy := g.policy
+	if policy.Hosts.Mode() == netguard.ModeAllow {
+		policy.Hosts = nil
+	}
+	if err := policy.CheckURL(context.Background(), sample, false); errors.Is(err, netguard.ErrDestinationNotAllowed) {
 		g.logger.Warn("Templated Backend endpoint refused by network access control",
 			slog.String("field", path), slog.String("reason", err.Error()))
 		return &RefusedError{FieldPath: path}

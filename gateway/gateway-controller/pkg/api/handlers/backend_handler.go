@@ -242,11 +242,13 @@ func (s *APIServer) backendResponseWithWarnings(log *slog.Logger, stored *models
 
 // checkBackendCertificateReferences refuses a certificate delete while a global Backend names
 // the certificate in its tls block: as its identity when identity is true, else in trustedCAs.
+// Every revision the gateway still serves counts, not only the stored one: a revision kept after
+// a failed snapshot update still loads its certificates.
 func (s *APIServer) checkBackendCertificateReferences(certName string, identity bool) (api.ErrorResponse, int, bool) {
 	if s.backendService == nil {
 		return api.ErrorResponse{}, 0, false
 	}
-	backends, err := s.backendService.List()
+	backends, err := s.backendService.RevisionsInService()
 	if err != nil {
 		s.logger.Error("Failed to read global backends for certificate referential-integrity check",
 			slog.String("certificate", certName), slog.Any("error", err))
@@ -255,6 +257,7 @@ func (s *APIServer) checkBackendCertificateReferences(certName string, identity 
 	}
 	var errs []api.ValidationError
 	var names []string
+	seenBackend := map[string]bool{}
 	for _, e := range backends {
 		defs := []api.UpstreamDefinition{e.UpstreamDefinition()}
 		var paths []string
@@ -263,9 +266,10 @@ func (s *APIServer) checkBackendCertificateReferences(certName string, identity 
 		} else {
 			paths = config.NamedTLSTrustedCAFieldPaths(&defs, certName)
 		}
-		if len(paths) == 0 {
+		if len(paths) == 0 || seenBackend[e.GetHandle()] {
 			continue
 		}
+		seenBackend[e.GetHandle()] = true
 		names = append(names, e.GetHandle())
 		errs = append(errs, api.ValidationError{
 			Field:   stringPtr(strings.Replace(paths[0], "spec.upstreamDefinitions[0]", "spec", 1)),

@@ -100,10 +100,11 @@ ecdh_curves = "X25519,P-256"
 # allowed_schemes       "http" and/or "https".
 #
 # A templated Backend's host (spec.endpoints[0].url with a placeholder such as {env})
-# is chosen per request. When it is saved, the scheme and the hostnames rules are checked
-# against the template with a sample key. On every request, the policy engine checks the
-# host the key expands to against the hostnames rules, and the router drops every address
-# that host resolves to that these rules refuse; either way the request gets 503.
+# is chosen per request. When it is saved, its scheme is checked, and in deny mode its host
+# with a sample key; allow-mode entries may admit some keys only, so they aren't applied then.
+# On every request, the policy engine checks the host the key expands to against the
+# hostnames rules, and the router drops every address that host resolves to that these
+# rules refuse; either way the request gets 503.
 #
 # Limitation: the router keeps re-resolving upstream hostnames, including those of a
 # Backend's fixed endpoints. Their addresses are checked when an artifact or Backend is

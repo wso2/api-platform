@@ -331,8 +331,10 @@ func applyRouteDefault(
 	pathMutation **string,
 ) error {
 	if execCtx.defaultBackend != "" {
-		name := execCtx.defaultBackend
-		redirect, ok, err := resolveUpstreamRedirect(execCtx, upstreamRedirectDirective{backend: &name})
+		// Pinned to the revision the request was bound to, so policies and routing agree on
+		// the base path and endpoints; a Backend that moved since gets the revision-changed 503.
+		name, pin := execCtx.defaultBackend, execCtx.defaultBackendPin
+		redirect, ok, err := resolveUpstreamRedirect(execCtx, upstreamRedirectDirective{backend: &name, backendCluster: &pin})
 		if err != nil {
 			return err
 		}
@@ -347,19 +349,20 @@ func applyRouteDefault(
 	return nil
 }
 
-// defaultBackendUpstream is the default upstream policies see on a route whose own upstream is
-// the named Backend: its current revision's cluster and base path, or an empty one while the
-// Backend doesn't exist.
-func defaultBackendUpstream(name string) *policyenginev1.UpstreamInfo {
-	info := &policyenginev1.UpstreamInfo{}
-	if backend, found := lookupBackend(name); found {
-		info.ClusterName = backend.ClusterName
-		info.BasePath = backend.BasePath
-		if info.BasePath == "" {
-			info.BasePath = "/"
-		}
+// defaultBackendBinding binds a request to the Backend its route's own upstream names: the
+// default upstream policies see (the current revision's cluster and base path), and that
+// revision's cluster as the pin routing holds the request to. While the Backend doesn't exist
+// there is no default upstream, and the pin is empty, which no revision matches.
+func defaultBackendBinding(name string) (*policyenginev1.UpstreamInfo, string) {
+	backend, found := lookupBackend(name)
+	if !found {
+		return nil, ""
 	}
-	return info
+	info := &policyenginev1.UpstreamInfo{ClusterName: backend.ClusterName, BasePath: backend.BasePath}
+	if info.BasePath == "" {
+		info.BasePath = "/"
+	}
+	return info, backend.ClusterName
 }
 
 // applyDefaultUpstream writes the route's compiled-in default upstream to header ops and
