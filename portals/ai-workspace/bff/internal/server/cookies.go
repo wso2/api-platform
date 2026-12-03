@@ -98,19 +98,26 @@ func (s *Server) writeSessionCookiePart(w http.ResponseWriter, name, value, path
 	})
 }
 
-// splitSessionToken divides the JWT into consecutive chunks of at most sessionChunkSize
-// bytes, one per cookie. The chunks carry no meaning on their own: tokenFromCookie
-// concatenates them back in index order. A token that would need more than
-// sessionMaxChunks chunks is rejected.
+// splitSessionToken divides the JWT into n consecutive chunks of near-equal size, one
+// per cookie, where n is the fewest chunks that keep each under sessionChunkSize — but
+// never fewer than two. The chunks carry no meaning on their own: tokenFromCookie
+// concatenates them back in index order.
+//
+// Two chunks is the floor on purpose. The pre-chunking reader (two fixed cookies, both
+// required non-empty) can still read any token that fits in two chunks, split at the
+// same midpoint, so a browser that hops between a new and an old replica during a
+// rolling deploy keeps its session. A token that would need more than sessionMaxChunks
+// chunks is rejected.
 func splitSessionToken(jwt string) ([]string, error) {
-	n := (len(jwt) + sessionChunkSize - 1) / sessionChunkSize
+	n := max(2, (len(jwt)+sessionChunkSize-1)/sessionChunkSize)
 	if n > sessionMaxChunks {
 		return nil, fmt.Errorf("session token is %d bytes; at most %d bytes fit in %d session cookies",
 			len(jwt), sessionChunkSize*sessionMaxChunks, sessionMaxChunks)
 	}
+	size := (len(jwt) + n - 1) / n
 	chunks := make([]string, 0, n)
-	for start := 0; start < len(jwt); start += sessionChunkSize {
-		end := min(start+sessionChunkSize, len(jwt))
+	for start := 0; start < len(jwt); start += size {
+		end := min(start+size, len(jwt))
 		chunks = append(chunks, jwt[start:end])
 	}
 	return chunks, nil

@@ -453,10 +453,14 @@ func TestPreRotationStateIsNotAcceptedAfterwards(t *testing.T) {
 	// The old access-token cookies paired with the NEW state, and vice versa: both are
 	// mismatches the binding has to catch.
 	const atPath = paths.Base + "/"
-	mixed := jar{
-		jarKey(sessionChunkName(replicaA.cfg.Cookie.SessionPrefix, 1), atPath): stale.get(sessionChunkName(replicaA.cfg.Cookie.SessionPrefix, 1)),
-		jarKey(sessionChunkName(replicaA.cfg.Cookie.SessionPrefix, 2), atPath): stale.get(sessionChunkName(replicaA.cfg.Cookie.SessionPrefix, 2)),
-		jarKey("_ai_workspace_state_0", atPath):                                j.get("_ai_workspace_state_0"),
+	mixed := jar{jarKey("_ai_workspace_state_0", atPath): j.get("_ai_workspace_state_0")}
+	// Copy every old session chunk, not just the first two: the token may span more
+	// than two, and a truncated token would fail for the wrong reason.
+	for i := 1; i <= sessionMaxChunks; i++ {
+		name := sessionChunkName(replicaA.cfg.Cookie.SessionPrefix, i)
+		if v := stale.get(name); v != "" {
+			mixed[jarKey(name, atPath)] = v
+		}
 	}
 	req := httptest.NewRequest(http.MethodGet, paths.Base+"/api/session", nil)
 	mixed.onto(req)
@@ -466,6 +470,17 @@ func TestPreRotationStateIsNotAcceptedAfterwards(t *testing.T) {
 	})).ServeHTTP(httptest.NewRecorder(), req)
 	if found {
 		t.Fatal("a state record bound to the rotated-out access token was accepted")
+	}
+	// Control: the complete pre-rotation cookie set, unmodified, must resolve to its own
+	// state record. Without this, the check above could pass for an unrelated reason.
+	controlReq := httptest.NewRequest(http.MethodGet, paths.Base+"/api/session", nil)
+	stale.onto(controlReq)
+	var controlFound bool
+	replicaA.withSessionState(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, controlFound, _ = replicaA.store.Get(r.Context(), stale.sessionToken(replicaA.cfg.Cookie))
+	})).ServeHTTP(httptest.NewRecorder(), controlReq)
+	if !controlFound {
+		t.Fatal("control: the intact pre-rotation cookie set no longer resolves its own state record")
 	}
 }
 

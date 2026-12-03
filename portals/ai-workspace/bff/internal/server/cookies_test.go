@@ -37,10 +37,10 @@ func cookieTestServer() *Server {
 	}}
 }
 
-// A small token takes one chunk; every other chunk index is expired so a shrinking
-// token leaves no stale trailing chunk. All cookies are scoped to the app's base path,
-// so a host serving several portals under different prefixes never forwards this
-// session to the others.
+// A small token is written as two chunks, the same split the pre-chunking reader
+// expects; every other chunk index is expired so a shrinking token leaves no stale
+// trailing chunk. All cookies are scoped to the app's base path, so a host serving
+// several portals under different prefixes never forwards this session to the others.
 func TestSetSessionCookieScopedToBasePath(t *testing.T) {
 	s := cookieTestServer()
 	rec := httptest.NewRecorder()
@@ -50,7 +50,7 @@ func TestSetSessionCookieScopedToBasePath(t *testing.T) {
 
 	cookies := rec.Result().Cookies()
 	if len(cookies) != sessionMaxChunks {
-		t.Fatalf("got %d cookies, want %d (1 chunk + expiries)", len(cookies), sessionMaxChunks)
+		t.Fatalf("got %d cookies, want %d (2 chunks + expiries)", len(cookies), sessionMaxChunks)
 	}
 	for _, c := range cookies {
 		if c.Path != "/ai-workspace/" {
@@ -61,14 +61,34 @@ func TestSetSessionCookieScopedToBasePath(t *testing.T) {
 				c.Name, c.HttpOnly, c.Secure)
 		}
 	}
-	first := cookies[0]
-	if first.Name != sessionChunkName(s.cfg.Cookie.SessionPrefix, 1) || first.Value != "jwt-value" {
-		t.Fatalf("first cookie = %q=%q, want the token in chunk 1", first.Name, first.Value)
+	first, second := cookies[0], cookies[1]
+	if first.Name != sessionChunkName(s.cfg.Cookie.SessionPrefix, 1) ||
+		second.Name != sessionChunkName(s.cfg.Cookie.SessionPrefix, 2) {
+		t.Fatalf("chunk names = %q, %q; want chunks 1 and 2", first.Name, second.Name)
 	}
-	for _, c := range cookies[1:] {
+	if first.Value+second.Value != "jwt-value" || first.Value == "" || second.Value == "" {
+		t.Fatalf("chunks = %q + %q, want two non-empty parts of the token", first.Value, second.Value)
+	}
+	for _, c := range cookies[2:] {
 		if c.MaxAge >= 0 || c.Value != "" {
 			t.Errorf("unused chunk %q not expired: MaxAge=%d Value=%q", c.Name, c.MaxAge, c.Value)
 		}
+	}
+}
+
+// A token that fits in two chunks is split at the same midpoint as the pre-chunking
+// writer, so the old reader (which joins chunk 1 and chunk 2) reads it unchanged.
+func TestSetSessionCookieTwoChunkSplitMatchesLegacyMidpoint(t *testing.T) {
+	s := cookieTestServer()
+	token := strings.Repeat("b", 4001) // odd length: the legacy split puts the extra byte first
+	rec := httptest.NewRecorder()
+	if err := s.setSessionCookie(rec, token, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	cookies := rec.Result().Cookies()
+	mid := (len(token) + 1) / 2
+	if cookies[0].Value != token[:mid] || cookies[1].Value != token[mid:] {
+		t.Fatalf("split = %d/%d bytes, want legacy %d/%d", len(cookies[0].Value), len(cookies[1].Value), mid, len(token)-mid)
 	}
 }
 
