@@ -129,9 +129,9 @@ For a REST API gateway deployment:
 For API Portal publishing:
 
 - Use the gateway API ID from the gateway deployment as the portal reference.
-- Set `spec.referenceID` in `metadata.yaml` to that gateway API ID.
 - Generate the API Portal source with `ap devportal gen`.
-- Edit `./devportal/devportal.yaml`, docs, and content before building.
+- Set `spec.referenceId` in `./devportal/devportal.yaml` to that gateway API ID, or pass it with `ap devportal build --reference-id <id>`.
+- Edit `./devportal/devportal.yaml`, docs, and content before building. `ap devportal build` packs them as `metadata.yaml`, `definition.yaml`, `docs/` and `web/`.
 
 For AI Workspace publishing:
 
@@ -157,7 +157,7 @@ ap gateway rest-api get \
   --version <version>
 ```
 
-Use this API ID as `spec.referenceID` in `metadata.yaml` before applying the REST API to API Portal.
+Use this API ID as `spec.referenceId` in `./devportal/devportal.yaml`, or pass it with `ap devportal build --reference-id`, before applying the REST API to API Portal.
 
 ## 4a. Build and apply to API Portal
 
@@ -231,12 +231,9 @@ ap devportal use -n "$DEVPORTAL_NAME"
 # Deploy or update the runtime artifact
 ap gateway apply -f runtime.yaml
 
-# Ensure metadata.yaml has the gateway API ID as spec.referenceID
-# This can be committed per environment, templated, or updated during the pipeline.
-
-# Generate and build the API Portal artifact
+# Generate and build the API Portal artifact, passing the gateway API ID
 ap devportal gen
-ap devportal build
+ap devportal build --reference-id "$GATEWAY_API_ID"
 
 # Apply the built artifact
 ap devportal apply \

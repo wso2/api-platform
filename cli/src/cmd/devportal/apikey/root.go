@@ -32,10 +32,10 @@ ap devportal api-key generate
 ap devportal api-key get --api-id api_1
 
 # Regenerate an API key
-ap devportal api-key regenerate --api-key-id key_1
+ap devportal api-key regenerate --api-id api_1 --api-key-id key_1
 
 # Revoke an API key
-ap devportal api-key revoke --api-key-id key_1`
+ap devportal api-key revoke --api-id api_1 --api-key-id key_1`
 )
 
 // APIKeyCmd represents the DevPortal API key command group.
