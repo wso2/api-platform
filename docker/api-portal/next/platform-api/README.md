@@ -50,4 +50,7 @@ If you have already extracted the ZIP, set `BINARY_PATH` to the extracted
 folder path instead. That folder must be inside the build context directory.
 
 To use a different base image, pass `--build-arg BASE_IMAGE=<image>`. The binary
-uses cgo, so the base image must be glibc-based (not Alpine).
+uses cgo, so the base image must be glibc-based (not Alpine). The Dockerfile's
+setup steps use `apt-get`, `groupadd` and `useradd`, so as it is, the base must
+be Debian or Ubuntu based. For another glibc-based image, such as Red Hat UBI,
+replace those package and account commands with the base image's own.
