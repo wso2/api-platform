@@ -66,7 +66,7 @@ spec:
 | `displayName` | yes | URL-friendly name (letters, numbers, spaces, `-`, `_`, `.`), 1–100 chars. |
 | `version` | yes | Semantic version, e.g. `v1.0`. |
 | `context` | yes | Base path, must start with `/` and have no trailing slash. `$version` is substituted. |
-| `upstream.main` | yes | Backend SOAP service endpoint. Only a direct `url` is supported (there is no `upstreamDefinitions` list for a `ref` to point at). |
+| `upstream.main` | yes | Backend SOAP service endpoint. Only a direct `url` is supported (there is no `upstreamDefinitions` list for a `ref` to point at), and a `tls` block is rejected. |
 | `upstream.sandbox` | no | Optional sandbox backend (direct `url`), served on the sandbox vhost. |
 | `vhosts` | no | Custom virtual hosts for `main` / `sandbox` traffic. |
 | `subscriptionPlans` | no | Subscription plan names available for this API. |
@@ -134,7 +134,8 @@ client calling `https://soap.example.com/calc/v1.0?wsdl`:
 ```
 
 The host is the API's virtual host (the port is the one the request arrived on, left off when
-it is the scheme's default); for a wildcard virtual host it is the request's own host.
+it is the scheme's default); for a wildcard virtual host it is the request's own host. A virtual
+host that names a port, such as `soap.example.com:8443`, is used as it stands.
 
 Imports and includes (`wsdl:import`, `xsd:import` `schemaLocation`, …) are left as the backend
 wrote them, as is every other byte of the document. A relative import resolves against the
@@ -145,7 +146,8 @@ rewritten response has its `ETag`/`Last-Modified` removed and carries
 `Cache-Control: no-store`, since its addresses depend on how the client reached the gateway.
 
 A service description the gateway cannot rewrite safely — carrying a `DOCTYPE`, nested more
-than 256 levels, malformed, or arriving on a request with no usable host — fails with `502`
+than 256 levels, malformed, a `206 Partial Content` fragment, or arriving on a request with no
+usable host — fails with `502`
 (a SOAP Fault, see [Error responses](#error-responses)) rather than being served with the
 backend's addresses in it. So does a document the gateway cannot read far enough to tell
 whether it is one: UTF-16, a declared encoding other than UTF-8, US-ASCII, ISO-8859-x or
@@ -176,8 +178,8 @@ SOAP APIs reuse the REST policy machinery, so any **HTTP-transport** policy work
 
 Policies are declared under `spec.policies` and apply to all traffic on the API (both the
 POST and GET routes) — so WSDL retrieval is protected by the same authentication as
-invocations. A policy reference that cannot be resolved fails the deployment rather than
-being dropped from the chain. `mtls-auth` is REST-only and is rejected.
+invocations. A policy reference that cannot be resolved, in `policies` or `faultPolicies`, fails
+the deployment rather than being dropped from the chain. `mtls-auth` is REST-only and is rejected.
 
 ## Error responses
 
