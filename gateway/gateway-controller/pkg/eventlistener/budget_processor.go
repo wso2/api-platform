@@ -59,6 +59,11 @@ func (l *EventListener) processBudgetEvent(event eventhub.Event) {
 			l.clearLocalSpend(event.EntityID, log)
 		}
 	}
+	// With budgets off the policy engine gets none, here as at startup: a restart replays
+	// recent events, which must not bring the stored budgets back.
+	if !l.systemConfig.AICostManagement.Budgets.Enabled {
+		return
+	}
 	if err := l.budgets.Publish(event.EventID); err != nil {
 		log.Error("Failed to publish budgets for replica sync", slog.Any("error", err))
 		return

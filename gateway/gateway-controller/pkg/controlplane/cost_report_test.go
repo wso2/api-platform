@@ -352,11 +352,11 @@ func TestCostReport_MoreThan500TotalsGoInSeveralMessages(t *testing.T) {
 	eventually(t, func() bool {
 		return rig.store.Waiting() == 0 && cp.total("many-1199") == 10 && cp.total("many-0") == 10
 	})
+	eventually(t, func() bool { return len(cp.receipts()) >= 3 })
 	var sizes []int
 	for _, r := range cp.receipts() {
 		sizes = append(sizes, len(r.rows))
 	}
-	eventually(t, func() bool { return len(cp.receipts()) >= 3 })
 	assert.Equal(t, []int{500, 500, 200}, sizes)
 }
 

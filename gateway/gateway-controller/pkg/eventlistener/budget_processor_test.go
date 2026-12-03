@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/common/eventhub"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
 
 type fakeBudgetPublisher struct {
@@ -38,11 +39,17 @@ func (f *fakeBudgetPublisher) Publish(correlationID string) error {
 	return f.err
 }
 
+func budgetsOn() *config.Config {
+	cfg := &config.Config{}
+	cfg.AICostManagement.Budgets.Enabled = true
+	return cfg
+}
+
 func TestHandleEvent_Budget_Republishes(t *testing.T) {
 	for _, action := range []string{"CREATE", "UPDATE", "DELETE"} {
 		t.Run(action, func(t *testing.T) {
 			budgets := &fakeBudgetPublisher{}
-			listener := &EventListener{logger: newTestLogger(), budgets: budgets}
+			listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: budgetsOn()}
 
 			listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: action, EntityID: "research-monthly", EventID: "corr-1"})
 
@@ -51,9 +58,23 @@ func TestHandleEvent_Budget_Republishes(t *testing.T) {
 	}
 }
 
+// A restart replays recent events, so a switched-off gateway receives them too.
+func TestHandleEvent_Budget_BudgetsOffPublishesNothing(t *testing.T) {
+	for _, action := range []string{"CREATE", "UPDATE", "DELETE"} {
+		t.Run(action, func(t *testing.T) {
+			budgets := &fakeBudgetPublisher{}
+			listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: &config.Config{}}
+
+			listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: action, EntityID: "research-monthly", EventID: "corr-1"})
+
+			assert.Empty(t, budgets.calls)
+		})
+	}
+}
+
 func TestHandleEvent_Budget_UnknownActionIsIgnored(t *testing.T) {
 	budgets := &fakeBudgetPublisher{}
-	listener := &EventListener{logger: newTestLogger(), budgets: budgets}
+	listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: budgetsOn()}
 
 	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "RENAME", EntityID: "research-monthly"})
 
@@ -62,7 +83,7 @@ func TestHandleEvent_Budget_UnknownActionIsIgnored(t *testing.T) {
 
 func TestHandleEvent_Budget_PublishFailureIsLogged(t *testing.T) {
 	budgets := &fakeBudgetPublisher{err: errors.New("snapshot failed")}
-	listener := &EventListener{logger: newTestLogger(), budgets: budgets}
+	listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: budgetsOn()}
 
 	assert.NotPanics(t, func() {
 		listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "UPDATE", EntityID: "research-monthly", EventID: "corr-2"})
@@ -77,7 +98,7 @@ func (f *fakeBudgetForgetter) Forget(budget string) { f.forgotten = append(f.for
 func TestHandleEvent_Budget_DeleteForgetsItsUsageOnThisReplica(t *testing.T) {
 	budgets := &fakeBudgetPublisher{}
 	forgetter := &fakeBudgetForgetter{}
-	listener := &EventListener{logger: newTestLogger(), budgets: budgets}
+	listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: budgetsOn()}
 	listener.SetBudgetForgetter(forgetter)
 
 	for _, action := range []string{"CREATE", "UPDATE"} {
@@ -99,7 +120,7 @@ func (r *recordingSpend) Delete(_ context.Context, namespace, idPrefix string) e
 
 func TestHandleEvent_Budget_DeleteClearsSpendKeptInThisReplicasMemory(t *testing.T) {
 	spend := &recordingSpend{}
-	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}}
+	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}, systemConfig: budgetsOn()}
 	listener.SetLocalSpend(spend)
 
 	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "UPDATE", EntityID: "team-a", EventID: "c-1"})
@@ -112,7 +133,7 @@ func TestHandleEvent_Budget_DeleteClearsSpendKeptInThisReplicasMemory(t *testing
 }
 
 func TestHandleEvent_Budget_DeleteLeavesASharedStoreAlone(t *testing.T) {
-	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}}
+	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}, systemConfig: budgetsOn()}
 	// No local spend set (Redis): nothing to clear here, and no panic.
 	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "DELETE", EntityID: "team-a", EventID: "c-1"})
 }
