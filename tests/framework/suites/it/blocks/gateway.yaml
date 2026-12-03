@@ -691,6 +691,10 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/ai-workspace-gateway/agent/agent_streaming.feature
+      - name: agent-subscriptions
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/ai-workspace-gateway/agent/agent_subscriptions.feature
       - name: mcp-policies
         tags: "gateway-version>=1.2.0"
         features:

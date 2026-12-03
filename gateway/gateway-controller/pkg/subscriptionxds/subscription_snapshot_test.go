@@ -715,6 +715,44 @@ func TestSubscriptionStateTypeURL(t *testing.T) {
 	assert.Equal(t, "api-platform.wso2.org/v1.SubscriptionState", SubscriptionStateTypeURL)
 }
 
+// Agent subscriptions are keyed by the local or control-plane UUID, as MCP proxy subscriptions are, and
+// carry their plan's limit to the policy engine.
+func TestSnapshotManager_AgentSubscriptions(t *testing.T) {
+	ctx := context.Background()
+	planID := "plan-gold"
+	count, unit := 5, "MINUTE"
+	store := &MockStorage{
+		configs: []*models.StoredConfig{
+			{UUID: "agent-local", Kind: models.KindAgent},
+			{UUID: "agent-synced", CPArtifactID: "agent-cp", Kind: models.KindAgent},
+			{UUID: "llm-provider", Kind: models.KindLlmProvider},
+		},
+		subscriptionPlans: []*models.SubscriptionPlan{
+			{ID: planID, PlanName: "Gold", ThrottleLimitCount: &count, ThrottleLimitUnit: &unit, StopOnQuotaReach: true},
+		},
+		subscriptions: []*models.Subscription{
+			{ID: "sub-local", APIID: "agent-local", SubscriptionPlanID: &planID, SubscriptionTokenHash: "h-local", Status: models.SubscriptionStatusActive},
+			{ID: "sub-synced", APIID: "agent-cp", SubscriptionTokenHash: "h-synced", Status: models.SubscriptionStatusActive},
+			{ID: "sub-llm", APIID: "llm-provider", SubscriptionTokenHash: "h-llm", Status: models.SubscriptionStatusActive},
+		},
+	}
+	sm := NewSnapshotManager(store, nil)
+	require.NoError(t, sm.UpdateSnapshot(ctx))
+
+	byID := map[string]policyenginev1.SubscriptionData{}
+	for _, s := range snapshotSubscriptions(t, sm) {
+		byID[s.SubscriptionId] = s
+	}
+	require.Len(t, byID, 2)
+	assert.Equal(t, "agent-local", byID["sub-local"].APIId)
+	assert.Equal(t, 5, byID["sub-local"].ThrottleLimitCount)
+	assert.Equal(t, "MINUTE", byID["sub-local"].ThrottleLimitUnit)
+	assert.Equal(t, "Gold", byID["sub-local"].PlanName)
+	assert.Equal(t, planID, byID["sub-local"].PlanId)
+	assert.Equal(t, "agent-synced", byID["sub-synced"].APIId)
+	assert.NotContains(t, byID, "sub-llm", "a kind that takes no subscriptions gets none")
+}
+
 // Each subscription carries its ID, its plan's ID and the plan's conditions. A plan synced before
 // conditions carries its throttle limit as a request-count condition, next to the throttle fields
 // subscription-validation v1 reads.

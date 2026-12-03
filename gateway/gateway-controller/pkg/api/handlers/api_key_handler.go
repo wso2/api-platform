@@ -412,7 +412,8 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// resolveAPIIDByHandle resolves a REST API or MCP proxy ID or handle to its internal deployment ID.
+// resolveAPIIDByHandle resolves the ID or handle of a REST API, an MCP proxy or an Agent to its internal
+// deployment ID.
 // Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
 func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request, handle string, log *slog.Logger) (string, error) {
 	// First, try treating the input as a deployment ID.
@@ -430,30 +431,34 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 		}
 	} else if cfgByID != nil {
 		if !models.TakesSubscriptions(cfgByID.Kind) {
-			log.Warn("Configuration is not a REST API or MCP proxy",
+			log.Warn("Configuration is not a REST API, MCP proxy or Agent",
 				slog.String("id", handle),
 				slog.String("kind", cfgByID.Kind))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
+				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API, MCP proxy or Agent", handle),
 			})
 			return "", fmt.Errorf("invalid api kind")
 		}
 		return cfgByID.UUID, nil
 	}
 
-	// Fallback: resolve by handle (metadata.name). A REST API keeps its handle, as before MCP proxies
-	// took subscriptions: an MCP proxy is resolved by handle only when no REST API has it, and by ID always.
+	// Fallback: resolve by handle (metadata.name). A kind that took subscriptions earlier keeps its
+	// handle: a REST API first, then an MCP proxy, then an Agent. A later kind is resolved by handle only
+	// when no earlier kind has it, and by ID always.
 	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
 	if storage.IsNotFoundError(err) {
 		cfg, err = s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
+	}
+	if storage.IsNotFoundError(err) {
+		cfg, err = s.db.GetConfigByKindAndHandle(models.KindAgent, handle)
 	}
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
+				Message: fmt.Sprintf("REST API, MCP proxy or Agent with identifier '%s' not found", handle),
 			})
 			return "", fmt.Errorf("api not found")
 		}
@@ -470,7 +475,7 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
+			Message: fmt.Sprintf("REST API, MCP proxy or Agent with identifier '%s' not found", handle),
 		})
 		return "", fmt.Errorf("api not found")
 	}

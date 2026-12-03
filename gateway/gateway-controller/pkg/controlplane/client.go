@@ -1024,7 +1024,7 @@ func (c *Client) syncSubscriptionPlans(gatewayID string) {
 }
 
 // syncSubscriptionsForExistingAPIs performs a one-time bulk sync of subscriptions
-// for all REST APIs and MCP proxies persisted in the local DB after the WebSocket connection is
+// for all REST APIs, MCP proxies and Agents persisted in the local DB after the WebSocket connection is
 // established. Enumeration uses the DB (not the in-memory config store) so bulk
 // sync still runs when EventHub is enabled: deployment sync writes rows to the DB
 // before the EventListener updates the store.
@@ -1047,9 +1047,9 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
-	// A kind that can't be listed is skipped, so the other kind still syncs.
+	// A kind that can't be listed is skipped, so the other kinds still sync.
 	var subscribableCfgs []*models.StoredConfig
-	for _, kind := range []string{models.KindRestApi, models.KindMcp} {
+	for _, kind := range []string{models.KindRestApi, models.KindMcp, models.KindAgent} {
 		cfgs, err := c.db.GetAllConfigsByKind(kind)
 		if err != nil {
 			c.logger.Warn("Failed to list APIs from DB for subscription bulk sync",
