@@ -24,6 +24,7 @@ const util = require('../utils/util');
 const logger = require('../config/logger');
 const constants = require('../utils/constants');
 const { retrieveContentType } = require('../utils/util');
+const { setAssetHeaders } = require('../utils/assetHeaders');
 const fs = require('fs');
 const path = require('path');
 
@@ -46,7 +47,7 @@ function serveDefaultContentAsset(res, fileType, fileName) {
     if (!safeName || safeName === '.' || safeName === '..') return false;
     const filePath = path.join(process.cwd(), 'src', 'defaultContent', dir, safeName);
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
-    res.set(constants.MIME_TYPES.CONYEMT_TYPE, retrieveContentType(safeName, fileType));
+    setAssetHeaders(res, retrieveContentType(safeName, fileType), safeName);
     res.status(200).send(fs.readFileSync(filePath));
     return true;
 }
@@ -117,8 +118,7 @@ const getOrgContent = async (req, res) => {
                 }
             }
             if (asset) {
-                const contentType = retrieveContentType(asset.file_name, asset.file_type);
-                res.set(constants.MIME_TYPES.CONYEMT_TYPE, contentType);
+                setAssetHeaders(res, retrieveContentType(asset.file_name, asset.file_type), asset.file_name);
                 return res.status(200).send(Buffer.isBuffer(asset.file_content) ? asset.file_content : constants.CHARSET_UTF8);
             }
             if (serveDefaultContentAsset(res, req.query.fileType, req.query.fileName)) {
