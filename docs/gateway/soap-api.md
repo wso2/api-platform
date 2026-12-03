@@ -68,13 +68,19 @@ spec:
 | `context` | yes | Base path, must start with `/` and have no trailing slash. `$version` is substituted. |
 | `upstream.main` | yes | Backend SOAP service endpoint. Only a direct `url` is supported (there is no `upstreamDefinitions` list for a `ref` to point at), and a `tls` block is rejected. |
 | `upstream.sandbox` | no | Optional sandbox backend (direct `url`), served on the sandbox vhost. |
-| `vhosts` | no | Custom virtual hosts for `main` / `sandbox` traffic. |
-| `subscriptionPlans` | no | Subscription plan names available for this API. |
+| `vhosts` | no | Custom virtual hosts for `main` / `sandbox` traffic. With a sandbox upstream, the sandbox vhost must differ from the main one. |
+| `subscriptionPlans` | no | Subscription plan names a subscription to this API may use; empty allows any active plan. |
 | `policies` | no | API-level policies applied to all SOAP traffic. |
 | `faultPolicies` | no | Policies run only when a request fails, over the error response (see [Error responses](#error-responses)). |
 | `deploymentState` | no | `deployed` (default) or `undeployed`. An undeployed API keeps its configuration but its routes are withdrawn; update it with `deployed` to serve it again. |
 
 A runnable sample lives at [`gateway/examples/soap-api.yaml`](../../gateway/examples/soap-api.yaml).
+
+A SOAP API's routes follow from its context and vhosts alone, so a deployment is refused
+(`409`) when another deployed SOAP API — or a REST API with a wildcard `/*` `GET` or `POST`
+operation — already serves the same context on the same vhost. An undeployed API serves no
+routes and does not count. SOAP APIs can also be loaded from files in immutable mode, like
+REST APIs.
 
 ## How routing works
 
@@ -179,7 +185,8 @@ SOAP APIs reuse the REST policy machinery, so any **HTTP-transport** policy work
 Policies are declared under `spec.policies` and apply to all traffic on the API (both the
 POST and GET routes) — so WSDL retrieval is protected by the same authentication as
 invocations. A policy reference that cannot be resolved, in `policies` or `faultPolicies`, fails
-the deployment rather than being dropped from the chain. `mtls-auth` is REST-only and is rejected.
+the deployment rather than being dropped from the chain. `mtls-auth` is REST-only and is rejected,
+as is any `wso2_apip_sys_*` system policy: the gateway attaches those itself.
 
 ## Error responses
 

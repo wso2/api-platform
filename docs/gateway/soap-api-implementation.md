@@ -29,10 +29,10 @@ WSDL endpoint-address rewriting to the gateway's URL (system policy `wso2_apip_s
 - **Message transformation** — no SOAP↔REST mediation, envelope rewriting or schema
   validation.
 - **`resilience`** on the spec, and control-plane (platform-api) support for the kind. The
-  gateway side is in place — reconnect sync deploys and removes `SoapApi` artifacts
-  (`pkg/controlplane/sync.go`) and API keys are bulk-synced from `/soap-apis/api-keys` — but
-  platform-api has no `SoapApi` endpoints yet, so until it does the key sync for the kind logs a
-  warning on connect and changes nothing.
+  gateway side syncs the artifacts — reconnect sync deploys and removes `SoapApi` artifacts
+  (`pkg/controlplane/sync.go`). API keys are not bulk-synced from the control plane:
+  platform-api serves no `/soap-apis/api-keys` route yet, so `SoapApi` stays out of
+  `apiKeyBulkSyncKinds` (`pkg/controlplane/client.go`) until it does.
 
 ## 3. Design decisions
 

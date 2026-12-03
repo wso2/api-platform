@@ -386,7 +386,8 @@ These commands manage SOAP APIs using the `/soap-apis` management endpoints. To 
 
 ### `ap gateway soap-api list`
 
-Lists SOAP APIs deployed on the gateway.
+Lists SOAP APIs deployed on the gateway. A gateway release without SOAP API support has no
+`/soap-apis` endpoint, and the command reports that instead of an empty list.
 
 ```shell
 ap gateway soap-api list [--platform <platform>] [--gateway <display-name>]
