@@ -31,6 +31,7 @@ const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
 const constants = require('./utils/constants');
 const app = require('./app');
+const { version: PORTAL_VERSION } = require('../package.json');
 
 const liveReload = process.env.NODE_ENV === 'development' ? require('./liveReload') : null;
 
@@ -150,6 +151,9 @@ async function ensureSchema() {
 }
 
 function onListening() {
+    // Names the running build in the logs, so an operator can tell which version a
+    // portal runs without inspecting its image.
+    logger.info('API Portal started', { version: PORTAL_VERSION, node: process.version, port: PORT });
     startBackgroundServices();
     logStartupBanner();
 }
