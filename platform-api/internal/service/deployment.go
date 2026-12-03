@@ -722,19 +722,31 @@ func (s *DeploymentService) HandleDeploymentAck(gatewayID, orgID string, ack *mo
 	}
 
 	if ack.Status == "failed" {
-		// Failure ack: overwrite any status (DEPLOYING, DEPLOYED, UNDEPLOYING) to FAILED
-		// as long as performed_at matches. The gateway's errorCode is stored and
-		// served as statusReason, so only a code-shaped value is kept.
+		// Failure ack: move the in-progress status of its action to FAILED as long
+		// as performed_at matches. With several gateway replicas, one can fail a
+		// deployment another already committed, so a failure never replaces the
+		// success (DEPLOYED or UNDEPLOYED) of the same deployment. The gateway's
+		// errorCode is stored and served as statusReason, so only a code-shaped
+		// value is kept.
+		var requiredStatuses []model.DeploymentStatus
+		switch ack.Action {
+		case "deploy":
+			requiredStatuses = []model.DeploymentStatus{model.DeploymentStatusDeploying}
+		case "undeploy":
+			requiredStatuses = []model.DeploymentStatus{model.DeploymentStatusUndeploying}
+		default:
+			return fmt.Errorf("unknown ack action: %s", ack.Action)
+		}
 		rowsAffected, err := s.deploymentRepo.UpdateStatusWithPerformedAtGuard(
 			ack.ArtifactID, orgID, gatewayID,
 			model.DeploymentStatusFailed, sanitizeDeploymentStatusReason(ack.ErrorCode),
-			ack.PerformedAt, nil,
+			ack.PerformedAt, requiredStatuses,
 		)
 		if err != nil {
 			return fmt.Errorf("failed to update status for failure ack: %w", err)
 		}
 		if rowsAffected == 0 {
-			s.slogger.Info("Stale failure ack discarded (performed_at mismatch)",
+			s.slogger.Info("Failure ack discarded (stale or status already changed)",
 				"gatewayID", gatewayID, "artifactID", ack.ArtifactID)
 		}
 		return nil

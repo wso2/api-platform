@@ -1,15 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -17,6 +21,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/httpkit/netguard"
 )
 
@@ -466,4 +471,210 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlR
 	assert.Equal(t, models.StateDeployed, valid.DesiredState)
 	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "metadata-api"))
 	assert.False(t, ok, "a refused artifact must not get a policy chain")
+}
+
+func TestLoadStartupRuntimeConfigs_DefersArtifactsWhenSecretStoreIsUnavailable(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	secretResolver := &fakeSecretResolver{errors: map[string]error{
+		"kv://bao/apps/llm": fmt.Errorf("%w: request to openbao failed", vault.ErrUnavailable),
+	}}
+	configs := []*models.StoredConfig{
+		{
+			UUID: "rest-1", Kind: models.KindRestApi, Handle: "needs-bao", DisplayName: "Needs Bao", Version: "v1",
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/apps/llm" }}`}},
+		},
+		{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
+	}
+
+	// skip_invalid_deployments_on_startup is off: an outage must still not stop startup.
+	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, secretResolver, &fakeRuntimeTransformer{},
+		&config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
+
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+	assert.Equal(t, "rest-1", deferred[0].UUID)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "needs-bao"))
+	assert.False(t, ok, "the deferred artifact is not loaded unresolved")
+	_, ok = runtimeStore.Get(storage.Key(models.KindLlmProvider, "provider-a"))
+	assert.True(t, ok, "unrelated artifacts keep loading")
+}
+
+func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	secretResolver := &fakeSecretResolver{errors: map[string]error{
+		"kv://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
+	}}
+	configs := []*models.StoredConfig{
+		{
+			UUID: "rest-off", Kind: models.KindRestApi, Handle: "disabled", DisplayName: "Disabled", Version: "v1",
+			DesiredState:  models.StateUndeployed,
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/retired" }}`}},
+		},
+		{UUID: "rest-on", Kind: models.KindRestApi, Handle: "healthy", DisplayName: "Healthy", Version: "v1",
+			DesiredState: models.StateDeployed},
+	}
+
+	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, secretResolver, &fakeRuntimeTransformer{},
+		&config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
+
+	require.NoError(t, err, "a disabled API with a retired secret must not block startup")
+	assert.Empty(t, deferred)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "healthy"))
+	assert.True(t, ok)
+	_, ok = runtimeStore.Get(storage.Key(models.KindRestApi, "disabled"))
+	assert.False(t, ok)
+}
+
+// testDeferredWait builds a wait on a test clock: every timer fires at once and
+// moves the clock forward by its duration. It counts the retries.
+func testDeferredWait(wait time.Duration, retry func([]*models.StoredConfig) ([]*models.StoredConfig, error)) (*deferredStartupWait, *int, *[]time.Duration) {
+	clock := time.Unix(0, 0)
+	retries := 0
+	var delays []time.Duration
+	return &deferredStartupWait{
+		wait: wait,
+		log:  newDiscardLogger(),
+		now:  func() time.Time { return clock },
+		after: func(d time.Duration) <-chan time.Time {
+			delays = append(delays, d)
+			clock = clock.Add(d)
+			ch := make(chan time.Time, 1)
+			ch <- clock
+			return ch
+		},
+		retry: func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+			retries++
+			return retry(c)
+		},
+	}, &retries, &delays
+}
+
+func deferredRestAPI(uuid, handle, ref string) *models.StoredConfig {
+	return &models.StoredConfig{
+		UUID: uuid, Kind: models.KindRestApi, Handle: handle, DisplayName: handle, Version: "v1",
+		Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "` + ref + `" }}`}},
+	}
+}
+
+func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	resolver := &fakeSecretResolver{errors: map[string]error{
+		"kv://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
+	}}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, resolver, &fakeRuntimeTransformer{},
+		&config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+
+	w, retries, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		var still []*models.StoredConfig
+		_, err := loadRuntimeConfigs(c, runtimeStore, resolver, &fakeRuntimeTransformer{}, newDiscardLogger(), false, nil,
+			func(s *models.StoredConfig) { still = append(still, s) }, nil)
+		delete(resolver.errors, "kv://bao/a") // the store comes back after the first retry
+		return still, err
+	})
+	still, err := w.run(deferred)
+
+	require.NoError(t, err)
+	assert.Empty(t, still)
+	assert.Equal(t, 2, *retries)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "needs-bao"))
+	assert.True(t, ok, "the recovered artifact is in the first snapshot")
+}
+
+func TestDeferredStartupWait_GivesUpAfterTheWaitWithBackoff(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, retries, delays := testDeferredWait(30*time.Second, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		return c, nil
+	})
+	still, err := w.run(configs)
+
+	require.NoError(t, err)
+	assert.Len(t, still, 1, "what is still deferred is handed to the event listener")
+	assert.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 5 * time.Second}, *delays)
+	assert.Equal(t, 6, *retries)
+}
+
+func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *testing.T) {
+	w, retries, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
+	still, err := w.run(nil)
+	require.NoError(t, err)
+	assert.Empty(t, still)
+	assert.Zero(t, *retries)
+
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, retries, _ = testDeferredWait(0, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
+	still, err = w.run(configs)
+	require.NoError(t, err)
+	assert.Len(t, still, 1)
+	assert.Zero(t, *retries, "startup_wait = 0 serves at once")
+}
+
+func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	w, _, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
+		return nil, errors.New("render failed")
+	})
+	_, err := w.run(configs)
+	require.EqualError(t, err, "render failed")
+}
+
+func TestDeferredStartupWait_StopsOnShutdownSignal(t *testing.T) {
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	stop := make(chan os.Signal, 1)
+	stop <- os.Interrupt
+	w := &deferredStartupWait{
+		wait: time.Minute, stop: stop, log: newDiscardLogger(), now: time.Now,
+		after: func(time.Duration) <-chan time.Time { return nil },
+		retry: func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil },
+	}
+	_, err := w.run(configs)
+	require.ErrorIs(t, err, errStartupInterrupted)
+}
+
+// A gateway that was offline while the control plane rotated a credential holds
+// a stored revision naming a retired external entry. It must still start, so
+// it can connect and receive the current revision, and the artifact is held
+// back rather than deferred: a gone entry is not an outage to wait for.
+func TestLoadStartupRuntimeConfigs_HoldsBackArtifactsWhoseExternalSecretIsGone(t *testing.T) {
+	for name, cause := range map[string]error{"deleted": vault.ErrNotFound, "access revoked": vault.ErrAccessDenied} {
+		t.Run(name, func(t *testing.T) {
+			runtimeStore := storage.NewRuntimeConfigStore()
+			secretResolver := &fakeSecretResolver{errors: map[string]error{
+				"kv://amp/amp/org/secret/old": fmt.Errorf("%w: kv://amp/amp/org/secret/old#value", cause),
+				"local-missing":               fmt.Errorf("%w: local-missing", cause),
+			}}
+			configs := []*models.StoredConfig{
+				{
+					UUID: "rest-1", Kind: models.KindRestApi, Handle: "rotated", DisplayName: "Rotated", Version: "v1",
+					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://amp/amp/org/secret/old" }}`}},
+				},
+				{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
+			}
+
+			var heldBack []string
+			deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, secretResolver, &fakeRuntimeTransformer{},
+				&config.RouterConfig{}, false, false, nil,
+				func(c *models.StoredConfig) { heldBack = append(heldBack, c.UUID) }, newDiscardLogger())
+
+			require.NoError(t, err)
+			assert.Empty(t, deferred, "a gone entry is not waited for as an outage")
+			assert.Equal(t, []string{"rest-1"}, heldBack)
+			_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "rotated"))
+			assert.False(t, ok, "the held-back artifact gets no route")
+			_, ok = runtimeStore.Get(storage.Key(models.KindLlmProvider, "provider-a"))
+			assert.True(t, ok, "unrelated artifacts keep loading")
+
+			// A missing local handle still fails startup, as before.
+			local := []*models.StoredConfig{{
+				UUID: "rest-2", Kind: models.KindRestApi, Handle: "local", DisplayName: "Local", Version: "v1",
+				Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "local-missing" }}`}},
+			}}
+			_, err = loadStartupRuntimeConfigs(local, storage.NewRuntimeConfigStore(), secretResolver, &fakeRuntimeTransformer{},
+				&config.RouterConfig{}, false, false, nil, func(*models.StoredConfig) { t.Error("a local handle is not held back") },
+				newDiscardLogger())
+			assert.ErrorContains(t, err, "failed to render config for startup rest-2")
+		})
+	}
 }

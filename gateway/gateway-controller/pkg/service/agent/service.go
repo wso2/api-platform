@@ -378,6 +378,8 @@ func (s *AgentService) Update(params UpdateParams) (*UpdateResult, error) {
 
 	existing.Configuration = *agentConfig
 	existing.SourceConfiguration = *agentConfig
+	// Set before rendering: an undeploy request must not read secrets.
+	existing.DesiredState = desiredStateOf(agentConfig)
 
 	rendered, err := s.renderAndValidate(existing, log)
 	if err != nil {

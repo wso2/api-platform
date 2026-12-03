@@ -181,6 +181,10 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// deployRetries tracks deployments retried after a secret store outage,
+	// so a delete event can cancel them.
+	deployRetries deployRetryRegistry
 }
 
 // NewClient creates a new control plane client
@@ -1673,6 +1677,20 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
+		if c.retryDeployOnOutage(err, apiID, deployedEvent.Payload.DeploymentID, performedAt,
+			func() (bool, error) {
+				r, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -1727,6 +1745,11 @@ func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("GraphQL API ID is empty in undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(apiID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing GraphQL API undeployment",
 		slog.String("api_id", apiID),
@@ -1845,6 +1868,10 @@ func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("GraphQL API ID is empty in deletion event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing GraphQL API deletion",
 		slog.String("api_id", apiID),
@@ -1946,6 +1973,20 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	}
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
+		if c.retryDeployOnOutage(err, apiID, deployedEvent.Payload.DeploymentID, performedAt,
+			func() (bool, error) {
+				r, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -2002,6 +2043,11 @@ func (c *Client) handleAPIUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("API ID is empty in undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(apiID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing API undeployment",
 		slog.String("api_id", apiID),
@@ -2353,6 +2399,10 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("API ID is empty in deletion event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(apiID)
 
 	c.logger.Info("Processing API deletion",
 		slog.String("api_id", apiID),
@@ -2471,6 +2521,20 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err, proxyID, deployedEvent.Payload.DeploymentID, llmProxyPerformedAt,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateLLMProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &llmProxyPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -2584,6 +2648,20 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.String("provider_id", providerID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err, providerID, deployedEvent.Payload.DeploymentID, llmProviderPerformedAt,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, deployProviderID, deployedEvent.Payload.DeploymentID, &llmProviderPerformedAt, deployedEvent.CorrelationID, c.llmDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -2638,6 +2716,11 @@ func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) 
 		c.logger.Error("Provider ID is empty in LLM provider undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(providerID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing LLM provider undeployment",
 		slog.String("provider_id", providerID),
@@ -2759,6 +2842,11 @@ func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
 		c.logger.Error("Proxy ID is empty in LLM proxy undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(proxyID, undeployedEvent.Payload.DeploymentID)
 
 	c.logger.Info("Processing LLM proxy undeployment",
 		slog.String("proxy_id", proxyID),
@@ -2878,6 +2966,10 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Provider ID is empty in LLM provider deletion event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(providerID)
 
 	if c.llmDeploymentService == nil {
 		c.logger.Error("LLM deployment service not available",
@@ -2969,6 +3061,10 @@ func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
 		c.logger.Error("Proxy ID is empty in LLM proxy deletion event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(proxyID)
 
 	if c.llmDeploymentService == nil {
 		c.logger.Error("LLM deployment service not available",
@@ -3119,6 +3215,20 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.String("proxy_id", proxyID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err, proxyID, deployedEvent.Payload.DeploymentID, mcpPerformedAt,
+			func() (bool, error) {
+				r, err := c.apiUtilsService.CreateMCPProxyFromYAML(yamlData, deployProxyID, deployedEvent.Payload.DeploymentID, &mcpPerformedAt, deployedEvent.CorrelationID, c.mcpDeploymentService)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			deployFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
@@ -3173,6 +3283,11 @@ func (c *Client) handleMCPProxyUndeploymentEvent(event map[string]any) {
 		c.logger.Error("Proxy ID is empty in MCP proxy undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(proxyID, undeployedEvent.Payload.DeploymentID)
 
 	if c.mcpDeploymentService == nil {
 		c.logger.Error("MCP deployment service not available",
@@ -3262,6 +3377,10 @@ func (c *Client) handleMCPProxyDeletedEvent(event map[string]any) {
 		c.logger.Error("Proxy ID is empty in MCP proxy deleted event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(proxyID)
 
 	// Check if MCP proxy exists on this gateway
 	mcpConfig, err := c.findAPIConfig(proxyID)
@@ -3497,6 +3616,21 @@ func (c *Client) handleAgentDeployedEvent(event map[string]any) {
 			slog.String("agent_id", agentID),
 			slog.Any("error", err),
 		)
+		if c.retryDeployOnOutage(err, agentID, deployedEvent.Payload.DeploymentID, agentPerformedAt,
+			func() (bool, error) {
+				r, err := c.agentService.CreateFromYAML(yamlData, deployAgentID,
+					deployedEvent.Payload.DeploymentID, &agentPerformedAt, deployedEvent.CorrelationID, c.logger)
+				if err != nil {
+					return false, err
+				}
+				return r.IsStale, nil
+			},
+			func(status, code string) {
+				c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, agentID, ackResourceTypeAgent, "deploy", status, deployedEvent.Payload.PerformedAt, code)
+			},
+			agentAckFailureCode) {
+			return
+		}
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, agentID, ackResourceTypeAgent, "deploy", "failed",
 			deployedEvent.Payload.PerformedAt, agentAckFailureCode(err))
 		return
@@ -3551,6 +3685,11 @@ func (c *Client) handleAgentUndeployedEvent(event map[string]any) {
 		c.logger.Error("Agent ID is empty in agent undeployment event")
 		return
 	}
+	// Stop a retry of the deployment this undeploy targets, so it never goes
+	// live after the undeploy. A retry of another deployment is left alone:
+	// the undeploy is stale for it and is rejected below. This waits for a
+	// deploy in progress, so the undeploy below sees whatever it wrote.
+	c.deployRetries.cancelDeployment(agentID, undeployedEvent.Payload.DeploymentID)
 
 	if c.agentService == nil {
 		c.logger.Error("Agent service not available",
@@ -3656,6 +3795,10 @@ func (c *Client) handleAgentDeletedEvent(event map[string]any) {
 		c.logger.Error("Agent ID is empty in agent deleted event")
 		return
 	}
+	// Stop any deployment of this artifact still retrying after a secret
+	// store outage. This waits for a deploy in progress, so the delete below
+	// removes whatever it wrote.
+	c.deployRetries.cancel(agentID)
 
 	// Delete is addressed by handle, so the stored config has to be resolved first
 	agentConfig, err := c.findAPIConfig(agentID)

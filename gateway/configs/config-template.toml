@@ -435,6 +435,92 @@ max_idle_conns = 2
 conn_max_lifetime = "30m"
 conn_max_idle_time = "5m"
 
+# External secret resolvers. {{ secret "handle" }} keeps reading the gateway's
+# encrypted database. A reference of the form
+#
+#   {{ secret "kv://<resolver>/<path>[?version=<n>][#<field>]" }}
+#
+# reads an existing entry from the named resolver's KV v2 mount at render time
+# and keeps the value in memory only; the stored artifact keeps the reference.
+# <field> defaults to "value". Pin ?version= for an immutable reference. The
+# gateway only reads: give its identity "read" on <mount>/data/<assigned paths>.
+# A resolver that logs in (approle or kubernetes) also uses the token endpoints
+# that OpenBao's default policy grants: auth/token/renew-self to extend its
+# token and auth/token/lookup-self to tell a revoked token from a denied read.
+# Works with OpenBao and HashiCorp Vault.
+#
+# Values are read when an artifact is rendered (deploy, update, replica sync
+# and startup), not refreshed continuously. A running route keeps the value it
+# was rendered with until the artifact is rendered again, so an unpinned
+# reference picks up a new version only on the next deploy, update or restart.
+#
+# The gateway does not follow redirects. With OpenBao HA, standby nodes can
+# answer 307 to send clients to the active node, so point address at an
+# endpoint that always reaches the active node (for example a load balancer
+# that health-checks for it), or enable request forwarding on the standbys.
+#
+# If a resolver is unreachable or returns a server error, the gateway does not
+# serve the artifact unresolved and does not stop. At startup the controller
+# first waits up to controller.vault.startup_wait (default 60s) for the store
+# before it serves xDS: meanwhile a router and policy engine that were already
+# running keep their last configuration, so restarting the controller during a
+# short outage leaves those routes serving. After the wait the artifact is
+# left out and the rest load. A change that arrives during the outage is held
+# back. Either way the gateway retries, backing off up to one minute, and
+# applies the latest stored revision once the secret can be read. A control
+# plane deployment hit by an outage is retried for up to 40 seconds, within the
+# platform's default 60-second deployment timeout, before this gateway reports
+# it as failed. A management API request hit by an outage
+# gets 503 with Retry-After. A missing entry or a denied read is an error in
+# the artifact and is not retried. Nor is a login the store rejects (a wrong
+# role, role_id, secret ID, JWT or auth mount_path): that is a gateway
+# configuration error and is reported as one (400, or a failed deployment)
+# instead of as an outage. Undeploying never reads secrets, so an
+# artifact can always be taken offline, even when its secret is gone or the
+# store is down.
+#
+# Helm: the chart's structured values do not set this section. Supply the full
+# controller config through gateway.config_toml and mount the token or CA
+# files into the controller with the chart's volume settings.
+#
+# Docker Compose and other non-Kubernetes deployments: use approle. Create a
+# role for the gateway, put its secret ID in a file only the controller can
+# read (mode 0600), mount it read-only and set role_id and secret_id_file. The
+# file is re-read on every login, so replacing it rotates the secret ID without
+# a restart. The token is renewed as its lease runs down and the gateway logs
+# in again when it reaches the role's token_max_ttl.
+#
+# Supported path: deploy artifacts that use kv:// references to the gateway
+# directly, through its management API. The Platform API does not understand
+# external references yet: on create or update it looks them up as
+# organization secrets and rejects them.
+#
+# [controller.vault]
+# startup_wait = "60s"                # wait for an unavailable resolver at startup; 0 = don't wait
+#
+# [[controller.vault.resolvers]]
+# name = "amp-shared"                 # the <resolver> in kv:// references
+# type = "openbao"
+# address = '{{ env "APIP_GW_CONTROLLER_VAULT_ADDR" }}'
+# mount = "secret"                    # KV v2 mount path
+# namespace = ""                      # optional
+# ca_file = ""                        # PEM bundle for the server certificate
+# tls_skip_verify = false
+# request_timeout = "10s"
+#
+# [controller.vault.resolvers.auth]
+# token_file = "/var/run/secrets/openbao/token"   # or use approle or kubernetes below
+#
+# # [controller.vault.resolvers.auth.approle]
+# # role_id = '{{ env "APIP_GW_CONTROLLER_VAULT_ROLE_ID" }}'
+# # secret_id_file = "/run/secrets/openbao-secret-id"
+# # mount_path = "approle"
+#
+# # [controller.vault.resolvers.auth.kubernetes]
+# # role = "gateway-controller"
+# # mount_path = "kubernetes"
+# # jwt_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
 # =============================================================================
 # ROUTER CONFIGURATION
 # =============================================================================
