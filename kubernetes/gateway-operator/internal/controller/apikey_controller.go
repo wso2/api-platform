@@ -68,6 +68,7 @@ func NewApiKeyReconciler(c client.Client, cfg *config.OperatorConfig, logger *sl
 
 // SetupWithManager registers the controller with mgr.
 func (r *ApiKeyReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.bindEventRecorder(mgr)
 	opts := controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles(r.Config.Reconciliation.MaxConcurrentReconciles)}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("apikey").

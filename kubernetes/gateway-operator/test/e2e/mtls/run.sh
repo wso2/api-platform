@@ -90,6 +90,16 @@ EOF
 
 setup() {
   section "Setup"
+  # A namespace an earlier run kept holds resources that checks expect not to exist yet,
+  # and certificates uploaded from that run's PKI, which this run replaces.
+  if kc get namespace "$NS" >/dev/null 2>&1; then
+    info "removing $NS, left by an earlier run"
+    remove_everything
+    if kc get namespace "$NS" >/dev/null 2>&1; then
+      echo "namespace $NS is still being deleted; run again once it is gone" >&2
+      exit 1
+    fi
+  fi
   kc create namespace "$NS" --dry-run=client -o yaml | apply
   head -c 32 /dev/urandom >"$WORK/aes.bin"
   kc -n "$NS" create secret generic gateway-encryption-keys \
@@ -196,7 +206,6 @@ EOF
     secret "pem-$f" "$f"
   done
   for f in gw-identity-v1 gw-default-identity; do secret "pem-$f" "$f" with-key; done
-  secret pem-gw-id gw-identity-v1 with-key # the identity the rotation test renews
 }
 
 # ===================================================================== pool
@@ -433,11 +442,15 @@ lifecycle() {
   else
     record FAIL C-16 "authority named in an accept list: Certificate stays Terminating, gateway keeps it" "deleted while referenced"
   fi
+  check_deletion_blocked C-16a "the Certificate says which API holds it (DeletionBlocked condition and Event)" partner-b "referenced by API 'multi'"
   kc -n "$NS" delete restapi multi >/dev/null
-  if wait_gone "$GWCERT" partner-b; then record PASS C-17 "Certificate deleted once no API names it"; else
-    record FAIL C-17 "Certificate deleted once no API names it" "still present"; fi
+  # Blocked for over 20 s, its backoff is past 15 s: only the API's removal retries it this fast.
+  if wait_gone "$GWCERT" partner-b 15; then record PASS C-17 "Certificate deleted within seconds once no API names it"; else
+    record FAIL C-17 "Certificate deleted within seconds once no API names it" "still present after 15s"; fi
 
   # A RestApi that reaches the gateway before the Certificate it names.
+  absent restapi race
+  absent "$GWCERT" race-ca
   restapi race $G1 "$(h1 race)" "$(accept '{"accept":[{"ca":"race-ca"}]}')"
   check_rejected C-18 "RestApi naming a Certificate that is not uploaded yet is rejected" restapi race "no client-CA authority named race-ca"
   certificate race-ca $G1 pem-ca-a "  usage: downstream"
@@ -446,13 +459,23 @@ lifecycle() {
 
   # A client authority whose Secret changes after upload. The gateway can't replace it,
   # so the Certificate reports the change and the gateway keeps the first upload.
+  absent restapi swap
+  absent "$GWCERT" swap-ca
   secret pem-swap-ca ca-a
   certificate swap-ca $G1 pem-swap-ca "  usage: downstream"
   restapi swap $G1 "$(h1 swap)" "$(accept '{"accept":[{"ca":"swap-ca"}]}')"
   check_programmed C-21 "client authority swap-ca uploaded" "$GWCERT" swap-ca
+  local uploaded
+  uploaded=$(kc -n "$NS" get "$GWCERT" swap-ca -o jsonpath='{.status.uploadedSHA256}')
   settle C-22 "swap-ca holds partner A's authority: client-valid -> 200" 200 -- host="$(h1 swap)" path=/swap/hello cert=client-valid
   secret pem-swap-ca ca-b
   check_rejected C-23 "its Secret changed to partner B's authority: Programmed False" "$GWCERT" swap-ca "changed after it was uploaded"
+  local now
+  now=$(kc -n "$NS" get "$GWCERT" swap-ca -o jsonpath='{.status.uploadedSHA256}')
+  case "$uploaded" in sha256:?*) ;; *) uploaded="" ;; esac
+  if [ -n "$uploaded" ] && [ "$now" = "$uploaded" ]; then
+    record PASS C-23a "status.uploadedSHA256 still records the first upload"
+  else record FAIL C-23a "status.uploadedSHA256 still records the first upload" "after upload '$uploaded', after the change '$now'"; fi
   check C-24 "the gateway keeps the first upload: client-valid -> 200" 200 -- host="$(h1 swap)" path=/swap/hello cert=client-valid
   check C-25 "the changed Secret is not trusted: client-wrong-ca -> 401" 401 -- host="$(h1 swap)" path=/swap/hello cert=client-wrong-ca
   secret pem-swap-ca ca-a
@@ -525,6 +548,8 @@ relay() {
 
 upstream() {
   section "Upstream tls: gateway identities, trust, hostname verification"
+  secret pem-gw-id gw-identity-v1 with-key # the identity E-18 renews; a rerun starts from v1 again
+  absent "$GWCERT" default-id # E-05 needs no role default identity; admission keeps the one E-08 adds
   certificate backend-ca $G1 pem-backend-ca ""
   certificate wrong-ca $G1 pem-wrong-ca "  usage: upstream"
   certificate gw-id $G1 pem-gw-id "  usage: identity
@@ -604,6 +629,8 @@ EOF
     'data={"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"e2e-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}}'
 
   # An Agent that reaches the gateway before the identity it names.
+  absent agent agent-race
+  absent "$GWCERT" race-id
   apply <<EOF
 apiVersion: gateway.api-platform.wso2.com/v1
 kind: Agent
@@ -628,6 +655,8 @@ EOF
 
   # An identity applied before its Secret exists, as when it is applied together with
   # the cert-manager Certificate that issues the Secret.
+  absent "$GWCERT" late-id
+  absent secret pem-late-id
   certificate late-id $G1 pem-late-id "  usage: identity
   privateKey:
     valueFrom: {name: pem-late-id, key: tls.key}"
@@ -637,8 +666,9 @@ EOF
   kc -n "$NS" delete "$GWCERT" late-id --timeout=120s >/dev/null || true
 
   # Rotation: renew the identity's Secret; the operator PUTs it in place.
-  local id_before id_after
+  local id_before id_after sha_before sha_after
   id_before=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.id}')
+  sha_before=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.uploadedSHA256}')
   secret pem-gw-id gw-identity-v2 with-key
   local deadline=$(($(date +%s) + SYNC_TIMEOUT)) subj=""
   while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -652,11 +682,24 @@ EOF
   else
     record FAIL E-18 "renewed Secret is pushed to the gateway in place (same id)" "subject $subj, id $id_before -> $id_after"
   fi
+  deadline=$(($(date +%s) + CHECK_TIMEOUT))
+  sha_after=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.uploadedSHA256}')
+  while [ "$sha_after" = "$sha_before" ] && [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep 1
+    sha_after=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.uploadedSHA256}')
+  done
+  case "$sha_before" in sha256:?*) ;; *) sha_after=$sha_before ;; esac # no digest before is a failure too
+  case "$sha_after" in
+  "$sha_before" | "") record FAIL E-18a "status.uploadedSHA256 records the renewed identity" "before '$sha_before', after '$sha_after'" ;;
+  *) record PASS E-18a "status.uploadedSHA256 records the renewed identity" ;;
+  esac
   kc -n "$NS" rollout restart deploy/echo >/dev/null && kc -n "$NS" rollout status deploy/echo --timeout=120s >/dev/null
   settle E-19 "new backend connections present the renewed identity" 200 'has=client=CN=gw-identity-v2' -- scheme=http path=/up-full/hello
 
   # Rotation from a certificate Secret and a key Secret renewed one after the other: the
   # first renewal leaves a key that no longer matches, and the second one completes it.
+  absent restapi up-split
+  absent "$GWCERT" split-id
   secret pem-split-crt gw-identity-v1
   secret pem-split-key gw-identity-v1 with-key
   certificate split-id $G1 pem-split-crt "  usage: identity
@@ -684,10 +727,11 @@ EOF
   if kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null | grep -q .; then
     record PASS E-20 "identity named by deployed APIs: Certificate stays Terminating"
   else record FAIL E-20 "identity named by deployed APIs: Certificate stays Terminating" "deleted while referenced"; fi
+  check_deletion_blocked E-20a "the identity says which APIs hold it (DeletionBlocked condition and Event)" gw-id "referenced by API 'up-full'"
   kc -n "$NS" delete restapi up-full up-idonly up-wrongtrust >/dev/null
   kc -n "$NS" delete agent agent-tls >/dev/null
-  if wait_gone "$GWCERT" gw-id; then record PASS E-21 "identity deleted once nothing names it"; else
-    record FAIL E-21 "identity deleted once nothing names it" "still present"; fi
+  if wait_gone "$GWCERT" gw-id 15; then record PASS E-21 "identity deleted within seconds once nothing names it"; else
+    record FAIL E-21 "identity deleted within seconds once nothing names it" "still present after 15s"; fi
 }
 
 # ===================================================================== admission
@@ -755,6 +799,12 @@ EOF
   cr a17 '  usage: downstream
   role: relay
   match: {uriSANs: ["  "]}' | check_admission A-17 "blank SAN rejected" "uriSANs"
+  cr a28 '  usage: downstream
+  role: relay
+  match: {}' | check_admission A-28 "empty match rejected" "spec.match in body should have at least 1 properties"
+  out=$(kc -n "$NS" get "$GWCERT" partner-a 2>&1) || true
+  case "$out" in *PROGRAMMED*True*) record PASS A-29 "kubectl get shows whether a Certificate is programmed" ;;
+  *) record FAIL A-29 "kubectl get shows whether a Certificate is programmed" "$out" ;; esac
   cr a18 '  usage: ca' | check_admission A-18 "unknown usage rejected" "Unsupported value"
   cr a19 '  usage: downstream
   role: relay
@@ -828,16 +878,23 @@ dedicated() {
     "        [router.downstream_tls.client_certificate_header]
         name = \"X-Client-Cert\"
         trust_any = true"
-  local deadline=$(($(date +%s) + 600)) now=""
+  local deadline=$(($(date +%s) + 600)) now="" restarted=""
   while [ "$(date +%s)" -lt "$deadline" ]; do
     now=$(kc -n "$NS" get pods -l app.kubernetes.io/instance=$G2-gw -o jsonpath='{.items[*].metadata.uid}' 2>/dev/null || true)
     if [ -n "$now" ] && [ "$now" != "$before" ] &&
       kc -n "$NS" rollout status "deploy/$(gwobj $G2 deploy controller)" --timeout=10s >/dev/null 2>&1 &&
-      kc -n "$NS" rollout status "deploy/$(gwobj $G2 deploy gateway-runtime)" --timeout=10s >/dev/null 2>&1; then break; fi
+      kc -n "$NS" rollout status "deploy/$(gwobj $G2 deploy gateway-runtime)" --timeout=10s >/dev/null 2>&1; then
+      restarted=1
+      break
+    fi
     sleep 5
   done
   pf_start $G2
-  info "$G2 restarted with the new settings"
+  # The checks below assume the new settings, so say plainly when the restart never happened.
+  if [ -n "$restarted" ]; then record PASS G-00 "$G2 restarted with the new settings"; else
+    record FAIL G-00 "$G2 restarted with the new settings" \
+      "not restarted in 600s; APIGateway: $(kc -n "$NS" get apigateway $G2 -o jsonpath='{.status.conditions[?(@.type=="Programmed")].message}' 2>&1 | head -c 300)"
+  fi
   check_cert_request G-01 "mtls_hostnames: a host without any API is no longer asked" no $G2 nothing.g2.mtls.test
   restapi g2-novhost2 $G2 - "$(accept '{"accept":[{"ca":"g2-partner-a"}]}')"
   check_rejected G-02 "mtls-auth API without a hostname is refused" restapi g2-novhost2 "this gateway requires every mtls-auth API to have its own hostname"
@@ -857,12 +914,18 @@ cleanup() {
     info "a check failed: leaving $NS in place for inspection (FORCE_CLEANUP=1 removes it)"
     return
   fi
+  remove_everything
+  info "removed $NS"
+}
+
+# remove_everything deletes the namespace. APIs go first so that the gateways release
+# the certificates they name, and the gateways last so that the certificates leave them.
+remove_everything() {
   kc -n "$NS" delete restapi,agent --all --wait=true --timeout=300s >/dev/null 2>&1 || true
   kc -n "$NS" delete "$GWCERT" --all --wait=true --timeout=300s >/dev/null 2>&1 || true
   kc -n "$NS" delete apigateway --all --wait=true --timeout=300s >/dev/null 2>&1 || true
   pf_stop_all
   kc delete namespace "$NS" --wait=true --timeout=300s >/dev/null 2>&1 || true
-  info "removed $NS"
 }
 
 for phase in $PHASES; do

@@ -64,10 +64,10 @@ func TestAgentCertificateRefs(t *testing.T) {
 func programmedCert(ns, name, id string, at time.Time) *apiv1.Certificate {
 	return &apiv1.Certificate{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Status: apiv1.ResourceStatus{Id: id, Conditions: []metav1.Condition{{
+		Status: apiv1.CertificateStatus{ResourceStatus: apiv1.ResourceStatus{Id: id, Conditions: []metav1.Condition{{
 			Type: apiv1.ConditionProgrammed, Status: metav1.ConditionTrue, Reason: apiv1.ReasonProgrammed,
 			LastTransitionTime: metav1.NewTime(at),
-		}}},
+		}}}},
 	}
 }
 

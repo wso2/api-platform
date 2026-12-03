@@ -23,6 +23,9 @@ spec:
     - jsonPath: .spec.role
       name: Role
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Programmed")].status
+      name: Programmed
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -113,7 +116,8 @@ spec:
               match:
                 description: |-
                   Match narrows a role relay entry to the connections it vouches for. Only
-                  valid with role relay. Immutable.
+                  valid with role relay, and lists at least one of dnsSANs and uriSANs. Immutable.
+                minProperties: 1
                 properties:
                   dnsSANs:
                     description: DNSSANs lists the accepted DNS subject alternative
@@ -240,13 +244,7 @@ spec:
               rule: has(self.match) == has(oldSelf.match) && (!has(self.match) ||
                 self.match == oldSelf.match)
           status:
-            description: |-
-              ResourceStatus carries the controller-managed lifecycle fields shared by
-              the new management-API CRDs.
-
-              For UUID-keyed kinds (Subscription, SubscriptionPlan, Certificate) the
-              gateway-controller assigns Id on first deploy; controllers persist it and
-              use it to address the resource for subsequent update/delete calls.
+            description: CertificateStatus is the observed state of a Certificate.
             properties:
               conditions:
                 description: |-
@@ -319,6 +317,13 @@ spec:
                 description: LastUpdateTime is the last time the status was updated.
                 format: date-time
                 type: string
+              uploadedSHA256:
+                description: |-
+                  UploadedSHA256 is a SHA-256 over the certificate, and for usage identity the
+                  private key, that the gateway accepted. The operator writes it in the same
+                  status update as id and compares the Secret against it to detect a change
+                  after upload.
+                type: string
             type: object
         type: object
         x-kubernetes-validations:
@@ -342,6 +347,9 @@ spec:
       type: string
     - jsonPath: .spec.role
       name: Role
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Programmed")].status
+      name: Programmed
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -433,7 +441,8 @@ spec:
               match:
                 description: |-
                   Match narrows a role relay entry to the connections it vouches for. Only
-                  valid with role relay. Immutable.
+                  valid with role relay, and lists at least one of dnsSANs and uriSANs. Immutable.
+                minProperties: 1
                 properties:
                   dnsSANs:
                     description: DNSSANs lists the accepted DNS subject alternative
@@ -560,13 +569,7 @@ spec:
               rule: has(self.match) == has(oldSelf.match) && (!has(self.match) ||
                 self.match == oldSelf.match)
           status:
-            description: |-
-              ResourceStatus carries the controller-managed lifecycle fields shared by
-              the new management-API CRDs.
-
-              For UUID-keyed kinds (Subscription, SubscriptionPlan, Certificate) the
-              gateway-controller assigns Id on first deploy; controllers persist it and
-              use it to address the resource for subsequent update/delete calls.
+            description: CertificateStatus is the observed state of a Certificate.
             properties:
               conditions:
                 description: |-
@@ -638,6 +641,13 @@ spec:
               lastUpdateTime:
                 description: LastUpdateTime is the last time the status was updated.
                 format: date-time
+                type: string
+              uploadedSHA256:
+                description: |-
+                  UploadedSHA256 is a SHA-256 over the certificate, and for usage identity the
+                  private key, that the gateway accepted. The operator writes it in the same
+                  status update as id and compares the Secret against it to detect a change
+                  after upload.
                 type: string
             type: object
         type: object

@@ -17,7 +17,7 @@ The gateway names each certificate after the resource's `metadata.name`. That is
 - **Length:** `metadata.name` can be at most 100 characters, the gateway's limit. A longer name is rejected when you create the resource. A `Certificate` an earlier operator already reconciled keeps working whatever its name length.
 - **One namespace per gateway:** names are shared by every usage on a gateway. Two `Certificate` resources with the same name in different namespaces that reach the same gateway collide, and the second upload fails with `409`.
 
-`kubectl get certificates.gateway.api-platform.wso2.com` shows each resource's usage and role. Use the full name: where cert-manager is installed, as the gateway chart requires, `certificates` alone means cert-manager's `Certificate`.
+`kubectl get certificates.gateway.api-platform.wso2.com` shows each resource's usage, role and whether it is programmed on its gateway. Use the full name: where cert-manager is installed, as the gateway chart requires, `certificates` alone means cert-manager's `Certificate`.
 
 ## Add a client authority
 
@@ -64,7 +64,7 @@ spec:
       key: ca.crt
 ```
 
-`match` takes `dnsSANs`, `uriSANs`, or both, each with at least one SAN, and only a relay entry takes it.
+`match` takes `dnsSANs`, `uriSANs`, or both, each with at least one SAN, and only a relay entry takes it. An empty `match` is rejected; leave `match` out instead.
 
 ## Add a gateway identity
 
@@ -161,14 +161,14 @@ spec:
 - **Usage, role and match are fixed.** The gateway can't change them after upload, so the API server rejects the change, for example `usage is immutable; delete and recreate the Certificate to change it`.
 - **A gateway identity rotates in place.** When the chain or key in its Secret changes, such as on a cert-manager renewal, or when the resource points at a different Secret, the operator sends the new chain and key to the gateway. The name and every reference stay the same, and new connections to the backend present the new identity. A change to the Secret's labels or annotations alone isn't sent.
 - **A failed rotation recovers on its own.** If the gateway rejects a rotation, for example because the certificate and key are in two Secrets and only one has been renewed so far, the operator tries again when either Secret changes.
-- **Other usages can't change after upload.** The gateway can't update a client authority, a relay entry or an upstream trust certificate. Once one is uploaded, the API server rejects a change to its `certificate`: `certificate cannot change after upload except for usage identity`. If the Secret it reads changes instead, the `Certificate` reports `Programmed` `False` with a message that the certificate changed after it was uploaded, and the gateway keeps the certificate it has. Restore the Secret, or replace the certificate: add a `Certificate` under a new name, move the APIs to it, and delete the old one.
-- **Deleting a certificate an API names waits.** The gateway refuses to delete an entry while a deployed API refers to it, and the `Certificate` stays in `Terminating` until no API names it.
+- **Other usages can't change after upload.** The gateway can't update a client authority, a relay entry or an upstream trust certificate. Once one is uploaded, the API server rejects a change to its `certificate`: `certificate cannot change after upload except for usage identity`. If the Secret it reads changes instead, the `Certificate` reports `Programmed` `False` with a message that the certificate changed after it was uploaded, and the gateway keeps the certificate it has. The operator finds the change by comparing the Secret with `status.uploadedSHA256`, a SHA-256 of what it uploaded. Restore the Secret, or replace the certificate: add a `Certificate` under a new name, move the APIs to it, and delete the old one.
+- **Deleting a certificate an API names waits.** The gateway refuses to delete an entry while a deployed API refers to it, and the `Certificate` stays in `Terminating` until no API names it. Its `DeletionBlocked` condition and a warning Event give the gateway's reason, including which APIs refer to it (`kubectl describe certificates.gateway.api-platform.wso2.com <name>`). Once you delete or update the last of those APIs, the `Certificate` is deleted within seconds.
 
 ## Upgrading from an earlier operator
 
 Upgrade the operator and apply its new CRDs in the order the operator chart's upgrade steps give for the release you start from, then wait for the rollout to finish before you create or change resources that use `usage`, `role`, `match`, `privateKey` or upstream `tls`.
 
-- **Existing resources keep working.** A `Certificate` without `usage` is `usage: upstream`, and the operator doesn't upload an already uploaded certificate again. It records the certificate the resource resolves to at the upgrade, and from then on reports a change to it as described in [Change or rotate a certificate](#change-or-rotate-a-certificate).
+- **Existing resources keep working.** A `Certificate` without `usage` is `usage: upstream`, and the operator doesn't upload an already uploaded certificate again. It records the certificate the resource resolves to at the upgrade in `status.uploadedSHA256`, and from then on reports a change to it as described in [Change or rotate a certificate](#change-or-rotate-a-certificate).
 - **A certificate can't change after upload any more, except a gateway identity.** An earlier operator accepted a changed `certificate` on an uploaded client authority or upstream trust certificate and didn't send it to the gateway. The API server now rejects that change.
 - **Earlier uploads keep their names.** An earlier operator named each certificate after its `displayName`. Those certificates keep that name on the gateway. To refer to one by its `metadata.name`, delete the `Certificate` and apply it again.
 - **An earlier operator doesn't know the new fields.** If it reconciles a new `RestApi` or `Agent` first, it writes the resource back without its `tls` block, so apply the resource again after the upgrade. A new `Certificate` that uses the new fields waits: the API server refuses the earlier operator's write, and the certificate is uploaded once the new operator takes over.

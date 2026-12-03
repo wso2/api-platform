@@ -18,24 +18,30 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
+	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
 )
 
 // These tests run the Certificate reconciler against a registered gateway whose admin
@@ -49,13 +55,22 @@ var renewedCertPEM = "-----BEGIN CERTIFICATE-----\nrenewed\n-----END CERTIFICATE
 
 func newCertRetryReconciler(t *testing.T, objs ...client.Object) (*CertificateReconciler, client.Client) {
 	t.Helper()
+	return newCertRetryReconcilerWith(t, nil, objs...)
+}
+
+func newCertRetryReconcilerWith(t *testing.T, funcs *interceptor.Funcs, objs ...client.Object) (*CertificateReconciler, client.Client) {
+	t.Helper()
 	gw := programmedGateway(certRetryGateway, time.Now().Add(-time.Hour))
 	registerRetryGateway(t, gw)
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, gw)...).
-		WithStatusSubresource(&apiv1.Certificate{}, &apiv1.APIGateway{}).Build()
+	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, gw)...).
+		WithStatusSubresource(&apiv1.Certificate{}, &apiv1.APIGateway{})
+	if funcs != nil {
+		b = b.WithInterceptorFuncs(*funcs)
+	}
+	c := b.Build()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return NewCertificateReconciler(c, &config.OperatorConfig{}, logger, NewResourceTracker()), c
 }
@@ -177,7 +192,7 @@ func TestCertificateReportsClientAuthorityChangedAfterUpload(t *testing.T) {
 	cr.Spec.Usage = apiv1.CertificateUsageDownstream
 	cr.Spec.Certificate = *secretRef("partner-ca", "tls.crt")
 	cr.Status.Id = "existing-id"
-	cr.Annotations = map[string]string{certificateContentAnn: certificateContentFingerprint(testCertPEM, "")}
+	cr.Status.UploadedSHA256 = certificateContentFingerprint(testCertPEM, "")
 	cr = atGeneration1(cr, at, metav1.ConditionTrue, apiv1.ReasonProgrammed, "Successfully deployed to gateway gw-retry/gw-cert")
 	secret := tlsSecretWith("partner-ca", "2", renewedCertPEM, "")
 	r, c := newCertRetryReconciler(t, cr, secret)
@@ -212,7 +227,98 @@ func TestCertificateRecordsBaselineForEarlierUpload(t *testing.T) {
 
 	after := reconcileCertificate(t, r, c, cr)
 	assert.Equal(t, apiv1.ReasonProgrammed, programmedCondition(t, after).Reason)
-	assert.Equal(t, certificateContentFingerprint(testCertPEM, ""), after.Annotations[certificateContentAnn])
+	assert.Equal(t, certificateContentFingerprint(testCertPEM, ""), after.Status.UploadedSHA256)
+}
+
+// certificateAdapterAt sends the adapter's gateway calls to endpoint, a fake
+// management API standing in for the gateway Service the registry names.
+type certificateAdapterAt struct {
+	*certificateAdapter
+	endpoint string
+}
+
+func (a certificateAdapterAt) Deploy(ctx context.Context, c client.Client, _ string, obj client.Object, _ gatewayclient.AuthHeaderFunc) (DeployResult, error) {
+	return a.certificateAdapter.Deploy(ctx, c, a.endpoint, obj, nil)
+}
+
+// newClientAuthorityToUpload is a client authority on the test gateway, not uploaded
+// yet, whose Secret holds testCertPEM.
+func newClientAuthorityToUpload() (*apiv1.Certificate, *corev1.Secret) {
+	cr := upstreamCertCR()
+	cr.Spec.Usage = apiv1.CertificateUsageDownstream
+	cr.Spec.Certificate = *secretRef("partner-ca", "tls.crt")
+	cr.Generation = 1
+	cr.Labels = map[string]string{"target": certRetryGateway}
+	cr.Finalizers = []string{certificateFinalizer}
+	return cr, tlsSecretWith("partner-ca", "1", testCertPEM, "")
+}
+
+// The content the gateway accepted is written in the same status update as the id it
+// issued. So after a restart, a Secret that changed in between is still reported as
+// changed after upload rather than taken as what the gateway has.
+func TestCertificateUploadRecordsContentWithItsId(t *testing.T) {
+	ctx := context.Background()
+	srv, reqs := fakeCertificateGateway(t, http.StatusOK)
+	cr, secret := newClientAuthorityToUpload()
+	uploaded := certificateContentFingerprint(testCertPEM, "")
+	var withID []apiv1.CertificateStatus
+	r, c := newCertRetryReconcilerWith(t, &interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if cert, ok := obj.(*apiv1.Certificate); ok && cert.Status.Id != "" {
+				withID = append(withID, cert.Status)
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	}, cr, secret)
+	r.Adapter = certificateAdapterAt{&certificateAdapter{}, srv.URL}
+
+	programmed := reconcileCertificate(t, r, c, cr)
+	require.Equal(t, apiv1.ReasonProgrammed, programmedCondition(t, programmed).Reason)
+	require.Equal(t, "new-id", programmed.Status.Id)
+	require.NotEmpty(t, withID)
+	for _, st := range withID {
+		assert.Equal(t, uploaded, st.UploadedSHA256, "a status update that records the id records the content with it")
+	}
+
+	// The Secret changes, and the operator restarts before it reconciles again.
+	var current corev1.Secret
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(secret), &current))
+	current.Data["tls.crt"] = []byte(renewedCertPEM)
+	require.NoError(t, c.Update(ctx, &current))
+	restarted := NewCertificateReconciler(c, &config.OperatorConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)), NewResourceTracker())
+	restarted.Adapter = certificateAdapterAt{&certificateAdapter{}, srv.URL}
+
+	after := reconcileCertificate(t, restarted, c, cr)
+	cond := programmedCondition(t, after)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Contains(t, cond.Message, "changed after it was uploaded")
+	assert.Equal(t, uploaded, after.Status.UploadedSHA256, "the record still names what the gateway has")
+	assert.Len(t, *reqs, 1, "only the first upload reached the gateway")
+}
+
+// When the status update after an upload fails, the next reconcile writes the id and
+// the content from what the attempt recorded, and does not upload again.
+func TestCertificateUploadStatusIsRewrittenWithIdAndContent(t *testing.T) {
+	ctx := context.Background()
+	srv, reqs := fakeCertificateGateway(t, http.StatusOK)
+	cr, secret := newClientAuthorityToUpload()
+	r, c := newCertRetryReconcilerWith(t, conflictOnStatusWrite(2), cr, secret) // write 1 is Pending
+	r.Adapter = certificateAdapterAt{&certificateAdapter{}, srv.URL}
+
+	_, err := reconcileCertificateResult(t, r, cr)
+	require.True(t, apierrors.IsConflict(err), "the status update after the upload conflicts: %v", err)
+	var stored apiv1.Certificate
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(cr), &stored))
+	require.Empty(t, stored.Status.Id)
+	require.Empty(t, stored.Status.UploadedSHA256)
+
+	after := reconcileCertificate(t, r, c, cr)
+	assert.Equal(t, apiv1.ReasonProgrammed, programmedCondition(t, after).Reason)
+	assert.Equal(t, "new-id", after.Status.Id)
+	assert.Equal(t, certificateContentFingerprint(testCertPEM, ""), after.Status.UploadedSHA256)
+
+	reconcileCertificate(t, r, c, cr)
+	assert.Len(t, *reqs, 1, "the certificate is uploaded once")
 }
 
 // staleProgrammedPending replays a reconcile reading a cache that still shows the
@@ -265,4 +371,59 @@ func TestSuccessfulDeployIsRewrittenFromAStaleStatus(t *testing.T) {
 	cond := programmedCondition(t, after)
 	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 	assert.Equal(t, apiv1.ReasonProgrammed, cond.Reason)
+}
+
+// conflictOnStatusWrite fails the nth status write with a conflict, as the API server
+// does when the write is based on a cache that has not seen the previous write.
+func conflictOnStatusWrite(n int) *interceptor.Funcs {
+	writes := 0
+	return &interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			writes++
+			if writes == n {
+				return apierrors.NewConflict(schema.GroupResource{Group: "gateway.api-platform.wso2.com", Resource: "certificates"},
+					obj.GetName(), fmt.Errorf("the object has been modified"))
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	}
+}
+
+func reconcileCertificateResult(t *testing.T, r *CertificateReconciler, cr *apiv1.Certificate) (ctrl.Result, error) {
+	t.Helper()
+	return r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name}})
+}
+
+// The failure of a deploy is written right after its Pending status. When that write
+// conflicts, the next reconcile writes the failure, rather than skipping the resource
+// as still being processed and leaving it Pending.
+func TestTerminalFailureIsWrittenAfterItsStatusWriteConflicts(t *testing.T) {
+	cr := identityCertCR() // its Secret does not exist, so the deploy fails
+	cr.Generation = 1
+	cr.Labels = map[string]string{"target": certRetryGateway}
+	cr.Finalizers = []string{certificateFinalizer}
+	r, c := newCertRetryReconcilerWith(t, conflictOnStatusWrite(2), cr) // write 1 is Pending
+
+	_, err := reconcileCertificateResult(t, r, cr)
+	require.True(t, apierrors.IsConflict(err), "the failure status write conflicts: %v", err)
+	pending := reconcileCertificate(t, r, c, cr)
+	cond := programmedCondition(t, pending)
+	assert.Equal(t, apiv1.ReasonDeploymentFailed, cond.Reason, "the failure must be written, not left Pending")
+	assert.Contains(t, cond.Message, `"gateway-billing-tls" not found`)
+}
+
+// The same for a retryable failure: a Retrying status write that conflicts still
+// leaves the retry scheduled.
+func TestRetryIsScheduledAfterItsStatusWriteConflicts(t *testing.T) {
+	cr := identityCertCR() // the gateway's admin Secret is missing, so the call fails and is retried
+	cr.Generation = 1
+	cr.Labels = map[string]string{"target": certRetryGateway}
+	cr.Finalizers = []string{certificateFinalizer}
+	r, _ := newCertRetryReconcilerWith(t, conflictOnStatusWrite(2), cr, tlsSecret("gateway-billing-tls", "1"))
+
+	_, err := reconcileCertificateResult(t, r, cr)
+	require.True(t, apierrors.IsConflict(err), "the Retrying status write conflicts: %v", err)
+	res, err := reconcileCertificateResult(t, r, cr)
+	require.NoError(t, err)
+	assert.Greater(t, res.RequeueAfter, time.Duration(0), "the retry must still be scheduled, not skipped as in progress")
 }

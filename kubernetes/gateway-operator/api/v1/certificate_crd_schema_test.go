@@ -215,6 +215,13 @@ func TestCertificateCRDRejectsInvalidSpecs(t *testing.T) {
 			},
 			wantErr: "uriSANs",
 		},
+		"empty match": {
+			doc: downstreamRelayCertificate,
+			mutate: func(o map[string]interface{}) {
+				spec(o)["match"] = map[string]interface{}{}
+			},
+			wantErr: "spec.match in body should have at least 1 properties",
+		},
 		"name longer than the gateway allows": {
 			doc: legacyUpstreamCertificate,
 			mutate: func(o map[string]interface{}) {
@@ -428,6 +435,26 @@ func TestCertificateCRDCertificateIsFixedAfterUpload(t *testing.T) {
 					t.Fatalf("got %v, want an error containing %q", errs.ToAggregate(), tc.wantErr)
 				}
 			})
+		}
+	}
+}
+
+// TestCertificateCRDPrintsProgrammed checks that kubectl get shows whether each
+// Certificate is programmed, on every served version.
+func TestCertificateCRDPrintsProgrammed(t *testing.T) {
+	crd := readGeneratedCRD(t, certificatesCRDFile)
+	for _, v := range crd.Spec.Versions {
+		found := false
+		for _, col := range v.AdditionalPrinterColumns {
+			if col.Name == "Programmed" {
+				found = true
+				if col.JSONPath != `.status.conditions[?(@.type=="Programmed")].status` {
+					t.Errorf("%s: Programmed column reads %s", v.Name, col.JSONPath)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no Programmed column", v.Name)
 		}
 	}
 }

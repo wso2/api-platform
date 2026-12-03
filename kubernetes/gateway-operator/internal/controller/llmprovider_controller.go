@@ -64,6 +64,7 @@ func NewLlmProviderReconciler(c client.Client, cfg *config.OperatorConfig, logge
 
 // SetupWithManager registers the controller with mgr.
 func (r *LlmProviderReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.bindEventRecorder(mgr)
 	opts := controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles(r.Config.Reconciliation.MaxConcurrentReconciles)}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("llmprovider").

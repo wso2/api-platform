@@ -63,6 +63,7 @@ func NewMcpReconciler(c client.Client, cfg *config.OperatorConfig, logger *slog.
 
 // SetupWithManager registers the controller with mgr.
 func (r *McpReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.bindEventRecorder(mgr)
 	opts := controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles(r.Config.Reconciliation.MaxConcurrentReconciles)}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("mcp").
