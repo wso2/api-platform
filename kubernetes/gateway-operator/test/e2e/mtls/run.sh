@@ -688,7 +688,7 @@ EOF
     sleep 3
   done
   id_after=$(kc -n "$NS" get "$GWCERT" gw-id -o jsonpath='{.status.id}')
-  if [ "$subj" = CN=gw-identity-v2 ] && [ "$id_before" = "$id_after" ]; then
+  if [ "$subj" = CN=gw-identity-v2 ] && [ -n "$id_before" ] && [ "$id_before" = "$id_after" ]; then
     record PASS E-18 "renewed Secret is pushed to the gateway in place (same id)"
   else
     record FAIL E-18 "renewed Secret is pushed to the gateway in place (same id)" "subject $subj, id $id_before -> $id_after"
@@ -932,7 +932,10 @@ cleanup() {
     return
   fi
   remove_everything
-  info "removed $NS"
+  # A namespace left after the wait usually has a finalizer the operator never removed.
+  if kc get namespace "$NS" >/dev/null 2>&1; then
+    record FAIL Z-01 "cleanup removes $NS" "still present: the delete was refused or did not finish within 300s"
+  else info "removed $NS"; fi
 }
 
 # suite_owns_namespace: the namespace exists and carries the label setup creates it with.
