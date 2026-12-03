@@ -83,7 +83,9 @@ func TestRunListCommand_CallsSoapAPIsEndpoint(t *testing.T) {
 	}
 }
 
-func TestRunListCommand_NotFoundTreatedAsEmpty(t *testing.T) {
+// A gateway without SOAP API support has no /soap-apis endpoint. Its 404 is reported as
+// that, not as an empty list; an empty list from a supporting gateway is not an error.
+func TestRunListCommand_NotFoundReportsAGatewayWithoutSoapAPIs(t *testing.T) {
 	testutil.WithTempHome(t)
 
 	server := testutil.NewGatewayServer(t, func(w http.ResponseWriter, req *http.Request) {
@@ -91,8 +93,12 @@ func TestRunListCommand_NotFoundTreatedAsEmpty(t *testing.T) {
 	})
 	writeGatewayConfig(t, server.URL)
 
-	if err := runListCommand(newTestCommand()); err != nil {
-		t.Fatalf("expected 404 to be treated as an empty list, got error: %v", err)
+	err := runListCommand(newTestCommand())
+	if err == nil {
+		t.Fatal("expected an error for a gateway without SOAP API support")
+	}
+	if !strings.Contains(err.Error(), "does not support SOAP APIs") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
