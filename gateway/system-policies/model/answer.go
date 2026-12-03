@@ -49,21 +49,36 @@ const (
 func invalidJSONResponse(format string) policy.ImmediateResponse {
 	return errorResponse(format, http.StatusBadRequest,
 		"We could not parse the JSON body of your request. The body must be a JSON object.",
-		"", DispatchErrorInvalidJSON)
+		"", DispatchErrorInvalidJSON, faultClass{faultCodeInvalidRequestBody, policy.FaultTypeValidation})
 }
 
 // serverErrorResponse is the fail-closed answer: the gateway could not work out
 // what to do with the request, and says nothing more about why. The reason is in
 // the log.
 func serverErrorResponse(format string) policy.ImmediateResponse {
-	return errorResponse(format, http.StatusInternalServerError, "The server could not process the request.", "", "")
+	return errorResponse(format, http.StatusInternalServerError, "The server could not process the request.", "", "",
+		mediationFault)
 }
 
 // routingConflictResponse is the answer to a request whose provider changed between
 // the header and the body phase. A 500: the request was well formed, and it is the
 // chain's configuration that cannot route it.
 func routingConflictResponse(format string) policy.ImmediateResponse {
-	return errorResponse(format, http.StatusInternalServerError, "The request could not be routed.", "", "routing_conflict")
+	return errorResponse(format, http.StatusInternalServerError, "The request could not be routed.", "", "routing_conflict",
+		mediationFault)
+}
+
+// mediationFault is the class of the gateway failing to do its own job, which both
+// 500 answers are: the request was well formed, and the chain could not route it.
+var mediationFault = faultClass{faultCodeMediationFailed, policy.FaultTypeMediation}
+
+// modelFault is the class of a missing or invalid model. The code says where the
+// caller has to fix it: the body for OpenAI and Anthropic, the path for Gemini.
+func modelFault(format string) faultClass {
+	if format == FormatGemini {
+		return faultClass{faultCodeInvalidRequestURI, policy.FaultTypeValidation}
+	}
+	return faultClass{faultCodeInvalidRequestBody, policy.FaultTypeValidation}
 }
 
 // dispatchAnswer is the answer to each llm.dispatch.error value.
@@ -79,14 +94,14 @@ func dispatchAnswer(format, kind string) (policy.ImmediateResponse, bool) {
 		return invalidJSONResponse(format), true
 	case DispatchErrorMissingModel:
 		return errorResponse(format, http.StatusBadRequest,
-			"You must provide a model parameter.", "model", DispatchErrorMissingModel), true
+			"You must provide a model parameter.", "model", DispatchErrorMissingModel, modelFault(format)), true
 	case DispatchErrorInvalidModel:
 		return errorResponse(format, http.StatusBadRequest,
-			"The model must be given once, as a string.", "model", DispatchErrorInvalidModel), true
+			"The model must be given once, as a string.", "model", DispatchErrorInvalidModel, modelFault(format)), true
 	case DispatchErrorModelNotFound:
 		return errorResponse(format, http.StatusNotFound,
 			"The requested model does not exist or you do not have access to it.",
-			"model", DispatchErrorModelNotFound), true
+			"model", DispatchErrorModelNotFound, faultClass{faultCodeModelNotFound, policy.FaultTypeRouting}), true
 	}
 	return policy.ImmediateResponse{}, false
 }

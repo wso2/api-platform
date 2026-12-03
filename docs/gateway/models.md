@@ -148,6 +148,8 @@ Some requests are answered with an error in the endpoint's format, always after 
 
 On an OpenAI endpoint the error codes are `missing_model`, `model_not_found` and `invalid_json`. On an Anthropic endpoint the body is `{"type": "error", "error": {"type": "not_found_error", ...}}`, and on a Gemini endpoint it is `{"error": {"code": 404, "status": "NOT_FOUND", ...}}`.
 
+Fault policies and analytics see these errors with a [gateway error code](error-codes.md) and the same message: `960006` for a model the endpoint does not serve, and `960001` for a missing or invalid model or a body that is not JSON (`960005` for a missing or invalid model on a Gemini endpoint, which names it in the path). A fault policy such as `error-response-formatter` reads them as `${Code}` and `${Message}`. The client still receives the body above, with the provider's own codes, unless a fault policy writes a body of its own.
+
 ## How a target's provider is reached
 
 Each target names an LLM provider. How the gateway reaches it is a property of the provider, set by its `exposure`:
