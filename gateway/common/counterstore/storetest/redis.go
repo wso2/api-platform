@@ -22,7 +22,7 @@ package storetest
 import (
 	"context"
 	"errors"
-	"math"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,11 +30,11 @@ import (
 )
 
 // Redis is an in-memory mock for the Redis backend: it applies syncScript's rules
-// (a report's adds once, under its marker; counters expire after the retention) without a
+// (a report's adds once, under its marker; hashes expire after the retention) without a
 // Redis server. down makes every call fail, as an unreachable Redis does.
 type Redis struct {
 	mu      sync.Mutex
-	values  map[string]string
+	markers map[string]bool
 	sets    map[string]map[string]bool
 	hashes  map[string]map[string]string
 	expires map[string]time.Time
@@ -44,7 +44,7 @@ type Redis struct {
 
 // New returns an empty mock.
 func New() *Redis {
-	return &Redis{values: map[string]string{}, sets: map[string]map[string]bool{}, hashes: map[string]map[string]string{}, expires: map[string]time.Time{}, now: time.Unix(1_800_000_000, 0)}
+	return &Redis{markers: map[string]bool{}, sets: map[string]map[string]bool{}, hashes: map[string]map[string]string{}, expires: map[string]time.Time{}, now: time.Unix(1_800_000_000, 0)}
 }
 
 var errDown = errors.New("connection refused")
@@ -73,14 +73,13 @@ func (f *Redis) TTL(key string) time.Duration {
 	return 0
 }
 
-// get returns key's value, dropping it when expired. Callers hold mu.
-func (f *Redis) get(key string) (string, bool) {
+// expire drops key when its time has passed. Callers hold mu.
+func (f *Redis) expire(key string) {
 	if at, ok := f.expires[key]; ok && !f.now.Before(at) {
-		delete(f.values, key)
+		delete(f.markers, key)
+		delete(f.hashes, key)
 		delete(f.expires, key)
 	}
-	v, ok := f.values[key]
-	return v, ok
 }
 
 // Sync applies counterstore's script.
@@ -93,22 +92,32 @@ func (f *Redis) Sync(_ context.Context, keys []string, args []any) ([]string, er
 	retention := time.Duration(toInt(args[0])) * time.Second
 	markerTTL := time.Duration(toInt(args[1])) * time.Second
 	n := toInt(args[2])
-	if _, seen := f.get(keys[0]); n > 0 && !seen {
-		f.values[keys[0]] = "1"
+	f.expire(keys[0])
+	if n > 0 && !f.markers[keys[0]] {
+		f.markers[keys[0]] = true
 		f.expires[keys[0]] = f.now.Add(markerTTL)
-		for i := 2; i < n+2; i++ {
-			current, _ := f.get(keys[i])
-			total, _ := strconv.ParseFloat(orZero(current), 64)
-			delta, _ := strconv.ParseFloat(args[1+i].(string), 64)
-			f.values[keys[i]] = strconv.FormatFloat(total+delta, 'f', -1, 64)
-			f.expires[keys[i]] = f.now.Add(retention)
-			f.set(keys[1])[keys[i]] = true
+		for i := range n {
+			key := keys[2+i]
+			field, delta, id := args[3+3*i].(string), args[4+3*i].(string), args[5+3*i].(string)
+			f.expire(key)
+			if f.hashes[key] == nil {
+				f.hashes[key] = map[string]string{}
+			}
+			h := f.hashes[key]
+			total, _ := strconv.ParseFloat(orZero(h[field]), 64)
+			add, _ := strconv.ParseFloat(delta, 64)
+			h[field] = strconv.FormatFloat(total+add, 'f', -1, 64)
+			if id != "" && h["id"] == "" {
+				h["id"] = id
+			}
+			f.expires[key] = f.now.Add(retention)
+			f.set(keys[1])[key] = true
 		}
 	}
 	out := make([]string, 0, len(keys)-n-2)
-	for _, k := range keys[n+2:] {
-		v, _ := f.get(k)
-		out = append(out, orZero(v))
+	for i, key := range keys[n+2:] {
+		f.expire(key)
+		out = append(out, orZero(f.hashes[key][args[3+3*n+i].(string)]))
 	}
 	return out, nil
 }
@@ -165,102 +174,6 @@ func (f *Redis) SetScan(_ context.Context, key, pattern string) ([]string, error
 	return members, nil
 }
 
-// Get returns key's value.
-func (f *Redis) Get(_ context.Context, key string) (string, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return "", false, errDown
-	}
-	v, ok := f.get(key)
-	return v, ok, nil
-}
-
-// DeleteIf deletes key while it holds value.
-func (f *Redis) DeleteIf(_ context.Context, key, value string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return errDown
-	}
-	if v, ok := f.get(key); ok && v == value {
-		delete(f.values, key)
-		delete(f.expires, key)
-	}
-	return nil
-}
-
-// Lease applies counterstore's lease script.
-func (f *Redis) Lease(_ context.Context, key, holder string, ttl time.Duration) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return false, errDown
-	}
-	if v, ok := f.get(key); ok && v != holder {
-		return false, nil
-	}
-	f.values[key] = holder
-	f.expires[key] = f.now.Add(ttl)
-	return true, nil
-}
-
-// Sender applies counterstore's sender script.
-func (f *Redis) Sender(_ context.Context, key, newSource string) ([]string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return nil, errDown
-	}
-	h := f.hash(key)
-	if h["source"] == "" {
-		h["source"] = newSource
-	}
-	return []string{h["source"], orZero(h["seq"])}, nil
-}
-
-// hash returns the hash at key, creating it. Callers hold mu.
-func (f *Redis) hash(key string) map[string]string {
-	if f.hashes[key] == nil {
-		f.hashes[key] = map[string]string{}
-	}
-	return f.hashes[key]
-}
-
-// Take applies counterstore's take script.
-func (f *Redis) Take(_ context.Context, keys []string, args []any) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return false, errDown
-	}
-	holder, _ := f.get(keys[0])
-	_, kept := f.get(keys[1])
-	seq, _ := strconv.Atoi(args[1].(string))
-	if last, _ := strconv.Atoi(orZero(f.hash(keys[2])["seq"])); holder != args[0].(string) || kept || last != seq-1 {
-		return false, nil
-	}
-	for i := 4; i < len(keys); i++ {
-		current, ok := f.get(keys[i])
-		if !ok {
-			continue
-		}
-		total, _ := strconv.ParseFloat(current, 64)
-		taken, _ := strconv.ParseFloat(args[i-1].(string), 64)
-		if left := total - taken; math.Abs(left) < 1e-12 {
-			delete(f.values, keys[i])
-			delete(f.expires, keys[i])
-			delete(f.sets[keys[3]], keys[i])
-		} else {
-			f.values[keys[i]] = strconv.FormatFloat(left, 'f', -1, 64)
-		}
-	}
-	f.values[keys[1]] = args[2].(string)
-	delete(f.expires, keys[1])
-	f.hash(keys[2])["seq"] = args[1].(string)
-	return true, nil
-}
-
 // Members returns the members of the set at key.
 func (f *Redis) Members(key string) []string {
 	f.mu.Lock()
@@ -282,8 +195,9 @@ func (f *Redis) Scan(_ context.Context, pattern string) ([]string, error) {
 	// The store only scans for "<escaped literal prefix>*".
 	prefix := globUnescaper.Replace(strings.TrimSuffix(pattern, "*"))
 	var keys []string
-	for k := range f.values {
-		if _, ok := f.get(k); ok && strings.HasPrefix(k, prefix) {
+	for k := range f.hashes {
+		f.expire(k)
+		if _, ok := f.hashes[k]; ok && strings.HasPrefix(k, prefix) {
 			keys = append(keys, k)
 		}
 	}
@@ -292,32 +206,34 @@ func (f *Redis) Scan(_ context.Context, pattern string) ([]string, error) {
 
 var globUnescaper = strings.NewReplacer(`\\`, `\`, `\*`, "*", `\?`, "?", `\[`, "[", `\]`, "]")
 
-// MGet returns the keys' values.
-func (f *Redis) MGet(_ context.Context, keys ...string) ([]any, error) {
+// HGetAll returns each key's hash; empty for a key that is gone.
+func (f *Redis) HGetAll(_ context.Context, keys []string) ([]map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down {
 		return nil, errDown
 	}
-	out := make([]any, len(keys))
+	out := make([]map[string]string, len(keys))
 	for i, k := range keys {
-		if v, ok := f.get(k); ok {
-			out[i] = v
-		}
+		f.expire(k)
+		out[i] = maps.Clone(f.hashes[k])
 	}
 	return out, nil
 }
 
-// Unlink removes keys.
-func (f *Redis) Unlink(_ context.Context, keys ...string) error {
+// HDel removes field from each key's hash; a hash left empty is gone.
+func (f *Redis) HDel(_ context.Context, field string, keys []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down {
 		return errDown
 	}
 	for _, k := range keys {
-		delete(f.values, k)
-		delete(f.expires, k)
+		delete(f.hashes[k], field)
+		if len(f.hashes[k]) == 0 {
+			delete(f.hashes, k)
+			delete(f.expires, k)
+		}
 	}
 	return nil
 }
@@ -356,19 +272,19 @@ func orZero(v string) string {
 func (f *Redis) Flush() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	clear(f.values)
+	clear(f.markers)
 	clear(f.sets)
 	clear(f.hashes)
 	clear(f.expires)
 }
 
-// Keys returns the keys that exist.
+// Keys returns the keys that exist: report markers and hashes.
 func (f *Redis) Keys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var keys []string
-	for k := range f.values {
-		if _, ok := f.get(k); ok {
+	for k := range f.expires {
+		if f.expire(k); f.markers[k] || f.hashes[k] != nil {
 			keys = append(keys, k)
 		}
 	}

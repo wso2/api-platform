@@ -168,10 +168,8 @@ type Client struct {
 	budgetApplier   utils.ControlPlaneBudgetApplier
 	// budgetUsage reports budget spend; nil when budgets are not reported.
 	budgetUsage *BudgetUsageReporter
-	// costReporter sends AI cost as acknowledged increments; nil when cost tracking is off.
-	// storedCostReporter does so for the cost kept in Redis; nil without Redis.
-	costReporter       *CostReporter
-	storedCostReporter *CostReporter
+	// costReporter sends the AI cost totals; nil when cost tracking is off.
+	costReporter *CostReporter
 	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
 	pricingWarned   atomic.Bool
 	pricingRejected atomic.Bool
@@ -404,11 +402,11 @@ func (c *Client) Start() error {
 		}()
 	}
 
-	for _, r := range c.costReporters() {
+	if c.costReporter != nil {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			r.Run(c.stopChan)
+			c.costReporter.Run(c.stopChan)
 		}()
 	}
 
@@ -419,7 +417,7 @@ func (c *Client) Start() error {
 func (c *Client) Stop() {
 	c.logger.Info("Stopping control plane client")
 
-	// One last attempt to get pending AI cost acknowledged, while the connection is open.
+	// One last send of the AI cost totals in memory, while the connection is open.
 	if c.costReporter != nil {
 		c.costReporter.Flush(costFlushTimeout)
 	}
@@ -557,9 +555,9 @@ func (c *Client) Connect() error {
 	if c.budgetUsage != nil {
 		c.budgetUsage.Resync()
 	}
-	// A cost batch still waiting for its ack is sent again, unchanged, on this connection.
-	for _, r := range c.costReporters() {
-		r.Reconnected()
+	// Cost totals are all sent again too.
+	if c.costReporter != nil {
+		c.costReporter.Resync()
 	}
 
 	// Capture a stable gateway ID for background sync work to avoid
@@ -1501,14 +1499,6 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.logger.Warn("Message missing 'type' field",
 			slog.String("message", string(message)),
 		)
-		return
-	}
-
-	// A cost acknowledgement arrives for every batch (about one a second): not logged as an event.
-	if eventType == costAckType {
-		for _, r := range c.costReporters() {
-			r.HandleAck(message) // each takes only the ack of its own batch
-		}
 		return
 	}
 

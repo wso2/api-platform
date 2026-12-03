@@ -47,65 +47,39 @@ import (
 
 // ---- a stub control plane over a real WebSocket ----
 
-type stubAction struct {
-	drop    bool          // close the connection after applying, without an ack
-	swallow bool          // apply, send no ack
-	delay   time.Duration // send the ack this much later
-	dup     bool          // send the ack twice
-	reject  string        // answer rejected with this reason, apply nothing
-}
-
 type stubReceipt struct {
-	source string
-	seq    uint64
-	rows   int
-	body   string
+	rows []CostRow
+	body string
 }
 
-type stubConn struct {
-	c  *websocket.Conn
-	mu sync.Mutex
+type stubRowKey struct{ source, month, costKey string }
+
+type stubTotal struct {
+	micros  int64
+	missing uint64
 }
 
-func (s *stubConn) write(v any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_ = s.c.WriteJSON(v)
-}
-
-// stubCP applies cost batches the way the control plane must: de-duplicated by
-// (source, seq), one total per cost key.
+// stubCP keeps cost the way the control plane must: the higher total of each (source,
+// month, cost key), added up over the sources.
 type stubCP struct {
 	srv *httptest.Server
 
-	mu        sync.Mutex
-	applied   map[string]map[uint64]bool
-	micros    map[string]int64
-	missing   map[string]uint64
-	received  []stubReceipt
-	unacked   map[uint64]bool
-	overlap   int // receipts that arrived while another batch was unacknowledged
-	acksSent  int
-	rule      func(n int, m CostReportMessage) stubAction
-	connCount int
+	mu       sync.Mutex
+	totals   map[stubRowKey]stubTotal
+	received []stubReceipt
+	// lose says whether the n-th message is lost: received, but not kept.
+	lose func(n int) bool
 }
 
 func newStubCP(t *testing.T) *stubCP {
 	t.Helper()
-	cp := &stubCP{
-		applied: map[string]map[uint64]bool{}, micros: map[string]int64{}, missing: map[string]uint64{},
-		unacked: map[uint64]bool{},
-	}
+	cp := &stubCP{totals: map[stubRowKey]stubTotal{}}
 	up := websocket.Upgrader{}
 	cp.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		cp.mu.Lock()
-		cp.connCount++
-		cp.mu.Unlock()
-		sc := &stubConn{c: c}
 		defer c.Close()
 		for {
 			_, data, err := c.ReadMessage()
@@ -116,9 +90,7 @@ func newStubCP(t *testing.T) *stubCP {
 			if json.Unmarshal(data, &m) != nil || m.Type != costReportType {
 				continue
 			}
-			if !cp.handle(sc, m, string(data)) {
-				return
-			}
+			cp.handle(m, string(data))
 		}
 	}))
 	t.Cleanup(cp.srv.Close)
@@ -127,68 +99,39 @@ func newStubCP(t *testing.T) *stubCP {
 
 func (cp *stubCP) url() string { return "ws" + strings.TrimPrefix(cp.srv.URL, "http") }
 
-func (cp *stubCP) handle(sc *stubConn, m CostReportMessage, body string) bool {
-	p := m.Payload
-	cp.mu.Lock()
-	cp.received = append(cp.received, stubReceipt{p.Source, p.Seq, len(p.Rows), body})
-	n := len(cp.received)
-	cp.unacked[p.Seq] = true
-	if len(cp.unacked) > 1 {
-		cp.overlap++
-	}
-	var act stubAction
-	if cp.rule != nil {
-		act = cp.rule(n, m)
-	}
-	status := costAckApplied
-	switch {
-	case act.reject != "":
-		status = costAckRejected
-	case cp.applied[p.Source][p.Seq]:
-		status = costAckDuplicate
-	default:
-		if cp.applied[p.Source] == nil {
-			cp.applied[p.Source] = map[uint64]bool{}
-		}
-		cp.applied[p.Source][p.Seq] = true
-		for _, row := range p.Rows {
-			cp.micros[row.CostKey] += parseMicros(row.Cost)
-			cp.missing[row.CostKey] += row.MissingPriceRequests
-		}
-	}
-	cp.mu.Unlock()
-
-	if act.drop {
-		return false
-	}
-	if act.swallow {
-		return true
-	}
-	ack := CostAckMessage{Type: costAckType, Payload: CostAckPayload{
-		Source: p.Source, Seq: p.Seq, Status: status, Applied: len(p.Rows), Reason: act.reject,
-	}}
-	send := func() {
-		sc.write(ack)
-		cp.mu.Lock()
-		cp.acksSent++
-		delete(cp.unacked, p.Seq)
-		cp.mu.Unlock()
-		if act.dup {
-			sc.write(ack)
-		}
-	}
-	if act.delay > 0 {
-		go func() { time.Sleep(act.delay); send() }()
-	} else {
-		send()
-	}
-	return true
-}
-
-func (cp *stubCP) total(key string) int64 {
+func (cp *stubCP) handle(m CostReportMessage, body string) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
-	return cp.micros[costKeyOf(key)]
+	cp.received = append(cp.received, stubReceipt{m.Payload.Rows, body})
+	if cp.lose != nil && cp.lose(len(cp.received)) {
+		return
+	}
+	for _, row := range m.Payload.Rows {
+		k := stubRowKey{row.Source, row.Month, row.CostKey}
+		t := cp.totals[k]
+		t.micros = max(t.micros, parseMicros(row.Cost))
+		t.missing = max(t.missing, row.MissingPriceRequests)
+		cp.totals[k] = t
+	}
+}
+
+// sum adds up every source's total of the cost a test calls id.
+func (cp *stubCP) sum(id string) (sum stubTotal, sources int) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	for k, t := range cp.totals {
+		if k.costKey == costKeyOf(id) {
+			sum.micros += t.micros
+			sum.missing += t.missing
+			sources++
+		}
+	}
+	return sum, sources
+}
+
+func (cp *stubCP) total(id string) int64 {
+	sum, _ := cp.sum(id)
+	return sum.micros
 }
 
 func (cp *stubCP) receipts() []stubReceipt {
@@ -235,6 +178,7 @@ func (l *testLink) connected() bool {
 	return l.conn != nil
 }
 
+// connect connects and tells the reporter, as the client does on every (re)connect.
 func (l *testLink) connect(t *testing.T) {
 	t.Helper()
 	c, _, err := websocket.DefaultDialer.Dial(l.url, nil)
@@ -242,21 +186,7 @@ func (l *testLink) connect(t *testing.T) {
 	l.mu.Lock()
 	l.conn = c
 	l.mu.Unlock()
-	go func() {
-		for {
-			_, msg, err := c.ReadMessage()
-			if err != nil {
-				l.mu.Lock()
-				if l.conn == c {
-					l.conn = nil
-				}
-				l.mu.Unlock()
-				return
-			}
-			l.r.HandleAck(msg)
-		}
-	}()
-	l.r.Reconnected()
+	l.r.Resync()
 }
 
 func (l *testLink) drop() {
@@ -265,45 +195,12 @@ func (l *testLink) drop() {
 	l.conn = nil
 	l.mu.Unlock()
 	if c != nil {
+		// A close frame lets the control plane read what was written first.
+		l.wmu.Lock()
+		_ = c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+		l.wmu.Unlock()
 		_ = c.Close()
 	}
-}
-
-// keepConnected reconnects after delay whenever the connection is gone, until stop.
-func (l *testLink) keepConnected(t *testing.T, delay time.Duration, stop <-chan struct{}) {
-	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(delay):
-			}
-			if !l.connected() {
-				c, _, err := websocket.DefaultDialer.Dial(l.url, nil)
-				if err != nil {
-					continue
-				}
-				l.mu.Lock()
-				l.conn = c
-				l.mu.Unlock()
-				go func() {
-					for {
-						_, msg, err := c.ReadMessage()
-						if err != nil {
-							l.mu.Lock()
-							if l.conn == c {
-								l.conn = nil
-							}
-							l.mu.Unlock()
-							return
-						}
-						l.r.HandleAck(msg)
-					}
-				}()
-				l.r.Reconnected()
-			}
-		}
-	}()
 }
 
 // ---- helpers ----
@@ -361,352 +258,193 @@ type costRig struct {
 	r     *CostReporter
 	link  *testLink
 	cp    *stubCP
-	logs  *logBuffer
-	stop  chan struct{}
 }
 
-// newCostRig connects (unless offline) a reporter with fast timing to a stub control plane:
-// 10 ms ticks, 150 ms ack timeout, 10 ms .. 80 ms backoff.
+// newCostRig connects (unless offline) a reporter with fast timing to a stub control plane.
 func newCostRig(t *testing.T, cp *stubCP, connect bool, opts ...func(*CostReporter)) *costRig {
 	t.Helper()
-	logs := &logBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := counters.NewCostStore(logger)
 	link := &testLink{url: cp.url()}
-	r := NewCostReporter(store.Source(), store, link.send, link.connected, func() bool { return true }, logger)
-	r.interval, r.ackTimeout, r.backoffMin, r.backoffMax = 10*time.Millisecond, 150*time.Millisecond, 10*time.Millisecond, 80*time.Millisecond
+	r := NewCostReporter(store, link.send, link.connected, func() bool { return true }, logger)
+	r.interval, r.retryInterval = 10*time.Millisecond, 50*time.Millisecond
 	r.settleWait = 0 // the shutdown tests that need it set it
 	for _, opt := range opts {
 		opt(r)
 	}
 	link.r = r
-	rig := &costRig{store: store, r: r, link: link, cp: cp, logs: logs, stop: make(chan struct{})}
 	if connect {
 		link.connect(t)
 	}
-	go r.Run(rig.stop)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() { defer close(stopped); r.Run(stop) }()
 	time.Sleep(20 * time.Millisecond) // let the wake-up of the connect pass
-	t.Cleanup(func() { close(rig.stop); link.drop() })
-	return rig
+	t.Cleanup(func() { close(stop); <-stopped; link.drop() })
+	return &costRig{store: store, r: r, link: link, cp: cp}
 }
 
-func (rig *costRig) batchInFlight() bool {
-	rig.r.mu.Lock()
-	defer rig.r.mu.Unlock()
-	return rig.r.batch != nil
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	require.Eventually(t, ok, 5*time.Second, 5*time.Millisecond)
 }
 
-func (rig *costRig) seqNow() uint64 {
-	rig.r.mu.Lock()
-	defer rig.r.mu.Unlock()
-	return rig.r.seq
-}
+// ---- sending ----
 
-func (rig *costRig) drained() bool { return !rig.batchInFlight() && rig.store.Len() == 0 }
-
-// ---- failure table ----
-
-// (a) The connection drops after the send, before any ack: the same batch goes out again after
-// the reconnect and the control plane, which de-duplicates, applies it once.
-func TestCostReport_ConnectionDroppedAfterSendResendsTheSameBatch(t *testing.T) {
+// Changed totals are sent as totals, from one source; nothing is sent while nothing
+// changes.
+func TestCostReport_SendsRunningTotalsWhenTheyChange(t *testing.T) {
 	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction { return stubAction{drop: n == 1} }
 	rig := newCostRig(t, cp, true)
+	addCost(t, rig.store, "k1", 1_500_000, 2)
+	eventually(t, func() bool { return cp.total("k1") == 1_500_000 })
+	eventually(t, func() bool { return rig.store.Waiting() == 0 })
+	time.Sleep(50 * time.Millisecond)
+	require.Len(t, cp.receipts(), 1)
+
+	addCost(t, rig.store, "k1", 250_000, 1)
+	eventually(t, func() bool { return cp.total("k1") == 1_750_000 })
+	sum, sources := cp.sum("k1")
+	assert.Equal(t, stubTotal{micros: 1_750_000, missing: 3}, sum)
+	assert.Equal(t, 1, sources)
+	assert.Equal(t, "1.75", cp.receipts()[1].rows[0].Cost, "the total, not the increment")
+}
+
+// A message the control plane loses is made up by the totals sent on the next connect, and
+// totals sent again change nothing.
+func TestCostReport_EveryTotalIsSentAgainOnReconnect(t *testing.T) {
+	cp := newStubCP(t)
+	cp.lose = func(n int) bool { return n == 1 }
+	rig := newCostRig(t, cp, true)
+	addCost(t, rig.store, "k1", 1_000_000, 1)
+	eventually(t, func() bool { return len(cp.receipts()) == 1 })
+	assert.Zero(t, cp.total("k1"))
+
+	for n := 2; n <= 3; n++ {
+		rig.link.drop()
+		rig.link.connect(t)
+		eventually(t, func() bool { return len(cp.receipts()) == n })
+		sum, _ := cp.sum("k1")
+		assert.Equal(t, stubTotal{micros: 1_000_000, missing: 1}, sum, "message %d", n)
+	}
+}
+
+// Nothing is sent without a connection; what was counted meanwhile arrives after it.
+func TestCostReport_OutageKeepsTotalsAndSendsThemAfterReconnect(t *testing.T) {
+	cp := newStubCP(t)
+	rig := newCostRig(t, cp, false)
+	for range 20 {
+		addCost(t, rig.store, "k1", 100_000, 0)
+	}
+	time.Sleep(60 * time.Millisecond)
+	assert.Zero(t, rig.link.sent.Load())
+
+	rig.link.connect(t)
+	eventually(t, func() bool { return cp.total("k1") == 2_000_000 })
+}
+
+func TestCostReport_MoreThan500TotalsGoInSeveralMessages(t *testing.T) {
+	cp := newStubCP(t)
+	rig := newCostRig(t, cp, false)
+	for i := range 1200 {
+		addCost(t, rig.store, fmt.Sprintf("many-%d", i), 10, 0)
+	}
+	rig.link.connect(t)
+	eventually(t, func() bool {
+		return rig.store.Waiting() == 0 && cp.total("many-1199") == 10 && cp.total("many-0") == 10
+	})
+	var sizes []int
+	for _, r := range cp.receipts() {
+		sizes = append(sizes, len(r.rows))
+	}
+	eventually(t, func() bool { return len(cp.receipts()) >= 3 })
+	assert.Equal(t, []int{500, 500, 200}, sizes)
+}
+
+// Cost added while totals are being sent, across reconnects, is neither lost nor counted
+// twice. Run with -race.
+func TestCostReport_CostAddedWhileSendingIsNotLostOrDoubled(t *testing.T) {
+	cp := newStubCP(t)
+	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.interval = time.Millisecond })
+	var want int64
+	for i := range 400 {
+		addCost(t, rig.store, "k1", int64(1000+i), 0)
+		want += int64(1000 + i)
+		if i%100 == 99 {
+			rig.link.drop()
+			rig.link.connect(t)
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	eventually(t, func() bool { return cp.total("k1") == want })
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, want, cp.total("k1"))
+}
+
+// A failed send leaves the totals marked and is tried again after the retry interval, not
+// in a tight loop.
+func TestCostReport_FailedSendsAreRetriedAfterAWait(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := counters.NewCostStore(logger)
+	var attempts atomic.Int64
+	var fail atomic.Bool
+	fail.Store(true)
+	r := NewCostReporter(store, func([]byte) error {
+		attempts.Add(1)
+		if fail.Load() {
+			return errors.New("write failed")
+		}
+		return nil
+	}, func() bool { return true }, func() bool { return true }, logger)
+	r.interval, r.retryInterval = time.Millisecond, 60*time.Millisecond
+	addCost(t, store, "k1", 1_000_000, 0)
 	stop := make(chan struct{})
 	defer close(stop)
-	rig.link.keepConnected(t, 20*time.Millisecond, stop)
+	go r.Run(stop)
 
-	addCost(t, rig.store, "k1", 1_500_000, 0)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
+	assert.LessOrEqual(t, attempts.Load(), int64(4))
+	assert.Equal(t, 1, store.Waiting())
 
-	got := cp.receipts()
-	require.Len(t, got, 2)
-	assert.Equal(t, got[0].body, got[1].body, "the resend is identical: same seq, same rows")
-	assert.Equal(t, int64(1_500_000), cp.total("k1"), "applied once")
+	fail.Store(false)
+	eventually(t, func() bool { return store.Waiting() == 0 })
 }
 
-// (b) The ack is lost although the control plane applied: the resend gets a duplicate ack,
-// which releases the batch; the total is right.
-func TestCostReport_LostAckResendGetsDuplicate(t *testing.T) {
+// Two controllers count under their own sources, so the control plane adds them up.
+func TestCostReport_TwoControllersAreAddedUp(t *testing.T) {
 	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction { return stubAction{swallow: n == 1} }
-	rig := newCostRig(t, cp, true)
-
-	addCost(t, rig.store, "k1", 2_000_000, 1)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-
-	got := cp.receipts()
-	require.Len(t, got, 2)
-	assert.Equal(t, got[0].seq, got[1].seq)
-	assert.Equal(t, int64(2_000_000), cp.total("k1"))
-	assert.Equal(t, uint64(1), cp.missing[costKeyOf("k1")])
-	assert.Contains(t, rig.logs.String(), "status=duplicate")
+	a, b := newCostRig(t, cp, true), newCostRig(t, cp, true)
+	addCost(t, a.store, "k1", 1_000_000, 0)
+	addCost(t, b.store, "k1", 2_000_000, 0)
+	eventually(t, func() bool { return cp.total("k1") == 3_000_000 })
+	_, sources := cp.sum("k1")
+	assert.Equal(t, 2, sources)
 }
 
-// (c) An ack later than the timeout: the batch is sent again with the same seq; the late first
-// ack releases it once, the duplicate ack that follows is stale and changes nothing.
-func TestCostReport_AckAfterTimeoutReleasesOnceAndLaterAcksAreStale(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction {
-		if n == 1 {
-			return stubAction{delay: 400 * time.Millisecond}
-		}
-		return stubAction{delay: 600 * time.Millisecond}
-	}
-	rig := newCostRig(t, cp, true)
+// ---- shutdown ----
 
-	addCost(t, rig.store, "k1", 1_000_000, 0)
-	require.Eventually(t, func() bool { return len(cp.receipts()) >= 2 }, 5*time.Second, 10*time.Millisecond)
-	got := cp.receipts()
-	assert.Equal(t, got[0].body, got[1].body)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond, "the late first ack releases the batch")
-
-	// New cost gets seq 2; the stale duplicate ack of seq 1 arriving now must not release it.
-	addCost(t, rig.store, "k1", 3_000_000, 0)
-	require.Eventually(t, func() bool { return rig.seqNow() == 2 }, 5*time.Second, 5*time.Millisecond)
-	time.Sleep(700 * time.Millisecond) // the second ack of seq 1 arrives in this window
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, int64(4_000_000), cp.total("k1"))
-	assert.Contains(t, rig.logs.String(), "Stale or unknown cost.ack ignored")
-}
-
-// (d) The control plane is away for a long time while traffic continues: pending accumulates,
-// nothing is sent, and after the reconnect everything arrives, in batch order, exactly.
-func TestCostReport_OutageKeepsPendingAndDeliversAfterReconnect(t *testing.T) {
-	cp := newStubCP(t)
-	rig := newCostRig(t, cp, false)
-
-	var want int64
-	for i := 0; i < 300; i++ {
-		addCost(t, rig.store, fmt.Sprintf("k%d", i%7), 1_000+int64(i), 0)
-		want += 1_000 + int64(i)
-		time.Sleep(time.Millisecond)
-	}
-	assert.Empty(t, cp.receipts(), "nothing is sent while disconnected")
-	assert.Equal(t, 7, rig.store.Len(), "pending keeps accumulating, bounded by distinct keys")
-	assert.Equal(t, int64(0), rig.link.sent.Load())
-
-	rig.link.connect(t)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	var sum int64
-	for i := 0; i < 7; i++ {
-		sum += cp.total(fmt.Sprintf("k%d", i))
-	}
-	assert.Equal(t, want, sum)
-	var last uint64
-	for _, r := range cp.receipts() {
-		assert.Greater(t, r.seq, last, "batches arrive in order")
-		last = r.seq
-	}
-}
-
-// (e) More than 500 pending keys go in several batches, one after another, one in flight.
-func TestCostReport_MoreThan500KeysGoInSequentialBatches(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(int, CostReportMessage) stubAction { return stubAction{delay: 20 * time.Millisecond} }
-	rig := newCostRig(t, cp, false)
-	for i := 0; i < 1200; i++ {
-		addCost(t, rig.store, fmt.Sprintf("key-%04d", i), 1_000_000, 0)
-	}
-	rig.link.connect(t)
-	require.Eventually(t, rig.drained, 10*time.Second, 10*time.Millisecond)
-
-	got := cp.receipts()
-	require.Len(t, got, 3)
-	assert.Equal(t, []int{500, 500, 200}, []int{got[0].rows, got[1].rows, got[2].rows})
-	assert.Equal(t, []uint64{1, 2, 3}, []uint64{got[0].seq, got[1].seq, got[2].seq})
-	cp.mu.Lock()
-	assert.Zero(t, cp.overlap, "a batch is sent only after the previous one was acknowledged")
-	assert.Len(t, cp.micros, 1200)
-	cp.mu.Unlock()
-}
-
-// (f) Cost added while a batch is in flight lands in pending: neither lost nor counted twice.
-// Run with -race.
-func TestCostReport_CostAddedWhileInFlightIsNotLostOrDoubled(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(int, CostReportMessage) stubAction { return stubAction{delay: 30 * time.Millisecond} }
-	rig := newCostRig(t, cp, true)
-
-	var want atomic.Int64
-	var wg sync.WaitGroup
-	for w := 0; w < 4; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			for i := 0; i < 150; i++ {
-				addCost(t, rig.store, "shared", 7_000, 1)
-				want.Add(7_000)
-				time.Sleep(time.Millisecond)
-			}
-		}(w)
-	}
-	wg.Wait()
-	require.Eventually(t, rig.drained, 10*time.Second, 10*time.Millisecond)
-	assert.Equal(t, want.Load(), cp.total("shared"))
-	cp.mu.Lock()
-	assert.Equal(t, uint64(600), cp.missing[costKeyOf("shared")])
-	assert.Zero(t, cp.overlap)
-	cp.mu.Unlock()
-}
-
-// (g) A rejected batch is dropped, an error is logged with the reason, and only that batch is lost.
-func TestCostReport_RejectedAckDropsOnlyThatBatch(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction {
-		if n == 1 {
-			return stubAction{reject: "unknown schema"}
-		}
-		return stubAction{}
-	}
-	rig := newCostRig(t, cp, true)
-
-	addCost(t, rig.store, "bad", 1_000_000, 0)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, int64(0), cp.total("bad"))
-	assert.Len(t, cp.receipts(), 1, "a rejected batch is not sent again")
-	assert.Regexp(t, `level=ERROR msg="Control plane rejected a cost batch; it is dropped".*reason="unknown schema"`, rig.logs.String())
-
-	addCost(t, rig.store, "good", 2_000_000, 0)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, int64(2_000_000), cp.total("good"))
-	assert.Equal(t, uint64(2), cp.receipts()[1].seq)
-}
-
-// (h) An ack for another seq or another source is ignored.
-func TestCostReport_StaleOrUnknownAckIsIgnored(t *testing.T) {
-	logs := &logBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	store := counters.NewCostStore(logger)
-	// Connected by its own account but every send fails: the batch stays in flight.
-	rig := &costRig{store: store, logs: logs}
-	rig.r = NewCostReporter(store.Source(), store, func([]byte) error { return errors.New("down") },
-		func() bool { return true }, func() bool { return true }, logger)
-	addCost(t, store, "k1", 1_000_000, 0)
-	inflight, built := rig.r.step()
-	require.True(t, inflight && built)
-	seq := rig.r.batch.seq
-
-	ack := func(source string, seq uint64) []byte {
-		b, _ := json.Marshal(CostAckMessage{Type: costAckType, Payload: CostAckPayload{Source: source, Seq: seq, Status: costAckApplied}})
-		return b
-	}
-	rig.r.HandleAck(ack(rig.r.source, seq+1))
-	rig.r.HandleAck(ack("another-source", seq))
-	rig.r.HandleAck([]byte("{not json"))
-	assert.True(t, rig.batchInFlight(), "the batch stays until its own ack")
-	assert.Contains(t, rig.logs.String(), "Stale or unknown cost.ack ignored")
-
-	rig.r.HandleAck(ack(rig.r.source, seq))
-	assert.False(t, rig.batchInFlight())
-}
-
-// (j) After the ack nothing is kept: no batch, and pending is empty.
-func TestCostReport_MemoryIsReleasedAfterAck(t *testing.T) {
-	cp := newStubCP(t)
-	rig := newCostRig(t, cp, true)
-	for i := 0; i < 50; i++ {
-		addCost(t, rig.store, fmt.Sprintf("k%d", i), 1_250_000, 1)
-	}
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	rig.r.mu.Lock()
-	assert.Nil(t, rig.r.batch)
-	rig.r.mu.Unlock()
-	assert.Zero(t, rig.store.Len())
-	assert.Contains(t, rig.logs.String(), "released from memory")
-}
-
-// (k) A graceful shutdown makes one last attempt: Flush sends what is pending and returns
-// once acknowledged, even though the periodic timer never fired.
+// A graceful shutdown sends what changed, even when the periodic timer never fired.
 func TestCostReport_FlushOnShutdown(t *testing.T) {
 	cp := newStubCP(t)
-	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.interval = time.Hour })
-	addCost(t, rig.store, "k1", 4_000_000, 0)
-
-	start := time.Now()
-	rig.r.Flush(2 * time.Second)
-	assert.Less(t, time.Since(start), 2*time.Second)
-	assert.True(t, rig.drained())
-	assert.Equal(t, int64(4_000_000), cp.total("k1"))
-
-	// Disconnected: Flush gives up at once and keeps the data.
-	rig.link.drop()
-	addCost(t, rig.store, "k2", 1_000_000, 0)
-	start = time.Now()
-	rig.r.Flush(2 * time.Second)
-	assert.Less(t, time.Since(start), time.Second)
-	assert.Equal(t, 1, rig.store.Len())
-}
-
-// Shutdown, as Client.Stop does it before closing the connection: pending cost is sent and the
-// flush waits for the ack, then returns at once.
-func TestCostReport_StopFlushesPendingAndWaitsForTheAck(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(int, CostReportMessage) stubAction { return stubAction{delay: 150 * time.Millisecond} }
 	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.interval = time.Hour })
 	addCost(t, rig.store, "k1", 4_000_000, 1)
 
 	start := time.Now()
 	rig.r.Flush(costFlushTimeout)
-	took := time.Since(start)
-	assert.GreaterOrEqual(t, took, 150*time.Millisecond, "it waited for the ack")
-	assert.Less(t, took, time.Second, "and left as soon as it came")
-	assert.True(t, rig.drained())
-	assert.Equal(t, int64(4_000_000), cp.total("k1"))
-}
+	assert.Less(t, time.Since(start), time.Second)
+	assert.Zero(t, rig.store.Waiting())
+	eventually(t, func() bool { return cp.total("k1") == 4_000_000 })
 
-// An unacknowledged batch in flight is sent again at shutdown, and the flush waits for that ack.
-func TestCostReport_StopResendsTheBatchInFlight(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction { return stubAction{swallow: n == 1} }
-	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.ackTimeout = time.Hour })
-	addCost(t, rig.store, "k1", 2_000_000, 0)
-	require.Eventually(t, func() bool { return len(cp.receipts()) == 1 }, 2*time.Second, 5*time.Millisecond)
-	require.True(t, rig.batchInFlight())
-
-	rig.r.Flush(costFlushTimeout)
-	assert.True(t, rig.drained())
-	got := cp.receipts()
-	require.Len(t, got, 2)
-	assert.Equal(t, got[0].body, got[1].body, "the same batch")
-	assert.Equal(t, int64(2_000_000), cp.total("k1"))
-}
-
-// With a control plane that never acknowledges, the flush ends at its deadline, not later, and the
-// data stays in memory.
-func TestCostReport_StopReturnsAtTheDeadlineWhenNothingIsAcknowledged(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(int, CostReportMessage) stubAction { return stubAction{swallow: true} }
-	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.interval = time.Hour })
-	addCost(t, rig.store, "k1", 1_000_000, 0)
-
-	start := time.Now()
-	rig.r.Flush(costFlushTimeout)
-	took := time.Since(start)
-	assert.GreaterOrEqual(t, took, costFlushTimeout-100*time.Millisecond)
-	assert.LessOrEqual(t, took, 3500*time.Millisecond)
-	assert.True(t, rig.batchInFlight(), "kept in memory")
-	assert.Contains(t, rig.logs.String(), "Shutdown flush of AI cost ended before")
-}
-
-// Nothing pending, or no connection: Stop does not wait.
-func TestCostReport_StopWithNothingToSendReturnsAtOnce(t *testing.T) {
-	cp := newStubCP(t)
-	rig := newCostRig(t, cp, true)
-	start := time.Now()
-	rig.r.Flush(costFlushTimeout)
-	assert.Less(t, time.Since(start), 100*time.Millisecond)
-
+	// Disconnected: Flush gives up at once and keeps the data.
 	rig.link.drop()
-	addCost(t, rig.store, "k1", 1_000_000, 0)
+	addCost(t, rig.store, "k2", 1_000_000, 0)
 	start = time.Now()
 	rig.r.Flush(costFlushTimeout)
 	assert.Less(t, time.Since(start), 100*time.Millisecond)
-	assert.Equal(t, 1, rig.store.Len(), "kept in memory")
+	assert.Equal(t, 1, rig.store.Waiting())
 }
 
-// Cost the policy engines report just before shutdown (they sync once a second) is waited for
-// and goes out in the final batch.
+// Cost the policy engines report just before shutdown (they sync once a second) is waited
+// for and goes out in the final send.
 func TestCostReport_StopWaitsForTheEnginesLastReport(t *testing.T) {
 	cp := newStubCP(t)
 	rig := newCostRig(t, cp, true, func(r *CostReporter) {
@@ -717,94 +455,16 @@ func TestCostReport_StopWaitsForTheEnginesLastReport(t *testing.T) {
 	go func() { time.Sleep(100 * time.Millisecond); addCost(t, rig.store, "k1", 2_000_000, 0) }()
 
 	rig.r.Flush(costFlushTimeout)
-	assert.True(t, rig.drained())
-	assert.Equal(t, int64(3_000_000), cp.total("k1"))
-	assert.Len(t, cp.receipts(), 1, "one batch carried both")
+	eventually(t, func() bool { return cp.total("k1") == 3_000_000 })
+	assert.Len(t, cp.receipts(), 1, "one message carried both")
 }
 
-// (m) Backoff schedule, and no tight loop while the connection is down or flapping.
-func TestCostReport_BackoffSchedule(t *testing.T) {
-	r := NewCostReporter("s", &fakePending{}, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	var got []time.Duration
-	for n := 1; n <= 8; n++ {
-		got = append(got, r.backoff(n))
-	}
-	s := time.Second
-	assert.Equal(t, []time.Duration{s, 2 * s, 4 * s, 8 * s, 16 * s, 30 * s, 30 * s, 30 * s}, got)
-	assert.Equal(t, 10*time.Second, costAckTimeout)
-	assert.Equal(t, time.Second, costReportInterval)
-}
-
-func TestCostReport_ResendDelayIsJittered(t *testing.T) {
-	r := NewCostReporter("s", &fakePending{}, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for n := 1; n <= 8; n++ {
-		base := r.backoff(n)
-		varied := false
-		for range 200 {
-			got := r.retryIn(n)
-			assert.GreaterOrEqual(t, got, base, "never earlier than the backoff")
-			assert.Less(t, got, base+base/4, "less than a quarter later")
-			varied = varied || got != base
-		}
-		assert.True(t, varied, "failure %d: the resend time is spread, not fixed", n)
-	}
-	r.jitter = nil
-	assert.Equal(t, r.backoff(3), r.retryIn(3), "without jitter it is the backoff itself")
-}
-
-func TestCostReport_NoTightLoopWhileSendsFail(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	store := counters.NewCostStore(logger)
-	var attempts atomic.Int64
-	r := NewCostReporter(store.Source(), store, func([]byte) error { attempts.Add(1); return errors.New("flapping") },
-		func() bool { return true }, func() bool { return true }, logger)
-	r.interval, r.ackTimeout, r.backoffMin, r.backoffMax = time.Millisecond, 100*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond
-	addCost(t, store, "k1", 1_000_000, 0)
-	stop := make(chan struct{})
-	go r.Run(stop)
-	time.Sleep(1100 * time.Millisecond)
-	close(stop)
-	// 1 ms ticks would be ~1000 attempts; the backoff 50, 100, 200, 200 ... allows about 7.
-	assert.LessOrEqual(t, attempts.Load(), int64(9))
-	assert.GreaterOrEqual(t, attempts.Load(), int64(3))
-}
-
-// A reconnect sends the waiting batch at once, resetting the backoff, but only once per connect.
-func TestCostReport_ReconnectResendsAtOnce(t *testing.T) {
-	cp := newStubCP(t)
-	cp.rule = func(n int, _ CostReportMessage) stubAction { return stubAction{swallow: n == 1} }
-	rig := newCostRig(t, cp, true, func(r *CostReporter) { r.ackTimeout = time.Hour }) // only a reconnect resends
-	addCost(t, rig.store, "k1", 1_000_000, 0)
-	require.Eventually(t, func() bool { return len(cp.receipts()) == 1 }, 2*time.Second, 5*time.Millisecond)
-	rig.link.drop()
-	rig.link.connect(t)
-	require.Eventually(t, rig.drained, 2*time.Second, 5*time.Millisecond)
-	assert.Equal(t, int64(1_000_000), cp.total("k1"))
-}
-
-// (n) Two controller instances have different sources, and the control plane de-duplicates
-// per source: both seq 1 are applied.
-func TestCostReport_TwoControllersUseDifferentSources(t *testing.T) {
-	cp := newStubCP(t)
-	a, b := newCostRig(t, cp, true), newCostRig(t, cp, true)
-	assert.NotEqual(t, a.r.Source(), b.r.Source())
-	addCost(t, a.store, "k1", 1_000_000, 0)
-	addCost(t, b.store, "k1", 2_000_000, 0)
-	require.Eventually(t, func() bool { return a.drained() && b.drained() }, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, int64(3_000_000), cp.total("k1"), "the sources add up")
-	got := cp.receipts()
-	require.Len(t, got, 2)
-	assert.Equal(t, uint64(1), got[0].seq)
-	assert.Equal(t, uint64(1), got[1].seq)
-	assert.NotEqual(t, got[0].source, got[1].source)
-}
-
-// An on-prem control plane takes no cost: nothing is sent and nothing is released.
+// An on-prem control plane takes no cost: nothing is sent.
 func TestCostReport_InactiveSendsNothing(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := counters.NewCostStore(logger)
 	var attempts atomic.Int64
-	r := NewCostReporter(store.Source(), store, func([]byte) error { attempts.Add(1); return nil },
+	r := NewCostReporter(store, func([]byte) error { attempts.Add(1); return nil },
 		func() bool { return true }, func() bool { return false }, logger)
 	r.interval = time.Millisecond
 	addCost(t, store, "k1", 1_000_000, 0)
@@ -812,35 +472,35 @@ func TestCostReport_InactiveSendsNothing(t *testing.T) {
 	go r.Run(stop)
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
+	r.Flush(costFlushTimeout)
 	assert.Zero(t, attempts.Load())
-	assert.Equal(t, 1, store.Len())
+	assert.Equal(t, 1, store.Waiting())
 }
 
-// A very large backlog is warned about once a minute and never dropped.
-type fakePending struct{ n int }
-
-func (f *fakePending) Take(int) []counters.CostRow { return nil }
-func (f *fakePending) Len() int                    { return f.n }
-func (f *fakePending) Reports() uint64             { return 0 }
-
+// A very large backlog is warned about once a minute.
 func TestCostReport_BacklogWarnsOncePerMinute(t *testing.T) {
 	logs := &logBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, nil))
+	store := counters.NewCostStore(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	adds := make([]counterproto.Add, costBacklogWarnKeys-1)
+	for i := range adds {
+		adds[i] = counterproto.Add{Key: counterproto.KeyFor(budgetspend.NamespaceCost, "model="+strconv.Itoa(i), costMonth), Delta: 1}
+	}
+	_, err := store.Sync(context.Background(), "engine", "1", adds, nil)
+	require.NoError(t, err)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	r := NewCostReporter("s", &fakePending{n: costBacklogWarnKeys}, nil, func() bool { return false }, func() bool { return true }, logger)
+	r := NewCostReporter(store, nil, func() bool { return false }, func() bool { return true }, logger)
 	r.now = func() time.Time { return now }
+
+	r.step()
+	assert.Empty(t, logs.String(), "below the threshold")
+	addCost(t, store, "k1", 1, 0)
 	r.step()
 	r.step()
 	assert.Equal(t, 1, strings.Count(logs.String(), "waiting for the control plane"))
 	now = now.Add(61 * time.Second)
 	r.step()
 	assert.Equal(t, 2, strings.Count(logs.String(), "waiting for the control plane"))
-
-	small := &fakePending{n: costBacklogWarnKeys - 1}
-	logs2 := &logBuffer{}
-	r2 := NewCostReporter("s", small, nil, func() bool { return false }, func() bool { return true }, slog.New(slog.NewTextHandler(logs2, nil)))
-	r2.step()
-	assert.Empty(t, logs2.String())
 }
 
 // ---- wire shape ----
@@ -858,19 +518,18 @@ func TestCostReport_WireShape(t *testing.T) {
 	cp := newStubCP(t)
 	rig := newCostRig(t, cp, true)
 	addCost(t, rig.store, "6f1b1c2e-0000-5000-8000-000000000001", 1_500_000, 2)
-	require.Eventually(t, rig.drained, 5*time.Second, 10*time.Millisecond)
-	body := cp.receipts()[0].body
+	eventually(t, func() bool { return len(cp.receipts()) == 1 })
 
 	var raw map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &raw))
+	require.NoError(t, json.Unmarshal([]byte(cp.receipts()[0].body), &raw))
 	assert.Equal(t, "cost.report", raw["type"])
 	payload := raw["payload"].(map[string]any)
-	assert.Equal(t, rig.r.Source(), payload["source"])
-	assert.Equal(t, float64(1), payload["seq"])
+	assert.Len(t, payload, 1, "rows only: nothing is numbered")
 	row := payload["rows"].([]any)[0].(map[string]any)
-	for _, field := range []string{"month", "costKey", "project", "agent", "apiKey", "user", "llmProvider", "model", "environment", "cost", "missingPriceRequests", "usageUnavailableRequests"} {
+	for _, field := range []string{"source", "month", "costKey", "project", "agent", "apiKey", "user", "llmProvider", "model", "environment", "cost", "missingPriceRequests", "usageUnavailableRequests"} {
 		assert.Contains(t, row, field, "every field is present, empty when unknown")
 	}
+	assert.Len(t, row["source"], 36)
 	assert.Equal(t, "2026-11-01", row["month"])
 	assert.Equal(t, "1.5", row["cost"])
 	assert.Equal(t, float64(2), row["missingPriceRequests"])

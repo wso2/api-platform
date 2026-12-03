@@ -1014,15 +1014,15 @@ max_body_bytes = 16777216
 # AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
 # =============================================================================
 # Budget spend and AI cost are counted in the shared counters ([counters]). With Redis, AI
-# cost waits there until the control plane acknowledges it, and one of the
-# gateway-controllers sharing it sends it. Without Redis, or while a policy engine cannot
-# reach it, the gateway-controller keeps it only in process memory (never in its database):
-# a crash, or a stop while the control plane is unreachable, loses it. Either way the
-# increments go over the control-plane connection about every second (batches of at most 500
-# keys, one in flight, resent unchanged if not acknowledged within 10 s) and are released
-# when acknowledged. In memory, a warning appears once a minute while more than 100000 keys
-# wait, and a graceful stop spends up to 3 s sending them. Without a control plane token, or
-# against a control plane that does not acknowledge, nothing is released.
+# cost is kept there as running totals, and the gateway-controllers sharing it send them.
+# Without Redis, or while a policy engine cannot reach it, the gateway-controller keeps the
+# totals only in process memory (never in its database): a crash, or a stop while the
+# control plane is unreachable, loses what was not sent. Either way the totals that changed
+# go over the control-plane connection about every second (at most 500 rows a message),
+# and all of them again on every (re)connect. Nothing is acknowledged: the control plane
+# keeps the higher total of each source and adds the sources up. In memory, a warning
+# appears once a minute while 100000 totals or more wait, and a graceful stop sends the
+# changed ones first. Without a control plane token, nothing is sent.
 [ai_cost_management.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,

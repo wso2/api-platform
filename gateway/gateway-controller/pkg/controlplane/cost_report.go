@@ -22,73 +22,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/counters"
 )
 
-// AI cost reaches the control plane as exactly-once increments over the control-plane
-// WebSocket. Cost that policy engines reported to this gateway-controller is kept only in
-// process memory, in a pending accumulator (counters.CostStore), until the control plane
-// acknowledges it. Cost they wrote to Redis themselves waits there and follows the same
-// rules, with the batch, its source and number kept in Redis (cost_report_store.go). In
-// memory:
+// AI cost reaches the control plane as running totals over the control-plane WebSocket, as
+// budget spend does (budget_usage.go): {"type":"cost.report","payload":{"rows":[...]}}. A
+// row is what one combination of values reached in one month, as one source counted it:
+// the totals of what policy engines reported to this gateway-controller are kept in its
+// memory (counters.CostStore), those they wrote to Redis themselves are read there
+// (cost_report_store.go). The control plane keeps the higher total of each source and adds
+// the sources up, so a repeated, late or lower row changes nothing and nothing is
+// acknowledged:
 //
-//   - Every second, when no batch is in flight and something is pending, up to 500 keys are
-//     moved out of pending into one batch: {"type":"cost.report","payload":{"source","seq","rows"}}.
-//     Rows are increments since the previous acknowledged batch of this source, never totals.
-//   - At most one batch is in flight, and it is immutable until acknowledged. Cost counted
-//     meanwhile goes to pending, never into the batch.
-//   - The control plane answers on the same connection with {"type":"cost.ack","payload":
-//     {"source","seq","status","applied","skipped","reason"}}. "applied" is sent only after its
-//     database transaction commits; "duplicate" when it had already applied that (source, seq).
-//     Both release the batch. "rejected" is a permanent problem with the whole batch: the
-//     batch is dropped and an error logged. On a transient failure the control plane sends no
-//     ack and the gateway retries.
-//   - No ack within 10 seconds, or a lost connection: the identical batch (same seq, same
-//     content) is sent again after the timeout with backoff 1 s, 2 s, 4 s ... 30 s, or at once
-//     after the next connect, until acknowledged. While disconnected nothing is sent and
-//     pending keeps accumulating (bounded by the number of distinct keys).
-//   - source is a random UUID made at process start and seq starts at 1 for it. A crash or
-//     restart loses what was not acknowledged and starts a new source; the control plane
-//     keeps its de-duplication per source.
-//   - Without a control plane token, or against a control plane that never acknowledges,
-//     nothing is released: the data stays in memory.
+//   - Every second the totals that changed are sent, at most 500 rows a message.
+//   - On every (re)connect all totals are sent again, so totals lost with a connection or
+//     a control-plane replica reach the control plane.
+//   - What cannot be sent stays marked and is tried again.
+//   - Without Redis, totals live only in this process: what was not sent when it stops is
+//     lost. A graceful shutdown sends what changed first.
 
-// Message types of the cost reporting protocol.
-const (
-	costReportType = "cost.report"
-	costAckType    = "cost.ack"
-)
-
-// Statuses of a cost.ack.
-const (
-	costAckApplied   = "applied"
-	costAckDuplicate = "duplicate"
-	costAckRejected  = "rejected"
-)
+// costReportType is the type of the cost message, as the control plane takes it.
+const costReportType = "cost.report"
 
 const (
-	// costReportInterval is how often pending is looked at for a new batch.
+	// costReportInterval is how often changed totals are looked for.
 	costReportInterval = time.Second
-	// costAckTimeout is how long a sent batch waits for its ack before it is sent again.
-	costAckTimeout = 10 * time.Second
-	// costBackoffMin and costBackoffMax bound the delay before a resend after a timeout or
-	// a failed send: 1 s, 2 s, 4 s ... 30 s.
-	costBackoffMin = time.Second
-	costBackoffMax = 30 * time.Second
-	// costMaxRows bounds one batch.
+	// costRetryInterval is how soon totals a failed send left unsent are tried again.
+	costRetryInterval = 5 * time.Second
+	// costMaxRows bounds one message.
 	costMaxRows = 500
 	// costBacklogWarnKeys and costBacklogWarnEvery: a warning, once a minute, while this
-	// many keys or more wait in pending.
+	// many totals or more wait in memory.
 	costBacklogWarnKeys  = 100000
 	costBacklogWarnEvery = time.Minute
-	// costFlushTimeout is the whole budget of the shutdown flush: waiting for the policy
-	// engines' last report, sending, and waiting for the ack.
+	// costFlushTimeout is the budget of the shutdown flush.
 	costFlushTimeout = 3 * time.Second
 	// costFlushSettleWait: the policy engines sync once a second, so requests of the last
 	// second are still in them when shutdown starts; once this process has had cost traffic,
@@ -102,16 +76,15 @@ type CostReportMessage struct {
 	Payload CostReportPayload `json:"payload"`
 }
 
-// CostReportPayload is one batch of increments.
+// CostReportPayload carries cost totals.
 type CostReportPayload struct {
-	Source string    `json:"source"`
-	Seq    uint64    `json:"seq"`
-	Rows   []CostRow `json:"rows"`
+	Rows []CostRow `json:"rows"`
 }
 
-// CostRow is the increment of one combination of values in one month; empty dimension
-// strings mean unknown. CostKey is the UUIDv5 of the values.
+// CostRow is the total of one combination of values in one month, as counted by Source;
+// empty dimension strings mean unknown. CostKey is the UUIDv5 of the values.
 type CostRow struct {
+	Source                   string `json:"source"`
 	Month                    string `json:"month"`
 	CostKey                  string `json:"costKey"`
 	Project                  string `json:"project"`
@@ -126,112 +99,51 @@ type CostRow struct {
 	UsageUnavailableRequests uint64 `json:"usageUnavailableRequests"`
 }
 
-// CostAckMessage is the cost.ack message.
-type CostAckMessage struct {
-	Type    string         `json:"type"`
-	Payload CostAckPayload `json:"payload"`
-}
-
-// CostAckPayload answers one batch.
-type CostAckPayload struct {
-	Source  string `json:"source"`
-	Seq     uint64 `json:"seq"`
-	Status  string `json:"status"`
-	Applied int    `json:"applied"`
-	Skipped int    `json:"skipped"`
-	Reason  string `json:"reason,omitempty"`
-}
-
-// costPending is the accumulator the reporter takes batches from.
-type costPending interface {
-	Take(max int) []counters.CostRow
-	Len() int
-	Reports() uint64
-}
-
-// costBatch is the batch in flight: built once, resent unchanged until acknowledged.
-type costBatch struct {
-	source string
-	seq    uint64
-	data   []byte
-	rows   int
-	// nextAt is when it may be sent (again); zero means now.
-	nextAt time.Time
-	// awaiting is set while a successful send waits for its ack, until nextAt.
-	awaiting bool
-	// fails counts consecutive failed sends and timeouts, for the backoff.
-	fails int
-}
-
-// costOutbox is where batches are kept when that is not this process (cost_report_store.go).
-type costOutbox interface {
-	// mine reports whether this controller is the one to send now.
-	mine() bool
-	// next is the batch to send: the one still kept, or a new one; nil when there is none.
-	next() *costBatch
-	// release forgets a batch the control plane has or has refused; false to try again.
-	release(b *costBatch) bool
-	// close lets another controller send at once.
-	close()
-}
-
-// CostReporter sends the pending AI cost as exactly-once batches (see above).
+// CostReporter sends the AI cost totals to the control plane.
 type CostReporter struct {
-	// source and store are the cost counted in this process; outbox, when set, replaces
-	// them.
-	source  string
-	store   costPending
-	outbox  costOutbox
-	send    func([]byte) error
-	connect func() bool // whether a connection is up
-	active  func() bool // false when the control plane does not take cost (on-prem)
-	logger  *slog.Logger
+	// store holds the totals counted in this process; redis, when set, returns the store
+	// of those the policy engines count themselves, nil while Redis cannot be reached.
+	store     *counters.CostStore
+	redis     func() *counterstore.Redis
+	send      func([]byte) error
+	connected func() bool
+	active    func() bool // false when the control plane does not take cost (on-prem)
+	logger    *slog.Logger
 
-	interval, ackTimeout, backoffMin, backoffMax time.Duration
-	settleWait                                   time.Duration // see costFlushSettleWait
-	now                                          func() time.Time
-	// jitter spreads a resend delay, so gateways that failed together do not resend together;
-	// nil adds nothing.
-	jitter func(time.Duration) time.Duration
+	interval, retryInterval, settleWait time.Duration
+	now                                 func() time.Time
 
-	// stepMu serializes building and sending, so there is one batch in flight.
-	stepMu sync.Mutex
-	mu     sync.Mutex // guards seq, batch, finished
-	seq    uint64
-	batch  *costBatch
-	// finished is an acknowledged batch the outbox has not forgotten yet.
-	finished *costBatch
+	stepMu sync.Mutex // one send at a time
+
+	mu sync.Mutex
+	// resyncs counts Resync calls: a send that started before one must not mark what it
+	// sent, since all totals are meant for the new connection.
+	resyncs uint64
+	// snapshot asks for all of Redis's totals to be sent again; nothing is sent before
+	// retryAt.
+	snapshot bool
+	retryAt  time.Time
 	lastWarn time.Time
 	wake     chan struct{}
-	acked    chan struct{}
 }
 
-// NewCostReporter returns a reporter of store's pending cost under source. send writes one
-// message to the control-plane connection and fails when there is none.
-func NewCostReporter(source string, store costPending, send func([]byte) error, connected, active func() bool, logger *slog.Logger) *CostReporter {
+// NewCostReporter returns a reporter of store's totals. send writes one message to the
+// control-plane connection and fails when there is none.
+func NewCostReporter(store *counters.CostStore, send func([]byte) error, connected, active func() bool, logger *slog.Logger) *CostReporter {
 	return &CostReporter{
-		source: source, store: store, send: send, connect: connected, active: active, logger: logger,
-		interval: costReportInterval, ackTimeout: costAckTimeout, backoffMin: costBackoffMin, backoffMax: costBackoffMax,
-		settleWait: costFlushSettleWait,
-		now:        time.Now, jitter: addQuarterJitter, wake: make(chan struct{}, 1), acked: make(chan struct{}, 1),
+		store: store, send: send, connected: connected, active: active, logger: logger,
+		interval: costReportInterval, retryInterval: costRetryInterval, settleWait: costFlushSettleWait,
+		now: time.Now, wake: make(chan struct{}, 1),
 	}
 }
 
-// Source is the identity this reporter's batches carry.
-func (r *CostReporter) Source() string { return r.source }
-
-// Run looks for work every interval until done is closed.
+// Run sends changed totals every interval until done is closed.
 func (r *CostReporter) Run(done <-chan struct{}) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-done:
-			if r.outbox != nil {
-				r.stepMu.Lock()
-				r.outbox.close()
-				r.stepMu.Unlock()
-			}
 			return
 		case <-ticker.C:
 		case <-r.wake:
@@ -242,282 +154,107 @@ func (r *CostReporter) Run(done <-chan struct{}) {
 	}
 }
 
-// Reconnected makes the batch in flight go out again at once on the new connection.
-func (r *CostReporter) Reconnected() {
+// Resync marks every total for sending. The client calls it on every (re)connect.
+func (r *CostReporter) Resync() {
 	r.mu.Lock()
-	if b := r.batch; b != nil {
-		b.nextAt, b.awaiting, b.fails = time.Time{}, false, 0
-	}
+	r.store.ResendAll()
+	r.resyncs++
+	r.snapshot, r.retryAt = true, time.Time{}
 	r.mu.Unlock()
-	r.signal()
-}
-
-func (r *CostReporter) signal() {
 	select {
 	case r.wake <- struct{}{}:
 	default:
 	}
 }
 
-// backoff is the delay after the n-th consecutive failure: 1 s, 2 s, 4 s ... capped. The
-// resend adds a jitter to it (see retryIn).
-func (r *CostReporter) backoff(n int) time.Duration {
-	d := r.backoffMin
-	for i := 1; i < n && d < r.backoffMax; i++ {
-		d *= 2
-	}
-	return min(d, r.backoffMax)
-}
-
-// retryIn is the wait before the n-th resend: the backoff, plus the jitter.
-func (r *CostReporter) retryIn(n int) time.Duration {
-	d := r.backoff(n)
-	if r.jitter != nil {
-		d = r.jitter(d)
-	}
-	return d
-}
-
-// addQuarterJitter adds up to a quarter to d.
-func addQuarterJitter(d time.Duration) time.Duration {
-	if quarter := d / 4; quarter > 0 {
-		return d + rand.N(quarter)
-	}
-	return d
-}
-
-// step sends the batch in flight when it is due, or builds and sends the next one. It
-// reports whether a batch is in flight afterwards and whether it built one.
-func (r *CostReporter) step() (inflight, built bool) {
+// step sends the totals that changed, in memory and then in Redis.
+func (r *CostReporter) step() {
 	r.stepMu.Lock()
 	defer r.stepMu.Unlock()
 	now := r.now()
-	if r.outbox == nil {
-		r.warnBacklog(now)
-	} else if !r.takeTurn() {
-		return false, false
-	}
-
+	r.warnBacklog(now)
 	r.mu.Lock()
-	b := r.batch
-	if b != nil && b.awaiting && !b.nextAt.After(now) {
-		// Sent, and no ack in time: send it again after a backoff.
-		b.fails++
-		b.awaiting = false
-		b.nextAt = b.nextAt.Add(r.retryIn(b.fails))
-		r.logger.Warn("Cost batch not acknowledged in time; will send it again",
-			slog.Uint64("seq", b.seq), slog.Int("rows", b.rows), slog.Duration("retry_in", b.nextAt.Sub(now)))
-	}
+	waiting := now.Before(r.retryAt)
 	r.mu.Unlock()
-
-	if b == nil {
-		if !r.connect() {
-			return false, false
+	if waiting || !r.connected() || !r.sendMemory() {
+		return
+	}
+	if r.redis != nil {
+		if store := r.redis(); store != nil {
+			r.sendStored(store)
 		}
-		if r.outbox != nil {
-			if b = r.outbox.next(); b == nil {
-				return false, false
-			}
-			r.mu.Lock()
-			r.batch = b
-			r.mu.Unlock()
-		} else if b, built = r.take(); b == nil {
-			return false, built
+	}
+}
+
+// sendMemory sends the changed totals of this process; what is not sent stays marked.
+// It reports whether all of them were sent.
+func (r *CostReporter) sendMemory() bool {
+	r.mu.Lock()
+	resyncs := r.resyncs
+	r.mu.Unlock()
+	for rows := range slices.Chunk(r.store.Changed(), costMaxRows) {
+		if err := r.sendRows(rows); err != nil {
+			r.logger.Debug("AI cost not sent; will retry", slog.Any("error", err))
+			r.retryLater()
+			return false
 		}
-		built = true
-	}
-
-	r.mu.Lock()
-	due := !b.awaiting && !b.nextAt.After(now)
-	r.mu.Unlock()
-	if due {
-		r.attempt(b)
-	}
-	r.mu.Lock()
-	inflight = r.batch == b
-	r.mu.Unlock()
-	return inflight, built
-}
-
-// take moves rows out of this process's pending cost into a new batch. dropped is true
-// when rows were taken but could not be made into one.
-func (r *CostReporter) take() (b *costBatch, dropped bool) {
-	// Taking the rows and publishing the batch happen under mu, so no observer sees the
-	// rows neither pending nor in flight.
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	rows := r.store.Take(costMaxRows)
-	if len(rows) == 0 {
-		return nil, false
-	}
-	r.seq++
-	b, err := newCostBatch(r.source, r.seq, rows)
-	if err != nil {
-		r.logger.Error("Failed to encode cost batch; its rows are dropped", slog.Any("error", err))
-		return nil, true
-	}
-	r.batch = b
-	return b, false
-}
-
-// newCostBatch is the batch numbered seq of source.
-func newCostBatch(source string, seq uint64, rows []counters.CostRow) (*costBatch, error) {
-	data, err := json.Marshal(CostReportMessage{Type: costReportType, Payload: CostReportPayload{
-		Source: source, Seq: seq, Rows: wireRows(rows),
-	}})
-	if err != nil {
-		return nil, err
-	}
-	return &costBatch{source: source, seq: seq, data: data, rows: len(rows)}, nil
-}
-
-// takeTurn reports whether this controller may send from the outbox now: it is its turn,
-// and an acknowledged batch has been forgotten. A batch in hand is let go otherwise; the
-// outbox keeps it.
-func (r *CostReporter) takeTurn() bool {
-	if !r.outbox.mine() {
 		r.mu.Lock()
-		r.batch, r.finished = nil, nil
+		if r.resyncs != resyncs {
+			// A (re)connect happened while sending: what was sent may be lost with the old
+			// connection, so everything stays marked.
+			r.mu.Unlock()
+			return false
+		}
+		r.store.Sent(rows)
 		r.mu.Unlock()
-		return false
 	}
-	r.mu.Lock()
-	finished := r.finished
-	r.mu.Unlock()
-	if finished == nil {
-		return true
-	}
-	if !r.outbox.release(finished) {
-		return false
-	}
-	r.mu.Lock()
-	r.finished = nil
-	r.mu.Unlock()
 	return true
 }
 
-// attempt writes the batch; the ack timeout or the backoff starts from now.
-func (r *CostReporter) attempt(b *costBatch) {
-	err := r.send(b.data)
-	now := r.now()
+// sendRows sends one cost message.
+func (r *CostReporter) sendRows(rows []counters.CostRow) error {
+	data, err := json.Marshal(CostReportMessage{Type: costReportType, Payload: CostReportPayload{Rows: wireRows(rows)}})
+	if err != nil {
+		return fmt.Errorf("encoding cost: %w", err)
+	}
+	return r.send(data)
+}
+
+func (r *CostReporter) retryLater() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.batch != b {
-		return // acknowledged meanwhile
-	}
-	if err != nil {
-		b.fails++
-		b.nextAt = now.Add(r.retryIn(b.fails))
-		r.logger.Debug("Cost batch not sent; will retry", slog.Uint64("seq", b.seq),
-			slog.Any("error", err), slog.Duration("retry_in", b.nextAt.Sub(now)))
-		return
-	}
-	b.awaiting, b.nextAt = true, now.Add(r.ackTimeout)
-	r.logger.Debug("Cost batch sent", slog.Uint64("seq", b.seq), slog.Int("rows", b.rows))
+	r.retryAt = r.now().Add(r.retryInterval)
 }
 
-// HandleAck takes a cost.ack message. Only the ack of the batch in flight counts.
-func (r *CostReporter) HandleAck(message []byte) {
-	var ack CostAckMessage
-	if err := json.Unmarshal(message, &ack); err != nil {
-		r.logger.Warn("Malformed cost.ack ignored", slog.Any("error", err))
-		return
-	}
-	p := ack.Payload
-	r.mu.Lock()
-	b := r.batch
-	if b == nil || p.Source != b.source || p.Seq != b.seq {
-		r.mu.Unlock()
-		r.logger.Debug("Stale or unknown cost.ack ignored", slog.String("source", p.Source),
-			slog.Uint64("seq", p.Seq), slog.String("status", p.Status))
-		return
-	}
-	switch p.Status {
-	case costAckApplied, costAckDuplicate, costAckRejected:
-		r.batch = nil
-		if r.outbox != nil {
-			r.finished = b // forgotten there by the next step
-		}
-	default:
-		r.mu.Unlock()
-		r.logger.Warn("cost.ack with an unknown status ignored", slog.Uint64("seq", p.Seq), slog.String("status", p.Status))
-		return
-	}
-	r.mu.Unlock()
-
-	switch p.Status {
-	case costAckRejected:
-		r.logger.Error("Control plane rejected a cost batch; it is dropped", slog.Uint64("seq", p.Seq),
-			slog.Int("rows", b.rows), slog.String("reason", p.Reason))
-	default:
-		if p.Skipped > 0 {
-			r.logger.Warn("Control plane skipped rows of a cost batch", slog.Uint64("seq", p.Seq),
-				slog.Int("applied", p.Applied), slog.Int("skipped", p.Skipped))
-		}
-		if r.outbox != nil {
-			r.logger.Debug("Cost batch acknowledged; it is removed from Redis", slog.Uint64("seq", p.Seq),
-				slog.String("status", p.Status), slog.Int("rows", b.rows))
-			break
-		}
-		r.logger.Debug("Cost batch acknowledged and released from memory", slog.Uint64("seq", p.Seq),
-			slog.String("status", p.Status), slog.Int("rows", b.rows), slog.Int("pending_keys", r.store.Len()))
-	}
-	select {
-	case r.acked <- struct{}{}:
-	default:
-	}
-	if (r.store != nil && r.store.Len() >= costMaxRows) || (r.outbox != nil && b.rows == costMaxRows) {
-		r.signal() // a backlog: the next batch follows at once
-	}
-}
-
-// Flush is the graceful-shutdown flush: within timeout it waits up to costFlushSettleWait for the policy engines' next
-// report once this process has had cost traffic, then sends the batch in flight again
-// (or builds one from pending) and waits for its cost.ack, one batch after another, until
-// everything is acknowledged or the deadline passes. Call it while the connection and its ack
-// reader are still up. What is not acknowledged by the deadline stays in memory and is lost
-// with the process. It returns at once when nothing is pending, or when no connection is up.
+// Flush is the graceful-shutdown send of the totals in memory: once this process has had
+// cost traffic it waits up to costFlushSettleWait (and at most half of timeout) for the
+// policy engines' next report, then sends what changed. Call it while the connection is
+// up. It returns at once without one. What is in Redis stays there.
 func (r *CostReporter) Flush(timeout time.Duration) {
-	if !r.active() {
+	if !r.active() || !r.connected() {
 		return
 	}
-	deadline := time.Now().Add(timeout)
-	if seen := r.store.Reports(); seen > 0 && r.connect() {
+	if seen := r.store.Reports(); seen > 0 {
 		until := time.Now().Add(min(r.settleWait, timeout/2))
 		for time.Now().Before(until) && r.store.Reports() == seen {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	// A batch already sent but not acknowledged goes out again now: the ack may have been lost.
-	r.mu.Lock()
-	if b := r.batch; b != nil {
-		b.nextAt, b.awaiting, b.fails = time.Time{}, false, 0
+	r.stepMu.Lock()
+	defer r.stepMu.Unlock()
+	if !r.sendMemory() {
+		r.logger.Warn("AI cost could not be sent before shutdown; what was not sent is lost with the process")
 	}
-	r.mu.Unlock()
-wait:
-	for time.Now().Before(deadline) {
-		inflight, built := r.step()
-		if !inflight && !built {
-			return
-		}
-		if !r.connect() {
-			return
-		}
-		select {
-		case <-r.acked:
-		case <-time.After(20 * time.Millisecond):
-		case <-time.After(time.Until(deadline)):
-			break wait
-		}
-	}
-	r.logger.Warn("Shutdown flush of AI cost ended before the control plane acknowledged everything; the rest is lost with the process")
 }
 
-// warnBacklog warns, at most once a minute, while a very large backlog is pending.
+// warnBacklog warns, at most once a minute, while a very large backlog waits in memory.
 func (r *CostReporter) warnBacklog(now time.Time) {
-	if n := r.store.Len(); n >= costBacklogWarnKeys && now.Sub(r.lastWarn) >= costBacklogWarnEvery {
+	if now.Sub(r.lastWarn) < costBacklogWarnEvery {
+		return
+	}
+	if n := r.store.Waiting(); n >= costBacklogWarnKeys {
 		r.lastWarn = now
-		r.logger.Warn("AI cost data is waiting for the control plane; it stays in memory until acknowledged",
+		r.logger.Warn("AI cost data is waiting for the control plane; it stays in memory until sent",
 			slog.Int("pending_keys", n))
 	}
 }
@@ -526,7 +263,8 @@ func wireRows(rows []counters.CostRow) []CostRow {
 	out := make([]CostRow, len(rows))
 	for i, r := range rows {
 		out[i] = CostRow{
-			Month: r.Month, CostKey: r.CostKey, Project: r.Project, Agent: r.Agent, APIKey: r.APIKey,
+			Source: r.Source,
+			Month:  r.Month, CostKey: r.CostKey, Project: r.Project, Agent: r.Agent, APIKey: r.APIKey,
 			User: r.User, LLMProvider: r.LLMProvider, Model: r.Model, Environment: r.Environment, Cost: formatMicros(r.Micros),
 			MissingPriceRequests: r.MissingPriceRequests, UsageUnavailableRequests: r.UsageUnavailableRequests,
 		}
@@ -547,9 +285,9 @@ func formatMicros(micros int64) string {
 	return fmt.Sprintf("%d.%s", whole, strings.TrimRight(fmt.Sprintf("%06d", frac), "0"))
 }
 
-// ReportCost makes the client send store's pending AI cost to the control plane as
-// acknowledged increments under the store's source. Call before Start.
+// ReportCost makes the client send store's AI cost totals to the control plane. Call
+// before Start.
 func (c *Client) ReportCost(store *counters.CostStore) {
-	c.costReporter = NewCostReporter(store.Source(), store, c.sendMessage, c.IsConnected,
+	c.costReporter = NewCostReporter(store, c.sendMessage, c.IsConnected,
 		func() bool { return !c.IsOnPrem() }, c.logger)
 }

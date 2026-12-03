@@ -22,6 +22,7 @@ package counterstore
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"fmt"
 	"log/slog"
@@ -104,33 +105,71 @@ type RetryConfig struct {
 	MaxDuration       time.Duration `koanf:"max_duration"`       // Longest wait between attempts (default: 30s)
 }
 
-// syncScript applies a report once, notes the counters it changed and reads totals, in one
+// A counter is one field of a hash: a hash holds the counters of one budget usage in one
+// period, or of one combination of cost values in one month.
+const (
+	spendHash = "budget"
+	costHash  = "cost"
+
+	spendFieldSpent           = "spent"
+	spendFieldUnpriced        = "unpriced"
+	costFieldUSD              = "cost"
+	costFieldMissingPrice     = "missing"
+	costFieldUsageUnavailable = "unavailable"
+	// sourceField is the ID a cost hash is given when it is made (see cost.go).
+	sourceField = "id"
+)
+
+// fields says which hash and field the counters of a namespace are (the namespaces of
+// common/budgetspend). Any other namespace has hashes of its own name, with one field.
+var fields = map[string]struct{ hash, field string }{
+	"budget":                 {spendHash, spendFieldSpent},
+	"budget-unpriced":        {spendHash, spendFieldUnpriced},
+	"cost":                   {costHash, costFieldUSD},
+	"cost-missing-price":     {costHash, costFieldMissingPrice},
+	"cost-usage-unavailable": {costHash, costFieldUsageUnavailable},
+}
+
+func fieldOf(namespace string) (hash, field string) {
+	if f, ok := fields[namespace]; ok {
+		return f.hash, f.field
+	}
+	return namespace, "value"
+}
+
+// syncScript applies a report once, notes the hashes it changed and reads totals, in one
 // round trip.
 //
-// KEYS[1] is the report marker, KEYS[2] the set of changed counters, KEYS[3..n+2] the
-// counters added to and KEYS[n+3..] the counters read. ARGV[1] is the retention in
-// seconds, ARGV[2] the marker's lifetime in seconds, ARGV[3] the number of adds n and
-// ARGV[4..] their deltas.
+// KEYS[1] is the report marker, KEYS[2] the set of changed hashes, KEYS[3..n+2] the hashes
+// added to and KEYS[n+3..] the hashes read. ARGV[1] is the retention in seconds, ARGV[2]
+// the marker's lifetime in seconds and ARGV[3] the number of adds n. Then come, for each
+// add, its field, its delta and the ID to give the hash if it has none ("" for none), and
+// for each read its field.
 var syncScript = redis.NewScript(`
 local n = tonumber(ARGV[3])
 if n > 0 and redis.call('SET', KEYS[1], '1', 'NX', 'EX', tonumber(ARGV[2])) then
   for i = 1, n do
-    redis.call('INCRBYFLOAT', KEYS[2 + i], ARGV[3 + i])
-    redis.call('EXPIRE', KEYS[2 + i], tonumber(ARGV[1]))
-    redis.call('SADD', KEYS[2], KEYS[2 + i])
+    local key = KEYS[2 + i]
+    redis.call('HINCRBYFLOAT', key, ARGV[3 * i + 1], ARGV[3 * i + 2])
+    if ARGV[3 * i + 3] ~= '' then
+      redis.call('HSETNX', key, 'id', ARGV[3 * i + 3])
+    end
+    redis.call('EXPIRE', key, tonumber(ARGV[1]))
+    redis.call('SADD', KEYS[2], key)
   end
   redis.call('EXPIRE', KEYS[2], tonumber(ARGV[1]))
 end
 local out = {}
 for j = n + 3, #KEYS do
-  out[#out + 1] = redis.call('GET', KEYS[j]) or '0'
+  out[#out + 1] = redis.call('HGET', KEYS[j], ARGV[3 * n + 1 + j - n]) or '0'
 end
 return out
 `)
 
 // Redis is a Store in Redis (or Valkey), shared by every gateway using it. Under the key
-// prefix: "<counter key text>" holds a counter, "changed" the counters added to since they
-// were last sent on, and "report:<id>" marks an applied report.
+// prefix: "budget:<usage>:<period start>" and "cost:<values>:<month>" are the hashes the
+// counters are in, "changed" holds the hashes added to since they were last sent on, and
+// "report:<id>" marks an applied report.
 //
 // The braces of the default prefix are a cluster hash tag, so a report's keys share one
 // slot and the script runs on one node.
@@ -147,22 +186,16 @@ type Backend interface {
 	Sync(ctx context.Context, keys []string, args []any) ([]string, error)
 	// Scan returns every key matching the SCAN pattern.
 	Scan(ctx context.Context, pattern string) ([]string, error)
-	MGet(ctx context.Context, keys ...string) ([]any, error)
-	Unlink(ctx context.Context, keys ...string) error
+	// HGetAll returns the fields of the hash at each key; none for a key that is gone.
+	HGetAll(ctx context.Context, keys []string) ([]map[string]string, error)
+	// HDel removes field from the hash at each key; a hash left empty is gone.
+	HDel(ctx context.Context, field string, keys []string) error
 	// SAdd adds members to the set at key and sets how long it is kept.
 	SAdd(ctx context.Context, key string, ttl time.Duration, members ...string) error
 	// SRem removes members from the set at key.
 	SRem(ctx context.Context, key string, members ...string) error
 	// SetScan returns the members of the set at key matching the pattern.
 	SetScan(ctx context.Context, key, pattern string) ([]string, error)
-	// Get returns the value at key, and whether there is one.
-	Get(ctx context.Context, key string) (string, bool, error)
-	// DeleteIf deletes key while it holds value.
-	DeleteIf(ctx context.Context, key, value string) error
-	// Lease, Sender and Take run leaseScript, senderScript and takeScript.
-	Lease(ctx context.Context, key, holder string, ttl time.Duration) (bool, error)
-	Sender(ctx context.Context, key, newSource string) ([]string, error)
-	Take(ctx context.Context, keys []string, args []any) (bool, error)
 	Ping(ctx context.Context) error
 	Close() error
 }
@@ -183,12 +216,40 @@ func (g goRedis) Scan(ctx context.Context, pattern string) ([]string, error) {
 	return keys, iter.Err()
 }
 
-func (g goRedis) MGet(ctx context.Context, keys ...string) ([]any, error) {
-	return g.client.MGet(ctx, keys...).Result()
+func (g goRedis) HGetAll(ctx context.Context, keys []string) ([]map[string]string, error) {
+	cmds := make([]*redis.MapStringStringCmd, len(keys))
+	if _, err := g.client.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, key := range keys {
+			cmds[i] = p.HGetAll(ctx, key)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]map[string]string, len(keys))
+	for i, cmd := range cmds {
+		out[i] = cmd.Val()
+	}
+	return out, nil
 }
 
-func (g goRedis) Unlink(ctx context.Context, keys ...string) error {
-	return g.client.Unlink(ctx, keys...).Err()
+func (g goRedis) HDel(ctx context.Context, field string, keys []string) error {
+	_, err := g.client.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for _, key := range keys {
+			p.HDel(ctx, key, field)
+		}
+		return nil
+	})
+	return err
+}
+
+func (g goRedis) SetScan(ctx context.Context, key, pattern string) ([]string, error) {
+	var members []string
+	iter := g.client.SScan(ctx, key, 0, pattern, scanCount).Iterator()
+	for iter.Next(ctx) {
+		members = append(members, iter.Val())
+	}
+	return members, iter.Err()
 }
 
 func (g goRedis) SRem(ctx context.Context, key string, members ...string) error {
@@ -255,12 +316,17 @@ func NewRedisWithBackend(backend Backend, prefix string, retention time.Duration
 	return &Redis{backend: backend, prefix: prefix, retention: retention}
 }
 
-// Key is the Redis key of a counter.
+// Key is the Redis key of the hash a counter is in.
 func (r *Redis) Key(k counterproto.Key) string {
-	return r.prefix + k.Text()
+	name, _ := fieldOf(k.Namespace)
+	return r.hashKey(name, k.ID, k.Window)
 }
 
-// ChangedKey is the Redis key of the set of changed counters (their Redis keys).
+func (r *Redis) hashKey(name, id string, window int64) string {
+	return r.prefix + counterproto.Key{Namespace: name, ID: id, Window: window}.Text()
+}
+
+// ChangedKey is the Redis key of the set of changed hashes (their Redis keys).
 func (r *Redis) ChangedKey() string {
 	return r.prefix + "changed"
 }
@@ -270,14 +336,25 @@ func (r *Redis) Sync(ctx context.Context, source, reportID string, adds []counte
 	marker := r.prefix + "report:" + source + "/" + reportID
 	scriptKeys := make([]string, 0, 2+len(adds)+len(keys))
 	scriptKeys = append(scriptKeys, marker, r.ChangedKey())
-	args := make([]any, 0, 3+len(adds))
+	args := make([]any, 0, 3+3*len(adds)+len(keys))
 	args = append(args, int64(r.retention.Seconds()), int64(AppliedReportTTL.Seconds()), len(adds))
+	newID := "" // one is enough: a cost total is told apart by its hash and its ID
 	for _, add := range adds {
+		name, field := fieldOf(add.Key.Namespace)
+		id := ""
+		if name == costHash {
+			if newID == "" {
+				newID = rand.Text()
+			}
+			id = newID
+		}
 		scriptKeys = append(scriptKeys, r.Key(add.Key))
-		args = append(args, strconv.FormatFloat(add.Delta, 'f', -1, 64))
+		args = append(args, field, strconv.FormatFloat(add.Delta, 'f', -1, 64), id)
 	}
 	for _, k := range keys {
+		_, field := fieldOf(k.Namespace)
 		scriptKeys = append(scriptKeys, r.Key(k))
+		args = append(args, field)
 	}
 	raw, err := r.backend.Sync(ctx, scriptKeys, args)
 	if err != nil {
@@ -303,18 +380,12 @@ const scanCount = 500
 // globEscaper keeps a key part from acting as a SCAN pattern.
 var globEscaper = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`)
 
-// keysWithPrefix returns the Redis keys of namespace's counters whose ID starts with
-// idPrefix.
-func (r *Redis) keysWithPrefix(ctx context.Context, namespace, idPrefix string) ([]string, error) {
-	pattern := globEscaper.Replace(r.prefix+counterproto.TextPrefix(namespace, idPrefix)) + "*"
-	keys, err := r.backend.Scan(ctx, pattern)
-	if err != nil {
-		return nil, fmt.Errorf("counter store: %w", err)
-	}
-	return keys, nil
+// pattern matches the hashes of name whose ID starts with idPrefix.
+func (r *Redis) pattern(name, idPrefix string) string {
+	return globEscaper.Replace(r.prefix+counterproto.TextPrefix(name, idPrefix)) + "*"
 }
 
-// parseKey reads a counter back from its Redis key.
+// parseKey reads a hash's name, ID and window back from its Redis key.
 func (r *Redis) parseKey(redisKey string) (counterproto.Key, bool) {
 	rest, ok := strings.CutPrefix(redisKey, r.prefix)
 	if !ok {
@@ -323,55 +394,69 @@ func (r *Redis) parseKey(redisKey string) (counterproto.Key, bool) {
 	return counterproto.ParseKey(rest)
 }
 
-// Totals returns the matching counters.
-func (r *Redis) Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error) {
-	keys, err := r.keysWithPrefix(ctx, namespace, idPrefix)
-	if err != nil {
-		return nil, err
-	}
-	totals, _, err := r.read(ctx, keys)
-	return totals, err
-}
-
-// read returns the counters at the Redis keys, and the keys holding none, as expired ones
-// do.
-func (r *Redis) read(ctx context.Context, keys []string) (totals []counterproto.Total, gone []string, err error) {
+// read returns the hashes at the Redis keys, leaving out those that are gone.
+func (r *Redis) read(ctx context.Context, keys []string) ([]hash, error) {
+	var hashes []hash
 	for len(keys) > 0 {
 		n := min(len(keys), scanCount)
-		values, err := r.backend.MGet(ctx, keys[:n]...)
+		values, err := r.backend.HGetAll(ctx, keys[:n])
 		if err != nil {
-			return nil, nil, fmt.Errorf("counter store: %w", err)
+			return nil, fmt.Errorf("counter store: %w", err)
 		}
 		for i, redisKey := range keys[:n] {
-			key, ok := r.parseKey(redisKey)
-			raw, isString := values[i].(string)
-			if !isString {
-				gone = append(gone, redisKey)
-				continue
+			if key, ok := r.parseKey(redisKey); ok && len(values[i]) > 0 {
+				hashes = append(hashes, hash{key: key, fields: values[i]})
 			}
-			total, err := strconv.ParseFloat(raw, 64)
-			if !ok || err != nil {
-				continue // not a counter
-			}
-			totals = append(totals, counterproto.Total{Key: key, Total: total})
 		}
 		keys = keys[n:]
 	}
-	return totals, gone, nil
+	return hashes, nil
 }
 
-// Delete removes the matching counters.
+// keysOf returns the Redis keys of the hashes holding namespace's counters whose ID starts
+// with idPrefix, and the field they are.
+func (r *Redis) keysOf(ctx context.Context, namespace, idPrefix string) ([]string, string, error) {
+	name, field := fieldOf(namespace)
+	keys, err := r.backend.Scan(ctx, r.pattern(name, idPrefix))
+	if err != nil {
+		return nil, "", fmt.Errorf("counter store: %w", err)
+	}
+	return keys, field, nil
+}
+
+// Totals returns the matching counters.
+func (r *Redis) Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error) {
+	keys, field, err := r.keysOf(ctx, namespace, idPrefix)
+	if err != nil {
+		return nil, err
+	}
+	hashes, err := r.read(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	var totals []counterproto.Total
+	for _, h := range hashes {
+		total, err := strconv.ParseFloat(h.fields[field], 64)
+		if err != nil {
+			continue // the hash has no such counter
+		}
+		totals = append(totals, counterproto.Total{
+			Key: counterproto.Key{Namespace: namespace, ID: h.key.ID, Window: h.key.Window}, Total: total,
+		})
+	}
+	return totals, nil
+}
+
+// Delete removes the matching counters. A hash left empty is gone; one still listed as
+// changed is passed over when the list is next read.
 func (r *Redis) Delete(ctx context.Context, namespace, idPrefix string) error {
-	keys, err := r.keysWithPrefix(ctx, namespace, idPrefix)
+	keys, field, err := r.keysOf(ctx, namespace, idPrefix)
 	if err != nil {
 		return err
 	}
 	for len(keys) > 0 {
 		n := min(len(keys), scanCount)
-		if err := r.backend.Unlink(ctx, keys[:n]...); err != nil {
-			return fmt.Errorf("counter store: %w", err)
-		}
-		if err := r.backend.SRem(ctx, r.ChangedKey(), keys[:n]...); err != nil {
+		if err := r.backend.HDel(ctx, field, keys[:n]); err != nil {
 			return fmt.Errorf("counter store: %w", err)
 		}
 		keys = keys[n:]

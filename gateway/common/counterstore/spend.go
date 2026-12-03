@@ -21,6 +21,7 @@ package counterstore
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -41,20 +42,6 @@ type Spend struct {
 	Unpriced float64
 }
 
-// The namespaces of the budget spend counters (see common/budgetspend); both begin with
-// the first.
-const (
-	spendNamespace    = "budget"
-	unpricedNamespace = "budget-unpriced"
-)
-
-func (s Spend) keys() [2]counterproto.Key {
-	return [2]counterproto.Key{
-		{Namespace: spendNamespace, ID: s.ID, Window: s.Window},
-		{Namespace: unpricedNamespace, ID: s.ID, Window: s.Window},
-	}
-}
-
 func (g goRedis) SAdd(ctx context.Context, key string, ttl time.Duration, members ...string) error {
 	_, err := g.client.Pipelined(ctx, func(p redis.Pipeliner) error {
 		p.SAdd(ctx, key, anys(members)...)
@@ -67,76 +54,87 @@ func (g goRedis) SAdd(ctx context.Context, key string, ttl time.Duration, member
 // TakeChangedSpend takes the budget usages changed since they were last taken off the list,
 // and returns their totals now. Usages whose counters are gone are left out.
 func (r *Redis) TakeChangedSpend(ctx context.Context) ([]Spend, error) {
-	changed, err := r.backend.SetScan(ctx, r.ChangedKey(), globEscaper.Replace(r.prefix+spendNamespace)+"*")
-	if err != nil {
-		return nil, fmt.Errorf("counter store: %w", err)
-	}
-	var usages []Spend
-	seen := map[Spend]bool{}
-	for rest := changed; len(rest) > 0; {
-		n := min(len(rest), scanCount)
-		if err := r.backend.SRem(ctx, r.ChangedKey(), rest[:n]...); err != nil {
-			return nil, fmt.Errorf("counter store: %w", err)
-		}
-		for _, redisKey := range rest[:n] {
-			key, ok := r.parseKey(redisKey)
-			if !ok || (key.Namespace != spendNamespace && key.Namespace != unpricedNamespace) {
-				continue
-			}
-			if usage := (Spend{ID: key.ID, Window: key.Window}); !seen[usage] {
-				seen[usage] = true
-				usages = append(usages, usage)
-			}
-		}
-		rest = rest[n:]
-	}
-	var keys []string
-	for _, u := range usages {
-		for _, key := range u.keys() {
-			keys = append(keys, r.Key(key))
-		}
-	}
-	totals, _, err := r.read(ctx, keys)
+	taken, err := r.takeChanged(ctx, spendHash)
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[counterproto.Key]float64, len(totals))
-	for _, t := range totals {
-		found[t.Key] = t.Total
+	usages := make([]Spend, 0, len(taken))
+	for _, h := range taken {
+		usages = append(usages, Spend{
+			ID: h.key.ID, Window: h.key.Window,
+			Spent: h.number(spendFieldSpent), Unpriced: h.number(spendFieldUnpriced),
+		})
 	}
-	taken := usages[:0]
-	for _, u := range usages {
-		k := u.keys()
-		spent, hasSpent := found[k[0]]
-		unpriced, hasUnpriced := found[k[1]]
-		if !hasSpent && !hasUnpriced {
-			continue
-		}
-		u.Spent, u.Unpriced = spent, unpriced
-		taken = append(taken, u)
-	}
-	return taken, nil
+	return usages, nil
 }
 
 // ListSpend lists usages as changed again, as when their totals could not be sent on.
 func (r *Redis) ListSpend(ctx context.Context, usages []Spend) error {
-	var keys []string
-	for _, u := range usages {
-		keys = append(keys, r.Key(u.keys()[0])) // either counter names the usage
-	}
-	return r.list(ctx, keys)
+	return r.listHashes(ctx, spendHash, usages)
 }
 
 // ListAllSpend lists every budget usage as changed, so that all totals are sent on again.
 func (r *Redis) ListAllSpend(ctx context.Context) error {
-	keys, err := r.backend.Scan(ctx, globEscaper.Replace(r.prefix+spendNamespace)+"*")
+	return r.listAll(ctx, spendHash)
+}
+
+// hash is one stored hash: whose it is, and its fields.
+type hash struct {
+	key    counterproto.Key
+	fields map[string]string
+}
+
+// number is the field's amount, 0 when it has none.
+func (h hash) number(field string) float64 {
+	v, err := strconv.ParseFloat(h.fields[field], 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+// takeChanged takes the hashes of name off the list of changed counters and reads them.
+// Those that are gone, as expired ones, are left out.
+func (r *Redis) takeChanged(ctx context.Context, name string) ([]hash, error) {
+	changed, err := r.backend.SetScan(ctx, r.ChangedKey(), r.pattern(name, ""))
+	if err != nil {
+		return nil, fmt.Errorf("counter store: %w", err)
+	}
+	var taken []hash
+	for len(changed) > 0 {
+		n := min(len(changed), scanCount)
+		if err := r.backend.SRem(ctx, r.ChangedKey(), changed[:n]...); err != nil {
+			return nil, fmt.Errorf("counter store: %w", err)
+		}
+		hashes, err := r.read(ctx, changed[:n])
+		if err != nil {
+			return nil, err
+		}
+		taken = append(taken, hashes...)
+		changed = changed[n:]
+	}
+	return taken, nil
+}
+
+// listHashes lists the hashes of name that hold usages' totals as changed.
+func (r *Redis) listHashes(ctx context.Context, name string, usages []Spend) error {
+	keys := make([]string, len(usages))
+	for i, u := range usages {
+		keys[i] = r.hashKey(name, u.ID, u.Window)
+	}
+	return r.list(ctx, keys)
+}
+
+// listAll lists every hash of name as changed.
+func (r *Redis) listAll(ctx context.Context, name string) error {
+	keys, err := r.backend.Scan(ctx, r.pattern(name, ""))
 	if err != nil {
 		return fmt.Errorf("counter store: %w", err)
 	}
 	return r.list(ctx, keys)
 }
 
-// list adds counters to the list of changed ones.
+// list adds hashes to the list of changed ones.
 func (r *Redis) list(ctx context.Context, keys []string) error {
 	for len(keys) > 0 {
 		n := min(len(keys), scanCount)

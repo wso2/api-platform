@@ -44,9 +44,9 @@ type target struct {
 	// changed lists the set of changed counters; forget empties it of a member.
 	changed func() []string
 	forget  func(member string)
-	// again is another controller's store on the same data; wait lets time pass.
+	// again is another controller's store on the same data; lose drops all the data.
 	again func() *counterstore.Redis
-	wait  func(time.Duration)
+	lose  func()
 	// client is set for a real Redis.
 	client *redis.Client
 }
@@ -62,7 +62,7 @@ func targets(t *testing.T) map[string]func(*testing.T) target {
 				changed: func() []string { return mock.Members(store.ChangedKey()) },
 				forget:  func(m string) { _ = mock.SRem(context.Background(), store.ChangedKey(), m) },
 				again:   func() *counterstore.Redis { return counterstore.NewRedisWithBackend(mock, "{apip}:", time.Hour) },
-				wait:    mock.Advance,
+				lose:    mock.Flush,
 			}
 		},
 		"redis": func(t *testing.T) target {
@@ -82,10 +82,13 @@ func targets(t *testing.T) map[string]func(*testing.T) target {
 			}
 			store := open()
 			client := redis.NewClient(&redis.Options{Addr: addr})
-			t.Cleanup(func() {
+			lose := func() {
 				if keys, err := client.Keys(ctx, prefix+"*").Result(); err == nil && len(keys) > 0 {
 					client.Del(ctx, keys...)
 				}
+			}
+			t.Cleanup(func() {
+				lose()
 				_ = client.Close()
 			})
 			return target{
@@ -93,7 +96,7 @@ func targets(t *testing.T) map[string]func(*testing.T) target {
 				changed: func() []string { return client.SMembers(ctx, store.ChangedKey()).Val() },
 				forget:  func(m string) { client.SRem(ctx, store.ChangedKey(), m) },
 				again:   open,
-				wait:    time.Sleep,
+				lose:    lose,
 			}
 		},
 	}
@@ -202,6 +205,17 @@ func TestTotalsAndDeleteByPrefix(t *testing.T) {
 			}
 			if totals, _ := r.store.Totals(ctx, "budget", "a*[1]:"); len(totals) != 0 {
 				t.Fatalf("left %+v", totals)
+			}
+			left, err := r.store.Totals(ctx, "budget-unpriced", "a*[1]:")
+			if want := []counterproto.Total{{Key: unpriced, Total: 3}}; err != nil || !slices.Equal(left, want) {
+				t.Fatalf("the usage's other counter: %+v %v", left, err)
+			}
+			if err := r.store.Delete(ctx, "budget-unpriced", "a*[1]:"); err != nil {
+				t.Fatal(err)
+			}
+			taken, err := r.store.TakeChangedSpend(ctx)
+			if err != nil || len(taken) != 1 || taken[0].ID != "a1:all" {
+				t.Fatalf("a deleted usage is passed over: %+v %v", taken, err)
 			}
 		})
 	}

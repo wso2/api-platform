@@ -31,71 +31,100 @@ import (
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 )
 
-// costSweepInterval is how often old report markers are forgotten.
+// costSweepInterval is how often old report markers and old totals are forgotten.
 const costSweepInterval = time.Minute
 
-// remainderEpsilon is the size below which a rounding remainder is treated as zero (float
-// noise), so a fully reported key leaves nothing behind.
-const remainderEpsilon = 1e-12
+// costKeptFor is how long after its month starts a sent total is kept, as budget totals
+// are. A cost added after that starts a new total with its own source, which the control
+// plane adds to the old one.
+const costKeptFor = 32 * 24 * time.Hour
 
-// CostRow is the increment one combination of values accrued in one month since the
-// previous acknowledged batch of its source. Dimension strings are empty when unknown.
+// CostRow is the running total one combination of values reached in one month, as one
+// source counted it. Dimension strings are empty when unknown.
 type CostRow struct {
 	// Month is the month's first day, UTC, as YYYY-MM-DD.
-	Month                                            string
-	CostKey                                          string
+	Month   string
+	CostKey string
+	// Source tells this total apart from the totals others count for the same values; the
+	// control plane keeps the higher total of a source and adds the sources up.
+	Source                                           string
 	Project, Agent, APIKey, User, LLMProvider, Model string
 	// Environment is the environment of the request's route; empty when it names none.
 	Environment string
-	// Micros is the cost in millionths of a dollar, already rounded; the sub-micro
-	// remainder stays pending.
+	// Micros is the cost in millionths of a dollar, rounded.
 	Micros                   int64
 	MissingPriceRequests     uint64
 	UsageUnavailableRequests uint64
+
+	key totalKey // the total it was made from, in a CostStore
 }
 
-type pendingKey struct {
+type totalKey struct {
 	id     string
 	window int64
 }
 
-// pendingCost is what one key accrued and has not been handed to a batch yet.
-type pendingCost struct {
-	labels      map[string]string
-	cost        float64
-	missing     uint64
-	unavailable uint64
+// NewCostRow makes the row of the cost counter id's total in the month starting at window,
+// as source counted it. ok is false when the counter names nothing or the total is nothing.
+func NewCostRow(id string, window int64, source string, usd, missing, unavailable float64) (CostRow, bool) {
+	// The counter's ID names what is known about the cost.
+	values, ok := budgetspend.ParseWho(id)
+	if !ok || len(values) == 0 {
+		return CostRow{}, false
+	}
+	micros := max(int64(math.Round(usd*1e6)), 0)
+	missingCount, unavailableCount := uint64(math.Round(max(missing, 0))), uint64(math.Round(max(unavailable, 0)))
+	if micros == 0 && missingCount == 0 && unavailableCount == 0 {
+		return CostRow{}, false
+	}
+	labels := budgetspend.Labels(values)
+	return CostRow{
+		Month:   time.Unix(window, 0).UTC().Format(time.DateOnly),
+		CostKey: budgetspend.CostID(labels), Source: source,
+		Micros: micros, MissingPriceRequests: missingCount, UsageUnavailableRequests: unavailableCount,
+		Project: labels["project"], Agent: labels["agent"], APIKey: labels["apiKey"],
+		User: labels["user"], LLMProvider: labels["llmProvider"], Model: labels["model"],
+		Environment: labels["environment"],
+	}, true
 }
 
-// CostStore is the pending accumulator of the AI cost counters of this controller process.
-// It lives only in process memory: never in Redis and never in the controller database.
-// Counters sync adds deltas into it (once per engine report); the control-plane cost
-// reporter takes increments out with Take and the control plane's acknowledgement is
-// what finally releases them. It keeps no running totals.
+// costTotal is what one combination of values reached in one month.
+type costTotal struct {
+	source      string
+	cost        float64
+	missing     float64
+	unavailable float64
+	changed     bool // it holds something not sent yet
+}
+
+func (t *costTotal) row(key totalKey) (CostRow, bool) {
+	row, ok := NewCostRow(key.id, key.window, t.source, t.cost, t.missing, t.unavailable)
+	row.key = key
+	return row, ok
+}
+
+// CostStore keeps the running totals of the AI cost counters policy engines report to this
+// controller process. They live only in process memory: never in Redis and never in the
+// controller database. Counters sync adds deltas into them (once per engine report); the
+// control-plane cost reporter sends the totals that changed.
 type CostStore struct {
-	source string
 	logger *slog.Logger
 	now    func() time.Time
 
 	mu        sync.Mutex
-	pending   map[pendingKey]*pendingCost
+	totals    map[totalKey]*costTotal
 	applied   map[string]time.Time
 	lastSweep time.Time
 	reports   uint64 // reports with cost applied
 }
 
-// NewCostStore returns an empty accumulator with a new source: a random UUID that identifies
-// this controller process for as long as it runs.
+// NewCostStore returns an empty store.
 func NewCostStore(logger *slog.Logger) *CostStore {
 	return &CostStore{
-		source: uuid.NewString(), logger: logger, now: time.Now,
-		pending: map[pendingKey]*pendingCost{}, applied: map[string]time.Time{},
+		logger: logger, now: time.Now,
+		totals: map[totalKey]*costTotal{}, applied: map[string]time.Time{},
 	}
 }
-
-// Source identifies this process's cost increments at the control plane: 36 characters,
-// different for every process start.
-func (s *CostStore) Source() string { return s.source }
 
 // Sync adds the deltas of a report once per (source, reportID). Cost is not read back, so
 // it answers with no totals.
@@ -131,118 +160,81 @@ func (s *CostStore) addLocked(add counterproto.Add) {
 	if math.IsNaN(add.Delta) || math.IsInf(add.Delta, 0) || add.Delta <= 0 {
 		return
 	}
-	// The counter's ID names what is known about the cost.
-	values, ok := budgetspend.ParseWho(add.Key.ID)
-	if !ok || len(values) == 0 {
+	if values, ok := budgetspend.ParseWho(add.Key.ID); !ok || len(values) == 0 {
 		s.logger.Debug("Cost add ignored: its counter names nothing", slog.String("namespace", add.Key.Namespace))
 		return
 	}
-	key := pendingKey{add.Key.ID, add.Key.Window}
-	p := s.pending[key]
-	if p == nil {
-		p = &pendingCost{labels: budgetspend.Labels(values)}
-		s.pending[key] = p
+	key := totalKey{add.Key.ID, add.Key.Window}
+	t := s.totals[key]
+	if t == nil {
+		t = &costTotal{source: uuid.NewString()}
+		s.totals[key] = t
 	}
 	switch add.Key.Namespace {
 	case budgetspend.NamespaceCost:
-		p.cost += add.Delta
+		t.cost += add.Delta
 	case budgetspend.NamespaceCostMissingPrice:
-		p.missing += uint64(math.Round(add.Delta))
+		t.missing += add.Delta
 	case budgetspend.NamespaceCostUsageUnavailable:
-		p.unavailable += uint64(math.Round(add.Delta))
+		t.unavailable += add.Delta
 	}
+	t.changed = true
 }
 
-// Len is the number of keys with something pending.
-func (s *CostStore) Len() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.pending)
-}
-
-// Take moves up to max keys' increments out of pending and returns them as rows. The cost is
-// rounded to micro-dollars; the sub-micro remainder stays pending and is carried into a
-// later batch. A key whose cost rounds to zero and has no unpriced counts stays pending
-// until it grows to a row. The caller owns what it took: if it is lost, so is its data.
-func (s *CostStore) Take(max int) []CostRow {
+// Changed returns the totals that hold something not sent yet. They stay so until Sent.
+func (s *CostStore) Changed() []CostRow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var rows []CostRow
-	for key, p := range s.pending {
-		if len(rows) >= max {
-			break
-		}
-		row, ok := p.row(key)
-		if !ok {
+	for key, t := range s.totals {
+		if !t.changed {
 			continue
 		}
-		rows = append(rows, row)
-		p.cost -= float64(row.Micros) / 1e6
-		p.missing, p.unavailable = 0, 0
-		if math.Abs(p.cost) < remainderEpsilon {
-			delete(s.pending, key)
+		if row, ok := t.row(key); ok {
+			rows = append(rows, row)
 		}
 	}
 	return rows
 }
 
-// row is the increment what is pending for key makes now: the cost in whole micro-dollars
-// and the unpriced counts. ok is false while that is nothing. A cost rounded up leaves a
-// negative remainder, which later cost makes up; it is never taken as an increment, or a
-// half micro-dollar would round back and forth without end.
-func (p *pendingCost) row(key pendingKey) (CostRow, bool) {
-	micros := max(int64(math.Round(p.cost*1e6)), 0)
-	if micros == 0 && p.missing == 0 && p.unavailable == 0 {
-		return CostRow{}, false
+// Waiting is the number of totals that hold something not sent yet.
+func (s *CostStore) Waiting() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, t := range s.totals {
+		if t.changed {
+			n++
+		}
 	}
-	return CostRow{
-		Month:   time.Unix(key.window, 0).UTC().Format(time.DateOnly),
-		CostKey: budgetspend.CostID(p.labels), Micros: micros, MissingPriceRequests: p.missing, UsageUnavailableRequests: p.unavailable,
-		Project: p.labels["project"], Agent: p.labels["agent"], APIKey: p.labels["apiKey"],
-		User: p.labels["user"], LLMProvider: p.labels["llmProvider"], Model: p.labels["model"],
-		Environment: p.labels["environment"],
-	}, true
+	return n
 }
 
-// CostIncrements turns the cost waiting in counters, as Redis keeps it, into at most max
-// rows, and lists what those rows take from each counter. The rows are made as
-// CostStore.Take makes them.
-func CostIncrements(unsent []counterproto.Total, maxRows int, logger *slog.Logger) (rows []CostRow, taken []counterproto.Add) {
-	waiting := NewCostStore(logger)
-	for _, t := range unsent {
-		if t.Total > 0 { // a negative remainder waits for later cost
-			waiting.addLocked(counterproto.Add{Key: t.Key, Delta: t.Total})
-		}
-	}
-	for key, p := range waiting.pending {
-		if len(rows) >= maxRows {
-			break
-		}
-		row, ok := p.row(key)
-		if !ok {
+// Sent marks the totals of rows as sent; one that grew since stays changed.
+func (s *CostStore) Sent(rows []CostRow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sent := range rows {
+		t := s.totals[sent.key]
+		if t == nil {
 			continue
 		}
-		rows = append(rows, row)
-		for _, part := range []struct {
-			namespace string
-			amount    float64
-		}{
-			{budgetspend.NamespaceCost, float64(row.Micros) / 1e6},
-			{budgetspend.NamespaceCostMissingPrice, float64(row.MissingPriceRequests)},
-			{budgetspend.NamespaceCostUsageUnavailable, float64(row.UsageUnavailableRequests)},
-		} {
-			if part.amount != 0 {
-				taken = append(taken, counterproto.Add{
-					Key:   counterproto.Key{Namespace: part.namespace, ID: key.id, Window: key.window},
-					Delta: part.amount,
-				})
-			}
+		if row, ok := t.row(sent.key); ok && row == sent {
+			t.changed = false
 		}
 	}
-	return rows, taken
 }
 
-// Totals returns nothing: cost is not kept as running totals.
+// ResendAll marks every total as changed, so that all of them are sent again.
+func (s *CostStore) ResendAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.totals {
+		t.changed = true
+	}
+}
+
+// Totals returns nothing: policy engines do not read cost back.
 func (s *CostStore) Totals(context.Context, string, string) ([]counterproto.Total, error) {
 	return nil, nil
 }
@@ -253,7 +245,7 @@ func (s *CostStore) Delete(context.Context, string, string) error { return nil }
 // Close does nothing.
 func (s *CostStore) Close() error { return nil }
 
-// sweepLocked forgets old report markers, at most once a minute.
+// sweepLocked forgets old report markers and old sent totals, at most once a minute.
 func (s *CostStore) sweepLocked(now time.Time) {
 	if now.Sub(s.lastSweep) < costSweepInterval {
 		return
@@ -262,6 +254,11 @@ func (s *CostStore) sweepLocked(now time.Time) {
 	for marker, at := range s.applied {
 		if now.Sub(at) > appliedReportTTL {
 			delete(s.applied, marker)
+		}
+	}
+	for key, t := range s.totals {
+		if !t.changed && now.Sub(time.Unix(key.window, 0)) > costKeptFor {
+			delete(s.totals, key)
 		}
 	}
 }

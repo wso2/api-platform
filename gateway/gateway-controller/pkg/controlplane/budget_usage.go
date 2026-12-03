@@ -41,7 +41,7 @@ import (
 // the control plane. Totals are running totals: a repeated or lost message is harmless.
 
 // Counter namespaces the budget system policy charges for budget spend. AI cost counters
-// are not reported here: they are sent as exactly-once increments (cost_report.go).
+// are not reported here: they have their own message (cost_report.go).
 const (
 	usageNamespaceSpend    = budgetspend.NamespaceSpend
 	usageNamespaceUnpriced = budgetspend.NamespaceUnpriced

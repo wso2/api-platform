@@ -44,9 +44,8 @@ const (
 
 // Counter namespaces of the AI cost stats ([ai_cost_management.tracking]): USD, and
 // requests charged $0 by reason. The budget system policy counts them; the
-// gateway-controller adds them to a pending accumulator in its process memory (never in
-// the shared counter store or controller database) and sends the increments to the control
-// plane until the control plane acknowledges them.
+// gateway-controller sends their running totals to the control plane, from Redis, or from
+// its process memory for what was reported to it (never from its database).
 const (
 	NamespaceCost                 = "cost"
 	NamespaceCostMissingPrice     = "cost-missing-price"
@@ -174,7 +173,7 @@ func UsageUUID(budget string, values []Value) string {
 var costIDTypes = []string{"agent", "apiKey", "llmProvider", "model", "project", "user"}
 
 // CostID is the ID one combination of cost values has at the control plane, which adds up
-// the increments of every gateway under it.
+// the totals every gateway counted under it.
 func CostID(values map[string]string) string {
 	parts := make([]string, 0, len(costIDTypes)+1)
 	for _, t := range costIDTypes {

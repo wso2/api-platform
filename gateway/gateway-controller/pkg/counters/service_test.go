@@ -131,7 +131,7 @@ func TestServiceCountsTheContractExample(t *testing.T) {
 
 	assert.True(t, resp.OK, "a key that cannot be read is left out, not sent again for ever")
 	assert.Equal(t, map[string]float64{monthly: 0.0135, unpriced: 1, idle: 0}, resp.Totals)
-	rows := pending.Take(500)
+	rows := pending.Changed()
 	require.Len(t, rows, 2)
 	byModel := map[string]CostRow{}
 	for _, r := range rows {

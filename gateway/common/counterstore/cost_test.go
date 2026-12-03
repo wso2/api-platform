@@ -20,57 +20,24 @@ package counterstore_test
 
 import (
 	"context"
-	"math"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
-func must(t *testing.T, ok bool, err error) bool {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ok
-}
-
-func TestOneControllerHoldsTheCostLease(t *testing.T) {
+// Cost is taken off the list as running totals. A hash keeps its ID while it holds data,
+// and gets a new one when it is made again, as after Redis lost its data.
+func TestChangedCostIsTakenAsRunningTotals(t *testing.T) {
 	for name, open := range targets(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			r := open(t)
-			a, b := r.store, r.again()
-			hold := func(held bool, err error) bool { return must(t, held, err) }
-			if !hold(a.HoldCostLease(ctx, "a", time.Minute)) || hold(b.HoldCostLease(ctx, "b", time.Minute)) {
-				t.Fatal("the lease is not one controller's")
-			}
-			if !hold(a.HoldCostLease(ctx, "a", 100*time.Millisecond)) {
-				t.Fatal("the holder cannot renew")
-			}
-			r.wait(150 * time.Millisecond)
-			if !hold(b.HoldCostLease(ctx, "b", time.Minute)) {
-				t.Fatal("a lease that ran out was not taken over")
-			}
-			if err := a.DropCostLease(ctx, "a"); err != nil || hold(a.HoldCostLease(ctx, "a", time.Minute)) {
-				t.Fatalf("dropping another's lease took it: %v", err)
-			}
-			if err := b.DropCostLease(ctx, "b"); err != nil || !hold(a.HoldCostLease(ctx, "a", time.Minute)) {
-				t.Fatalf("a dropped lease cannot be taken at once: %v", err)
-			}
-		})
-	}
-}
-
-// A taken batch leaves the counters and stays in the store until it is released, so
-// another controller can send it unchanged; what is added meanwhile waits for the next.
-func TestACostBatchOutlivesItsController(t *testing.T) {
-	for name, open := range targets(t) {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			r := open(t)
-			cost := counterproto.KeyFor("cost", "llmProvider=openai|model=gpt-4o", november)
-			missing := counterproto.KeyFor("cost-missing-price", "llmProvider=openai|model=ft%3Ax", november)
+			const who = "llmProvider=openai|model=ft%3Ax"
+			cost := counterproto.KeyFor("cost", who, november)
+			missing := counterproto.KeyFor("cost-missing-price", who, november)
+			unavailable := counterproto.KeyFor("cost-usage-unavailable", who, november)
 			spend := counterproto.KeyFor("budget", "team:all", november)
 			add := func(report string, adds ...counterproto.Add) {
 				t.Helper()
@@ -78,76 +45,91 @@ func TestACostBatchOutlivesItsController(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			unsent := func() map[counterproto.Key]float64 {
+			take := func(store *counterstore.Redis) []counterstore.Cost {
 				t.Helper()
-				totals, err := r.store.UnsentCost(ctx)
+				taken, err := store.TakeChangedCost(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				out := map[counterproto.Key]float64{}
-				for _, total := range totals {
-					out[total.Key] = total.Total
-				}
-				return out
+				return taken
 			}
-			add("1", counterproto.Add{Key: cost, Delta: 1.5000004}, counterproto.Add{Key: missing, Delta: 2}, counterproto.Add{Key: spend, Delta: 9})
-			if got := unsent(); len(got) != 2 || got[missing] != 2 || math.Abs(got[cost]-1.5000004) > 1e-12 {
-				t.Fatalf("unsent %v: cost counters only", got)
+			add("1", counterproto.Add{Key: cost, Delta: 1.5}, counterproto.Add{Key: missing, Delta: 2},
+				counterproto.Add{Key: unavailable, Delta: 1}, counterproto.Add{Key: spend, Delta: 9})
+
+			first := take(r.store)
+			if len(first) != 1 || first[0].Source == "" {
+				t.Fatalf("taken %+v", first)
 			}
-			source, last, err := r.store.CostSender(ctx, "source-1")
-			if err != nil || source != "source-1" || last != 0 {
-				t.Fatalf("sender %s %d %v", source, last, err)
+			source := first[0].Source
+			want := counterstore.Cost{ID: who, Window: november.Unix(), Source: source, USD: 1.5, MissingPrice: 2, UsageUnavailable: 1}
+			if first[0] != want {
+				t.Fatalf("taken %+v, want %+v", first[0], want)
 			}
-			taken := []counterproto.Add{{Key: cost, Delta: 1.5}, {Key: missing, Delta: 2}}
-			ok, err := r.store.TakeCostBatch(ctx, "a", 1, taken, []byte("batch-1"))
-			if must(t, ok, err) {
-				t.Fatal("taken without the lease")
+			if got := r.changed(); !slices.Equal(got, []string{r.store.Key(spend)}) {
+				t.Fatalf("changed %v: only the budget's hash is left", got)
 			}
-			held, err := r.store.HoldCostLease(ctx, "a", time.Minute)
-			must(t, held, err)
-			add("2", counterproto.Add{Key: cost, Delta: 0.25}) // after the amounts were read
-			ok, err = r.store.TakeCostBatch(ctx, "a", 1, taken, []byte("batch-1"))
-			if !must(t, ok, err) {
-				t.Fatal("not taken")
-			}
-			if got := unsent(); len(got) != 1 || math.Abs(got[cost]-0.2500004) > 1e-12 {
-				t.Fatalf("left %v, want what was added since and what was below a micro-dollar", got)
-			}
-			if got := r.changed(); len(got) != 2 {
-				t.Fatalf("changed %v, want the cost counter with something left and the budget's", got)
-			}
-			ok, err = r.store.TakeCostBatch(ctx, "a", 2, taken, []byte("batch-2"))
-			if must(t, ok, err) {
-				t.Fatal("taken while a batch is kept")
+			if again := take(r.store); len(again) != 0 {
+				t.Fatalf("taken twice: %+v", again)
 			}
 
-			other := r.again()
-			kept, err := other.CostBatch(ctx)
-			if err != nil || string(kept) != "batch-1" {
-				t.Fatalf("kept %q %v", kept, err)
+			add("2", counterproto.Add{Key: cost, Delta: 0.25})
+			add("2", counterproto.Add{Key: cost, Delta: 0.25}) // sent again: counted once
+			want.USD = 1.75
+			if got := take(r.again()); !slices.Equal(got, []counterstore.Cost{want}) {
+				t.Fatalf("another controller takes the total: %+v", got)
 			}
-			if source, last, err = other.CostSender(ctx, "source-2"); err != nil || source != "source-1" || last != 1 {
-				t.Fatalf("sender %s %d %v", source, last, err)
-			}
-			if err := other.ReleaseCostBatch(ctx, []byte("batch-0")); err != nil {
+
+			if err := r.store.ListCost(ctx, []counterstore.Cost{want}); err != nil {
 				t.Fatal(err)
 			}
-			if kept, _ = other.CostBatch(ctx); string(kept) != "batch-1" {
-				t.Fatal("another batch's release dropped the kept one")
+			if got := take(r.store); !slices.Equal(got, []counterstore.Cost{want}) {
+				t.Fatalf("listed again: %+v", got)
 			}
-			if err := other.ReleaseCostBatch(ctx, kept); err != nil {
+			if err := r.store.ListAllCost(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if kept, err = other.CostBatch(ctx); err != nil || kept != nil {
-				t.Fatalf("after release %q %v", kept, err)
+			if got := take(r.store); !slices.Equal(got, []counterstore.Cost{want}) {
+				t.Fatalf("all listed: %+v", got)
 			}
-			ok, err = r.store.TakeCostBatch(ctx, "a", 3, nil, []byte("batch-3"))
-			if must(t, ok, err) {
-				t.Fatal("a number was skipped")
+
+			r.lose()
+			add("3", counterproto.Add{Key: cost, Delta: 0.5})
+			got := take(r.store)
+			if len(got) != 1 || got[0].USD != 0.5 || got[0].Source == "" || got[0].Source == source {
+				t.Fatalf("after the data was lost: %+v, was source %s", got, source)
 			}
-			ok, err = r.store.TakeCostBatch(ctx, "a", 2, []counterproto.Add{{Key: cost, Delta: 0.25}}, []byte("batch-2"))
-			if !must(t, ok, err) {
-				t.Fatal("the next batch not taken")
+		})
+	}
+}
+
+// A budget usage's spend and its unpriced requests share one hash, so a Redis holds one key
+// for it and one for each combination of cost values.
+func TestOneHashPerUsageAndPerCostCombination(t *testing.T) {
+	for name, open := range targets(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			r := open(t)
+			adds := []counterproto.Add{
+				{Key: counterproto.KeyFor("budget", "team:all", november), Delta: 1},
+				{Key: counterproto.KeyFor("budget-unpriced", "team:all", november), Delta: 1},
+				{Key: counterproto.KeyFor("cost", "llmProvider=openai", november), Delta: 1},
+				{Key: counterproto.KeyFor("cost-missing-price", "llmProvider=openai", november), Delta: 1},
+				{Key: counterproto.KeyFor("cost-usage-unavailable", "llmProvider=openai", november), Delta: 1},
+			}
+			if _, err := r.store.Sync(ctx, "engine", "1", adds, nil); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{r.prefix + "budget:team:all:2026-11-01", r.prefix + "cost:llmProvider=openai:2026-11-01"}
+			if got := sorted(r.changed()); !slices.Equal(got, want) {
+				t.Fatalf("changed %v, want %v", got, want)
+			}
+			read := []counterproto.Key{adds[1].Key, adds[3].Key, counterproto.KeyFor("budget", "other:all", november)}
+			totals, err := r.store.Sync(ctx, "engine", "", nil, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []counterproto.Total{{Key: read[0], Total: 1}, {Key: read[1], Total: 1}, {Key: read[2], Total: 0}}; !slices.Equal(totals, want) {
+				t.Fatalf("totals %+v", totals)
 			}
 		})
 	}
