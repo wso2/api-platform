@@ -97,13 +97,16 @@ anything else becomes the context, as in API-M. Imports and includes are not tou
 The rewrite edits the original bytes in place at the attribute values it matched (found via
 `xml.Decoder` offsets and a quote-aware walk of the start tag), instead of re-encoding: Go's
 encoder rewrites namespace prefixes. The gateway origin is the downstream snapshot's scheme
-plus the A2A authority rule (vhost host, request port, wildcard → request authority).
+plus the A2A authority rule (vhost host, request port, wildcard → request authority). A vhost
+that names a port (`soap.example.com:8443`) is the whole authority; an IPv6 vhost gets one pair
+of brackets. An escaped character in the advertised suffix (`%3B`, `%2F`) stays escaped.
 
 The root element is read before anything else, so a GET returning some other document (an
 XSD, an HTML page with a DOCTYPE) is forwarded untouched. For a WSDL, parsing follows
 `xxe-xml-processing.md`: a size ceiling (`maxResponseBytes`, which the controller sets to the
-router's `per_connection_buffer_limit_bytes` — the router refuses a larger response before the
-policy sees it), DOCTYPE rejected, depth 256, 2 s deadline. A description it cannot rewrite
+router's `per_connection_buffer_limit_bytes`, raised to the policy schema's 1024-byte minimum —
+the router refuses a larger response before the policy sees it), DOCTYPE rejected, depth 256,
+2 s deadline. A `206 Partial Content` response is refused: a fragment cannot be classified. A description it cannot rewrite
 safely fails with a described 502 — rendered as a SOAP Fault — rather than leaking the
 backend address; so does a document it cannot read far enough to classify (UTF-16, an
 encoding other than UTF-8/US-ASCII/ISO-8859-x/Windows-125x, or one whose prolog runs past
@@ -142,11 +145,11 @@ load.
 
 ### 3.8 Storage
 
-`soap_apis` is a new table created with `CREATE TABLE IF NOT EXISTS`. The SQLite schema stays
+`soap_apis` is a new table, a column-for-column copy of `rest_apis`. The schema files reach a
+fresh install only. A PostgreSQL or SQL Server database from an earlier release gets the table from
+the step in `gateway/migrations/storage/next/`, which the operator applies. The SQLite schema stays
 at version 6: `initSchema` runs the whole schema script against a version 6 database and after
-migrating a version 5 one, so a database from a release without SOAP support gains the table on
-startup. The PostgreSQL and SQL Server scripts create it behind their usual guards, so re-applying them
-brings an existing database up to date.
+migrating a version 5 one, so an existing SQLite database gains the table on startup.
 
 ## 4. Component walkthrough
 
@@ -198,7 +201,7 @@ backend. On GET, a successful service description is rewritten on its way back.
 - Storage/schema, registry dispatch and the role map are covered by the existing
   table-list, `TestRegistryKindsMatchDispatch` and auth-config tests.
 - Integration tests in `tests/framework` (`gateway-core` block, source builds only), against
-  the testbench `soap-backend` (port 3027):
+  the testbench `soap-backend` (port 3030):
   - `gateway/soap/deploy.feature`: create, update, labels, validation, list and get; SOAP 1.1 and 1.2
     invocation; backend Faults passed through; the trailing-slash upstream path;
     `deploymentState`.
