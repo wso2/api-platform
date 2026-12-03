@@ -15,6 +15,10 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
       control-plane: controller-manager
   replicas: {{ .Values.replicaCount }}
+  {{- with include "gateway-operator.strategy" . }}
+  strategy:
+    {{- . | nindent 4 }}
+  {{- end }}
   template:
     metadata:
       annotations:
