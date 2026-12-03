@@ -313,3 +313,19 @@ func TestStricter_OnlyTightens(t *testing.T) {
 	}
 
 }
+
+func TestHostRule_Mode(t *testing.T) {
+	var none *HostRule
+	if got := none.Mode(); got != ModeDeny {
+		t.Errorf("nil rule mode = %q, want %q", got, ModeDeny)
+	}
+	for _, mode := range []string{ModeDeny, ModeAllow} {
+		rule, err := CompileHostRule(mode, []string{`api\.example\.com`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rule.Mode(); got != mode {
+			t.Errorf("Mode() = %q, want %q", got, mode)
+		}
+	}
+}

@@ -57,6 +57,12 @@ func probeAddresses() []netip.Addr {
 		"239.255.255.255", "240.0.0.0", "255.255.255.254", "255.255.255.255", "93.184.216.34",
 		"::", "::1", "::2", "fc00::", "fdff:ffff::1", "fe00::", "fe80::1", "febf::1", "fec0::1", "feff::1",
 		"ff02::1", "ff12::1", "ff05::1", "fd00:ec2::254", "fd00:ec2::253", "2001:db8::1", "2606:4700::1",
+		// The edges of the deny and allow CIDRs of the carved policy, where a split that is off
+		// by one would leave a gap or block too much.
+		"10.19.255.255", "10.20.0.0", "10.20.255.255", "10.21.0.0", "192.168.1.9", "192.168.1.11",
+		"203.0.112.255", "203.0.113.0", "203.0.113.15", "203.0.113.16", "203.0.113.255", "203.0.114.0",
+		"fd00:0:ffff:ffff:ffff:ffff:ffff:ffff", "fd00:1::", "fd00:1:ffff:ffff:ffff:ffff:ffff:ffff", "fd00:2::",
+		"2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", "2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", "2001:db9::",
 	}
 	var out []netip.Addr
 	for _, e := range edges {

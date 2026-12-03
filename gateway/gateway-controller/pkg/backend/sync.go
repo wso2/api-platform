@@ -108,6 +108,25 @@ type Syncer struct {
 	installed map[string]*models.StoredBackend
 }
 
+// ServedRevisions returns every Backend revision the gateway may still serve, beyond what the
+// store holds now: the revisions in the last applied snapshot, which stay there after a failed
+// snapshot update, and those whose records the policy engine may hold.
+func (s *Syncer) ServedRevisions() []*models.StoredBackend {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	seen := map[string]bool{}
+	var revisions []*models.StoredBackend
+	for _, set := range []map[string]*models.StoredBackend{s.installed, s.referenced} {
+		for cluster, backend := range set {
+			if !seen[cluster] {
+				seen[cluster] = true
+				revisions = append(revisions, backend)
+			}
+		}
+	}
+	return revisions
+}
+
 // NewSyncer creates a Syncer. snapshot and publisher may be nil in tests. The publisher is bound
 // to the syncer's installed revisions, so it only ever publishes records whose clusters Envoy has.
 func NewSyncer(db storage.BackendStorage, store MemoryStore, snapshot SnapshotUpdater, publisher *Publisher, logger *slog.Logger) *Syncer {
@@ -303,7 +322,9 @@ func (s *Syncer) HandleBackendEvent(event eventhub.Event) {
 // applyUpsert stores the Backend and pushes a snapshot with its new revision's cluster, next to
 // the previous revision's, which the published record still names. Once that snapshot is applied
 // the new revision is installed and its record published; then the previous cluster is released.
-// If the snapshot update fails, the previous revision stays installed and keeps its record.
+// If the snapshot update fails, the previous revision stays installed and keeps its record, and
+// the records are still reconciled: a Backend replaced under the same name (a new UUID) loses the
+// old one's record, while its own record waits for its cluster to be installed.
 func (s *Syncer) applyUpsert(uuid, correlationID string) {
 	backend, err := s.db.GetBackend(uuid)
 	if err != nil {
@@ -327,6 +348,8 @@ func (s *Syncer) applyUpsert(uuid, correlationID string) {
 	if !s.updateSnapshot(correlationID) {
 		s.logger.Error("Failed to update xDS snapshot for backend change; its previous revision stays in service",
 			slog.String("name", backend.GetHandle()))
+		// No cluster is released: the snapshot that would drop them is the one that failed.
+		s.publish(correlationID)
 		return
 	}
 	if s.publish(correlationID) {

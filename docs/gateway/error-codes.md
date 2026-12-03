@@ -94,19 +94,26 @@ arrived, rather than arrived and failed. Both are opaque 500s to the caller.
 
 `905008` is a `503` with the body
 `{"error":"Service Unavailable","message":"The request could not be processed.","error_id":"<id>"}`.
-The engine answers it for a fixed `targetUpstream`, or an API's own `upstream.main.ref` or
-`upstream.sandbox.ref`, that names neither one of the API's upstream definitions nor a Backend on
-the gateway (for example a Backend not created yet), a Backend removed while the request was in
-flight, a Backend that moved to a new revision after a policy checked it (for example against a
-dynamic-endpoint's `availableBackends`), which the log marks with
-`revision_changed=true`, a templated Backend routed to without a valid key, which the log marks
-with `key_rejected=true`, and a templated Backend whose key expands its host to a hostname the
-network access control denies, which the log marks with `host_refused=true`. The request fails closed rather than falling back to the API's
-own upstream, and the gateway doesn't retry it. Subsequent requests succeed once the Backend
-exists on the gateway that serves them, with no change to the API, provided that a Backend
-chosen through `availableBackends` is still on the list; one that isn't gets dynamic-endpoint's
-answer for a value that names no allowed Backend. The Backend name goes to
-the log under the `x-error-id`, never to the caller.
+The engine answers it when it would route the request to:
+
+- a fixed `targetUpstream`, or an API's own `upstream.main.ref` or `upstream.sandbox.ref`, that
+  names neither one of the API's upstream definitions nor a Backend on the gateway (for example
+  a Backend not created yet);
+- a Backend removed while the request was in flight;
+- a Backend that moved to a new revision after a policy checked it (for example against a
+  dynamic-endpoint's `availableBackends`) or, for an API's own upstream, after the request's
+  policies saw it as the default upstream. The log marks it with `revision_changed=true`;
+- a templated Backend without a valid key. The log marks it with `key_rejected=true`;
+- a templated Backend whose key expands its host to a hostname the network access control
+  denies. The log marks it with `host_refused=true`.
+
+The request fails closed rather than falling back to the API's own upstream, and the gateway
+doesn't retry it. Later requests succeed with no change to the API once the cause is gone: the
+Backend exists on the gateway that serves them, a templated Backend gets a valid key, and that
+key expands its host to a hostname the network access control allows. A Backend chosen through
+`availableBackends` must also still be on the list; one that isn't gets dynamic-endpoint's
+answer for a value that names no allowed Backend. The Backend name goes to the log under the
+`x-error-id`, never to the caller.
 
 dynamic-endpoint answers every request it can't route with the same `503` and the body
 `{"error":"Service Unavailable","message":"The request could not be processed."}`, and records
