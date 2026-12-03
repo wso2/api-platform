@@ -123,10 +123,12 @@ a templated Backend without a valid key. The caller can't tell these apart, or t
 engine's own `905008`, so it can't probe which Backends exist.
 
 `905008` covers the decision the policy engine makes. Once it has answered, Envoy routes the
-request to the cluster it named. After a Backend update, the gateway removes the previous
-revision's cluster as soon as the policy engine holds the new record. A request the engine routed
-to that cluster just before can reach Envoy just after, in a window of milliseconds. Envoy then
-answers with its own `503` (response flag `NC`, no cluster), without a `905008` body.
+request to the cluster it named. A Backend update sends Envoy the new revision's cluster, then
+sends the policy engine the new record, then removes the previous cluster. The gateway doesn't
+wait for Envoy or the policy engine to apply one step before sending the next. So a request can
+name a cluster Envoy doesn't hold yet, or one it has already removed. Envoy then answers with its
+own `503` (response flag `NC`, no cluster), without a `905008` body. How long this can last
+depends on how quickly Envoy and the policy engine apply configuration.
 
 A templated Backend's host is resolved per request. When it does not resolve, or resolves only to
 addresses the gateway's network access control refuses, the router answers `503`, and fault
