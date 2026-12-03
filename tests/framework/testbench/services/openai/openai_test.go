@@ -19,6 +19,7 @@
 package openai
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -398,6 +401,138 @@ func TestScriptedRequestsThatScriptNothingAreRejected(t *testing.T) {
 			require.Contains(t, rec.Body.String(), tc.reason)
 		})
 	}
+}
+
+// timedFlushRecorder records when each flush happened and how much of the body was written by then.
+type timedFlushRecorder struct {
+	*httptest.ResponseRecorder
+	start   time.Time
+	flushes []timedFlush
+}
+
+type timedFlush struct {
+	after time.Duration
+	bytes int
+}
+
+func (r *timedFlushRecorder) Flush() {
+	r.flushes = append(r.flushes, timedFlush{after: time.Since(r.start), bytes: r.Body.Len()})
+	r.ResponseRecorder.Flush()
+}
+
+// sendTimed sends a scripted request and reports how long the handler took. Call it inside a
+// synctest bubble, where pauses take no real time and are exact.
+func sendTimed(ctx context.Context, reply string) (*timedFlushRecorder, time.Duration) {
+	rec := &timedFlushRecorder{ResponseRecorder: httptest.NewRecorder(), start: time.Now()}
+	New().Handler().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost,
+		"/scripted/chat/completions", strings.NewReader(`{"x_testbench_reply":`+reply+`}`)))
+	return rec, time.Since(rec.start)
+}
+
+func TestScriptedEventDelayPausesOnlyBetweenEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		event := len(`data: {"a":1}` + "\n\n")
+		rec, took := sendTimed(t.Context(), `{"eventDelayMs":300,"events":[{"a":1},{"a":2},{"a":3}]}`)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+		require.Equal(t, "true", rec.Header().Get(ScriptedHeader))
+		require.Equal(t, "300", rec.Header().Get(ScriptedEventDelayHeader))
+		require.Equal(t, []timedFlush{
+			{after: 0, bytes: event},
+			{after: 300 * time.Millisecond, bytes: 2 * event},
+			{after: 600 * time.Millisecond, bytes: 3 * event},
+		}, rec.flushes)
+		require.Equal(t, 600*time.Millisecond, took, "no pause after the last event")
+	})
+}
+
+func TestScriptedEventDelayChangesOnlyTheTimingAndItsHeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const events = `"events":[{"a":1},"data: not json","data: [DONE]"]`
+		plain, plainTook := sendTimed(t.Context(), `{`+events+`}`)
+		null, nullTook := sendTimed(t.Context(), `{"eventDelayMs":null,`+events+`}`)
+		paused, _ := sendTimed(t.Context(), `{"eventDelayMs":5,`+events+`}`)
+
+		require.Zero(t, plainTook)
+		require.Zero(t, nullTook, "null is the same as leaving the field out")
+		require.NotContains(t, plain.Header(), ScriptedEventDelayHeader)
+		require.Equal(t, plain.Header(), null.Header())
+		require.Equal(t, plain.Body.String(), null.Body.String())
+		require.Equal(t, plain.Body.String(), paused.Body.String())
+
+		require.Equal(t, "5", paused.Header().Get(ScriptedEventDelayHeader))
+		paused.Header().Del(ScriptedEventDelayHeader)
+		require.Equal(t, plain.Header(), paused.Header())
+	})
+}
+
+func TestScriptedEventDelayAcceptsEventStreamsUpToTheLimit(t *testing.T) {
+	cases := map[string]struct {
+		reply string
+		took  time.Duration
+	}{
+		"shortest":                 {`{"eventDelayMs":1,"events":[{},{}]}`, time.Millisecond},
+		"one longest pause":        {`{"eventDelayMs":10000,"events":[{},{}]}`, maxEventDelay},
+		"two pauses at the limit":  {`{"eventDelayMs":5000,"events":[{},{},{}]}`, maxEventDelay},
+		"three rounded down":       {`{"eventDelayMs":3333,"events":[{},{},{},{}]}`, 9999 * time.Millisecond},
+		"explicit content type":    {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-stream"}`, time.Millisecond},
+		"content type with params": {`{"eventDelayMs":1,"events":[{},{}],"contentType":"Text/Event-Stream; charset=utf-8"}`, time.Millisecond},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec, took := sendTimed(t.Context(), tc.reply)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, tc.took, took)
+			})
+		})
+	}
+}
+
+func TestScriptedEventDelayIsRefusedWhereItCannotPause(t *testing.T) {
+	const tooFew, notStream = "needs at least two events", "needs a text/event-stream reply"
+	const limit = "must be at least 1, and the pauses together at most 10000 ms"
+	cases := map[string]struct{ reply, reason string }{
+		"body":                  {`{"eventDelayMs":1,"body":{}}`, tooFew},
+		"raw":                   {`{"eventDelayMs":1,"raw":"hi"}`, tooFew},
+		"no events":             {`{"eventDelayMs":1,"events":[]}`, tooFew},
+		"one event":             {`{"eventDelayMs":1,"events":[{}]}`, tooFew},
+		"json content type":     {`{"eventDelayMs":1,"events":[{},{}],"contentType":"application/json"}`, notStream},
+		"similar content type":  {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-streams"}`, notStream},
+		"invalid content type":  {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-stream; ="}`, notStream},
+		"zero":                  {`{"eventDelayMs":0,"events":[{},{}]}`, limit},
+		"negative":              {`{"eventDelayMs":-1,"events":[{},{}]}`, limit},
+		"one pause too long":    {`{"eventDelayMs":10001,"events":[{},{}]}`, limit},
+		"two pauses too long":   {`{"eventDelayMs":5001,"events":[{},{},{}]}`, limit},
+		"three pauses too long": {`{"eventDelayMs":3334,"events":[{},{},{},{}]}`, limit},
+		"largest integer":       {`{"eventDelayMs":9223372036854775807,"events":[{},{},{}]}`, limit},
+		"too large to read":     {`{"eventDelayMs":9223372036854775808,"events":[{},{}]}`, "cannot unmarshal number"},
+		"fraction":              {`{"eventDelayMs":1.5,"events":[{},{}]}`, "cannot unmarshal number"},
+		"text":                  {`{"eventDelayMs":"1","events":[{},{}]}`, "cannot unmarshal string"},
+		"null event":            {`{"eventDelayMs":1,"events":[{},null]}`, "scripted event 1 is null"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec, took := sendTimed(t.Context(), tc.reply)
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Contains(t, rec.Body.String(), tc.reason)
+				require.NotContains(t, rec.Header(), ScriptedHeader)
+				require.NotContains(t, rec.Header(), ScriptedEventDelayHeader)
+				require.Zero(t, took, "a refused request is answered at once")
+			})
+		})
+	}
+}
+
+func TestScriptedEventDelayStopsWhenTheCallerDisconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 450*time.Millisecond)
+		defer cancel()
+		rec, took := sendTimed(ctx, `{"eventDelayMs":300,"events":[{"a":1},{"a":2},{"a":3}]}`)
+		require.Equal(t, 450*time.Millisecond, took, "the second pause ends with the request")
+		require.Equal(t, "data: {\"a\":1}\n\ndata: {\"a\":2}\n\n", rec.Body.String())
+	})
 }
 
 func TestScriptedReplyIsIgnoredOutsideThePrefix(t *testing.T) {

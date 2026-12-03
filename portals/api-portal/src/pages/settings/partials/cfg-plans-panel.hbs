@@ -18,6 +18,7 @@
             <thead>
               <tr>
                 <th>Name</th>
+                <th>Handle</th>
                 <th>Conditions</th>
                 <th>Pricing</th>
                 <th style="width:90px;"></th>
@@ -41,6 +42,7 @@
                   {{!-- One line; settings-plans.js adds the full text as a hover title only when it is cut. --}}
                   {{#if description}}<div class="cfg-plan-desc">{{description}}</div>{{/if}}
                 </td>
+                <td><span class="cfg-name-chip">{{planId}}</span></td>
                 <td>
                   {{#if conditionChips.length}}
                   <div class="cfg-cond-chips">
@@ -94,7 +96,7 @@
               </tr>
               {{/orgPlans}}
               {{#unless orgPlans.length}}
-              <tr><td colspan="4" class="cfg-tbl-empty">No subscription plans yet. Add one to get started.</td></tr>
+              <tr><td colspan="5" class="cfg-tbl-empty">No subscription plans yet. Add one to get started.</td></tr>
               {{/unless}}
             </tbody>
           </table>
