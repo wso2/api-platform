@@ -3,6 +3,8 @@
 # extracted directory. See README.md.
 #
 # The binary uses cgo, so a different base image must be glibc-based (not Alpine).
+# The setup steps use apt-get, groupadd and useradd (Debian or Ubuntu); on another
+# base, replace them with that base's package and account commands.
 ARG BASE_IMAGE=ubuntu:24.04
 ARG PORT=9243
 
@@ -52,6 +54,9 @@ ARG EXPERIMENTAL=false
 ARG USERNAME=wso2
 ARG USER_UID=10001
 ARG USER_GID=$USER_UID
+# Root for the setup steps; some base images default to a non-root user. The
+# image runs as $USERNAME (USER below).
+USER 0
 
 RUN case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac && \
     apt-get update && apt-get upgrade -y && \
