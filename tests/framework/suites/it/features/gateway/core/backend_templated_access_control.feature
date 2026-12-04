@@ -82,17 +82,32 @@ Feature: Network access control for templated Backends
       """
       """
 
+    # The key "missing" expands it to a permitted name that doesn't resolve. The router answers
+    # with its own DNS failure, the answer only the templated Backend's cluster gives: a request
+    # the policy left on the API's own upstream would get "no healthy upstream" from it instead.
+    # A failed lookup drops no address, so the router's count of addresses its DNS cache dropped
+    # is still unused; usedonly lists a counter only once it has counted something.
+    When I set header "env" to "missing"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "DNS resolution failure" with body:
+      """
+      """
+    When I send a "GET" request to the "envoy-admin" service at "/stats?filter=dns_address_filter_out&usedonly"
+    Then the response status code should be 200
+    And the response body should not contain "dns_address_filter_out"
+
     # The key "dev" expands it to env-dev.testbench, a permitted name whose only address is
-    # private. The router's DNS cache drops that address, so the request never reaches the
-    # testbench, and the router answers with its own DNS failure. Only the templated Backend's
-    # cluster answers that way: a request the policy left on the API's own upstream would get
-    # "no healthy upstream" from it instead.
+    # private. The router resolves it and its DNS cache drops that address, so the request never
+    # reaches the testbench: the same DNS failure as above, but now the router has counted a
+    # dropped address.
     When I set header "env" to "dev"
     And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "DNS resolution failure" with body:
       """
       """
     Then the response body should not contain "env-dev.testbench"
     And the response body should not contain "The request could not be processed."
+    When I send a "GET" request to the "envoy-admin" service at "/stats?filter=dns_address_filter_out&usedonly"
+    Then the response status code should be 200
+    And the response body should contain "dns_address_filter_out: "
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
