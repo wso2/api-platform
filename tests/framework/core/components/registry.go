@@ -33,7 +33,9 @@ func NewRegistry() *Registry {
 	return &Registry{byName: make(map[string]*Definition)}
 }
 
-// Register validates and adds a definition.
+// Register validates and adds a definition. Its alias and extra aliases must not be used by a
+// registered component: two containers answering to one name on a shared network would let that
+// name resolve to either of them.
 func (r *Registry) Register(d *Definition) error {
 	if d == nil {
 		return fmt.Errorf("registry: cannot register a nil definition")
@@ -47,8 +49,29 @@ func (r *Registry) Register(d *Definition) error {
 	if _, exists := r.byName[d.Name]; exists {
 		return fmt.Errorf("registry: %s is already registered", d)
 	}
+	if err := r.checkAliasesFree(d); err != nil {
+		return err
+	}
 	r.byName[d.Name] = d
 	return nil
+}
+
+// checkAliasesFree reports every alias of d, primary or extra, that a registered component
+// already uses as its alias or as one of its extra aliases.
+func (r *Registry) checkAliasesFree(d *Definition) error {
+	owners := make(map[string]string)
+	for _, name := range r.Names() {
+		for _, alias := range r.byName[name].aliases() {
+			owners[alias] = name
+		}
+	}
+	var errs errorList
+	for _, alias := range d.aliases() {
+		if owner, taken := owners[alias]; taken {
+			errs.addf("registry: %s: alias %q is already used by component %q", d, alias, owner)
+		}
+	}
+	return errs.err()
 }
 
 // MustRegister registers definitions and panics on failure.
@@ -182,4 +205,9 @@ func joinPath(path []string) string {
 		out += " -> " + p
 	}
 	return out
+}
+
+// aliases are the names d answers to on its networks: its alias, then its extra aliases.
+func (d *Definition) aliases() []string {
+	return append([]string{d.Alias}, d.ExtraAliases...)
 }
