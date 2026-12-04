@@ -24,7 +24,6 @@ package counters
 
 import (
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -50,15 +49,6 @@ const maxBatch = 500
 // is never above the real one.
 const keepIdleTotalsFor = 32 * 24 * time.Hour
 
-// route is a way counters are synced. A report is made for one route and only ever sent
-// on it, so nothing is counted on both.
-type route int
-
-const (
-	viaController route = iota
-	viaRedis
-)
-
 // report is adds sent and not yet counted; it is sent again as it is until it is.
 type report struct {
 	id   string
@@ -72,9 +62,6 @@ type entry struct {
 	synced bool
 	// pending holds adds not yet in a report.
 	pending float64
-	// inRedis is the total last read from Redis; readFromRedis is false until one is.
-	inRedis       float64
-	readFromRedis bool
 	// expiresAt is pushed forward on every use; past it, with nothing left to report,
 	// the counter is no longer synced. Its last total is kept while its window can still
 	// be current (keepIdleTotalsFor); then it is forgotten.
@@ -89,11 +76,8 @@ type Service struct {
 	idleTimeout time.Duration
 	seq         uint64
 	entries     map[sdkcounters.Key]*entry
-	// direct is true while counters are synced with Redis rather than through the
-	// controller. New adds and reads go that way only.
-	direct bool
-	// sent holds, for each route, its report not yet counted.
-	sent [2]*report
+	// sent is the report not yet counted.
+	sent *report
 	now  func() time.Time
 	// used is closed when a policy first uses a counter: until then there is nothing to
 	// sync and the engine does not connect to anything.
@@ -151,82 +135,21 @@ func (s *Service) Total(key sdkcounters.Key) (float64, bool) {
 	defer s.mu.Unlock()
 	e := s.use(key)
 	total := e.total + e.pending
-	for _, r := range s.sent {
-		if r != nil {
-			total += r.adds[key]
-		}
+	if s.sent != nil {
+		total += s.sent.adds[key]
 	}
 	return total, e.synced
 }
 
-// Forget drops the counters of namespace whose IDs start with idPrefix: their totals,
-// adds not yet reported and adds in reports not yet counted. The controller clears them in
-// the store when their budget is deleted; a budget made again under the same name then
-// starts from nothing here too. Dropping from a sent report is safe: the store applies a
-// report once, so whether it was applied or not, nothing is counted twice.
-func (s *Service) Forget(namespace, idPrefix string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	matches := func(key sdkcounters.Key) bool {
-		return key.Namespace == namespace && strings.HasPrefix(key.ID, idPrefix)
-	}
-	for key := range s.entries {
-		if matches(key) {
-			delete(s.entries, key)
-		}
-	}
-	for rt, r := range s.sent {
-		if r == nil {
-			continue
-		}
-		for key := range r.adds {
-			if matches(key) {
-				delete(r.adds, key)
-			}
-		}
-		if len(r.adds) == 0 {
-			s.sent[rt] = nil
-		}
-	}
-}
-
-// setDirect moves new adds and reads to Redis, or back to the controller.
-func (s *Service) setDirect(direct bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.direct = direct
-}
-
-// controllerNeeded reports whether there is anything to sync through the controller: all
-// counters while they are not synced with Redis, otherwise a report it has not counted.
-func (s *Service) controllerNeeded() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.direct || s.sent[viaController] != nil
-}
-
-// isDirect reports whether counters are synced with Redis.
-func (s *Service) isDirect() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.direct
-}
-
-// active reports whether new adds and reads go by rt. Callers hold mu.
-func (s *Service) active(rt route) bool {
-	return s.direct == (rt == viaRedis)
-}
-
-// batches lists the counters to sync by rt now, a request's worth at a time. Those of the
-// route's report not yet counted come first, on their own, so that it is sent again as it
-// was; a route not in use has only that. Counters past their expiry with nothing left to
-// report are no longer synced: their last total is kept for the rest of their window, and
-// the rest are forgotten.
-func (s *Service) batches(rt route) [][]sdkcounters.Key {
+// batches lists the counters to sync now, a request's worth at a time. Those of the
+// report not yet counted come first, on their own, so that it is sent again as it was.
+// Counters past their expiry with nothing left to report are no longer synced: their last
+// total is kept for the rest of their window, and the rest are forgotten.
+func (s *Service) batches() [][]sdkcounters.Key {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	r := s.sent[rt]
+	r := s.sent
 	var again, others []sdkcounters.Key
 	if r != nil {
 		for key := range r.adds {
@@ -252,9 +175,6 @@ func (s *Service) batches(rt route) [][]sdkcounters.Key {
 	if len(again) > 0 {
 		batches = append(batches, again)
 	}
-	if !s.active(rt) {
-		return batches
-	}
 	for len(others) > 0 {
 		n := min(maxBatch, len(others))
 		batches = append(batches, others[:n])
@@ -263,15 +183,14 @@ func (s *Service) batches(rt route) [][]sdkcounters.Key {
 	return batches
 }
 
-// request builds the request for one batch sent by rt: the amounts of the route's report
-// not yet counted, or of a new report made from the batch's pending adds, and the batch's
-// other counters to be read. A report is sent again under its ID until it is counted; a
-// request that only reads gets an ID of its own.
-func (s *Service) request(rt route, keys []sdkcounters.Key) *counterproto.SyncRequest {
+// request builds the request for one batch: the amounts of the report not yet counted, or
+// of a new report made from the batch's pending adds, and the batch's other counters to be
+// read. A report is sent again under its ID until it is counted; a request that only reads
+// gets an ID of its own.
+func (s *Service) request(keys []sdkcounters.Key) *counterproto.SyncRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	active := s.active(rt)
-	if s.sent[rt] == nil && active {
+	if s.sent == nil {
 		adds := map[sdkcounters.Key]float64{}
 		for _, key := range keys {
 			if e := s.entries[key]; e != nil && e.pending != 0 {
@@ -279,38 +198,26 @@ func (s *Service) request(rt route, keys []sdkcounters.Key) *counterproto.SyncRe
 			}
 		}
 		if len(adds) > 0 {
-			s.sent[rt] = &report{id: s.nextID(), adds: adds}
+			s.sent = &report{id: s.nextID(), adds: adds}
 		}
 	}
-	r := s.sent[rt]
+	r := s.sent
 	req := &counterproto.SyncRequest{Counters: map[string]counterproto.Counter{}}
 	add := func(key sdkcounters.Key, delta float64) {
-		counter := counterproto.Counter{Add: delta}
-		// While Redis cannot be reached from here: the controller starts from this if it
-		// cannot reach it either.
-		if e := s.entries[key]; rt == viaController && !s.direct && e != nil && e.readFromRedis {
-			total := e.inRedis
-			counter.InRedis = &total
-		}
-		req.Counters[wire(key).Text()] = counter
+		req.Counters[wire(key).Text()] = counterproto.Counter{Add: delta}
 	}
 	if r != nil {
 		for key, delta := range r.adds {
 			add(key, delta)
 		}
 	}
-	if active {
-		for _, key := range keys {
-			if s.entries[key] == nil { // forgotten since the batch was listed
+	for _, key := range keys {
+		if r != nil {
+			if _, sent := r.adds[key]; sent {
 				continue
 			}
-			if r != nil {
-				if _, sent := r.adds[key]; sent {
-					continue
-				}
-			}
-			add(key, 0)
 		}
+		add(key, 0)
 	}
 	if r != nil {
 		req.ID = r.id
@@ -326,36 +233,30 @@ func (s *Service) nextID() string {
 	return s.source + "/" + strconv.FormatUint(s.seq, 10)
 }
 
-// apply takes in a response received by rt: a counted report, and, while the route is in
-// use, the totals of the counters still in use. It reports whether the next batch can be
-// sent: false when the store failed or the report is still not counted.
-func (s *Service) apply(rt route, resp *counterproto.SyncResponse) bool {
+// apply takes in a response: a counted report, and the totals of the counters still in
+// use. It reports whether the next batch can be sent: false when the store failed or the
+// report is still not counted.
+func (s *Service) apply(resp *counterproto.SyncResponse) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !resp.OK {
 		return false // the store failed; the report is sent again
 	}
-	if r := s.sent[rt]; r != nil && resp.ID == r.id {
-		s.sent[rt] = nil
+	if r := s.sent; r != nil && resp.ID == r.id {
+		s.sent = nil
 	}
 	// Totals apply on every sync, with adds or without, so an engine that has nothing
-	// to report still sees what other gateways spend. Those of a route no longer in use
-	// are left alone: the one in use knows better.
-	if s.active(rt) {
-		for text, total := range resp.Totals {
-			key, ok := counterproto.ParseKey(text)
-			if !ok {
-				continue
-			}
-			if e := s.entries[local(key)]; e != nil {
-				e.total, e.synced = total, true
-				if rt == viaRedis {
-					e.inRedis, e.readFromRedis = total, true
-				}
-			}
+	// to report still sees what other gateways spend.
+	for text, total := range resp.Totals {
+		key, ok := counterproto.ParseKey(text)
+		if !ok {
+			continue
+		}
+		if e := s.entries[local(key)]; e != nil {
+			e.total, e.synced = total, true
 		}
 	}
-	return s.sent[rt] == nil
+	return s.sent == nil
 }
 
 // normalize makes keys that name the same window equal.

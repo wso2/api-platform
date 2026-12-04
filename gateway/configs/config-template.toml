@@ -1015,14 +1015,14 @@ max_body_bytes = 16777216
 # =============================================================================
 # Budget spend and AI cost are counted in the shared counters ([counters]). With Redis, AI
 # cost is kept there as running totals, and the gateway-controllers sharing it send them.
-# Without Redis, or while a policy engine cannot reach it, the gateway-controller keeps the
-# totals only in process memory (never in its database): a crash, or a stop while the
-# control plane is unreachable, loses what was not sent. Either way the totals that changed
-# go over the control-plane connection about every second (at most 500 rows a message),
-# and all of them again on every (re)connect. Nothing is acknowledged: the control plane
-# keeps the higher total of each source and adds the sources up. In memory, a warning
-# appears once a minute while 100000 totals or more wait, and a graceful stop sends the
-# changed ones first. Without a control plane token, nothing is sent.
+# Without Redis, the gateway-controller keeps the totals only in process memory (never in
+# its database): a crash, or a stop while the control plane is unreachable, loses what was
+# not sent. Either way the totals that changed go over the control-plane connection about
+# every second (at most 500 rows a message), and all of them again on every (re)connect.
+# Nothing is acknowledged: the control plane keeps the higher total of each source and
+# adds the sources up. In memory, a warning appears once a minute while 100000 totals or
+# more wait, and a graceful stop sends the changed ones first. Without a control plane
+# token, nothing is sent.
 [ai_cost_management.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,
@@ -1049,9 +1049,9 @@ retention = "960h"
 # totals fresh across pauses in traffic; shorter means fewer reads (policy engine).
 idle_timeout = "10m"
 
-# Without Redis, or while it cannot be reached, the sync goes over a stream to the
-# gateway-controller on the xDS server, with the timeouts, reconnect delays (at most 5m)
-# and TLS identity of [policy_engine.xds] above (policy engine).
+# Without Redis, the sync goes over a stream to the gateway-controller on the xDS server,
+# with the timeouts, reconnect delays (at most 5m) and TLS identity of [policy_engine.xds]
+# above (policy engine).
 [counters.sync]
 # How often spend is reported and totals are read. Shorter means other gateways see spend
 # sooner, so a budget is overspent less, at the cost of more requests to Redis or the
@@ -1063,7 +1063,7 @@ interval = "1s"
 # own policy engines and lost on restart. With Redis (or Valkey), every gateway sharing it
 # sees the same totals. Policy engines and gateway-controllers both connect, with these
 # settings. Unsent AI cost waits there: keep persistence on and eviction off.
-# Counters are keyed by budget name under key_prefix. Gateways of one organization share a
+# Counters are keyed by budget key under key_prefix. Gateways of one organization share a
 # prefix; gateways of different organizations must not share a Redis with the same prefix
 # (the same budget name would add up across them), so give each organization its own.
 # The braces of the default prefix keep every key in one Redis Cluster slot.
@@ -1076,9 +1076,9 @@ key_prefix = "{apip}:"
 tls = false
 dial_timeout = "5s"
 
-# Reconnect while Redis cannot be reached, at start or later. Meanwhile policy engines sync
-# through the gateway-controller, and a controller that cannot reach Redis either counts in
-# memory and adds that to Redis once it is back. The wait starts at initial_duration and is
+# Reconnect while Redis cannot be reached, at start or later. Meanwhile each policy engine
+# keeps what it counts and adds it once Redis is back; a restart loses it, and an engine
+# starting then counts budgets from zero. The wait starts at initial_duration and is
 # multiplied by progression_factor after every attempt, up to max_duration.
 [counters.redis.retry_config]
 # Wait before the first attempt

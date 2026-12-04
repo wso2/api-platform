@@ -40,9 +40,10 @@ func init() {
 }
 
 // Syncer keeps a Service in step with the shared store: every Interval it syncs the
-// counters in use, a batch at a time. With Redis set up and reachable it writes and reads
-// Redis itself (redis.go); otherwise it sends them to the controller, a request and its
-// response per batch, on a long-lived stream, reconnecting with backoff when it breaks.
+// counters in use, a batch at a time. With Redis set up it writes and reads Redis itself
+// (redis.go), keeping what it cannot send until Redis answers. Without Redis it sends the
+// counters to the controller, a request and its response per batch, on a long-lived
+// stream, reconnecting with backoff when it breaks.
 type Syncer struct {
 	Service       *Service
 	ServerAddress string
@@ -50,10 +51,10 @@ type Syncer struct {
 	// files rotated on disk are picked up on reconnect, as the xDS stream does.
 	Credentials func() (credentials.TransportCredentials, error)
 	Interval    time.Duration
-	// Redis connects to the Redis counters are synced with while it can be reached; nil
-	// when none is set up ([counters.redis]).
+	// Redis connects to the Redis counters are synced with; nil when none is set up
+	// ([counters.redis]).
 	Redis func(ctx context.Context) (RedisStore, error)
-	// RedisRetry is the wait between attempts to get back to Redis.
+	// RedisRetry is the wait between attempts to reach Redis again.
 	RedisRetry counterstore.RetryConfig
 	// ConnectTimeout bounds opening the connection; 0 does not wait for it.
 	ConnectTimeout time.Duration
@@ -77,22 +78,14 @@ func (s *Syncer) Run(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
-	if s.Redis == nil {
-		s.runStream(ctx)
+	if s.Redis != nil {
+		s.runRedis(ctx)
 		return
 	}
-	// Redis first: the controller is only connected to while Redis cannot be used.
-	s.Service.setDirect(true)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.runStream(ctx)
-	}()
-	s.runRedis(ctx)
-	<-done
+	s.runStream(ctx)
 }
 
-// runStream syncs through the controller whenever something is to go that way.
+// runStream syncs through the controller.
 func (s *Syncer) runStream(ctx context.Context) {
 	initial := s.InitialBackoff
 	if initial <= 0 {
@@ -100,20 +93,9 @@ func (s *Syncer) runStream(ctx context.Context) {
 	}
 	backoff := initial
 	for ctx.Err() == nil {
-		if !s.Service.controllerNeeded() {
-			backoff = initial
-			select {
-			case <-ctx.Done():
-			case <-time.After(s.Interval):
-			}
-			continue
-		}
 		synced, err := s.stream(ctx)
 		if ctx.Err() != nil {
 			return
-		}
-		if err == nil {
-			continue // nothing left for the controller
 		}
 		if synced {
 			// The stream worked before it broke: reconnect quickly, not after the
@@ -143,9 +125,8 @@ func withJitter(d time.Duration) time.Duration {
 	return d
 }
 
-// stream opens one stream and syncs on it until it fails, or until nothing is left for
-// the controller (err is then nil). synced reports whether at least one sync succeeded on
-// it.
+// stream opens one stream and syncs on it until it fails. synced reports whether at least
+// one sync succeeded on it.
 func (s *Syncer) stream(ctx context.Context) (synced bool, err error) {
 	creds, err := s.Credentials()
 	if err != nil {
@@ -181,9 +162,6 @@ func (s *Syncer) stream(ctx context.Context) (synced bool, err error) {
 			return synced, err
 		}
 		synced = true
-		if !s.Service.controllerNeeded() {
-			return synced, nil
-		}
 		select {
 		case <-ctx.Done():
 			return synced, ctx.Err()
@@ -211,16 +189,13 @@ func (s *Syncer) connect(ctx context.Context, conn *grpc.ClientConn) error {
 // syncOnce syncs the counters in use, one batch after another. A policy engine whose
 // routes use no counters (no budgets) sends nothing.
 func (s *Syncer) syncOnce(stream grpc.ClientStream) error {
-	for _, keys := range s.Service.batches(viaController) {
-		req := s.Service.request(viaController, keys)
-		if len(req.Counters) == 0 {
-			continue // every counter of the batch was forgotten meanwhile
-		}
+	for _, keys := range s.Service.batches() {
+		req := s.Service.request(keys)
 		resp, err := s.exchange(stream, req)
 		if err != nil {
 			return err
 		}
-		if !s.Service.apply(viaController, resp) {
+		if !s.Service.apply(resp) {
 			return nil // the rest waits for the next sync
 		}
 	}

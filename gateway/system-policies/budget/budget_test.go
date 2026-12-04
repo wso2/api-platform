@@ -878,9 +878,9 @@ func TestExpressionCostIsLimited(t *testing.T) {
 	}
 }
 
-// A budget deleted, or made again under its name (a new UUID), starts from nothing; one
-// that is only changed keeps its spend.
-func TestDeletedBudgetSpendIsForgotten(t *testing.T) {
+// A budget that is changed, withdrawn (disabled or deleted) or made again under its name
+// (a new UUID) keeps its spend.
+func TestSpendIsKeptWhenABudgetIsWithdrawnOrMadeAgain(t *testing.T) {
 	team := func(id, amount string) map[string]any {
 		return budgetBody("team", id, amount, "day", "allow", allProviders, nil)
 	}
@@ -889,9 +889,6 @@ func TestDeletedBudgetSpendIsForgotten(t *testing.T) {
 		return p.tracker.spentIn(spendKey{"team", sharedUsage, periodStart(periodDay, wednesdayNoon)})
 	}
 	send(t, p, call{provider: "openai"}, "4.0")
-	if spent() != 4 {
-		t.Fatalf("spent %v, want 4", spent())
-	}
 
 	source.set(team(testBudgetUUID, "20")) // updated: same UUID
 	send(t, p, call{provider: "openai"}, "1.0")
@@ -901,42 +898,60 @@ func TestDeletedBudgetSpendIsForgotten(t *testing.T) {
 
 	source.set(team(otherUUID, "20")) // deleted and made again
 	send(t, p, call{provider: "openai"}, "1.0")
-	if spent() != 1 {
-		t.Fatalf("after it was made again spent %v, want 1", spent())
+	if spent() != 6 {
+		t.Fatalf("after it was made again spent %v, want 6", spent())
 	}
 
-	source.set() // deleted
+	source.set() // disabled or deleted
 	send(t, p, call{provider: "openai"}, "")
 	source.set(team(otherUUID, "20"))
 	send(t, p, call{provider: "openai"}, "2.0")
-	if spent() != 2 {
-		t.Fatalf("after delete and create spent %v, want 2", spent())
+	if spent() != 8 {
+		t.Fatalf("after it was withdrawn and published again spent %v, want 8", spent())
 	}
 }
 
-// A request admitted before its budget was deleted is not charged when it ends: the
-// gateway-controller has cleared the name's spend, and a late charge would bring it back
-// for a budget made again under the name.
-func TestARequestEndingAfterItsBudgetWasDeletedIsNotCharged(t *testing.T) {
-	team := func(id string) map[string]any {
-		return budgetBody("team", id, "10", "day", "allow", allProviders, nil)
-	}
-	p, source, _ := testPolicy(t, team(testBudgetUUID))
+// A request admitted before its budget was deleted is still charged when it ends: the cost
+// was incurred.
+func TestARequestEndingAfterItsBudgetWasDeletedIsCharged(t *testing.T) {
+	p, source, _ := testPolicy(t, budgetBody("team", testBudgetUUID, "10", "day", "allow", allProviders, nil))
 	key := spendKey{"team", sharedUsage, periodStart(periodDay, wednesdayNoon)}
 
 	req := call{provider: "openai"}.context()
-	p.OnRequestHeaders(context.Background(), req, nil) // admitted under the first budget
-	source.set(team(otherUUID))                        // deleted and made again meanwhile
+	p.OnRequestHeaders(context.Background(), req, nil)
+	source.set() // deleted meanwhile
 	req.Metadata[metadataLLMCost] = "3"
 	req.Metadata[metadataLLMCostStatus] = costStatusCalculated
 	p.OnResponseBody(context.Background(), &policy.ResponseContext{SharedContext: req.SharedContext}, nil)
 
-	if got := p.tracker.spentIn(key); got != 0 {
-		t.Fatalf("spent %v after the request's budget was deleted, want 0", got)
+	if got := p.tracker.spentIn(key); got != 3 {
+		t.Fatalf("spent %v after the request's budget was deleted, want 3", got)
 	}
-	send(t, p, call{provider: "openai"}, "1.0")
-	if got := p.tracker.spentIn(key); got != 1 {
-		t.Fatalf("the budget made again spent %v, want 1", got)
+}
+
+// A budget with a budget key counts under the key; refusals still name the budget. Made
+// again with a new key, it starts from nothing.
+func TestSpendIsCountedUnderTheBudgetKey(t *testing.T) {
+	keyed := func(key string) map[string]any {
+		return budgetBody("team", testBudgetUUID, "10", "day", "block", allProviders, map[string]any{"key": key})
+	}
+	p, source, _ := testPolicy(t, keyed("research-2027"))
+	start := periodStart(periodDay, wednesdayNoon)
+	send(t, p, call{provider: "openai"}, "10")
+	if got := p.tracker.spentIn(spendKey{"research-2027", sharedUsage, start}); got != 10 {
+		t.Fatalf("spent under the key %v, want 10", got)
+	}
+	if got := p.tracker.spentIn(spendKey{"team", sharedUsage, start}); got != 0 {
+		t.Fatalf("spent under the name %v, want 0", got)
+	}
+	refused := send(t, p, call{provider: "openai"}, "")
+	if refused == nil || !strings.Contains(string(refused.Body), `"budget":"team"`) {
+		t.Fatalf("want a refusal naming the budget, got %+v", refused)
+	}
+
+	source.set(keyed("research-2028"))
+	if refused := send(t, p, call{provider: "openai"}, ""); refused != nil {
+		t.Fatalf("a new key starts from nothing, refused: %s", refused.Body)
 	}
 }
 

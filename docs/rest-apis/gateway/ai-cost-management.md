@@ -222,7 +222,7 @@ Status Code **200**
 |»»» metadata|[BudgetMetadata](schemas.md#schemabudgetmetadata)|true|none|none|
 |»»»» name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |»»»» labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget and pushed to the control plane with it. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|»»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
+|»»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.wso2.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
 |»»»»» **additionalProperties**|string|false|none|none|
 |»»» spec|[BudgetSpec](schemas.md#schemabudgetspec)|true|none|none|
 |»»»» status|string|false|none|An inactive budget is kept but matches no traffic.|
@@ -508,7 +508,7 @@ curl -X DELETE http://localhost:9090/api/management/v1/budgets/{id} \
 
 ```
 
-Delete a budget from the Gateway. Budgets from the control plane cannot be deleted here.
+Delete a budget from the Gateway. Its spend is not erased: a budget created again under the same budget key continues it. Budgets from the control plane cannot be deleted here.
 
 ### Authentication
 

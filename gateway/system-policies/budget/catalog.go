@@ -29,7 +29,6 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
-	"github.com/google/uuid"
 	"github.com/wso2/api-platform/common/budgetspend"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -103,10 +102,10 @@ type resourceSource interface {
 
 // budget is one active budget, ready to match requests.
 type budget struct {
-	uuid uuid.UUID
-	// name keys the budget's counters, so the same budget on every gateway counts against
-	// one total whatever UUID each gateway gave it.
-	name    string
+	name string
+	// key keys the budget's counters (the published key, or else the name), so the same
+	// budget on every gateway counts against one total.
+	key     string
 	amount  float64
 	limit   string // the amount as written, for refusals
 	period  string
@@ -297,11 +296,6 @@ type catalog struct {
 	version uint64
 	built   bool
 	budgets []*budget
-	// known is the UUID of every published budget by name, compiled or not; forgotten
-	// lists the names whose budget was deleted or made again (a new UUID) since the
-	// policy last took them, so their spend is dropped here as it is in the store.
-	known     map[string]string
-	forgotten []string
 }
 
 func newCatalog(source resourceSource) (*catalog, error) {
@@ -331,18 +325,6 @@ func (c *catalog) current() []*budget {
 		slog.Error("Failed to read budgets; keeping the previous set", slog.Any("error", err))
 		return c.budgets
 	}
-	known := make(map[string]string, len(resources))
-	for _, resource := range resources {
-		known[str(resource.Resource["name"])] = str(resource.Resource["uuid"])
-	}
-	if c.built {
-		for name, id := range c.known {
-			if known[name] != id {
-				c.forgotten = append(c.forgotten, name)
-			}
-		}
-	}
-	c.known = known
 	budgets := make([]*budget, 0, len(resources))
 	for id, resource := range resources {
 		b, err := c.compile(resource.Resource)
@@ -357,37 +339,8 @@ func (c *catalog) current() []*budget {
 	return budgets
 }
 
-// stillPublished returns the keys whose budget is still published under the UUID it was
-// admitted under.
-func (c *catalog) stillPublished(keys []admitted) []admitted {
-	c.current() // picks up a delete published since the request was admitted
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := keys[:0:0]
-	for _, k := range keys {
-		if c.known[k.budget] == k.budgetUUID.String() {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// takeForgotten returns, once, the names of budgets deleted or made again since the last
-// call.
-func (c *catalog) takeForgotten() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	names := c.forgotten
-	c.forgotten = nil
-	return names
-}
-
 // compile turns a published budget into a budget ready to match.
 func (c *catalog) compile(body map[string]any) (*budget, error) {
-	id, err := uuid.Parse(str(body["uuid"]))
-	if err != nil {
-		return nil, fmt.Errorf("uuid: %w", err)
-	}
 	limit, _ := body["limit"].(map[string]any)
 	resource, _ := body["resource"].(map[string]any)
 	if limit == nil || resource == nil {
@@ -398,7 +351,6 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 		return nil, fmt.Errorf("limit.amount %q is not a positive amount", str(limit["amount"]))
 	}
 	b := &budget{
-		uuid:    id,
 		name:    str(body["name"]),
 		amount:  amount,
 		limit:   str(limit["amount"]),
@@ -408,6 +360,9 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 	}
 	if b.name == "" {
 		return nil, fmt.Errorf("name is required")
+	}
+	if b.key = str(body["key"]); b.key == "" {
+		b.key = b.name
 	}
 	switch b.period {
 	case periodDay, periodWeek, periodMonth:

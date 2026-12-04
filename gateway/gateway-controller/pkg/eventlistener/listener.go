@@ -76,8 +76,7 @@ type EventListener struct {
 	secretResolver        funcs.SecretResolver
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
-	budgetForgetter       BudgetForgetter
-	localSpend            SpendDeleter
+	budgetResender        BudgetResender
 
 	eventCh <-chan eventhub.Event
 	ctx     context.Context
@@ -162,30 +161,15 @@ func (l *EventListener) SetWebhookSecretHandler(h WebhookSecretEventHandler) {
 	l.webhookSecretHandler = h
 }
 
-// BudgetForgetter drops what this replica keeps for a deleted budget: the usage totals it
-// reports to the control plane.
-type BudgetForgetter interface {
-	Forget(budget string)
+// BudgetResender sends a budget's usage totals to the control plane again.
+type BudgetResender interface {
+	Resend(budget string)
 }
 
-// SetBudgetForgetter makes budget deletes made on any replica drop this replica's usage
-// totals for the budget, so a budget made again under its name is not sent the old ones
-// (on this replica's next reconnect). Call before Start; nil (the default) forgets nothing.
-func (l *EventListener) SetBudgetForgetter(f BudgetForgetter) {
-	l.budgetForgetter = f
-}
-
-// SpendDeleter deletes counters by ID prefix (counters.Store).
-type SpendDeleter interface {
-	Delete(ctx context.Context, namespace, idPrefix string) error
-}
-
-// SetLocalSpend makes a budget deleted on another replica clear its spend in this
-// replica's own counter store. Only for counters kept in memory: each replica then holds
-// its own copy, which the deleting replica cannot reach. Not for a shared store (Redis),
-// which the deleting replica has cleared already. Call before Start.
-func (l *EventListener) SetLocalSpend(s SpendDeleter) {
-	l.localSpend = s
+// SetBudgetResender makes budgets made on any replica have this replica send the usage
+// totals it holds for them again. Call before Start; nil (the default) sends nothing.
+func (l *EventListener) SetBudgetResender(r BudgetResender) {
+	l.budgetResender = r
 }
 
 // Start begins listening for events

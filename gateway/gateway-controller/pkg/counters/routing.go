@@ -79,22 +79,9 @@ func (r *Routing) Sync(ctx context.Context, source, reportID string, adds []coun
 	return totals, nil
 }
 
-// StartFrom passes the totals an engine last read from Redis to the shared store, if it
-// has a use for them.
-func (r *Routing) StartFrom(inRedis []counterproto.Total) {
-	if shared, ok := r.shared.(outageStore); ok {
-		shared.StartFrom(inRedis)
-	}
-}
-
 // Totals reads from the store that holds namespace.
 func (r *Routing) Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error) {
 	return r.storeOf(namespace).Totals(ctx, namespace, idPrefix)
-}
-
-// Delete deletes from the store that holds namespace.
-func (r *Routing) Delete(ctx context.Context, namespace, idPrefix string) error {
-	return r.storeOf(namespace).Delete(ctx, namespace, idPrefix)
 }
 
 // Close closes both stores.

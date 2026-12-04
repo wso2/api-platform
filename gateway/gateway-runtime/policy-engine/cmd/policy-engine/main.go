@@ -581,9 +581,9 @@ func startCounterSync(ctx context.Context, cfg *config.Config, serverAddr string
 	return nil
 }
 
-// newCounterSyncer builds what syncs service: Redis, when [counters.redis] is enabled, and
-// the stream to the gateway-controller. The stream goes to the xDS server, with its
-// timeouts, reconnect delays and TLS identity.
+// newCounterSyncer builds what syncs service: with Redis when [counters.redis] is enabled,
+// otherwise over a stream to the gateway-controller. The stream goes to the xDS server,
+// with its timeouts, reconnect delays and TLS identity.
 func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr string) *counters.Syncer {
 	xdsConfig := xdsClientConfig(cfg, serverAddr)
 	syncer := &counters.Syncer{

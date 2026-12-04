@@ -188,8 +188,6 @@ type Backend interface {
 	Scan(ctx context.Context, pattern string) ([]string, error)
 	// HGetAll returns the fields of the hash at each key; none for a key that is gone.
 	HGetAll(ctx context.Context, keys []string) ([]map[string]string, error)
-	// HDel removes field from the hash at each key; a hash left empty is gone.
-	HDel(ctx context.Context, field string, keys []string) error
 	// SAdd adds members to the set at key and sets how long it is kept.
 	SAdd(ctx context.Context, key string, ttl time.Duration, members ...string) error
 	// SRem removes members from the set at key.
@@ -231,16 +229,6 @@ func (g goRedis) HGetAll(ctx context.Context, keys []string) ([]map[string]strin
 		out[i] = cmd.Val()
 	}
 	return out, nil
-}
-
-func (g goRedis) HDel(ctx context.Context, field string, keys []string) error {
-	_, err := g.client.Pipelined(ctx, func(p redis.Pipeliner) error {
-		for _, key := range keys {
-			p.HDel(ctx, key, field)
-		}
-		return nil
-	})
-	return err
 }
 
 func (g goRedis) SetScan(ctx context.Context, key, pattern string) ([]string, error) {
@@ -445,23 +433,6 @@ func (r *Redis) Totals(ctx context.Context, namespace, idPrefix string) ([]count
 		})
 	}
 	return totals, nil
-}
-
-// Delete removes the matching counters. A hash left empty is gone; one still listed as
-// changed is passed over when the list is next read.
-func (r *Redis) Delete(ctx context.Context, namespace, idPrefix string) error {
-	keys, field, err := r.keysOf(ctx, namespace, idPrefix)
-	if err != nil {
-		return err
-	}
-	for len(keys) > 0 {
-		n := min(len(keys), scanCount)
-		if err := r.backend.HDel(ctx, field, keys[:n]); err != nil {
-			return fmt.Errorf("counter store: %w", err)
-		}
-		keys = keys[n:]
-	}
-	return nil
 }
 
 // Ping checks Redis answers.

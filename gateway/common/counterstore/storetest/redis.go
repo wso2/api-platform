@@ -221,23 +221,6 @@ func (f *Redis) HGetAll(_ context.Context, keys []string) ([]map[string]string, 
 	return out, nil
 }
 
-// HDel removes field from each key's hash; a hash left empty is gone.
-func (f *Redis) HDel(_ context.Context, field string, keys []string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.down {
-		return errDown
-	}
-	for _, k := range keys {
-		delete(f.hashes[k], field)
-		if len(f.hashes[k]) == 0 {
-			delete(f.hashes, k)
-			delete(f.expires, k)
-		}
-	}
-	return nil
-}
-
 // Ping fails while Redis is down.
 func (f *Redis) Ping(context.Context) error {
 	f.mu.Lock()

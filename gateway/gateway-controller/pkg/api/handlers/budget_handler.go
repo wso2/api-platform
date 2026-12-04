@@ -28,6 +28,7 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/wso2/api-platform/common/budgetspend"
+	"github.com/wso2/api-platform/common/constants"
 	adminapi "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/admin"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
@@ -215,9 +216,9 @@ func (s *APIServer) budgetWithUsage(cfg *models.StoredConfig, log *slog.Logger) 
 	return budgetResponse(cfg, usage)
 }
 
-// SetBudgetSpend wires the counter store budget spend is kept in and what keeps its
-// totals to report, for the budget usage and for clearing a deleted budget's spend.
-func (s *APIServer) SetBudgetSpend(counters budget.CounterStore, reported budget.UsageForgetter) {
+// SetBudgetSpend wires the counter store budget spend is kept in, for the budget usage,
+// and what sends its totals to the control plane.
+func (s *APIServer) SetBudgetSpend(counters budget.CounterStore, reported budget.UsageResender) {
 	s.budgetService.SetSpend(counters, reported)
 }
 
@@ -282,13 +283,18 @@ func queryError(field, message string) api.ValidationError {
 }
 
 // budgetConflictResponse is a 409's body: the budget exists, and the field in conflict (its
-// name, or its artifact ID) says which.
+// name, artifact ID or budget key) says which.
 func budgetConflictResponse(err error) api.ErrorResponse {
 	resp := api.ErrorResponse{Status: "error", Message: budget.MsgExists}
 	var conflict *budget.ConflictError
 	if errors.As(err, &conflict) && conflict.Field != "" {
-		message := budget.MsgNameInUse
-		if conflict.Field != "metadata.name" {
+		var message string
+		switch conflict.Field {
+		case "metadata.name":
+			message = budget.MsgNameInUse
+		case "metadata.annotations." + constants.AnnotationBudgetKey:
+			message = budget.MsgKeyInUse
+		default:
 			message = budget.MsgIDInUse
 		}
 		resp.Errors = &[]api.ValidationError{queryError(conflict.Field, message)}

@@ -35,8 +35,8 @@ type RedisStore interface {
 	Close() error
 }
 
-// runRedis syncs with Redis every Interval. While Redis cannot be reached the counters go
-// through the controller, and Redis is tried again after waits that grow with each failure
+// runRedis syncs with Redis every Interval. While Redis cannot be reached the counters
+// stay here, and Redis is tried again after waits that grow with each failure
 // ([counters.redis.retry_config]).
 func (s *Syncer) runRedis(ctx context.Context) {
 	var store RedisStore
@@ -53,6 +53,8 @@ func (s *Syncer) runRedis(ctx context.Context) {
 			if opened, err = s.Redis(ctx); err == nil {
 				store = opened
 			}
+		} else if wait != 0 {
+			err = store.Ping(ctx)
 		}
 		if err == nil {
 			err = s.syncRedis(ctx, store)
@@ -63,14 +65,13 @@ func (s *Syncer) runRedis(ctx context.Context) {
 		pause := s.Interval
 		switch {
 		case err != nil:
-			s.Service.setDirect(false)
 			if wait == 0 {
 				wait = s.RedisRetry.InitialDuration
 			} else {
 				wait = min(time.Duration(float64(wait)*s.RedisRetry.ProgressionFactor), s.RedisRetry.MaxDuration)
 			}
 			pause = wait
-			s.Logger.Warn("Redis cannot be reached: counters go through the gateway-controller until it can",
+			s.Logger.Warn("Redis cannot be reached: counters are kept here until it can",
 				slog.Any("error", err), slog.String("retry_in", wait.String()))
 		case wait != 0:
 			wait = 0
@@ -83,28 +84,10 @@ func (s *Syncer) runRedis(ctx context.Context) {
 	}
 }
 
-// syncRedis syncs the counters in use with Redis. Coming back from the controller, Redis
-// is used again only once it answers and has taken the report that was waiting for it.
+// syncRedis writes and reads the batches of counters in use, one after another.
 func (s *Syncer) syncRedis(ctx context.Context, store RedisStore) error {
-	if !s.Service.isDirect() {
-		if err := store.Ping(ctx); err != nil {
-			return err
-		}
-		if err := s.sendRedis(ctx, store); err != nil {
-			return err
-		}
-		s.Service.setDirect(true)
-	}
-	return s.sendRedis(ctx, store)
-}
-
-// sendRedis writes and reads the batches that go to Redis, one after another.
-func (s *Syncer) sendRedis(ctx context.Context, store RedisStore) error {
-	for _, keys := range s.Service.batches(viaRedis) {
-		req := s.Service.request(viaRedis, keys)
-		if len(req.Counters) == 0 {
-			continue // every counter of the batch was forgotten meanwhile
-		}
+	for _, keys := range s.Service.batches() {
+		req := s.Service.request(keys)
 		adds, read, _ := req.Parts(readBack)
 		var totals []counterproto.Total
 		if len(adds)+len(read) > 0 {
@@ -117,7 +100,7 @@ func (s *Syncer) sendRedis(ctx context.Context, store RedisStore) error {
 				return err
 			}
 		}
-		s.Service.apply(viaRedis, counterproto.Counted(req.ID, totals))
+		s.Service.apply(counterproto.Counted(req.ID, totals))
 	}
 	return nil
 }

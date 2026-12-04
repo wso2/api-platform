@@ -143,20 +143,39 @@ func TestBudgetUsage_SendsASnapshotAfterRedisFailed(t *testing.T) {
 	assert.Len(t, u.flush(t), 1, "a change may have been lost track of")
 }
 
-// While the controller counts in memory, spend is sent from there; once Redis is back it
-// is read there again and the memory copy is dropped.
-func TestBudgetUsage_SendsFromMemoryWhileRedisIsAway(t *testing.T) {
+func TestBudgetUsage_SendsNothingWhileRedisIsAway(t *testing.T) {
 	u := newRedisUsage()
-	totals := []counterproto.Total{{Key: teamSpend, Total: 7}}
-	u.r.Observe([]counterproto.Add{{Key: teamSpend, Delta: 7}}, totals)
-	assert.Empty(t, u.r.entries, "with Redis reachable nothing is kept")
-
+	u.engineAdds(t, counterproto.Add{Key: teamSpend, Delta: 7})
 	u.up = false
-	u.r.Observe([]counterproto.Add{{Key: teamSpend, Delta: 7}}, totals)
-	assert.Equal(t, "7", u.flush(t)["team"].Spent)
+	u.r.Observe([]counterproto.Add{{Key: teamSpend, Delta: 1}}, []counterproto.Total{{Key: teamSpend, Total: 1}})
+	assert.Empty(t, u.flush(t))
+	assert.Empty(t, u.r.entries, "nothing is kept in the controller")
 
 	u.up = true
-	u.engineAdds(t, counterproto.Add{Key: teamSpend, Delta: 8}) // as the controller's replay
-	assert.Equal(t, "8", u.flush(t)["team"].Spent)
-	assert.Empty(t, u.r.entries)
+	assert.Equal(t, "7", u.flush(t)["team"].Spent)
+}
+
+// A budget just made has the current period's totals of its key sent again from Redis,
+// under its name; while Redis is away that waits for it.
+func TestBudgetUsage_ResendsABudgetsCurrentPeriodFromRedis(t *testing.T) {
+	u := newRedisUsage()
+	u.r.SetBudgets(gatewayBudgets{monthlyBudget("research", "research-2027")})
+	october := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	u.engineAdds(t, counterproto.Add{Key: counterproto.KeyFor("budget", "research-2027:all", redisWindow), Delta: 3},
+		counterproto.Add{Key: counterproto.KeyFor("budget", "research-2027:all", october), Delta: 1}, counterproto.Add{Key: teamSpend, Delta: 2})
+	u.flush(t)
+	assert.Empty(t, u.flush(t))
+
+	u.up = false
+	u.r.Resend("research")
+	assert.Empty(t, u.flush(t), "Redis is away")
+	u.up = true
+	s := &sentUsage{}
+	u.r.flush(s.send)
+
+	require.Len(t, s.messages, 1)
+	assert.Equal(t, []UsageEntry{{
+		Budget: "research", PeriodStart: "2026-11-01", UsageUUID: budgetspend.UsageUUID("research", nil),
+		Usage: map[string]string{}, Spent: "3",
+	}}, s.messages[0].Payload.Usages)
 }

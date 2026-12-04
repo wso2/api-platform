@@ -216,21 +216,21 @@ func TestConfigDumpListsBudgets(t *testing.T) {
 	assert.NotNil(t, budgets[1].Id)
 }
 
-// fakeReported records the deleted budgets the usage reporter is told to forget.
+// fakeReported records the budgets whose usage the reporter is told to send again.
 type fakeReported struct {
-	mu        sync.Mutex
-	forgotten []string
+	mu     sync.Mutex
+	resent []string
 }
 
-func (f *fakeReported) Forget(b string) {
+func (f *fakeReported) Resend(b string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.forgotten = append(f.forgotten, b)
+	f.resent = append(f.resent, b)
 }
 
 // The budget shows its spend this period, its usage lists each usage highest first,
-// and deleting it clears its spend, so a budget made again under its name starts at $0.
-func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
+// and deleting it keeps its spend, so a budget made again under its name continues it.
+func TestBudgetSpendIsShownAndKeptOnDelete(t *testing.T) {
 	server := newBudgetTestServer(t)
 	store := counters.NewMemory(0)
 	prefix := budgetspend.CounterIDPrefix("research-team-monthly")
@@ -280,16 +280,17 @@ func TestBudgetSpendIsShownAndClearedOnDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	left, err := store.Totals(context.Background(), "budget", prefix)
 	require.NoError(t, err)
-	assert.Empty(t, left, "the deleted budget's spend is cleared")
-	reported.mu.Lock()
-	assert.Contains(t, reported.forgotten, "research-team-monthly", "and the totals to report")
-	reported.mu.Unlock()
+	assert.Len(t, left, 3, "deleting a budget removes no spend")
 
 	require.Equal(t, http.StatusCreated, postBudget(server, testBudgetBody).Code)
 	rec = httptest.NewRecorder()
 	server.GetBudget(rec, httptest.NewRequest(http.MethodGet, "/budgets/research-team-monthly", nil), "research-team-monthly")
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	assert.Equal(t, "0", got.Status.CurrentPeriod.Spent, "made again: starts at $0")
+	assert.Equal(t, "3.75", got.Status.CurrentPeriod.Spent, "made again: the spend continues")
+	reported.mu.Lock()
+	defer reported.mu.Unlock()
+	assert.Equal(t, []string{"research-team-monthly", "research-team-monthly"}, reported.resent,
+		"each time it is made, its usage is sent again")
 }
 
 // The control plane's Budget carries displayName, description and warnings; the gateway
@@ -371,6 +372,7 @@ func TestBudgetAPIErrorsAreGeneric(t *testing.T) {
 		budget.MsgBudget: true, budget.MsgName: true, budget.MsgNotFound: true, budget.MsgExists: true,
 		budget.MsgReadOnly: true, budget.MsgQuery: true, budget.MsgNotEnabled: true,
 		budget.MsgNameInUse: true, budget.MsgIDInUse: true, "Budget validation failed": true,
+		budget.MsgKey: true, budget.MsgKeyInUse: true,
 		"Page size is invalid": true, "Offset is invalid": true,
 	}
 	noWording := regexp.MustCompile(`\d|["'` + "`" + `]|\b(?:spec|metadata|limit|offset)\.|ai_cost_management|\bparse|\bCEL\b`)
@@ -388,6 +390,15 @@ func TestBudgetAPIErrorsAreGeneric(t *testing.T) {
 	check("unknown budget", budgetRequest(server, http.MethodGet, "missing", ""), http.StatusNotFound)
 	assert.Equal(t, []string{"metadata.name"}, check("taken name", postBudget(server, testBudgetBody), http.StatusConflict))
 	check("not a document", postBudget(server, "{not json"), http.StatusBadRequest)
+	const keyField = "metadata.annotations.gateway.api-platform.wso2.com/budget-key"
+	keyed := strings.Replace(testBudgetBody, `"research-team-monthly"`,
+		`"keyed", "annotations": {"gateway.api-platform.wso2.com/budget-key": "research-team-monthly"}`, 1)
+	taken := postBudget(server, keyed)
+	assert.Equal(t, []string{keyField}, check("taken key", taken, http.StatusConflict))
+	_, _, details := errorBody(t, taken)
+	assert.Equal(t, []string{budget.MsgKeyInUse}, details)
+	assert.Equal(t, []string{keyField}, check("bad key",
+		postBudget(server, strings.Replace(keyed, `"research-team-monthly"}`, `"a b"}`, 1)), http.StatusBadRequest))
 	assert.Equal(t, []string{"metadata.name"}, check("name is not the path's",
 		budgetRequest(server, http.MethodPut, "other-name", testBudgetBody), http.StatusBadRequest))
 

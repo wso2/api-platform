@@ -46,7 +46,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wso2/api-platform/common/apikey"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -229,14 +228,6 @@ func (p *BudgetSystemPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
-// admitted is one usage a request was admitted against, in the period it was admitted in.
-type admitted struct {
-	spendKey
-	// budgetUUID is the budget it was admitted under, so a charge that arrives after the
-	// budget was deleted (or made again) is not counted against its name.
-	budgetUUID uuid.UUID
-}
-
 // OnRequestHeaders finds the budgets that cover the request and refuses it when a Block
 // budget's usage has spent its block point.
 func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.RequestHeaderContext, params map[string]any) policy.RequestHeaderAction {
@@ -281,9 +272,6 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		}
 	}
 	budgets := p.catalog.current()
-	for _, name := range p.catalog.takeForgotten() {
-		p.tracker.forget(name)
-	}
 	if len(budgets) == 0 {
 		return pass
 	}
@@ -296,7 +284,7 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		}
 		return vars
 	}
-	var keys []admitted
+	var keys []spendKey // the usages admitted against, in the period of admission
 	var exhausted []*budget
 	var names, limits []any
 	for _, b := range budgets {
@@ -309,9 +297,9 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		start := periodStart(b.period, now)
 		used := false
 		for _, a := range usages {
-			key := admitted{spendKey: spendKey{budget: b.name, usage: a.id, periodStart: start}, budgetUUID: b.uuid}
+			key := spendKey{budget: b.key, usage: a.id, periodStart: start}
 			keys = append(keys, key)
-			if b.action == actionBlock && p.tracker.spentIn(key.spendKey) >= b.blockPoint() {
+			if b.action == actionBlock && p.tracker.spentIn(key) >= b.blockPoint() {
 				used = true
 			}
 		}
@@ -377,7 +365,7 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 	if shared == nil || shared.Metadata == nil {
 		return nil
 	}
-	keys, _ := shared.Metadata[metadataUsages].([]admitted)
+	keys, _ := shared.Metadata[metadataUsages].([]spendKey)
 	caller, counted := shared.Metadata[metadataCostCaller].(costCaller)
 	if len(keys) == 0 && !counted {
 		return nil
@@ -410,9 +398,6 @@ func (p *BudgetSystemPolicy) charge(shared *policy.SharedContext) map[string]any
 		}
 		return map[string]any{analyticsBudget: out}
 	}
-	// A budget deleted while the request ran is not charged: its spend was cleared, and a
-	// late charge would bring it back for a budget made again under the name.
-	keys = p.catalog.stillPublished(keys)
 	if !priced {
 		p.tracker.countUnpriced(keys)
 	} else {

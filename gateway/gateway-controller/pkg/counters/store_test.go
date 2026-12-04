@@ -121,9 +121,9 @@ func TestMemoryForgetsIdleCounters(t *testing.T) {
 	assert.Equal(t, 0.0, totals[0].Total)
 }
 
-// Totals and Delete find a budget's counters by their ID prefix, in every window, and
-// leave other budgets and other namespaces alone.
-func TestStoreTotalsAndDeleteByPrefix(t *testing.T) {
+// Totals finds a budget's counters by their ID prefix, in every window, and leaves other
+// budgets and other namespaces out.
+func TestStoreTotalsByPrefix(t *testing.T) {
 	for name, store := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -138,15 +138,6 @@ func TestStoreTotalsAndDeleteByPrefix(t *testing.T) {
 			totals, err := store.Totals(ctx, "budget", "a/")
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []counterproto.Total{{Key: gone1, Total: 1}, {Key: gone2, Total: 2}}, totals)
-
-			require.NoError(t, store.Delete(ctx, "budget", "a/"))
-			totals, err = store.Totals(ctx, "budget", "a/")
-			require.NoError(t, err)
-			assert.Empty(t, totals)
-
-			left, err := store.Sync(ctx, "engine-1", "", nil, []counterproto.Key{gone1, kept, otherNamespace})
-			require.NoError(t, err)
-			assert.Equal(t, []float64{0, 3, 4}, []float64{left[0].Total, left[1].Total, left[2].Total})
 		})
 	}
 }

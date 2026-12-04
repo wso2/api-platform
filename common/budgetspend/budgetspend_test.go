@@ -19,7 +19,6 @@
 package budgetspend
 
 import (
-	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -122,24 +121,5 @@ func TestPeriods(t *testing.T) {
 func TestFormatUSD(t *testing.T) {
 	if got := FormatUSD(0.1 + 0.2); got != "0.3" {
 		t.Fatalf("FormatUSD = %s", got)
-	}
-}
-
-type recordingDeleter struct{ calls []string }
-
-func (r *recordingDeleter) Delete(_ context.Context, namespace, prefix string) error {
-	r.calls = append(r.calls, namespace+"|"+prefix)
-	return nil
-}
-
-func TestDeleteSpendClearsBothNamespaces(t *testing.T) {
-	r := &recordingDeleter{}
-	if err := DeleteSpend(context.Background(), r, "team"); err != nil {
-		t.Fatal(err)
-	}
-	prefix := CounterIDPrefix("team")
-	want := []string{NamespaceSpend + "|" + prefix, NamespaceUnpriced + "|" + prefix}
-	if len(r.calls) != 2 || r.calls[0] != want[0] || r.calls[1] != want[1] {
-		t.Fatalf("deleted %v, want %v", r.calls, want)
 	}
 }

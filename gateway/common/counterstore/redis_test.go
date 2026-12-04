@@ -176,9 +176,8 @@ func TestTinyAmountsAddUp(t *testing.T) {
 	}
 }
 
-// A budget's counters are found by their ID prefix, whatever characters its name has, and
-// deleting them takes them off the changed list too.
-func TestTotalsAndDeleteByPrefix(t *testing.T) {
+// A budget's counters are found by their ID prefix, whatever characters it has.
+func TestTotalsByPrefix(t *testing.T) {
 	for name, open := range targets(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -196,26 +195,6 @@ func TestTotalsAndDeleteByPrefix(t *testing.T) {
 			}
 			if want := []counterproto.Total{{Key: gone, Total: 1}}; !slices.Equal(totals, want) {
 				t.Fatalf("totals %+v", totals)
-			}
-			if err := r.store.Delete(ctx, "budget", "a*[1]:"); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := sorted(r.changed()), sorted([]string{r.store.Key(kept), r.store.Key(unpriced)}); !slices.Equal(got, want) {
-				t.Fatalf("changed %v, want %v", got, want)
-			}
-			if totals, _ := r.store.Totals(ctx, "budget", "a*[1]:"); len(totals) != 0 {
-				t.Fatalf("left %+v", totals)
-			}
-			left, err := r.store.Totals(ctx, "budget-unpriced", "a*[1]:")
-			if want := []counterproto.Total{{Key: unpriced, Total: 3}}; err != nil || !slices.Equal(left, want) {
-				t.Fatalf("the usage's other counter: %+v %v", left, err)
-			}
-			if err := r.store.Delete(ctx, "budget-unpriced", "a*[1]:"); err != nil {
-				t.Fatal(err)
-			}
-			taken, err := r.store.TakeChangedSpend(ctx)
-			if err != nil || len(taken) != 1 || taken[0].ID != "a1:all" {
-				t.Fatalf("a deleted usage is passed over: %+v %v", taken, err)
 			}
 		})
 	}

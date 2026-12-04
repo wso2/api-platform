@@ -45,9 +45,6 @@ type Store interface {
 	// Totals returns every counter of namespace whose ID starts with idPrefix, in every
 	// window it has (a budget's spend, by budgetspend.CounterIDPrefix).
 	Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error)
-	// Delete removes every counter of namespace whose ID starts with idPrefix (a deleted
-	// budget's spend), so a budget made again under its name starts from nothing.
-	Delete(ctx context.Context, namespace, idPrefix string) error
 	Close() error
 }
 
@@ -121,18 +118,6 @@ func (m *Memory) Totals(_ context.Context, namespace, idPrefix string) ([]counte
 		}
 	}
 	return totals, nil
-}
-
-// Delete removes the matching counters.
-func (m *Memory) Delete(_ context.Context, namespace, idPrefix string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for key := range m.totals {
-		if matches(key, namespace, idPrefix) {
-			delete(m.totals, key)
-		}
-	}
-	return nil
 }
 
 // Close does nothing.

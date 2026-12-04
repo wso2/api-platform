@@ -278,7 +278,7 @@ type CountersConfig struct {
 }
 
 // CountersRedisConfig is [counters.redis]: the Redis (or Valkey) every gateway that should
-// see the same totals shares. While it cannot be reached, this controller counts in memory.
+// see the same totals shares. While it cannot be reached, the controller reconnects.
 type CountersRedisConfig = counterstore.Config
 
 // CountersRedisRetryConfig is [counters.redis.retry_config].

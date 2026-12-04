@@ -36,7 +36,7 @@ var genericMessages = map[string]bool{
 	MsgBudget: true, MsgName: true, MsgID: true, MsgAnnotation: true, MsgStatus: true,
 	MsgLabel: true, MsgLabels: true, MsgAmount: true, MsgPeriod: true, MsgAction: true,
 	MsgBlockPoint: true, MsgSplit: true, MsgFilter: true, MsgFilters: true, MsgExemption: true,
-	MsgExemptions: true, MsgExpression: true, MsgChange: true, MsgProvider: true,
+	MsgExemptions: true, MsgExpression: true, MsgChange: true, MsgProvider: true, MsgKey: true,
 }
 
 // apiWording is what a message must not say: a field path ("spec.limit", "filters[0]"), a term of the

@@ -145,9 +145,6 @@ type SyncRequest struct {
 type Counter struct {
 	// Add is what is new since the last counted request; 0 only reads.
 	Add float64 `json:"add"`
-	// InRedis is the total the engine last read from Redis; sent for budget counters
-	// while it cannot reach Redis.
-	InRedis *float64 `json:"inRedis,omitempty"`
 }
 
 // Parts splits a request into what a store is asked: the amounts to add, and the counters
@@ -167,17 +164,6 @@ func (r *SyncRequest) Parts(readBack func(Key) bool) (adds []Add, keys []Key, un
 		}
 	}
 	return adds, keys, unreadable
-}
-
-// InRedis lists the totals the engine last read from Redis, sent while it cannot reach it.
-func (r *SyncRequest) InRedis() []Total {
-	var totals []Total
-	for text, counter := range r.Counters {
-		if key, ok := ParseKey(text); ok && counter.InRedis != nil {
-			totals = append(totals, Total{Key: key, Total: *counter.InRedis})
-		}
-	}
-	return totals
 }
 
 // SplitID splits a request ID into the engine's and the request's number, as a store marks

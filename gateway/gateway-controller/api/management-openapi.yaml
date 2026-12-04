@@ -4098,7 +4098,9 @@ paths:
 
     delete:
       summary: Delete a budget
-      description: Delete a budget from the Gateway. Budgets from the control plane cannot be deleted here.
+      description: >-
+        Delete a budget from the Gateway. Its spend is not erased: a budget created again under
+        the same budget key continues it. Budgets from the control plane cannot be deleted here.
       operationId: deleteBudget
       x-basicauth-roles: [admin]
       tags:
@@ -6657,7 +6659,10 @@ components:
           description: >-
             Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id
             sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one.
-            Other annotations are ignored.
+            gateway.api-platform.wso2.com/budget-key sets what the budget's spend is counted under:
+            1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change
+            afterwards, and no two budgets of the gateway may count under the same key. Other
+            annotations are ignored.
           additionalProperties:
             type: string
 

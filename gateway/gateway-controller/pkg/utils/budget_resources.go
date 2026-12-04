@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
+	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -52,6 +54,8 @@ type BudgetPublisher struct {
 	// mu serialises Publish so the last one to run always leaves the latest committed
 	// budgets published.
 	mu sync.Mutex
+	// last is the budgets as Publish last read them.
+	last atomic.Pointer[[]*models.StoredConfig]
 }
 
 // NewBudgetPublisher creates a publisher reading budgets from budgets and publishing them
@@ -70,6 +74,7 @@ func (p *BudgetPublisher) Publish(correlationID string) error {
 	if err != nil {
 		return fmt.Errorf("listing budgets: %w", err)
 	}
+	p.last.Store(&stored)
 
 	published := p.resources.GetResourcesByType(LazyResourceTypeBudget)
 	active := make(map[string]struct{}, len(stored))
@@ -101,6 +106,15 @@ func (p *BudgetPublisher) Publish(correlationID string) error {
 	return nil
 }
 
+// Budgets returns the stored budgets, active or not, as Publish last read them, without
+// reading the database. Callers must not change them.
+func (p *BudgetPublisher) Budgets() []*models.StoredConfig {
+	if last := p.last.Load(); last != nil {
+		return *last
+	}
+	return nil
+}
+
 // PublishedNames returns the names of the budgets published to the policy engine.
 func (p *BudgetPublisher) PublishedNames() map[string]bool {
 	published := p.resources.GetResourcesByType(LazyResourceTypeBudget)
@@ -109,6 +123,15 @@ func (p *BudgetPublisher) PublishedNames() map[string]bool {
 		names[name] = true
 	}
 	return names
+}
+
+// BudgetKey is what a budget's spend is counted under: its budget-key annotation, or its
+// name when it has none.
+func BudgetKey(metadata api.BudgetMetadata) string {
+	if key := AnnotationValue(metadata.Annotations, constants.AnnotationBudgetKey); key != "" {
+		return key
+	}
+	return metadata.Name
 }
 
 // budgetResource builds the published resource for a stored budget. It reports false for an
@@ -124,6 +147,10 @@ func budgetResource(cfg *models.StoredConfig) (*storage.LazyResource, bool, erro
 	body := map[string]interface{}{
 		"uuid": cfg.UUID,
 		"name": budget.Metadata.Name,
+	}
+	// Sent only when annotated: the policy engine counts under the name otherwise.
+	if key := AnnotationValue(budget.Metadata.Annotations, constants.AnnotationBudgetKey); key != "" {
+		body["key"] = key
 	}
 	limit, err := plainJSON(budget.Spec.Limit)
 	if err != nil {

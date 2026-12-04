@@ -28,7 +28,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +40,7 @@ import (
 	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/common/counterstore/storetest"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -1008,62 +1008,9 @@ var costlyExpression = func() string {
 	return list + ".all(a, " + list + ".all(b, " + list + ".all(c, a == b)))"
 }()
 
-// recordingCounters records the counter deletes the service makes.
-type recordingCounters struct {
-	mu      sync.Mutex
-	deletes []string
-}
-
-func (c *recordingCounters) Totals(context.Context, string, string) ([]counterproto.Total, error) {
-	return nil, nil
-}
-
-func (c *recordingCounters) Delete(_ context.Context, namespace, prefix string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.deletes = append(c.deletes, namespace+"/"+prefix)
-	return nil
-}
-
-func (c *recordingCounters) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.deletes)
-}
-
-func TestDelete_ClearsSpendAndSweepsAgainUnlessMadeAgain(t *testing.T) {
-	old := spendSweepDelay
-	spendSweepDelay = 50 * time.Millisecond
-	t.Cleanup(func() { spendSweepDelay = old })
-
-	svc, _ := newTestService(t, false)
-	counters := &recordingCounters{}
-	svc.SetSpend(counters, nil)
-
-	_, err := svc.Create(CreateParams{Body: []byte(validBudget)})
-	require.NoError(t, err)
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
-	assert.Equal(t, 2, counters.count(), "spend and unpriced counts are cleared at once")
-	assert.Eventually(t, func() bool { return counters.count() == 4 }, 2*time.Second, 10*time.Millisecond,
-		"and again after the sweep delay, for spend that was still on its way")
-
-	// Made again before the sweep: its new spend is left alone.
-	_, err = svc.Create(CreateParams{Body: []byte(validBudget)})
-	require.NoError(t, err)
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
-	_, err = svc.Create(CreateParams{Body: []byte(validBudget)})
-	require.NoError(t, err)
-	time.Sleep(200 * time.Millisecond)
-	assert.Equal(t, 6, counters.count(), "no sweep for a budget made again under the name")
-}
-
-// Policy engines write spend to Redis themselves: usage is read there, with each usage
-// named by its counter, and deleting the budget removes it and takes it off the list of
-// totals to send.
-func TestUsageAndDelete_WithSpendAPolicyEngineWroteToRedis(t *testing.T) {
-	old := spendSweepDelay
-	spendSweepDelay = 20 * time.Millisecond
-	t.Cleanup(func() { spendSweepDelay = old })
+// Deleting a budget removes no spend, however late a policy engine's charge arrives: a
+// budget made again under its name continues it.
+func TestDelete_KeepsSpendForABudgetMadeAgain(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t, false)
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
@@ -1086,14 +1033,160 @@ func TestUsageAndDelete_WithSpendAPolicyEngineWroteToRedis(t *testing.T) {
 
 	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
 	engineWrites("2") // an engine that had not heard of the delete yet
-
-	require.Eventually(t, func() bool {
-		totals, err := store.Totals(ctx, budgetspend.NamespaceSpend, "")
-		return err == nil && len(totals) == 0
-	}, 2*time.Second, 10*time.Millisecond, "the second sweep clears it")
-	changed, err := store.TakeChangedSpend(ctx)
+	_, err = svc.Create(CreateParams{Body: []byte(validBudget)})
 	require.NoError(t, err)
-	assert.Empty(t, changed, "nothing of it is left to send")
+
+	usage, err = svc.Usage("research-team-monthly")
+	require.NoError(t, err)
+	assert.Equal(t, []UsageEntry{{Usage: map[string]string{"user": "jane"}, Spent: 5}}, usage.Usages)
+}
+
+// budgetKeyField is where the API says a budget key is at fault.
+const budgetKeyField = "metadata.annotations.gateway.api-platform.wso2.com/budget-key"
+
+// withBudgetKey is validBudget, under the given name, annotated with a budget key.
+func withBudgetKey(name, key string) string {
+	return strings.Replace(validBudget, `"metadata": {"name": "research-team-monthly"}`,
+		fmt.Sprintf(`"metadata": {"name": %q, "annotations": {"gateway.api-platform.wso2.com/budget-key": %q}}`, name, key), 1)
+}
+
+func named(name string) string {
+	return strings.Replace(validBudget, `"research-team-monthly"`, `"`+name+`"`, 1)
+}
+
+func TestCreate_ChecksTheBudgetKey(t *testing.T) {
+	for _, key := range []string{"", "a b", "a:b", "a/b", strings.Repeat("a", 65)} {
+		svc, _ := newTestService(t, false)
+		_, err := svc.Create(CreateParams{Body: []byte(withBudgetKey("research-team-monthly", key))})
+		var invalid *ValidationError
+		require.True(t, errors.As(err, &invalid), "key %q: got %v", key, err)
+		assert.Equal(t, []config.ValidationError{{Field: budgetKeyField, Message: "Budget key is invalid"}}, invalid.Errors, "key %q", key)
+	}
+	for _, key := range []string{"research-2027", "A.b_c-9", strings.Repeat("a", 64)} {
+		svc, _ := newTestService(t, false)
+		_, err := svc.Create(CreateParams{Body: []byte(withBudgetKey("research-team-monthly", key))})
+		assert.NoError(t, err, "key %q", key)
+	}
+}
+
+func TestUpdate_TheBudgetKeyIsFixed(t *testing.T) {
+	update := func(svc *Service, body string) error {
+		_, err := svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(body)})
+		return err
+	}
+	refused := func(err error) {
+		t.Helper()
+		var invalid *ValidationError
+		require.True(t, errors.As(err, &invalid), "got %v", err)
+		assert.Equal(t, []config.ValidationError{{Field: budgetKeyField, Message: MsgChange}}, invalid.Errors)
+	}
+
+	keyed, _ := newTestService(t, false)
+	_, err := keyed.Create(CreateParams{Body: []byte(withBudgetKey("research-team-monthly", "research-2027"))})
+	require.NoError(t, err)
+	refused(update(keyed, withBudgetKey("research-team-monthly", "research-2028")))
+	refused(update(keyed, validBudget)) // dropping it would count under the name
+
+	plain, _ := newTestService(t, false)
+	_, err = plain.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	refused(update(plain, withBudgetKey("research-team-monthly", "research-2027")))
+	assert.NoError(t, update(plain, withBudgetKey("research-team-monthly", "research-team-monthly")),
+		"the name as the key changes nothing")
+}
+
+func TestCreate_NoTwoBudgetsCountUnderOneKey(t *testing.T) {
+	svc, _ := newTestService(t, false)
+	_, err := svc.Create(CreateParams{Body: []byte(withBudgetKey("research-team-monthly", "shared"))})
+	require.NoError(t, err)
+	_, err = svc.Create(CreateParams{Body: []byte(named("plain"))})
+	require.NoError(t, err)
+	refusedAt := func(body, field string) {
+		t.Helper()
+		_, err := svc.Create(CreateParams{Body: []byte(body)})
+		var conflict *ConflictError
+		require.True(t, errors.As(err, &conflict), "got %v", err)
+		assert.True(t, storage.IsConflictError(err))
+		assert.Equal(t, field, conflict.Field)
+	}
+
+	refusedAt(withBudgetKey("other", "shared"), budgetKeyField)
+	refusedAt(withBudgetKey("other", "plain"), budgetKeyField) // another budget's name, as its key
+	refusedAt(named("shared"), "metadata.name")                // a name that is another's key
+	refusedAt(named("plain"), "metadata.name")                 // a taken name
+
+	body := strings.Replace(validBudget, `"research-team-monthly"`, `"shared"`, 1)
+	err = svc.ApplyControlPlaneBudget(utils.ControlPlaneBudget{
+		BudgetID: "0193f1c2-0000-7000-8000-0000000000b9", UpdatedAt: time.Now(), Budget: json.RawMessage(body),
+	}, "c", nil)
+	assert.True(t, storage.IsConflictError(err), "a control-plane budget cannot take it either: %v", err)
+
+	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	_, err = svc.Create(CreateParams{Body: []byte(named("shared"))})
+	assert.NoError(t, err, "a deleted budget's key is free again")
+}
+
+func TestUsage_ReadsTheSpendUnderTheBudgetKey(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t, false)
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	store := counterstore.NewRedisWithBackend(storetest.New(), "{apip}:", time.Hour)
+	svc.SetSpend(store, nil)
+	_, err := svc.Create(CreateParams{Body: []byte(withBudgetKey("research-team-monthly", "research-2027"))})
+	require.NoError(t, err)
+	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	spend := func(key string) counterproto.Key {
+		return counterproto.KeyFor(budgetspend.NamespaceSpend, budgetspend.CounterID(key, "user=jane"), window)
+	}
+	_, err = store.Sync(ctx, "engine", "1", []counterproto.Add{
+		{Key: spend("research-2027"), Delta: 2.5}, {Key: spend("research-team-monthly"), Delta: 7}}, nil)
+	require.NoError(t, err)
+
+	usage, err := svc.Usage("research-team-monthly")
+
+	require.NoError(t, err)
+	assert.Equal(t, []UsageEntry{{Usage: map[string]string{"user": "jane"}, Spent: 2.5}}, usage.Usages)
+}
+
+// recordingResender records the budgets whose usage is to be sent again.
+type recordingResender struct {
+	names []string
+	// published reports whether the budget had been published when it was called.
+	published func(name string) bool
+}
+
+func (r *recordingResender) Resend(name string) {
+	if r.published != nil && !r.published(name) {
+		name += " (not published yet)"
+	}
+	r.names = append(r.names, name)
+}
+
+// A budget that is made, here or by the control plane, may count under a key that already
+// holds spend, so its usage is sent again; a change or delete sends nothing again.
+func TestCreate_SendsTheUsageOfItsKeyAgain(t *testing.T) {
+	env := newTestEnv(t, true, nil)
+	svc := env.svc
+	svc.SetResourcePusher(&fakePusher{}, true)
+	resender := &recordingResender{published: func(name string) bool {
+		_, ok := env.resources.GetResourcesByType(utils.LazyResourceTypeBudget)[name]
+		return ok
+	}}
+	svc.SetSpend(nil, resender)
+
+	_, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	_, err = svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(validBudget)})
+	require.NoError(t, err)
+	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	id := "0193f1c2-0000-7000-8000-0000000000b8"
+	t0 := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, t0, "500.00"), "c1", nil))
+	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, t0.Add(time.Hour), "1.00"), "c2", nil))
+	require.NoError(t, svc.DeleteControlPlaneBudget(id, "c3", nil))
+
+	assert.Equal(t, []string{"research-team-monthly", "cp-research-monthly"}, resender.names)
 }
 
 func TestCreate_ReadsTheBodyAsItsContentTypeSays(t *testing.T) {

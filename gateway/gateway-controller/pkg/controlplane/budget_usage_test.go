@@ -30,7 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/common/budgetspend"
+	"github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
 func usageReporter(now *time.Time) *BudgetUsageReporter {
@@ -179,16 +182,14 @@ func TestBudgetUsage_StandaloneKeepsNothing(t *testing.T) {
 	assert.Empty(t, r.entries)
 }
 
-func TestBudgetUsage_SendsTheUsageUUIDAndForgetsDeletedBudgets(t *testing.T) {
+func TestBudgetUsage_SendsTheUsageUUID(t *testing.T) {
 	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	r := usageReporter(&now)
 	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	gone := counterproto.KeyFor("budget", "a:all", window)
-	kept := counterproto.KeyFor("budget", "b:apiKey=red", window)
-	r.Observe([]counterproto.Add{{Key: gone, Delta: 1}, {Key: kept, Delta: 2}},
-		[]counterproto.Total{{Key: gone, Total: 1}, {Key: kept, Total: 2}})
+	spend := counterproto.KeyFor("budget", "b:apiKey=red", window)
+	r.Observe([]counterproto.Add{{Key: spend, Delta: 2}},
+		[]counterproto.Total{{Key: spend, Total: 2}})
 
-	r.Forget("a")
 	var s sentUsage
 	r.flush(s.send)
 	require.Len(t, s.messages, 1)
@@ -214,6 +215,78 @@ func TestBudgetUsage_AReconnectDuringASendStillSendsTheSnapshot(t *testing.T) {
 	r.flush(s.send)
 	require.Len(t, s.messages, 1, "the snapshot for the new connection is still sent")
 	assert.Equal(t, "1", s.messages[0].Payload.Usages[0].Spent)
+}
+
+// gatewayBudgets is a gateway's stored budgets.
+type gatewayBudgets []*models.StoredConfig
+
+func (b gatewayBudgets) Budgets() []*models.StoredConfig { return b }
+
+// monthlyBudget is a stored month budget, counting under key ("" for its name).
+func monthlyBudget(name, key string) *models.StoredConfig {
+	req := api.BudgetRequest{
+		Metadata: api.BudgetMetadata{Name: name},
+		Spec:     api.BudgetSpec{Limit: api.BudgetLimit{Period: api.BudgetLimitPeriodMonth}},
+	}
+	if key != "" {
+		req.Metadata.Annotations = &map[string]string{constants.AnnotationBudgetKey: key}
+	}
+	return &models.StoredConfig{Kind: models.KindBudget, Handle: name, SourceConfiguration: req}
+}
+
+// A usage is reported under the name of the budget counting under its key; a key no budget
+// of this gateway counts under is reported as it is.
+func TestBudgetUsage_ReportsAKeysUsageUnderTheBudgetsName(t *testing.T) {
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	r := usageReporter(&now)
+	r.SetBudgets(gatewayBudgets{monthlyBudget("research", "research-2027")})
+	window := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	red := []budgetspend.Value{{Type: "apiKey", Value: "red"}}
+	keyed := counterproto.KeyFor("budget", budgetspend.CounterID("research-2027", budgetspend.Who(red)), window)
+	other := counterproto.KeyFor("budget", "elsewhere:all", window)
+	r.Observe([]counterproto.Add{{Key: keyed, Delta: 1}, {Key: other, Delta: 2}},
+		[]counterproto.Total{{Key: keyed, Total: 1}, {Key: other, Total: 2}})
+
+	s := &sentUsage{}
+	r.flush(s.send)
+
+	require.Len(t, s.messages, 1)
+	got := map[string]string{}
+	for _, e := range s.messages[0].Payload.Usages {
+		got[e.Budget] = e.UsageUUID
+	}
+	assert.Equal(t, map[string]string{
+		"research":  budgetspend.UsageUUID("research", red),
+		"elsewhere": budgetspend.UsageUUID("elsewhere", nil),
+	}, got)
+}
+
+// A budget just made has the current period's totals of its key sent again.
+func TestBudgetUsage_ResendsTheCurrentPeriodOfABudgetJustMade(t *testing.T) {
+	now := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	r := usageReporter(&now)
+	r.SetBudgets(gatewayBudgets{monthlyBudget("research", "research-2027")})
+	october, november := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	current := counterproto.KeyFor("budget", "research-2027:all", november)
+	previous := counterproto.KeyFor("budget", "research-2027:all", october)
+	other := counterproto.KeyFor("budget", "elsewhere:all", november)
+	r.Observe([]counterproto.Add{{Key: current, Delta: 3}, {Key: previous, Delta: 1}, {Key: other, Delta: 2}},
+		[]counterproto.Total{{Key: current, Total: 3}, {Key: previous, Total: 1}, {Key: other, Total: 2}})
+	r.flush((&sentUsage{}).send)
+
+	r.Resend("research")
+	r.Resend("no-such-budget")
+	s := &sentUsage{}
+	r.flush(s.send)
+
+	require.Len(t, s.messages, 1)
+	require.Len(t, s.messages[0].Payload.Usages, 1)
+	assert.Equal(t, "research", s.messages[0].Payload.Usages[0].Budget)
+	assert.Equal(t, "3", s.messages[0].Payload.Usages[0].Spent)
+	assert.Equal(t, "2026-11-01", s.messages[0].Payload.Usages[0].PeriodStart)
+	again := &sentUsage{}
+	r.flush(again.send)
+	assert.Empty(t, again.messages, "sent once")
 }
 
 // A usage separated by environment is reported with the environment handle as its value.

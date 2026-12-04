@@ -1048,7 +1048,7 @@ type CountersConfig struct {
 	IdleTimeout time.Duration `koanf:"idle_timeout"`
 
 	// Sync is how often counters are synced, and the connection to the gateway-controller
-	// that carries them while Redis is not used.
+	// that carries them when Redis is not set up.
 	Sync CountersSyncConfig `koanf:"sync"`
 }
 

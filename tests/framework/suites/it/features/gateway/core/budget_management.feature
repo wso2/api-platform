@@ -665,3 +665,164 @@ Feature: Budget management
       {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
       """
     Then the response status code should be 200
+
+  # Deleting a budget erases nothing: made again under its name, the first request is
+  # already refused.
+  @BUDGET-031
+  Scenario: A used-up budget made again under its name keeps its spend
+    Given I generate a unique resource name from "bgt-kept-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-kept" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-kept" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-kept" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}  |
+      | name               | ${CTX:providerName}        |
+      | displayName        | ${CTX:providerName}        |
+      | version            | ${CTX:providerVersion}     |
+      | template           | openai                     |
+      | spec.context       | ${CTX:providerContext}     |
+      | spec.upstream.url  | http://testbench:3008      |
+      | accessControl.mode | allow_all                  |
+      | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
+    Then the response status code should be 201
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "0.01"                    |
+      | period              | day                       |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"}] |
+      | spec.limit.blockAt  | 1                         |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+    And I send a "POST" request to "${CTX:providerContext}/unknown-llm/v1/no-model-field" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"Hello"}]}
+      """
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" until status 429 with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the JSON response field "code" should be "900806"
+
+    When I delete the Budget "${CTX:budgetName}"
+    Then the response status code should be 200
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is absent
+    Then the response status code should be 200
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "0.01"                    |
+      | period              | day                       |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"}] |
+      | spec.limit.blockAt  | 1                         |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the response status code should be 429
+    And the JSON response field "budgets[0].budget" should be "${CTX:budgetName}"
+
+  @BUDGET-032
+  Scenario: A used-up budget made again with a new budget key starts from nothing
+    Given I generate a unique resource name from "bgt-fresh-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-fresh" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-fresh" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-fresh" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}  |
+      | name               | ${CTX:providerName}        |
+      | displayName        | ${CTX:providerName}        |
+      | version            | ${CTX:providerVersion}     |
+      | template           | openai                     |
+      | spec.context       | ${CTX:providerContext}     |
+      | spec.upstream.url  | http://testbench:3008      |
+      | accessControl.mode | allow_all                  |
+      | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
+    Then the response status code should be 201
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "0.01"                    |
+      | period              | day                       |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"}] |
+      | spec.limit.blockAt  | 1                         |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+    And I send a "POST" request to "${CTX:providerContext}/unknown-llm/v1/no-model-field" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"Hello"}]}
+      """
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" until status 429 with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the JSON response field "code" should be "900806"
+
+    When I delete the Budget "${CTX:budgetName}"
+    Then the response status code should be 200
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is absent
+    Then the response status code should be 200
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "0.01"                    |
+      | period              | day                       |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"}] |
+      | spec.limit.blockAt  | 1                         |
+      | metadata.annotations | {"gateway.api-platform.wso2.com/budget-key":"${CTX:budgetName}-2"} |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+    When I send a "GET" request to the "gateway-controller" service at "/budgets/${CTX:budgetName}"
+    Then the JSON response field "status.currentPeriod.spent" should be "0"
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the response status code should be 200
+
+  @BUDGET-033 @type:negative
+  Scenario: A budget key that is in use or not well formed is refused
+    Given I generate a unique resource name from "bgt-key-first" and store it as "firstName"
+    And I generate a unique resource name from "bgt-key-second" and store it as "secondName"
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion           | ${CTX:budgetSpecVersion} |
+      | name                 | ${CTX:firstName}         |
+      | amount               | "10"                     |
+      | period               | day                      |
+      | action               | block                    |
+      | metadata.annotations | {"gateway.api-platform.wso2.com/budget-key":"${CTX:firstName}-key"} |
+    Then the response status code should be 201
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion           | ${CTX:budgetSpecVersion} |
+      | name                 | ${CTX:secondName}        |
+      | amount               | "10"                     |
+      | period               | day                      |
+      | action               | block                    |
+      | metadata.annotations | {"gateway.api-platform.wso2.com/budget-key":"${CTX:firstName}-key"} |
+    Then the response status code should be 409
+    And the JSON response field "errors[0].field" should be "metadata.annotations.gateway.api-platform.wso2.com/budget-key"
+    And the JSON response field "errors[0].message" should be "Budget key is already in use"
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion           | ${CTX:budgetSpecVersion} |
+      | name                 | ${CTX:secondName}        |
+      | amount               | "10"                     |
+      | period               | day                      |
+      | action               | block                    |
+      | metadata.annotations | {"gateway.api-platform.wso2.com/budget-key":"not a key"} |
+    Then the response status code should be 400
+    And the JSON response field "errors[0].field" should be "metadata.annotations.gateway.api-platform.wso2.com/budget-key"
+    And the JSON response field "errors[0].message" should be "Budget key is invalid"

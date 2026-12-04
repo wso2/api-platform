@@ -19,12 +19,10 @@
 package eventlistener
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
@@ -91,49 +89,22 @@ func TestHandleEvent_Budget_PublishFailureIsLogged(t *testing.T) {
 	assert.Equal(t, []string{"publish:corr-2"}, budgets.calls)
 }
 
-type fakeBudgetForgetter struct{ forgotten []string }
+// fakeBudgetResender records its calls among the publisher's, to show their order.
+type fakeBudgetResender struct{ publisher *fakeBudgetPublisher }
 
-func (f *fakeBudgetForgetter) Forget(budget string) { f.forgotten = append(f.forgotten, budget) }
+func (f *fakeBudgetResender) Resend(budget string) {
+	f.publisher.calls = append(f.publisher.calls, "resend:"+budget)
+}
 
-func TestHandleEvent_Budget_DeleteForgetsItsUsageOnThisReplica(t *testing.T) {
+func TestHandleEvent_Budget_CreateSendsItsUsageAgainOnThisReplica(t *testing.T) {
 	budgets := &fakeBudgetPublisher{}
-	forgetter := &fakeBudgetForgetter{}
 	listener := &EventListener{logger: newTestLogger(), budgets: budgets, systemConfig: budgetsOn()}
-	listener.SetBudgetForgetter(forgetter)
+	listener.SetBudgetResender(&fakeBudgetResender{publisher: budgets})
 
-	for _, action := range []string{"CREATE", "UPDATE"} {
+	for _, action := range []string{"CREATE", "UPDATE", "DELETE"} {
 		listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: action, EntityID: "research-monthly", EventID: "c-" + action})
 	}
-	assert.Empty(t, forgetter.forgotten, "creates and updates keep the totals")
 
-	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "DELETE", EntityID: "research-monthly", EventID: "c-del"})
-	assert.Equal(t, []string{"research-monthly"}, forgetter.forgotten, "a delete on any replica forgets the budget here")
-	assert.Equal(t, []string{"publish:c-CREATE", "publish:c-UPDATE", "publish:c-del"}, budgets.calls)
-}
-
-type recordingSpend struct{ deleted []string }
-
-func (r *recordingSpend) Delete(_ context.Context, namespace, idPrefix string) error {
-	r.deleted = append(r.deleted, namespace+"/"+idPrefix)
-	return nil
-}
-
-func TestHandleEvent_Budget_DeleteClearsSpendKeptInThisReplicasMemory(t *testing.T) {
-	spend := &recordingSpend{}
-	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}, systemConfig: budgetsOn()}
-	listener.SetLocalSpend(spend)
-
-	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "UPDATE", EntityID: "team-a", EventID: "c-1"})
-	assert.Empty(t, spend.deleted, "an update keeps the spend")
-
-	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "DELETE", EntityID: "team-a", EventID: "c-2"})
-	prefix := budgetspend.CounterIDPrefix("team-a")
-	assert.Equal(t, []string{budgetspend.NamespaceSpend + "/" + prefix, budgetspend.NamespaceUnpriced + "/" + prefix}, spend.deleted,
-		"a delete on another replica clears this replica's own spend for the budget")
-}
-
-func TestHandleEvent_Budget_DeleteLeavesASharedStoreAlone(t *testing.T) {
-	listener := &EventListener{logger: newTestLogger(), budgets: &fakeBudgetPublisher{}, systemConfig: budgetsOn()}
-	// No local spend set (Redis): nothing to clear here, and no panic.
-	listener.handleEvent(eventhub.Event{EventType: eventhub.EventTypeBudget, Action: "DELETE", EntityID: "team-a", EventID: "c-1"})
+	// Sent again after the budgets are read: the report takes its name and key from them.
+	assert.Equal(t, []string{"publish:c-CREATE", "resend:research-monthly", "publish:c-UPDATE", "publish:c-DELETE"}, budgets.calls)
 }

@@ -59,75 +59,32 @@ type Service struct {
 	// pusher pushes this gateway's own budgets to the control plane; nil until
 	// SetResourcePusher.
 	pusher utils.ResourcePusher
-	// counters hold budget spend; nil until SetSpend (budgets off). reported keeps the
-	// totals reported to the control plane; nil when none are.
+	// counters hold budget spend; nil until SetSpend (budgets off). reported sends usage
+	// totals to the control plane; nil when none are.
 	counters CounterStore
-	reported UsageForgetter
+	reported UsageResender
 	now      func() time.Time
 }
 
 // CounterStore is the shared counter store budgets count spend in.
 type CounterStore interface {
 	Totals(ctx context.Context, namespace, idPrefix string) ([]counterproto.Total, error)
-	Delete(ctx context.Context, namespace, idPrefix string) error
 }
 
-// UsageForgetter keeps usage totals to report.
-type UsageForgetter interface {
-	// Forget drops what is kept for a deleted budget.
-	Forget(budget string)
+// UsageResender sends usage totals to the control plane.
+type UsageResender interface {
+	// Resend sends the named budget's totals of its current period again.
+	Resend(budget string)
 }
 
-// SetSpend wires the counter store budget spend is kept in and, when it is reported,
-// what keeps the totals to report: the budget usage reads spend, and deleting a budget
-// clears it.
-func (s *Service) SetSpend(counters CounterStore, reported UsageForgetter) {
+// SetSpend wires the counter store budget spend is kept in, which budget usage reads,
+// and, when it is reported, what sends the totals.
+func (s *Service) SetSpend(counters CounterStore, reported UsageResender) {
 	s.counters, s.reported = counters, reported
 }
 
-// spendTimeout bounds reading or clearing spend in the counter store.
+// spendTimeout bounds reading spend in the counter store.
 const spendTimeout = 5 * time.Second
-
-// spendSweepDelay is how long after a delete its spend is cleared once more: long enough
-// for a policy engine's last report (sent every second) and for the other controllers of
-// the gateway to see the delete (event hub poll), so spend they were still sending for it
-// is not left in the store.
-var spendSweepDelay = 5 * time.Second
-
-// clearSpend removes a deleted budget's spend, so a budget made again under its name
-// starts from nothing. Policy engines drop their copies when the budget leaves their set,
-// and stop charging it; spend already on its way is cleared by a second sweep, unless a
-// budget of that name exists again by then. With a shared store this clears the name's
-// spend for every gateway sharing it.
-func (s *Service) clearSpend(name string, log *slog.Logger) {
-	if s.reported != nil {
-		s.reported.Forget(name)
-	}
-	if s.counters == nil {
-		return
-	}
-	s.deleteSpend(name, log)
-	time.AfterFunc(spendSweepDelay, func() {
-		if _, err := s.db.GetConfigByKindAndHandle(models.KindBudget, name); err == nil {
-			return // made again: its spend is its own now
-		}
-		if s.reported != nil {
-			s.reported.Forget(name)
-		}
-		s.deleteSpend(name, log)
-	})
-}
-
-// deleteSpend deletes every counter of the name in the store.
-func (s *Service) deleteSpend(name string, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(context.Background(), spendTimeout)
-	defer cancel()
-	if err := budgetspend.DeleteSpend(ctx, s.counters, name); err != nil {
-		log.Error("Failed to clear the deleted budget's spend", slog.String("handle", name), slog.Any("error", err))
-		return
-	}
-	log.Info("Budget spend cleared", slog.String("handle", name))
-}
 
 // UsageEntry is one usage's spend in the current period.
 type UsageEntry struct {
@@ -185,7 +142,8 @@ func (s *Service) Usage(name string) (*PeriodUsage, error) {
 	if err != nil {
 		return nil, err
 	}
-	totals, err := s.readSpend(budgetspend.CounterIDPrefix(name))
+	req, _ := cfg.SourceConfiguration.(api.BudgetRequest)
+	totals, err := s.readSpend(budgetspend.CounterIDPrefix(utils.BudgetKey(req.Metadata)))
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +160,7 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 	}
 	start := budgetspend.PeriodStart(string(req.Spec.Limit.Period), now())
 	usage := PeriodUsage{PeriodStart: start}
-	prefix := budgetspend.CounterIDPrefix(cfg.Handle)
+	prefix := budgetspend.CounterIDPrefix(utils.BudgetKey(req.Metadata))
 	window := start.Unix()
 	byID := map[string]*UsageEntry{}
 	row := func(id string) *UsageEntry {
@@ -327,6 +285,9 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 			return nil, err
 		}
 	}
+	if err := s.checkKeyFree(budget.Metadata); err != nil {
+		return nil, err
+	}
 
 	if err := s.db.SaveConfig(cfg); err != nil {
 		if storage.IsConflictError(err) {
@@ -340,7 +301,9 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 	if s.canPush() {
 		s.pusher.PushResource(cfg)
 	}
-	return cfg, s.publish("CREATE", cfg.Handle, params.CorrelationID, log)
+	err = s.publish("CREATE", cfg.Handle, params.CorrelationID, log)
+	s.resendUsage(cfg.Handle) // after publish: usage is reported with the published budgets
+	return cfg, err
 }
 
 // Get returns the budget with the given name.
@@ -426,8 +389,8 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 	return &updated, s.publish("UPDATE", updated.Handle, params.CorrelationID, log)
 }
 
-// Delete removes a gateway-created budget. A budget from the control plane is
-// managed there and is read-only here (ErrReadOnly).
+// Delete removes a gateway-created budget; its spend stays until it expires. A budget
+// from the control plane is managed there and is read-only here (ErrReadOnly).
 func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 	if log == nil {
 		log = s.logger
@@ -450,10 +413,14 @@ func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 	if s.canPush() {
 		s.pusher.PushResourceDeletion(existing)
 	}
-	// Policy engines first, so they stop charging it, then its spend.
-	err = s.publish("DELETE", name, correlationID, log)
-	s.clearSpend(name, log)
-	return err
+	return s.publish("DELETE", name, correlationID, log)
+}
+
+// resendUsage has a budget just made reported: its key may already hold spend.
+func (s *Service) resendUsage(name string) {
+	if s.reported != nil {
+		s.reported.Resend(name)
+	}
 }
 
 // publish follows a committed change: it tells the other replicas, then sends
@@ -495,9 +462,32 @@ func (s *Service) checkIDFree(id string) error {
 	return nil
 }
 
+// checkKeyFree rejects a new budget that would count under another budget's key. A budget
+// of the same name is left to the save, which reports the name.
+func (s *Service) checkKeyFree(metadata api.BudgetMetadata) error {
+	stored, err := s.List()
+	if err != nil {
+		return err
+	}
+	key := utils.BudgetKey(metadata)
+	for _, cfg := range stored {
+		other, ok := cfg.SourceConfiguration.(api.BudgetRequest)
+		if !ok || cfg.Handle == metadata.Name || utils.BudgetKey(other.Metadata) != key {
+			continue
+		}
+		field := "metadata.name"
+		if utils.AnnotationValue(metadata.Annotations, constants.AnnotationBudgetKey) != "" {
+			field = keyField
+		}
+		return &ConflictError{Field: field,
+			Err: fmt.Errorf("%w: budget %q already counts under %q", storage.ErrConflict, cfg.Handle, key)}
+	}
+	return nil
+}
+
 // budgetID is the UUID of a budget created through the gateway: the artifact-id
 // annotation when given, as for the gateway's other kinds, and otherwise a new one. The
-// shared spend is keyed by the budget's name, not this UUID, so the same budget on every
+// shared spend is keyed by the budget key, not this UUID, so the same budget on every
 // gateway counts against one total whatever its UUID.
 func budgetID(metadata api.BudgetMetadata) (string, error) {
 	if given := artifactID(metadata); given != "" {
@@ -521,12 +511,15 @@ func artifactID(metadata api.BudgetMetadata) string {
 }
 
 // fixedFieldChanges lists the fields that differ but cannot change after
-// creation: the artifact-id annotation, period, splitBy and filters.
+// creation: the artifact-id annotation, the budget key, period, splitBy and filters.
 func fixedFieldChanges(stored, updated api.BudgetRequest) []config.ValidationError {
 	const message = MsgChange
 	var errs []config.ValidationError
 	if artifactID(stored.Metadata) != artifactID(updated.Metadata) {
 		errs = append(errs, config.ValidationError{Field: "metadata.annotations." + constants.AnnotationArtifactID, Message: message})
+	}
+	if utils.BudgetKey(stored.Metadata) != utils.BudgetKey(updated.Metadata) {
+		errs = append(errs, config.ValidationError{Field: keyField, Message: message})
 	}
 	if stored.Spec.Limit.Period != updated.Spec.Limit.Period {
 		errs = append(errs, config.ValidationError{Field: "spec.limit.period", Message: message})
@@ -631,6 +624,9 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 		UpdatedAt:           time.Now(),
 		DeployedAt:          &changedAt,
 	}
+	if err := s.checkKeyFree(budget.Metadata); err != nil {
+		return err
+	}
 	if err := s.db.SaveConfig(cfg); err != nil {
 		if storage.IsConflictError(err) {
 			// The gateway has its own budget of that name: the control plane refused it
@@ -640,7 +636,9 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 		return fmt.Errorf("failed to save control-plane budget: %w", err)
 	}
 	log.Info("Control-plane budget created")
-	return s.publish("CREATE", cfg.Handle, correlationID, log)
+	err = s.publish("CREATE", cfg.Handle, correlationID, log)
+	s.resendUsage(cfg.Handle) // after publish: usage is reported with the published budgets
+	return err
 }
 
 // DeleteControlPlaneBudget deletes a control-plane budget (budget.deleted, or one the
@@ -665,10 +663,7 @@ func (s *Service) DeleteControlPlaneBudget(budgetID, correlationID string, log *
 		return fmt.Errorf("failed to delete control-plane budget: %w", err)
 	}
 	log.Info("Control-plane budget deleted", slog.String("uuid", budgetID), slog.String("handle", existing.Handle))
-	// Policy engines first, so they stop charging it, then its spend.
-	err = s.publish("DELETE", existing.Handle, correlationID, log)
-	s.clearSpend(existing.Handle, log)
-	return err
+	return s.publish("DELETE", existing.Handle, correlationID, log)
 }
 
 // ControlPlaneBudgetIDs lists the stored control-plane budgets.

@@ -340,3 +340,36 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
           scenario: "A Budget naming two providers counts the traffic of both together and leaves a third provider alone"
+  - id: BUDGET-031
+    title: "A used-up Block budget deleted and created again under its name still refuses; its spend is not erased."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/budget_management.feature
+          scenario: "A used-up budget made again under its name keeps its spend"
+  - id: BUDGET-032
+    title: "A used-up Block budget deleted and created again with a new budget key admits requests again and shows no spend."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/budget_management.feature
+          scenario: "A used-up budget made again with a new budget key starts from nothing"
+  - id: BUDGET-033
+    title: "A budget whose budget key is already in use is refused with 409, and a key of the wrong form with 400, both at the budget-key annotation."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/budget_management.feature
+          scenario: "A budget key that is in use or not well formed is refused"

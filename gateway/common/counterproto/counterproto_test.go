@@ -19,7 +19,6 @@
 package counterproto
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -30,11 +29,11 @@ const (
 	exampleRequest = `{
   "id": "6c1e0a52-5b0e-4a8e-9a7b-2f4f0f1d9c33/1841",
   "counters": {
-    "budget:online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai:2026-12-01": {"add": 0.0135, "inRedis": 42.50},
-    "budget-unpriced:online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai:2026-12-01": {"add": 1, "inRedis": 2},
-    "budget:online-shop-team:all:2026-12-01": {"add": 0.0135, "inRedis": 52.77},
-    "budget-unpriced:online-shop-team:all:2026-12-01": {"add": 1, "inRedis": 3},
-    "budget:online-shop-monthly:agent=online-shop/order-tracker|apiKey=tracker-key|llmProvider=openai:2026-12-01": {"add": 0, "inRedis": 3.05},
+    "budget:online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai:2026-12-01": {"add": 0.0135},
+    "budget-unpriced:online-shop-monthly:agent=online-shop/support-assistant|apiKey=support-key|llmProvider=openai:2026-12-01": {"add": 1},
+    "budget:online-shop-team:all:2026-12-01": {"add": 0.0135},
+    "budget-unpriced:online-shop-team:all:2026-12-01": {"add": 1},
+    "budget:online-shop-monthly:agent=online-shop/order-tracker|apiKey=tracker-key|llmProvider=openai:2026-12-01": {"add": 0},
     "cost:agent=support-assistant|apiKey=support-key|llmProvider=openai|model=gpt-4o|project=online-shop:2026-12-01": {"add": 0.0135},
     "cost-missing-price:agent=support-assistant|apiKey=support-key|llmProvider=openai|model=ft%3Agpt-4o%3Awso2%3Asupport|project=online-shop:2026-12-01": {"add": 1}
   }
@@ -58,17 +57,14 @@ func TestTheContractExampleDecodes(t *testing.T) {
 		t.Fatalf("request %q with %d counters", req.ID, len(req.Counters))
 	}
 	december := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	for text, c := range req.Counters {
+	for text := range req.Counters {
 		key, ok := ParseKey(text)
 		if !ok || key.Text() != text || !key.WindowTime().Equal(december) {
 			t.Errorf("key %q parsed as %+v, %v", text, key, ok)
 		}
-		if budget := strings.HasPrefix(key.Namespace, "budget"); budget != (c.InRedis != nil) {
-			t.Errorf("%q inRedis %v", text, c.InRedis)
-		}
 	}
 	team := req.Counters["budget:online-shop-team:all:2026-12-01"]
-	if team.Add != 0.0135 || team.InRedis == nil || *team.InRedis != 52.77 {
+	if team.Add != 0.0135 {
 		t.Fatalf("team %+v", team)
 	}
 	resp := &SyncResponse{}
@@ -80,8 +76,8 @@ func TestTheContractExampleDecodes(t *testing.T) {
 	}
 }
 
-// A counter with nothing new still says add: 0, and inRedis is left out while the engine
-// has Redis; a response that did not count says ok: false.
+// A counter with nothing new still says add: 0; a response that did not count says
+// ok: false.
 func TestMessagesAsTheContractWritesThem(t *testing.T) {
 	data, err := Codec{}.Marshal(&SyncRequest{ID: "e/1", Counters: map[string]Counter{"budget:team:all:2026-12-01": {}}})
 	if err != nil {

@@ -27,17 +27,16 @@
 // rate limiting, which needs a check against the store on every request.
 //
 // This package is only the contract. The policy engine implements it: Add keeps the
-// amount in memory and the engine sends the sums to its gateway-controller about once
-// a second; the controller applies them to the shared store (Redis, or memory when
-// none is configured) and sends back the totals of the keys the engine uses. Reads
-// never wait on the network. The engine calls Install once at startup.
+// amount in memory and the engine syncs the sums about once a second, with Redis when
+// one is configured and otherwise through its gateway-controller, reading back the
+// totals of the keys it uses. Reads never wait on the network. The engine calls
+// Install once at startup.
 //
 // When nothing is installed (an engine that predates this package, or a unit test)
 // a process-local in-memory service is used, so a policy works either way.
 package counters
 
 import (
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -73,14 +72,6 @@ type Service interface {
 type Describer interface {
 	// Describe sets the counter's labels, replacing any it had.
 	Describe(key Key, labels map[string]string)
-}
-
-// Forgetter is implemented by a Service that caches totals: Forget drops what it holds
-// for the counters of a namespace whose IDs start with idPrefix, including adds not yet
-// reported, so counters that were cleared in the shared store (a deleted budget's) are
-// not judged by, or written back from, a stale copy.
-type Forgetter interface {
-	Forget(namespace, idPrefix string)
 }
 
 // serviceHolder lets atomic.Pointer hold an interface value.
@@ -126,14 +117,6 @@ func Total(key Key) (float64, bool) {
 func Describe(key Key, labels map[string]string) {
 	if d, ok := current().(Describer); ok {
 		d.Describe(key, labels)
-	}
-}
-
-// Forget drops the cached counters of namespace whose IDs start with idPrefix when the
-// installed service caches them (Forgetter); otherwise it does nothing.
-func Forget(namespace, idPrefix string) {
-	if f, ok := current().(Forgetter); ok {
-		f.Forget(namespace, idPrefix)
 	}
 }
 
@@ -183,16 +166,4 @@ func (m *Memory) Labels(key Key) map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.labels[key]
-}
-
-// Forget drops the counters of namespace whose IDs start with idPrefix.
-func (m *Memory) Forget(namespace, idPrefix string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for key := range m.totals {
-		if key.Namespace == namespace && strings.HasPrefix(key.ID, idPrefix) {
-			delete(m.totals, key)
-			delete(m.labels, key)
-		}
-	}
 }

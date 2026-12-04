@@ -80,8 +80,8 @@ func (c *Client) handleBudgetDeletedEvent(event map[string]interface{}) {
 	}
 }
 
-// syncBudgets fetches the control-plane budgets this gateway enforces, saves the newer
-// ones and deletes the stored control-plane budgets not listed. It runs on every connect.
+// syncBudgets fetches the control-plane budgets this gateway enforces, deletes the stored
+// control-plane budgets not listed and saves the newer ones. It runs on every connect.
 func (c *Client) syncBudgets() {
 	if c.isOnPrem() || c.apiUtilsService == nil {
 		return
@@ -100,27 +100,15 @@ func (c *Client) syncBudgets() {
 		return
 	}
 	listed := make(map[string]bool, len(budgets))
-	saved := 0
 	for _, b := range budgets {
-		select {
-		case <-c.ctx.Done():
-			return
-		default:
-		}
 		listed[b.BudgetID] = true
-		correlationID := utils.GenerateDeterministicUUIDv7(b.BudgetID, b.UpdatedAt)
-		if err := applier.ApplyControlPlaneBudget(b, correlationID, c.logger); err != nil {
-			c.logger.Warn("Failed to save control-plane budget during sync",
-				slog.String("budget_id", b.BudgetID), slog.Any("error", err))
-			continue
-		}
-		saved++
 	}
 	stored, err := applier.ControlPlaneBudgetIDs()
 	if err != nil {
 		c.logger.Warn("Failed to list control-plane budgets for reconciliation", slog.Any("error", err))
-		return
 	}
+	// Deletes go first: a budget made again under its name while the gateway was away has a
+	// new ID, and can only be saved once the old one has freed the name.
 	removed := 0
 	for _, id := range stored {
 		if listed[id] {
@@ -132,6 +120,21 @@ func (c *Client) syncBudgets() {
 			continue
 		}
 		removed++
+	}
+	saved := 0
+	for _, b := range budgets {
+		select {
+		case <-c.ctx.Done():
+			return
+		default:
+		}
+		correlationID := utils.GenerateDeterministicUUIDv7(b.BudgetID, b.UpdatedAt)
+		if err := applier.ApplyControlPlaneBudget(b, correlationID, c.logger); err != nil {
+			c.logger.Warn("Failed to save control-plane budget during sync",
+				slog.String("budget_id", b.BudgetID), slog.Any("error", err))
+			continue
+		}
+		saved++
 	}
 	c.logger.Info("Control-plane budget sync complete",
 		slog.Int("listed", len(budgets)), slog.Int("saved", saved), slog.Int("removed", removed))

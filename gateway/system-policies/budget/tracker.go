@@ -39,7 +39,7 @@ var (
 
 // spendKey names one usage in one period.
 type spendKey struct {
-	budget      string // its name: its counters are found and cleared by it
+	budget      string // its budget key: its counters are found by it
 	usage       string // whose spend, as usage.id
 	periodStart time.Time
 }
@@ -54,7 +54,6 @@ const (
 type counterService interface {
 	Add(key counters.Key, delta float64)
 	Total(key counters.Key) (float64, bool)
-	Forget(namespace, idPrefix string)
 }
 
 // installedCounters uses the counter service the policy engine installed: synced with the
@@ -64,7 +63,6 @@ type installedCounters struct{}
 
 func (installedCounters) Add(key counters.Key, delta float64)    { counters.Add(key, delta) }
 func (installedCounters) Total(key counters.Key) (float64, bool) { return counters.Total(key) }
-func (installedCounters) Forget(namespace, idPrefix string)      { counters.Forget(namespace, idPrefix) }
 
 // tracker charges spend per usage and period to the shared counters.
 type tracker struct {
@@ -98,23 +96,15 @@ func (t *tracker) unpricedIn(key spendKey) int64 {
 }
 
 // charge adds cost to every key.
-func (t *tracker) charge(keys []admitted, cost float64) {
+func (t *tracker) charge(keys []spendKey, cost float64) {
 	for _, key := range keys {
-		t.counters.Add(spendCounter(key.spendKey), cost)
+		t.counters.Add(spendCounter(key), cost)
 	}
 }
 
 // countUnpriced records one request charged $0 against every key.
-func (t *tracker) countUnpriced(keys []admitted) {
+func (t *tracker) countUnpriced(keys []spendKey) {
 	for _, key := range keys {
-		t.counters.Add(unpricedCounter(key.spendKey), 1)
+		t.counters.Add(unpricedCounter(key), 1)
 	}
-}
-
-// forget drops this engine's copy of a deleted budget's spend, as the gateway-controller
-// clears it in the store, so a budget made again under the name starts from nothing.
-func (t *tracker) forget(name string) {
-	prefix := budgetspend.CounterIDPrefix(name)
-	t.counters.Forget(namespaceSpend, prefix)
-	t.counters.Forget(namespaceUnpriced, prefix)
 }

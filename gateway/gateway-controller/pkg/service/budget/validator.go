@@ -31,6 +31,7 @@ import (
 	"cel.dev/cel-go/common/types"
 	"github.com/getkin/kin-openapi/openapi3"
 
+	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 )
@@ -107,6 +108,9 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 		budget.Spec.Limit.BlockAt = nil
 	}
 	if errs := labelKeyErrors(budget.Metadata.Labels); len(errs) > 0 {
+		return nil, &ValidationError{Errors: errs}
+	}
+	if errs := budgetKeyErrors(budget.Metadata.Annotations); len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}
 	}
 	if errs := selectionShapes(budget.Spec); len(errs) > 0 {
@@ -429,6 +433,23 @@ func labelKeyErrors(labels *[]string) []config.ValidationError {
 		seen[l] = true
 	}
 	return errs
+}
+
+// keyField is where the budget-key annotation is, in a refusal.
+const keyField = "metadata.annotations." + constants.AnnotationBudgetKey
+
+// budgetKeyWord is a budget key's form: 1-64 letters, digits, '.', '_' or '-'.
+var budgetKeyWord = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
+
+// budgetKeyErrors checks the budget-key annotation, when given.
+func budgetKeyErrors(annotations *map[string]string) []config.ValidationError {
+	if annotations == nil {
+		return nil
+	}
+	if key, given := (*annotations)[constants.AnnotationBudgetKey]; given && !budgetKeyWord.MatchString(key) {
+		return []config.ValidationError{{Field: keyField, Message: MsgKey}}
+	}
+	return nil
 }
 
 // deref is the string a pointer holds, or empty.

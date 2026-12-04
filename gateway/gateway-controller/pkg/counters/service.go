@@ -44,12 +44,6 @@ type Observer interface {
 	Observe(adds []counterproto.Add, totals []counterproto.Total)
 }
 
-// outageStore is a Store that, while it cannot reach Redis, counts from the totals last
-// read there, by itself or by an engine.
-type outageStore interface {
-	StartFrom(inRedis []counterproto.Total)
-}
-
 // service serves the counter stream.
 type service struct {
 	store    Store
@@ -112,11 +106,6 @@ func (s *service) count(ctx context.Context, req *counterproto.SyncRequest) *cou
 		s.logger.Error("Counter ignored: its key cannot be read", slog.String("key", text))
 	}
 	source, number := counterproto.SplitID(req.ID)
-	if store, ok := s.store.(outageStore); ok {
-		if inRedis := req.InRedis(); len(inRedis) > 0 {
-			store.StartFrom(inRedis)
-		}
-	}
 	totals, err := s.store.Sync(ctx, source, number, adds, keys)
 	if err != nil {
 		s.logger.Error("Failed to sync counters", slog.String("request", req.ID), slog.Any("error", err))

@@ -239,9 +239,6 @@ func (s *CostStore) Totals(context.Context, string, string) ([]counterproto.Tota
 	return nil, nil
 }
 
-// Delete does nothing: cost counters are not deleted with budgets.
-func (s *CostStore) Delete(context.Context, string, string) error { return nil }
-
 // Close does nothing.
 func (s *CostStore) Close() error { return nil }
 

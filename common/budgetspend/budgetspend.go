@@ -17,15 +17,14 @@
  */
 
 // Package budgetspend names budget spend and AI cost in the shared counters, for the
-// budget system policy that counts them and the gateway-controller that reports and clears
-// them. A counter ID is readable and says whose it is: "<budget name>:<who>" for budget
-// spend, "<who>" for AI cost. <who> is type=value parts sorted by type and joined by "|",
-// or "all" when no value sets the counter apart; "%", ":" and "|" inside a name or a
-// value are written %25, %3A and %7C.
+// budget system policy that counts them and the gateway-controller that reports them. A
+// counter ID is readable and says whose it is: "<budget key>:<who>" for budget spend (the
+// key is the budget's name unless it is given another), "<who>" for AI cost. <who> is
+// type=value parts sorted by type and joined by "|", or "all" when no value sets the
+// counter apart; "%", ":" and "|" inside a name or a value are written %25, %3A and %7C.
 package budgetspend
 
 import (
-	"context"
 	"math"
 	"net/url"
 	"slices"
@@ -120,7 +119,7 @@ func ParseWho(who string) (values []Value, ok bool) {
 }
 
 // CounterID is the ID of one usage's counters: the budget's name, then who, so every
-// counter of a budget can be found (and cleared) by its prefix.
+// counter of a budget can be found by its prefix.
 func CounterID(budget, who string) string {
 	return CounterIDPrefix(budget) + who
 }
@@ -184,23 +183,6 @@ func CostID(values map[string]string) string {
 		parts = append(parts, "environment="+url.QueryEscape(env))
 	}
 	return uuid.NewSHA1(costNamespace, []byte(strings.Join(parts, "|"))).String()
-}
-
-// CounterDeleter deletes the counters of a namespace whose ID starts with a prefix.
-type CounterDeleter interface {
-	Delete(ctx context.Context, namespace, idPrefix string) error
-}
-
-// DeleteSpend deletes every counter of the budget named name: its spend and its unpriced
-// requests. It stops at the first error.
-func DeleteSpend(ctx context.Context, counters CounterDeleter, name string) error {
-	prefix := CounterIDPrefix(name)
-	for _, namespace := range []string{NamespaceSpend, NamespaceUnpriced} {
-		if err := counters.Delete(ctx, namespace, prefix); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // Budget periods.

@@ -55,6 +55,8 @@ const (
 	MsgProvider   = "Referenced LLM provider not found"
 	MsgNameInUse  = "Name is already in use"
 	MsgIDInUse    = "ID is already in use"
+	MsgKey        = "Budget key is invalid"
+	MsgKeyInUse   = "Budget key is already in use"
 	MsgNotEnabled = "Budgets are not enabled"
 )
 
@@ -84,8 +86,8 @@ func (e *ValidationError) Error() string {
 	return "invalid budget: " + strings.Join(parts, "; ")
 }
 
-// ConflictError is a conflict (storage.ErrConflict) over one field of the budget: its name, or
-// its artifact ID. Field says where, for the response's errors[].
+// ConflictError is a conflict (storage.ErrConflict) over one field of the budget: its name,
+// its artifact ID or its budget key. Field says where, for the response's errors[].
 type ConflictError struct {
 	Field string
 	Err   error

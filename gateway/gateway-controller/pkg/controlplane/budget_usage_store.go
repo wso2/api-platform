@@ -30,8 +30,8 @@ import (
 // With Redis set up, policy engines write budget spend there themselves, so it is read
 // there and sent on, and nothing is kept in this controller. Redis lists the usages whose
 // totals changed; they are looked for every second. A (re)connect, or a failure that may
-// have lost track of changes, lists them all again, so the next send is a snapshot. Only
-// while Redis cannot be reached is spend sent from what this controller counts in memory.
+// have lost track of changes, lists them all again, so the next send is a snapshot. While
+// Redis cannot be reached nothing is sent: policy engines keep their spend until it is back.
 
 const (
 	// usagePollInterval is how often changed spend is looked for in Redis.
@@ -40,31 +40,27 @@ const (
 	usageStoreTimeout = 30 * time.Second
 )
 
-// SetRedis makes the reporter send budget spend from Redis while redis returns a store.
-// Call before Start.
+// SetRedis makes the reporter send budget spend from Redis, which redis returns while it
+// can be reached. Call before Start.
 func (r *BudgetUsageReporter) SetRedis(redis func() *counterstore.Redis) {
 	r.redis = redis
-}
-
-// inRedis is the store spend is sent from now; nil while it is sent from memory.
-func (r *BudgetUsageReporter) inRedis() *counterstore.Redis {
-	if r.redis == nil {
-		return nil
-	}
-	return r.redis()
 }
 
 // sendStored sends the spend that changed in Redis. What cannot be sent stays listed
 // there and is tried again after usageRetryInterval, or on the next connect.
 func (r *BudgetUsageReporter) sendStored(store *counterstore.Redis, send func([]byte) error) {
 	r.mu.Lock()
-	clear(r.entries) // what was counted in memory while Redis was away is in Redis now
 	if r.now().Before(r.retryAt) {
 		r.mu.Unlock()
 		return
 	}
 	snapshot := r.snapshot
 	r.snapshot = false
+	var resend []string
+	for name := range r.resend {
+		resend = append(resend, name)
+	}
+	clear(r.resend)
 	r.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), usageStoreTimeout)
@@ -75,20 +71,27 @@ func (r *BudgetUsageReporter) sendStored(store *counterstore.Redis, send func([]
 			return
 		}
 	}
+	// A snapshot covers the resends; a failure here is followed by one.
+	if !snapshot && len(resend) > 0 {
+		if err := r.listCurrent(ctx, store, resend); err != nil {
+			r.storeFailed(err)
+			return
+		}
+	}
 	usages, err := store.TakeChangedSpend(ctx)
 	if err != nil {
 		r.storeFailed(err)
 		return
 	}
+	_, nameOf := r.readBudgets()
 	for start := 0; start < len(usages); start += usageMaxPerMessage {
 		var entries []UsageEntry
 		for _, u := range usages[start:min(start+usageMaxPerMessage, len(usages))] {
-			budget, values, ok := budgetspend.ParseCounterID(u.ID)
+			budgetKey, values, ok := budgetspend.ParseCounterID(u.ID)
 			if !ok {
 				continue
 			}
-			entries = append(entries, newUsageEntry(budget, u.Window, budgetspend.UsageUUID(budget, values),
-				budgetspend.Labels(values), u.Spent, u.Unpriced))
+			entries = append(entries, newUsageEntry(nameOf, budgetKey, values, u.Window, u.Spent, u.Unpriced))
 		}
 		if len(entries) == 0 {
 			continue
@@ -103,6 +106,30 @@ func (r *BudgetUsageReporter) sendStored(store *counterstore.Redis, send func([]
 			return
 		}
 	}
+}
+
+// listCurrent lists the current period's totals of the named budgets' keys as changed.
+func (r *BudgetUsageReporter) listCurrent(ctx context.Context, store *counterstore.Redis, names []string) error {
+	byName, _ := r.readBudgets()
+	var usages []counterstore.Spend
+	for _, name := range names {
+		b, ok := byName[name]
+		if !ok {
+			continue // gone meanwhile
+		}
+		for _, namespace := range []string{budgetspend.NamespaceSpend, budgetspend.NamespaceUnpriced} {
+			totals, err := store.Totals(ctx, namespace, budgetspend.CounterIDPrefix(b.key))
+			if err != nil {
+				return err
+			}
+			for _, t := range totals {
+				if t.Key.Window == b.window {
+					usages = append(usages, counterstore.Spend{ID: t.Key.ID, Window: b.window})
+				}
+			}
+		}
+	}
+	return store.ListSpend(ctx, usages)
 }
 
 // storeFailed waits before the next try, which lists all spend again: changes taken off

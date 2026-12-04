@@ -8,6 +8,9 @@ const (
 	// AnnotationArtifactID is the annotation key that pins the artifact UUID on an API resource.
 	// When present and no UUID is provided externally, the gateway controller uses this value instead of generating one.
 	AnnotationArtifactID = "gateway.api-platform.wso2.com/artifact-id"
+	// AnnotationBudgetKey names what a budget's spend is counted under; a budget without it
+	// counts under its name.
+	AnnotationBudgetKey = "gateway.api-platform.wso2.com/budget-key"
 	// AnnotationAgentID names the agent of an agent's hidden LLM proxy, set by the control
 	// plane beside the proxy's project-id annotation. The budget system policy on that
 	// route matches agent budget consumers by it.

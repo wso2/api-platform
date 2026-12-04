@@ -199,10 +199,6 @@ func TestRoutingKeepsCostOutOfTheSharedStore(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, int64(2_000_000), rows[0].Micros)
 	cost.Sent(rows)
-
-	_, _ = r.Sync(ctx, "engine", "r2", []counterproto.Add{{Key: costKey, Delta: 1}}, nil)
-	require.NoError(t, budgetspend.DeleteSpend(ctx, r, "b"))
-	assert.Len(t, cost.Changed(), 1, "deleting a budget's spend leaves cost alone")
 }
 
 func TestRoutingCostCountsWhileRedisIsDown(t *testing.T) {

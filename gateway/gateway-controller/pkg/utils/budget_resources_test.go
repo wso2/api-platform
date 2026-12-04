@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -113,6 +114,20 @@ func TestBudgetPublisher_PublishesActiveBudgets(t *testing.T) {
 	assert.Equal(t, "separate", consumers[0].(map[string]interface{})["allocation"])
 	assert.NotContains(t, body, "exemptions", "absent lists are left out")
 	assert.NotContains(t, body, "status", "only active budgets are sent")
+	assert.NotContains(t, body, "key", "only a budget with a budget key sends one")
+}
+
+func TestBudgetPublisher_PublishesTheBudgetKey(t *testing.T) {
+	row := budgetRow("research-monthly", "500.00", api.BudgetSpecStatusActive)
+	budget := row.SourceConfiguration.(api.BudgetRequest)
+	budget.Metadata.Annotations = &map[string]string{constants.AnnotationBudgetKey: "research-2027"}
+	row.Configuration, row.SourceConfiguration = budget, budget
+	publisher, manager := newTestBudgetPublisher(t, &fakeBudgetRows{rows: []*models.StoredConfig{row}})
+
+	require.NoError(t, publisher.Publish(""))
+
+	body := manager.GetResourcesByType(LazyResourceTypeBudget)["research-monthly"].Resource
+	assert.Equal(t, "research-2027", body["key"])
 }
 
 func TestBudgetPublisher_FollowsChanges(t *testing.T) {
@@ -163,6 +178,26 @@ func TestBudgetPublisher_ListErrorKeepsPublishedBudgets(t *testing.T) {
 	require.Error(t, publisher.Publish(""))
 
 	assert.Len(t, manager.GetResourcesByType(LazyResourceTypeBudget), 1)
+}
+
+// The budgets of the last read are kept, for readers that must not query the database.
+func TestBudgetPublisher_KeepsTheBudgetsItLastRead(t *testing.T) {
+	first := budgetRow("a", "100", api.BudgetSpecStatusActive)
+	paused := budgetRow("b", "200", api.BudgetSpecStatusInactive)
+	rows := &fakeBudgetRows{rows: []*models.StoredConfig{first}}
+	publisher, _ := newTestBudgetPublisher(t, rows)
+	assert.Empty(t, publisher.Budgets(), "nothing read yet")
+
+	require.NoError(t, publisher.Publish(""))
+	rows.rows = []*models.StoredConfig{first, paused}
+	assert.Equal(t, []*models.StoredConfig{first}, publisher.Budgets(), "as last read")
+
+	require.NoError(t, publisher.Publish(""))
+	assert.Equal(t, []*models.StoredConfig{first, paused}, publisher.Budgets(), "inactive budgets too")
+
+	rows.listErr = errors.New("database unavailable")
+	require.Error(t, publisher.Publish(""))
+	assert.Len(t, publisher.Budgets(), 2, "a failed read keeps them")
 }
 
 func TestBudgetPublisher_RejectsWrongConfigurationType(t *testing.T) {
