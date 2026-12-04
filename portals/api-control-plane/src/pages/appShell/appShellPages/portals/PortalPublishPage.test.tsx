@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -89,6 +89,8 @@ const api = aRestApi({
   context: '/loans',
   upstream: { main: { url: 'https://backend.internal/loans' }, sandbox: { url: 'https://sandbox.backend.internal/loans' } },
   version: '1.0.0',
+  // The plans attached in Develop › Usage Plans: the publish page offers these only.
+  subscriptionPlans: [{ id: 'bronze' }, { id: 'gold' }, { id: 'silver' }, { id: 'retired' }, { id: 'deleted' }, { id: 'plan-0' }, { id: 'beyond' }],
 });
 
 let requests: Recorder;
@@ -517,6 +519,47 @@ describe('PortalPublishPage', () => {
     expect(screen.queryByRole('button', { name: 'Select all' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['has no subscription-validation', [{ name: 'jwt-auth', version: 'v1' }]],
+    ['has subscription-validation', [{ name: 'subscription-validation', version: 'v1' }]],
+  ] as const)(
+    'Subscription Plans: the cards show name and description, with no policy note (API %s): policies are checked on Usage Plans',
+    async (_case, policies) => {
+      const gold = aSubscriptionPlan({ description: 'For production traffic.', displayName: 'Gold', id: 'gold' });
+      servePublicationState({
+        draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold') }),
+        plans: [gold],
+      });
+      server.use(resource('/rest-apis/:restApiId', { ...api, policies: [...policies] }));
+
+      const { user } = renderPage();
+
+      await screen.findByDisplayValue('Loan Management Service');
+      await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+      const card = await screen.findByRole('checkbox', { name: /Gold/ });
+      expect(card).toHaveTextContent('For production traffic.');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    },
+  );
+
+  it('Subscription Plans: offers only the plans attached to the API, and links to Usage Plans when there are none', async () => {
+    const bronze = aSubscriptionPlan({ displayName: 'Bronze', id: 'bronze' });
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
+    const platinum = aSubscriptionPlan({ displayName: 'Platinum', id: 'platinum' });
+    servePublicationState({
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections() }),
+      plans: [bronze, gold, platinum],
+    });
+    server.use(resource('/rest-apis/:restApiId', { ...api, subscriptionPlans: [{ id: 'gold' }] }));
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+    expect(await screen.findByRole('checkbox', { name: /Gold/ })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Bronze|Platinum/ })).not.toBeInTheDocument();
+  });
+
   it('is back to no unsaved changes once the plan selection matches the saved draft again, whatever the order', async () => {
     const bronze = aSubscriptionPlan({ displayName: 'Bronze', id: 'bronze' });
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
@@ -580,6 +623,38 @@ describe('PortalPublishPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Publish' }));
     await waitFor(() => expect(publishRequests.count()).toBe(1));
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
+  });
+
+  it('keeps a deprecated plan the draft offers, tagged, until it is unticked, and offers no other deprecated plan', async () => {
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
+    const copper = aSubscriptionPlan({ deprecated: true, displayName: 'Copper', id: 'copper' });
+    const tin = aSubscriptionPlan({ deprecated: true, displayName: 'Tin', id: 'tin' });
+    servePublicationState({
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'copper') }),
+      plans: [gold, copper, tin],
+    });
+    const draftRequests = recorder();
+    server.use(
+      accepts('put', DRAFT_PATH, aPublicationDraftDetails(), { record: draftRequests }),
+      accepts('put', DRAFT_DEFINITION_PATH, undefined),
+    );
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+
+    const copperCard = await screen.findByRole('checkbox', { name: /Copper/ });
+    expect(copperCard).toHaveAttribute('aria-checked', 'true');
+    expect(copperCard).toHaveTextContent('Deprecated');
+    expect(screen.queryByRole('checkbox', { name: /Tin/ })).not.toBeInTheDocument();
+    // Held by the draft, it is not dropped as a plan the draft can't offer.
+    expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+
+    await user.click(copperCard);
+    await user.click(screen.getByRole('button', { name: 'Save Draft' }));
+    await waitFor(() => expect(draftRequests.count()).toBe(1));
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
   });
 
@@ -1792,6 +1867,25 @@ describe('PortalPublishPage — viewing the published version', () => {
     await user.click(screen.getByRole('button', { name: 'Draft' }));
 
     expect(screen.getByDisplayValue('Draft Name')).not.toHaveAttribute('readonly');
+  });
+
+  it('keeps the live plan selection when switching to the draft of a live API that has none saved yet', async () => {
+    const bronze = aSubscriptionPlan({ displayName: 'Bronze', id: 'bronze' });
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
+    servePublicationState({
+      publication: aPublication({ subscriptionPlans: publicationSelections({ displayName: 'Bronze', id: 'bronze' }) }),
+    });
+    server.use(collection('/subscription-plans', [bronze, gold]));
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+    expect(await screen.findByRole('checkbox', { name: /Bronze/ })).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByRole('button', { name: 'Draft' }));
+
+    expect(await screen.findByRole('checkbox', { name: /Bronze/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('checkbox', { name: /Gold/ })).toHaveAttribute('aria-checked', 'false');
   });
 
   it('can switch to the draft of a live API that has none saved yet', async () => {

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -129,6 +129,16 @@ const PoliciesPage = lazy(() =>
 const DocumentsPage = lazy(() =>
   import('../pages/appShell/appShellPages/develop/documents/DocumentsPage').then((m) => ({
     default: m.DocumentsPage,
+  })),
+);
+const GraphqlUsagePlansPage = lazy(() =>
+  import('../pages/appShell/appShellPages/develop/usagePlans/UsagePlansPage').then((m) => ({
+    default: m.GraphqlUsagePlansPage,
+  })),
+);
+const UsagePlansPage = lazy(() =>
+  import('../pages/appShell/appShellPages/develop/usagePlans/UsagePlansPage').then((m) => ({
+    default: m.UsagePlansPage,
   })),
 );
 const DefinitionPage = lazy(() =>
@@ -558,6 +568,10 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
             path={routes.graphqlApiDevelopDocuments()}
             element={<GraphqlDevelopDocumentsPage />}
           />
+          <Route
+            path={routes.graphqlApiDevelopUsagePlans()}
+            element={<GraphqlUsagePlansPage />}
+          />
           <Route path={routes.graphqlApiPublish()} element={<GraphqlPublishPage />} />
           <Route path={routes.graphqlApiPortalPublish()} element={<GraphqlPortalPublishPage />} />
           <Route
@@ -599,6 +613,7 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
             produced and are not registered.
           */}
           {scopedRoutes(apiScopedPaths(routes.apiDevelopPolicies), <PoliciesPage />)}
+          {scopedRoutes(apiScopedPaths(routes.apiDevelopUsagePlans), <UsagePlansPage />)}
 
           {scopedRoutes(apiScopedPaths(routes.apiDevelopDocuments), <DocumentsPage />)}
           {scopedRoutes(apiScopedPaths(routes.apiTest), <TestPage />)}

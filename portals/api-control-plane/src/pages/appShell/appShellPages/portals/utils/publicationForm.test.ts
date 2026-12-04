@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -122,6 +122,18 @@ describe('deleted plans', () => {
 
     expect(resolveDraftFormValues(draft, undefined, undefined).subscriptionPlanIds).toEqual(['gold']);
     expect(resolveDraftFormValues(undefined, publication, undefined).subscriptionPlanIds).toEqual(['gold']);
+  });
+
+  it('starts a new listing with the plans attached to the API, but never overrides a saved selection', () => {
+    const api = {
+      description: '',
+      displayName: 'Pizza',
+      subscriptionPlans: [{ id: 'gold' }, { id: 'old', sourceStatus: 'DELETED' as const }],
+      version: 'v1',
+    };
+    expect(resolveDraftFormValues(undefined, undefined, api).subscriptionPlanIds).toEqual(['gold']);
+    const draft = aPublicationDraftDetails({ subscriptionPlans: [] });
+    expect(resolveDraftFormValues(draft, undefined, api).subscriptionPlanIds).toEqual([]);
   });
 
   it('lists the deleted plans with their stored names', () => {

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -16,14 +16,13 @@
  * under the License.
  */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AdapterDateFns,
   Alert,
   AlertTitle,
   Box,
   Button,
-  Chip,
   DatePickers,
   Dialog,
   DialogActions,
@@ -35,14 +34,11 @@ import {
   FormHelperText,
   FormLabel,
   IconButton,
-  MenuItem,
   OutlinedInput,
-  Select,
   Stack,
-  Switch,
   Typography,
 } from '@wso2/oxygen-ui';
-import { Infinity as InfinityIcon, Plus, X } from '@wso2/oxygen-ui-icons-react';
+import { X } from '@wso2/oxygen-ui-icons-react';
 import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
 import { isErrorCode } from '@/api/core/errors';
@@ -56,7 +52,14 @@ import {
 import { useNotifications } from '@/components/Notifications';
 import { useTrackFeature } from '@/featureUsage';
 import { popupPaperSx } from '@/theme/receipes';
+import { PlanConditionsEditor } from './PlanConditionsEditor';
 import { PlanPricingSection } from './PlanPricingSection';
+import {
+  checkConditions,
+  draftsFromConditions,
+  MAX_DESCRIPTION_CHARS,
+  type ConditionDraft,
+} from './planConditions';
 import {
   buildPricingBody,
   draftFromPricing,
@@ -64,20 +67,9 @@ import {
   type PricingDraft,
 } from './planPricingDraft';
 
-/** One entry of `SubscriptionPlan['limits']`, generated from the spec. */
-type SubscriptionPlanLimit = NonNullable<SubscriptionPlan['limits']>[number];
-
-/** A limit row being edited. Numeric fields stay strings while the user types. */
-type LimitDraft = {
-  key: number;
-  limitCount: string;
-  timeUnit: SubscriptionPlanLimit['timeUnit'];
-};
-
 type FormState = {
   displayName: string;
-  limits: LimitDraft[];
-  stopOnQuotaReach: boolean;
+  description: string;
   /** The picked calendar day (local), or `null` for no expiry. Holds an Invalid
    * Date while the user is partway through typing one. */
   expiryDate: Date | null;
@@ -93,14 +85,17 @@ const UNVISITED: FieldVisit = { blurred: false, edited: false };
 const settled = (visit: FieldVisit) => visit.blurred && visit.edited;
 
 const NAME_FIELD = 'subscription-plan-name';
+const DESCRIPTION_FIELD = 'subscription-plan-description';
 const EXPIRY_FIELD = 'subscription-plan-expiry';
 
 const emptyForm = (): FormState => ({
+  description: '',
   displayName: '',
   expiryDate: null,
-  limits: [],
-  stopOnQuotaReach: true,
 });
+
+/** Characters as the Platform API counts them (runes), not UTF-16 code units. */
+const charCount = (value: string) => Array.from(value).length;
 
 /** The longest plan handle the Platform API keeps. */
 const MAX_HANDLE_CHARS = 40;
@@ -125,16 +120,10 @@ const fromExpiryTime = (timestamp: string): Date => {
   return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
 };
 
-const isPositiveInteger = (value: string): boolean => /^[1-9]\d*$/.test(value.trim());
-
 /** The code the Platform API answers a new plan whose handle is taken with. */
 const PLAN_EXISTS = 'SUBSCRIPTION_PLAN_EXISTS';
 
 const messages = defineMessages({
-  addLimit: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.addLimit',
-    defaultMessage: 'Add limit',
-  },
   addPlan: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.action.addPlan',
     defaultMessage: 'Add plan',
@@ -170,6 +159,18 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.notification.created',
     defaultMessage: 'Created plan "{name}".',
   },
+  descriptionLabel: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.description.label',
+    defaultMessage: 'Description',
+  },
+  descriptionPlaceholder: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.description.placeholder',
+    defaultMessage: 'What subscribers get on this plan',
+  },
+  descriptionTooLong: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.description.tooLong',
+    defaultMessage: 'Use at most {max, number} characters ({count, number} now).',
+  },
   editTitle: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.title.edit',
     defaultMessage: 'Edit subscription plan',
@@ -186,73 +187,53 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.expiry.label',
     defaultMessage: 'Expiry date',
   },
-  expiryOptional: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.expiry.optional',
-    defaultMessage: '(optional)',
-  },
-  limitsUnlimited: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.limits.unlimited',
-    defaultMessage: 'Unlimited requests',
+  optionalField: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.optionalField',
+    defaultMessage: '{label} <muted>(optional)</muted>',
+    description: 'Label of an optional field; {label} is the field name.',
   },
   subtitleCreate: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.create',
-    defaultMessage: 'Define usage limits and availability for this plan.',
+    defaultMessage: 'Define the conditions, pricing and availability of this plan.',
   },
   subtitleEdit: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.edit',
-    defaultMessage: 'Update usage limits and availability for this plan.',
+    defaultMessage: 'Update the conditions and availability of this plan.',
   },
-  inUseNote: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.inUseNote',
-    defaultMessage: 'This plan is in use. To change its name or limit, create a new plan.',
-    description:
-      'Shown when editing a plan that APIs offer or subscriptions use; the name and limit fields are disabled.',
+  closeView: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.action.closeView',
+    defaultMessage: 'Close',
+    description: 'Button that closes the read-only view of a deprecated plan.',
   },
-  limitCountLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.countLabel',
-    defaultMessage: 'Request count',
-    description: 'Accessible name of the numeric field holding how many requests are allowed.',
+  conditionsLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.conditions.locked',
+    defaultMessage: 'Published to a portal or has subscriptions. To change the conditions, create a new plan.',
+    description: 'Under the read-only conditions of a plan whose conditions can no longer change.',
   },
-  limitError: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.error',
-    defaultMessage: 'Enter a whole number of at least 1.',
+  deprecatedNote: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.deprecatedNote',
+    defaultMessage:
+      'This plan is deprecated. It is kept for its current subscribers and can no longer be changed.',
+    description: 'Shown when a deprecated plan is opened; every field is read-only.',
   },
-  limitPer: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.per',
-    defaultMessage: '/ per',
+  expiryLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.expiry.locked',
+    defaultMessage: 'Published to a portal or has subscriptions, so the expiry date can’t change.',
+    description: 'Under the read-only expiry date of a plan whose conditions and expiry can no longer change.',
   },
-  limitTypeBandwidth: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.type.bandwidth',
-    defaultMessage: 'Bandwidth',
+  nameLockedReason: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.locked',
+    defaultMessage: 'Offered in a portal draft or publication, or has subscriptions, so the name can’t change.',
+    description: 'Under the read-only name of a plan whose name can no longer change.',
   },
-  limitTypeComingSoon: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.type.comingSoon',
-    defaultMessage: 'Coming soon',
-    description: 'Chip shown next to a limit type that is not selectable yet.',
+  subtitleView: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.view',
+    defaultMessage: 'The conditions, pricing and availability of this deprecated plan.',
   },
-  limitTypeLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.typeLabel',
-    defaultMessage: 'Limit type',
-  },
-  limitTypeRequestCount: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.type.requestCount',
-    defaultMessage: 'Request count',
-  },
-  limitTypeTokenCount: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.type.tokenCount',
-    defaultMessage: 'Token count',
-  },
-  limitUnitLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.unitLabel',
-    defaultMessage: 'Time window unit',
-  },
-  limitsHelper: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limits.helper',
-    defaultMessage: 'Leave empty for an unlimited plan.',
-  },
-  limitsLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limits.label',
-    defaultMessage: 'Limits',
+  viewTitle: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.title.view',
+    defaultMessage: 'View subscription plan',
+    description: 'Title of the dialog when it shows a deprecated plan read-only.',
   },
   nameConflict: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.error.conflict',
@@ -274,10 +255,6 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.error.required',
     defaultMessage: 'Enter a display name',
   },
-  removeLimit: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.limit.remove',
-    defaultMessage: 'Remove limit',
-  },
   saveChanges: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.action.saveChanges',
     defaultMessage: 'Save changes',
@@ -287,33 +264,9 @@ const messages = defineMessages({
     defaultMessage: 'Saving…',
     description: 'Label on the submit button while edits to an existing plan are being saved.',
   },
-  stopHelper: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.stop.helper',
-    defaultMessage: 'Reject requests that exceed the limit.',
-  },
-  stopLabel: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.stop.label',
-    defaultMessage: 'Block requests when quota is reached',
-  },
   titleCreate: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.title.create',
     defaultMessage: 'Add subscription plan',
-  },
-  unitDay: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.unit.day',
-    defaultMessage: 'Day',
-  },
-  unitHour: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.unit.hour',
-    defaultMessage: 'Hour',
-  },
-  unitMinute: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.unit.minute',
-    defaultMessage: 'Minute',
-  },
-  unitMonth: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.unit.month',
-    defaultMessage: 'Month',
   },
   updateFailed: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.notification.updateFailed',
@@ -325,26 +278,12 @@ const messages = defineMessages({
   },
 });
 
-/** One disabled `limitType` option, paired with a "Coming soon" chip so a
- * longer label doesn't visually crowd or touch the chip (a fixed `spacing`
- * gap, not space distributed across the row). */
-const ComingSoonMenuItem = ({ label, value }: { label: MessageDescriptor; value: string }) => {
-  const intl = useIntl();
-  return (
-    <MenuItem disabled value={value}>
-      <Stack alignItems="center" direction="row" spacing={1}>
-        <Typography component="span" variant="body2">
-          <FormattedMessage {...label} />
-        </Typography>
-        <Chip
-          label={intl.formatMessage(messages.limitTypeComingSoon)}
-          size="small"
-          variant="outlined"
-        />
-      </Stack>
-    </MenuItem>
-  );
-};
+/** The "(optional)" after a field's label, in a quieter colour. */
+const optionalMuted = (chunks: ReactNode[]) => (
+  <Typography color="text.secondary" component="span" variant="inherit">
+    {chunks}
+  </Typography>
+);
 
 export type SubscriptionPlanFormDialogProps = {
   open: boolean;
@@ -375,16 +314,20 @@ export function SubscriptionPlanFormDialog({
 
   const isEdit = plan !== null;
   const mutation = isEdit ? updateMutation : createMutation;
-  // A plan in use keeps its name and limit (the server refuses a change); its status, expiry and
-  // quota behaviour can still change.
+  // What may change depends on what offers or uses the plan (the server refuses a locked field):
+  // the name, once a portal draft or publication offers it or it has subscriptions; the conditions
+  // and expiry, once a publication offers it or it has subscriptions. The description and status
+  // can always change, and a deprecated plan can't change at all.
   const usageQuery = useSubscriptionPlan(open && isEdit ? plan.id : undefined);
-  const inUse = isEdit && usageQuery.data?.usage?.inUse === true;
-
-  // Stable keys for limit rows across add/remove — a plain counter, since
-  // limits carry no id of their own until the plan is saved.
-  const nextLimitKey = useRef(0);
+  const usage = isEdit ? usageQuery.data?.usage : undefined;
+  const deprecated = isEdit && (plan.deprecated === true || usageQuery.data?.deprecated === true);
+  const nameLocked = deprecated || usage?.nameLocked === true;
+  const conditionsLocked = deprecated || usage?.conditionsLocked === true;
 
   const [form, setForm] = useState<FormState>(emptyForm);
+  const [conditions, setConditions] = useState<ConditionDraft[]>([]);
+  // Bumped on every open, so the conditions editor starts afresh (collapsed, nothing touched).
+  const [session, setSession] = useState(0);
   const [pricing, setPricing] = useState<PricingDraft>(freeDraft);
   const { meters, isPending: metersPending } = useMetersById(
     pricing.prices.map((price) => price.meterId),
@@ -392,59 +335,32 @@ export function SubscriptionPlanFormDialog({
   const [submitted, setSubmitted] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [nameVisit, setNameVisit] = useState<FieldVisit>(UNVISITED);
-  const [limitVisit, setLimitVisit] = useState<FieldVisit>(UNVISITED);
 
   useEffect(() => {
     if (!open) return;
     setForm(
       plan
         ? {
+            description: plan.description ?? '',
             displayName: plan.displayName,
             expiryDate: plan.expiryTime ? fromExpiryTime(plan.expiryTime) : null,
-            limits: (plan.limits ?? []).map((limit) => ({
-              key: nextLimitKey.current++,
-              limitCount: String(limit.limitCount),
-              timeUnit: limit.timeUnit,
-            })),
-            stopOnQuotaReach: plan.limits?.[0]?.stopOnQuotaReach ?? true,
           }
         : emptyForm(),
     );
+    setConditions(draftsFromConditions(plan?.conditions));
+    setSession((current) => current + 1);
     setPricing(draftFromPricing(plan?.pricing));
     setSubmitted(false);
     setConflict(false);
     setNameVisit(UNVISITED);
-    setLimitVisit(UNVISITED);
   }, [open, plan]);
 
-  const addLimit = () => {
-    setForm((current) => ({
-      ...current,
-      limits: [
-        ...current.limits,
-        { key: nextLimitKey.current++, limitCount: '', timeUnit: 'MONTH' },
-      ],
-    }));
-  };
-
-  const removeLimit = (key: number) => {
-    setForm((current) => ({
-      ...current,
-      limits: current.limits.filter((limit) => limit.key !== key),
-    }));
-  };
-
-  const updateLimit = (key: number, patch: Partial<LimitDraft>) => {
-    setForm((current) => ({
-      ...current,
-      limits: current.limits.map((limit) => (limit.key === key ? { ...limit, ...patch } : limit)),
-    }));
-  };
-
   const trimmedName = form.displayName.trim();
+  const trimmedDescription = form.description.trim();
   const slug = slugify(trimmedName);
-  const limitCountInvalid = form.limits.map((limit) => !isPositiveInteger(limit.limitCount));
-  const hasLimitError = limitCountInvalid.some(Boolean);
+  // Locked conditions are kept as they are: they are neither checked nor sent.
+  const conditionsCheck = checkConditions(conditions);
+  const hasConditionsError = !conditionsLocked && conditionsCheck.body === null;
 
   // Order matters: an empty name is reported before a bad slug, and a 409
   // (checked only after a real submit) only makes sense once the rest passes.
@@ -459,31 +375,40 @@ export function SubscriptionPlanFormDialog({
   const hasNameError = nameErrorMessage !== null;
 
   const showNameError = (submitted || settled(nameVisit)) && hasNameError;
-  const showLimitError = (submitted || settled(limitVisit)) && hasLimitError;
-  const hasExpiryError = form.expiryDate !== null && Number.isNaN(form.expiryDate.getTime());
+  const descriptionLength = charCount(trimmedDescription);
+  const hasDescriptionError = descriptionLength > MAX_DESCRIPTION_CHARS;
+  const hasExpiryError =
+    !conditionsLocked && form.expiryDate !== null && Number.isNaN(form.expiryDate.getTime());
   // An existing plan's pricing is only shown, so it is neither checked nor sent.
   const pricingResult = isEdit ? { body: null, problem: null } : buildPricingBody(pricing, meters);
   const hasPricingError = pricingResult.problem !== null;
   const busy = mutation.isPending;
   // New pricing is checked against its meters, so it waits until they are read.
   const canSubmit =
-    !hasNameError && !hasLimitError && !hasExpiryError && !busy && (isEdit || !metersPending);
+    !hasNameError &&
+    !hasDescriptionError &&
+    !hasConditionsError &&
+    !hasExpiryError &&
+    !busy &&
+    !deprecated &&
+    (isEdit || !metersPending);
 
   const handleSubmit = (event: FormEvent) => {
     // A real submit, so Enter in the name field saves the plan.
     event.preventDefault();
     setSubmitted(true);
-    if (hasNameError || hasLimitError || hasExpiryError || hasPricingError || busy) return;
+    if (
+      hasNameError ||
+      hasDescriptionError ||
+      hasConditionsError ||
+      hasExpiryError ||
+      hasPricingError ||
+      busy ||
+      deprecated
+    ) {
+      return;
+    }
 
-    const limits: SubscriptionPlanLimit[] = form.limits.map((limit) => ({
-      limitCount: Number(limit.limitCount),
-      limitType: 'REQUEST_COUNT',
-      stopOnQuotaReach: form.stopOnQuotaReach,
-      // platform-api always persists this as 1 regardless of what is sent, so
-      // there is no amount field in the UI to source it from.
-      timeAmount: 1,
-      timeUnit: limit.timeUnit,
-    }));
     const expiryTime = form.expiryDate ? toExpiryTime(form.expiryDate) : undefined;
 
     if (isEdit && plan) {
@@ -493,13 +418,19 @@ export function SubscriptionPlanFormDialog({
           // The editable fields only: a body with pricing is refused, and the
           // plan keeps the pricing it was created with. null, not undefined: an
           // omitted expiryTime means "keep", so clearing the date has to be sent
-          // explicitly.
+          // explicitly. Locked conditions and expiry are left out (omitted means "keep"), and a
+          // locked name is sent as it was; the description is sent only when it changed ("" clears
+          // it).
           body: {
-            displayName: trimmedName,
-            expiryTime: expiryTime ?? null,
+            displayName: nameLocked ? plan.displayName : trimmedName,
             id: plan.id,
-            limits,
             status: plan.status,
+            ...(conditionsLocked
+              ? {}
+              : { conditions: conditionsCheck.body ?? [], expiryTime: expiryTime ?? null }),
+            ...(trimmedDescription !== (plan.description ?? '').trim()
+              ? { description: trimmedDescription }
+              : {}),
           },
           subscriptionPlanId: plan.id ?? '',
         },
@@ -508,7 +439,12 @@ export function SubscriptionPlanFormDialog({
           onError: (error) =>
             notify(error.message || intl.formatMessage(messages.updateFailed), 'error'),
           onSuccess: () => {
-            notify(intl.formatMessage(messages.updated, { name: trimmedName }), 'success');
+            notify(
+              intl.formatMessage(messages.updated, {
+                name: nameLocked ? plan.displayName : trimmedName,
+              }),
+              'success',
+            );
             onClose();
           },
         },
@@ -520,11 +456,12 @@ export function SubscriptionPlanFormDialog({
     trackFeature('apip.monetization.subscription-plan-create-click', {});
     createMutation.mutate(
       {
+        conditions: conditionsCheck.body ?? [],
         displayName: trimmedName,
         expiryTime,
         id: slug,
-        limits,
         status: 'ACTIVE',
+        ...(trimmedDescription ? { description: trimmedDescription } : {}),
         ...(pricingResult.body ? { pricing: pricingResult.body } : {}),
       },
       {
@@ -557,10 +494,18 @@ export function SubscriptionPlanFormDialog({
         <Stack alignItems="flex-start" direction="row" spacing={1.5}>
           <Box sx={{ flex: 1 }}>
             <Typography sx={{ fontWeight: 700 }} variant="h6">
-              <FormattedMessage {...(isEdit ? messages.editTitle : messages.titleCreate)} />
+              <FormattedMessage
+                {...(deprecated ? messages.viewTitle : isEdit ? messages.editTitle : messages.titleCreate)}
+              />
             </Typography>
             <Typography color="text.secondary" sx={{ opacity: 0.7 }} variant="body2">
-              <FormattedMessage {...(isEdit ? messages.subtitleEdit : messages.subtitleCreate)} />
+              <FormattedMessage
+                {...(deprecated
+                  ? messages.subtitleView
+                  : isEdit
+                    ? messages.subtitleEdit
+                    : messages.subtitleCreate)}
+              />
             </Typography>
           </Box>
           <IconButton
@@ -574,12 +519,19 @@ export function SubscriptionPlanFormDialog({
         </Stack>
       </DialogTitle>
       <Divider />
-      <Box component="form" noValidate onSubmit={handleSubmit}>
+      {/* The form is the flex column the paper's height limit passes on, so the content scrolls
+          between the title and the actions. */}
+      <Box
+        component="form"
+        noValidate
+        onSubmit={handleSubmit}
+        sx={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}
+      >
         <DialogContent>
           <Form.Stack spacing={3}>
-            {inUse && (
+            {deprecated && (
               <Alert severity="info">
-                <FormattedMessage {...messages.inUseNote} />
+                <FormattedMessage {...messages.deprecatedNote} />
               </Alert>
             )}
 
@@ -598,8 +550,8 @@ export function SubscriptionPlanFormDialog({
               </FormLabel>
               <OutlinedInput
                 aria-describedby={`${NAME_FIELD}-helper-text`}
-                autoFocus
-                disabled={inUse}
+                autoFocus={!nameLocked}
+                disabled={nameLocked}
                 id={NAME_FIELD}
                 onBlur={() => setNameVisit((visit) => ({ ...visit, blurred: true }))}
                 onChange={(event) => {
@@ -613,177 +565,78 @@ export function SubscriptionPlanFormDialog({
               <FormHelperText id={`${NAME_FIELD}-helper-text`}>
                 {showNameError && nameErrorMessage ? (
                   <FormattedMessage {...nameErrorMessage} />
+                ) : nameLocked && !deprecated ? (
+                  <FormattedMessage {...messages.nameLockedReason} />
                 ) : null}
               </FormHelperText>
             </FormControl>
 
-            <Stack spacing={1.5}>
-              <Stack alignItems="flex-start" direction="row" justifyContent="space-between">
-                <Box>
-                  <Form.Header sx={{ fontWeight: 600, typography: 'body2' }}>
-                    <FormattedMessage {...messages.limitsLabel} />
-                  </Form.Header>
-                  <Typography color="text.secondary" sx={{ display: 'block', opacity: 0.7 }} variant="caption">
-                    <FormattedMessage {...messages.limitsHelper} />
-                  </Typography>
-                </Box>
-                {form.limits.length === 0 && !inUse && (
-                  <Button
-                    color="secondary"
-                    onClick={addLimit}
-                    size="small"
-                    startIcon={<Plus size={16} />}
-                    variant="outlined"
-                  >
-                    <FormattedMessage {...messages.addLimit} />
-                  </Button>
-                )}
-              </Stack>
-
-              {form.limits.length === 0 && (
-                <Stack
-                  alignItems="center"
-                  direction="row"
-                  spacing={1.5}
-                  sx={{
-                    border: '1px dashed',
-                    borderColor: 'divider',
-                    borderRadius: '10px',
-                    color: 'text.secondary',
-                    px: 2,
-                    py: 2,
-                  }}
-                >
-                  <InfinityIcon size={16} />
-                  <Typography variant="body2">
-                    <FormattedMessage {...messages.limitsUnlimited} />
-                  </Typography>
-                </Stack>
-              )}
-
-              {form.limits.map((limit, index) => (
-                <Box
-                  key={limit.key}
-                  sx={{
-                    alignItems: 'center',
-                    display: 'grid',
-                    gap: 1,
-                    gridTemplateColumns: 'minmax(0,1.5fr) minmax(0,1fr) auto minmax(0,1.2fr) auto',
-                  }}
-                >
-                  <Select
-                    disabled={inUse}
-                    inputProps={{ 'aria-label': intl.formatMessage(messages.limitTypeLabel) }}
-                    onChange={() => updateLimit(limit.key, {})}
-                    size="small"
-                    value="REQUEST_COUNT"
-                  >
-                    <MenuItem value="REQUEST_COUNT">
-                      <FormattedMessage {...messages.limitTypeRequestCount} />
-                    </MenuItem>
-                    <ComingSoonMenuItem label={messages.limitTypeBandwidth} value="BANDWIDTH" />
-                    <ComingSoonMenuItem
-                      label={messages.limitTypeTokenCount}
-                      value="TOTAL_TOKEN_COUNT"
-                    />
-                  </Select>
-                  <OutlinedInput
-                    disabled={inUse}
-                    error={showLimitError && limitCountInvalid[index]}
-                    inputProps={{
-                      'aria-label': intl.formatMessage(messages.limitCountLabel),
-                      inputMode: 'numeric',
-                      min: 1,
-                    }}
-                    onBlur={() => setLimitVisit((visit) => ({ ...visit, blurred: true }))}
-                    onChange={(event) => {
-                      updateLimit(limit.key, { limitCount: event.target.value });
-                      setLimitVisit((visit) => ({ ...visit, edited: true }));
-                    }}
-                    placeholder="10000"
-                    size="small"
-                    type="number"
-                    value={limit.limitCount}
-                  />
-                  <Typography color="text.secondary" variant="body2">
-                    <FormattedMessage {...messages.limitPer} />
-                  </Typography>
-                  <Select
-                    disabled={inUse}
-                    inputProps={{ 'aria-label': intl.formatMessage(messages.limitUnitLabel) }}
-                    onChange={(event) =>
-                      updateLimit(limit.key, {
-                        timeUnit: event.target.value as LimitDraft['timeUnit'],
-                      })
-                    }
-                    size="small"
-                    value={limit.timeUnit}
-                  >
-                    <MenuItem value="MINUTE">
-                      <FormattedMessage {...messages.unitMinute} />
-                    </MenuItem>
-                    <MenuItem value="HOUR">
-                      <FormattedMessage {...messages.unitHour} />
-                    </MenuItem>
-                    <MenuItem value="DAY">
-                      <FormattedMessage {...messages.unitDay} />
-                    </MenuItem>
-                    <MenuItem value="MONTH">
-                      <FormattedMessage {...messages.unitMonth} />
-                    </MenuItem>
-                  </Select>
-                  <IconButton
-                    aria-label={intl.formatMessage(messages.removeLimit)}
-                    color="error"
-                    disabled={inUse}
-                    onClick={() => removeLimit(limit.key)}
-                    size="small"
-                  >
-                    <X size={16} />
-                  </IconButton>
-                </Box>
-              ))}
-
-              {showLimitError && (
-                <Typography color="error" variant="caption">
-                  <FormattedMessage {...messages.limitError} />
-                </Typography>
-              )}
-            </Stack>
-
-            <Stack
-              alignItems="center"
-              direction="row"
-              justifyContent="space-between"
-              spacing={2}
-              sx={{ border: '1px solid', borderColor: 'divider', borderRadius: '10px', px: 2, py: 1.5 }}
-            >
-              <Box>
-                <Typography sx={{ fontWeight: 600 }} variant="body1">
-                  <FormattedMessage {...messages.stopLabel} />
-                </Typography>
-                <Typography color="text.secondary" sx={{ opacity: 0.7 }} variant="body2">
-                  <FormattedMessage {...messages.stopHelper} />
-                </Typography>
-              </Box>
-              <Switch
-                checked={form.stopOnQuotaReach}
-                slotProps={{ input: { role: 'switch', 'aria-label': intl.formatMessage(messages.stopLabel) } }}
+            <FormControl error={hasDescriptionError} fullWidth>
+              <FormLabel htmlFor={DESCRIPTION_FIELD}>
+                <FormattedMessage
+                  {...messages.optionalField}
+                  values={{ label: intl.formatMessage(messages.descriptionLabel), muted: optionalMuted }}
+                />
+              </FormLabel>
+              <OutlinedInput
+                aria-describedby={`${DESCRIPTION_FIELD}-helper-text`}
+                disabled={busy || deprecated}
+                id={DESCRIPTION_FIELD}
+                minRows={2}
+                multiline
                 onChange={(event) =>
-                  setForm((current) => ({ ...current, stopOnQuotaReach: event.target.checked }))
+                  setForm((current) => ({ ...current, description: event.target.value }))
                 }
+                placeholder={intl.formatMessage(messages.descriptionPlaceholder)}
+                value={form.description}
               />
-            </Stack>
+              <FormHelperText id={`${DESCRIPTION_FIELD}-helper-text`}>
+                {hasDescriptionError ? (
+                  <FormattedMessage
+                    {...messages.descriptionTooLong}
+                    values={{ count: descriptionLength, max: MAX_DESCRIPTION_CHARS }}
+                  />
+                ) : null}
+              </FormHelperText>
+            </FormControl>
+
+            <Box>
+              <PlanConditionsEditor
+                check={conditionsCheck}
+                disabled={busy}
+                key={session}
+                onChange={setConditions}
+                readOnly={conditionsLocked}
+                showAllErrors={submitted}
+                value={conditions}
+              />
+              {conditionsLocked && !deprecated && (
+                <Typography color="text.secondary" sx={{ display: 'block', mt: 1 }} variant="caption">
+                  <FormattedMessage {...messages.conditionsLockedReason} />
+                </Typography>
+              )}
+            </Box>
+
+            <PlanPricingSection
+              disabled={busy}
+              hasMeters={hasMeters}
+              meters={meters}
+              onChange={setPricing}
+              problem={submitted ? pricingResult.problem : null}
+              readOnly={isEdit}
+              value={pricing}
+            />
 
             <FormControl error={hasExpiryError} fullWidth>
               <FormLabel htmlFor={EXPIRY_FIELD}>
-                <FormattedMessage {...messages.expiryLabel} />{' '}
-                <Typography color="text.secondary" component="span" variant="inherit">
-                  <FormattedMessage {...messages.expiryOptional} />
-                </Typography>
+                <FormattedMessage
+                  {...messages.optionalField}
+                  values={{ label: intl.formatMessage(messages.expiryLabel), muted: optionalMuted }}
+                />
               </FormLabel>
               <DatePickers.LocalizationProvider dateAdapter={AdapterDateFns}>
                 <DatePickers.DatePicker
+                  disabled={conditionsLocked}
                   disablePast
                   onChange={(date) => setForm((current) => ({ ...current, expiryDate: date }))}
                   slotProps={{
@@ -801,34 +654,30 @@ export function SubscriptionPlanFormDialog({
               </DatePickers.LocalizationProvider>
               <FormHelperText id={`${EXPIRY_FIELD}-helper-text`}>
                 <FormattedMessage
-                  {...(hasExpiryError ? messages.expiryInvalid : messages.expiryHelper)}
+                  {...(hasExpiryError
+                    ? messages.expiryInvalid
+                    : conditionsLocked && !deprecated
+                      ? messages.expiryLockedReason
+                      : messages.expiryHelper)}
                 />
               </FormHelperText>
             </FormControl>
-
-            <PlanPricingSection
-              disabled={busy}
-              hasMeters={hasMeters}
-              meters={meters}
-              onChange={setPricing}
-              problem={submitted ? pricingResult.problem : null}
-              readOnly={isEdit}
-              value={pricing}
-            />
           </Form.Stack>
         </DialogContent>
         <Divider />
         <DialogActions>
           <Button disabled={busy} onClick={onClose} variant="outlined">
-            <FormattedMessage {...messages.cancel} />
+            <FormattedMessage {...(deprecated ? messages.closeView : messages.cancel)} />
           </Button>
-          <Button disabled={!canSubmit} type="submit" variant="contained">
-            {busy ? (
-              <FormattedMessage {...(isEdit ? messages.saving : messages.adding)} />
-            ) : (
-              <FormattedMessage {...(isEdit ? messages.saveChanges : messages.addPlan)} />
-            )}
-          </Button>
+          {!deprecated && (
+            <Button disabled={!canSubmit} type="submit" variant="contained">
+              {busy ? (
+                <FormattedMessage {...(isEdit ? messages.saving : messages.adding)} />
+              ) : (
+                <FormattedMessage {...(isEdit ? messages.saveChanges : messages.addPlan)} />
+              )}
+            </Button>
+          )}
         </DialogActions>
       </Box>
     </Dialog>

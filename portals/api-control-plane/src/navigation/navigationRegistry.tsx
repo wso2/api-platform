@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -35,6 +35,7 @@ import {
   SlidersHorizontal,
   UserRoundKey,
   ShieldCheck,
+  LayoutList,
   FlaskConical,
   Box,
 } from '@wso2/oxygen-ui-icons-react';
@@ -440,6 +441,14 @@ export const navigationRegistry: NavigationDefinition[] = [
         label: 'Documents',
         to: routes.apiDevelopDocuments,
         graphqlTo: routes.graphqlApiDevelopDocuments,
+      },
+      {
+        // The plans the API offers, and the policies that enforce them.
+        icon: <LayoutList />,
+        id: 'develop-usage-plans',
+        label: 'Usage Plans',
+        to: routes.apiDevelopUsagePlans,
+        graphqlTo: routes.graphqlApiDevelopUsagePlans,
       },
     ]),
   },

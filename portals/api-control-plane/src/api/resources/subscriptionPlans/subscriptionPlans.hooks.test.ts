@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -28,7 +28,7 @@ import type { OrgScope } from '../../core/queryKeys';
 import { meterKeys } from '../meters/meters.queries';
 import {
   useCreateSubscriptionPlan,
-  useDeleteSubscriptionPlan,
+  useDeprecateSubscriptionPlan,
   useUpdateSubscriptionPlan,
 } from './subscriptionPlans.hooks';
 
@@ -62,10 +62,10 @@ describe('subscription plan mutations and the meter list', () => {
     await waitFor(() => expect(queryClient.getQueryState(meterList)?.isInvalidated).toBe(true));
   });
 
-  it('reads the meters again after a plan is deleted', async () => {
+  it('reads the meters again after a plan is deprecated', async () => {
     server.use(noContent('delete', '/subscription-plans/gold'));
 
-    const { result, queryClient, org } = renderApiHook(() => useDeleteSubscriptionPlan());
+    const { result, queryClient, org } = renderApiHook(() => useDeprecateSubscriptionPlan());
     const meterList = cacheMeterList(queryClient, org);
 
     result.current.mutate({ subscriptionPlanId: 'gold' });
