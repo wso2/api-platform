@@ -152,6 +152,8 @@ func TestEveryBlockSweepsEveryEngine(t *testing.T) {
 // definition block sweeps platform-api's engines instead: its subject is the control plane's
 // store, and the gateway only serves what was imported. So does the custom policy block: the
 // gateway reads the policy definitions from files, and the sync rules are the control plane's.
+// The fault-flow block runs one engine for the same reason as the hostname blocks: its subject
+// is a process-level posture of the data plane, which no database engine changes.
 var singleEngineBlocks = map[string]components.DBType{
 	"platform-api-gateway-api-portal":                 components.Postgres,
 	"multigateway":                                    components.SQLite,
@@ -163,6 +165,7 @@ var singleEngineBlocks = map[string]components.DBType{
 	"gateway-mtls-hostnames-all-connections":          components.SQLite,
 	"gateway-mtls-hostnames-all-connections-required": components.SQLite,
 	"gateway-mtls-trust-any":                          components.SQLite,
+	"gateway-faultflow":                               components.SQLite,
 	"gateway-mtls-observability-default-identity":     components.SQLite,
 	// Its scenarios stop and pause the block's Postgres server, which every component shares.
 	"health-dependency-outage": components.Postgres,
