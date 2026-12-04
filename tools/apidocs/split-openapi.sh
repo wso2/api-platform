@@ -37,12 +37,15 @@ fi
 #                     path, so a link that appears between the check above and
 #                     the write is replaced, not written through: the content
 #                     goes to a temporary file in the same directory, which is
-#                     then renamed over the target, and rename(2) replaces a
-#                     link rather than following it. An existing regular file
-#                     is replaced as before; a directory (or a link to one) is
-#                     refused, since a rename would move the file into it.
-#                     `sed -i` needs no helper: it already writes a temporary
-#                     file and renames it into place.
+#                     then linked over the target with `ln -fn` and the
+#                     temporary name removed. link(2) and unlink(2) never
+#                     follow the final component, and -n keeps ln from
+#                     following a link to a directory, which mv would do,
+#                     moving the file into it (GNU mv's -T and BSD mv's -h
+#                     prevent that, but neither is portable). An existing
+#                     regular file is replaced as before; a directory at the
+#                     path is refused. `sed -i` needs no helper: it already
+#                     writes a temporary file and renames it into place.
 refuse_symlink() {
   if [[ -L "$1" ]]; then
     echo "Error: $1 is a symbolic link; refusing to write through it" >&2
@@ -63,14 +66,25 @@ write_file() {
     rm -f "$tmp"
     exit 1
   fi
-  mv -f "$tmp" "$target"
+  # Whatever is at the target now, a link included, is replaced by a hard
+  # link to the temporary file; the check afterwards catches the one thing
+  # ln would still follow, a directory that appeared since the check above.
+  if ! ln -fn "$tmp" "$target" || [[ -L "$target" || ! -f "$target" ]]; then
+    rm -f "$tmp"
+    echo "Error: could not write $target" >&2
+    exit 1
+  fi
+  rm -f "$tmp"
 }
 
-# A trailing slash would make the link check below resolve the link instead
-# of seeing it.
-if [[ "$OUTDIR" != "/" ]]; then
+# With a trailing slash or "." component ("docs/", "docs//", "docs/.",
+# "docs/./") the link check below would resolve a link at OUTDIR instead of
+# seeing it. Strip them, lexically, until none is left.
+while [[ "$OUTDIR" == */ || "$OUTDIR" == */. ]] && [[ "$OUTDIR" != / ]]; do
   OUTDIR="${OUTDIR%/}"
-fi
+  OUTDIR="${OUTDIR%/.}"
+done
+[[ -n "$OUTDIR" ]] || OUTDIR=/
 refuse_symlink "$OUTDIR"
 mkdir -p "$OUTDIR"
 
