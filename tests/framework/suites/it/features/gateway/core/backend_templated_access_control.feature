@@ -32,6 +32,7 @@ Feature: Network access control for templated Backends
   Scenario: A templated Backend is refused by host when saved and by address when a request resolves it
     Given I generate a unique resource name from "ep-blocked" and store it as "blockedName"
     And I generate a unique resource name from "ep-private" and store it as "backendName"
+    And I generate a unique resource name from "ep-fixed" and store it as "fixedName"
     And I generate a unique value from "backend-private-api" and store it as "apiName"
     And I generate a unique API context from "/backend-private" and store it as "apiContext"
 
@@ -63,20 +64,35 @@ Feature: Network access control for templated Backends
       | spec.operations        | [{"method":"GET","path":"/items"}]  |
     Then the response should be successful
 
-    # env-dev.testbench resolves (GWBE-008 reaches it in the gateway-core block), but only to a
-    # private address, which the router drops, so the request never reaches the testbench. The
-    # 503 is the router's, not the gateway's own answer for a request it refuses to route.
-    When I set header "env" to "dev"
-    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503
-    Then the response body should not contain "env-dev.testbench"
-    And the response body should not contain "The request could not be processed."
+    # env-dev.testbench resolves in this block (GWBE-008 reaches it in the gateway-core block), but
+    # only to a private address: as a fixed endpoint, which the gateway resolves when it is saved,
+    # it is refused.
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                     |
+      | name                 | ${CTX:fixedName}                             |
+      | spec.endpoints       | [{"url":"http://env-dev.testbench:3000"}]     |
+    Then the response status code should be 400
+    And the response body should contain "spec.endpoints[0].url"
 
     # The template is permitted, but the key "admin" expands it to a host denied by name: the
-    # policy engine refuses it before any DNS lookup, with its generic 503.
+    # policy engine routes the request to the Backend, expands the key and refuses the host before
+    # any DNS lookup, with its generic 503.
     When I set header "env" to "admin"
-    And I send a "GET" request to "${CTX:apiContext}/v1.0/items"
-    Then the response status code should be 503
-    And the response body should contain "The request could not be processed."
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "The request could not be processed." with body:
+      """
+      """
+
+    # The key "dev" expands it to env-dev.testbench, a permitted name whose only address is
+    # private. The router's DNS cache drops that address, so the request never reaches the
+    # testbench, and the router answers with its own DNS failure. Only the templated Backend's
+    # cluster answers that way: a request the policy left on the API's own upstream would get
+    # "no healthy upstream" from it instead.
+    When I set header "env" to "dev"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "DNS resolution failure" with body:
+      """
+      """
+    Then the response body should not contain "env-dev.testbench"
+    And the response body should not contain "The request could not be processed."
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
