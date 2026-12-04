@@ -1132,6 +1132,15 @@ func (s *GatewayService) UpdateGatewayActiveStatus(gatewayId string, isActive bo
 	return s.gatewayRepo.UpdateActiveStatus(gatewayId, isActive)
 }
 
+// MarkGatewaysActive sets is_active for the given gateways where it is currently
+// false and returns how many were changed.
+func (s *GatewayService) MarkGatewaysActive(gatewayIDs []string) (int64, error) {
+	if len(gatewayIDs) == 0 {
+		return 0, nil
+	}
+	return s.gatewayRepo.MarkActive(gatewayIDs)
+}
+
 // validateGatewayInput validates gateway registration inputs
 func (s *GatewayService) validateGatewayInput(orgID, name, displayName string, endpoints []string, functionalityType string) error {
 	// Organization ID validation
