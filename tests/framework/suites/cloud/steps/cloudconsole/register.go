@@ -47,6 +47,7 @@ const (
 	keyGatewayID        = "cloudGatewayID"
 	keyGatewayEndpoint  = "cloudGatewayEndpoint"
 	keyGatewayEnv       = "cloudGatewayEnvironment"
+	keyGatewayHost      = "cloudGatewayHost"
 	keyAPIID            = "cloudAPIID"
 	keyDeploymentID     = "cloudDeploymentID"
 	keyEnvironmentName  = "cloudEnvironmentName"
@@ -56,6 +57,13 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
+	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
+	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
+	// and properties a self-hosted gateway was created with.
+	keySelfHostedGatewayEndpoints  = "cloudSelfHostedGatewayEndpoints"
+	keySelfHostedGatewayProperties = "cloudSelfHostedGatewayProperties"
 
 	keyAPIDefinition        = "cloudAPIDefinition"
 	keyAPIKey               = "cloudAPIKey"
@@ -147,6 +155,7 @@ func (r *stepRecorder) Step(expr, stepFunc any) {
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel *httpx.Funnel) {
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+		forgetScenarioPlans(ctx)
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -163,12 +172,15 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^I obtain an APIP cloud console token$`, s.obtainToken)
 	sc.Step(`^I find the APIP test project$`, s.findTestProject)
 	sc.Step(`^I find an active APIP gateway$`, s.findActiveGateway)
+	sc.Step(`^I find an active APIP gateway that lists a public host$`, s.findActiveGatewayWithHost)
 	sc.Step(`^I create a synthetic REST API in the APIP test project$`, s.createDefaultAPI)
 	sc.Step(`^I create a synthetic REST API in the APIP test project with:$`, s.createAPIWithValues)
 	sc.Step(`^I create a new version "([^"]*)" of the synthetic REST API with:$`, s.createNewAPIVersion)
 	sc.Step(`^I submit a synthetic REST API creation request with:$`, s.submitAPICreation)
 	sc.Step(`^the cloud API response status code should be (\d+)$`, s.assertCloudResponseStatus)
 	sc.Step(`^I update the synthetic REST API with:$`, s.updateAPI)
+	sc.Step(`^I try to update the synthetic REST API with:$`, s.tryUpdateAPI)
+	sc.Step(`^the synthetic REST API's main upstream should be the (testbench backend|echo backend)$`, s.assertUpstreamIsTheBackend)
 	sc.Step(`^I deploy the (synthetic REST API|new API version|synthetic GraphQL API) to the active gateway$`, s.deployAPI)
 	sc.Step(`^I redeploy the synthetic REST API to the active gateway$`, s.redeployAPI)
 	sc.Step(`^I undeploy the (synthetic REST API|synthetic GraphQL API)$`, s.undeployAPI)
@@ -188,6 +200,8 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
+	s.registerServiceAccountSteps(sc)
+	s.registerPlanSteps(sc)
 	s.registerGatewaySteps(sc)
 	s.registerGatewayConfigSteps(sc)
 	s.registerPromotionSteps(sc)
@@ -196,8 +210,19 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
+	s.registerPortalAdminSteps(sc)
+	s.registerPortalWebhookSteps(sc)
+	s.registerPortalKeyManagerSteps(sc)
+	s.registerPortalContentSteps(sc)
+	s.registerPortalThemeSteps(sc)
+	s.registerPortalAPISteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
+	s.registerRuntimeSteps(sc)
+	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
+	sc.Step(`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`, s.assertListHoldsItem)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
+	sc.Step(`^the cloud API response field "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
 	sc.Step(`^the synthetic APIP project should be retrievable by handle$`, s.getProject)
@@ -223,6 +248,8 @@ func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the cloud API response status code should be a client error$`, s.assertCloudResponseClientError)
 	sc.Step(`^the cloud API response body should (contain|not contain) "([^"]*)"$`, s.assertCloudResponseContains)
 	sc.Step(`^the cloud API error code should be "([^"]*)"$`, s.assertCloudErrorCode)
+	sc.Step(`^the cloud API error should name the field "([^"]*)"$`, s.assertCloudErrorField)
+	sc.Step(`^the cloud API error message should be "([^"]*)"$`, s.assertCloudErrorMessage)
 }
 
 // registerDeploymentSteps binds the build and deployment steps.
@@ -240,6 +267,10 @@ func (s *Steps) registerDeploymentSteps(sc stepRegistrar) {
 	sc.Step(`^the synthetic REST API deployment should report a status reason code$`, s.assertDeploymentStatusReason)
 	sc.Step(`^an echo backend is available for deployment overrides$`, s.useEchoBackend)
 	sc.Step(`^the deployment response should report the echo backend as the production endpoint$`, s.assertDeploymentReportsEchoEndpoint)
+	sc.Step(`^the deployment response should report the active gateway's public host as the main host, and no sandbox host$`,
+		s.assertDeploymentOnGatewayHost)
+	sc.Step(`^the deployment response should report the main host "([^"]*)" and the sandbox host "([^"]*)"$`,
+		s.assertDeploymentHosts)
 	sc.Step(`^the echo backend should have received a request for "([^"]*)"$`, s.assertEchoBackendReceived)
 }
 
@@ -327,6 +358,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindServiceAccount, cloudDeleter(topo, client, serviceAccountsCollection)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindDefaultRestore, restoreDefaultDeleter(topo, client)); err != nil {
 		return err
 	}
@@ -353,6 +387,12 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	}
 	signIn := func(ctx context.Context) error { return (&Steps{client: client}).signInConsumer(ctx) }
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {

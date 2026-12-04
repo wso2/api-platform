@@ -61,6 +61,7 @@ var finalizerCollections = []struct {
 	budget time.Duration
 }{
 	{collection: secretsCollection, idFields: []string{"id", "handle"}},
+	{collection: serviceAccountsCollection, idFields: []string{"id"}},
 	{collection: selfHostedGatewaysPath, idFields: []string{"id"}},
 	{collection: managedGatewaysCollection, idFields: []string{"id"}},
 	// Each project is retried for finalizerDeleteTimeout, so the budget holds several of them.
@@ -464,6 +465,13 @@ func listCollection(ctx context.Context, client *httpx.Client, base, token, coll
 // pages are read with the limit and offset it advertises. A failure part way returns the items of
 // the pages already read together with the error.
 func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token, collection string, query url.Values) ([]map[string]any, error) {
+	return listCollectionPages(ctx, client, base, token, collection, query, nil)
+}
+
+// listCollectionPages is listCollectionQuery that hands each page's answer to onPage, when given, before
+// reading it: a step publishes the pages it asserts on.
+func listCollectionPages(ctx context.Context, client *httpx.Client, base, token, collection string, query url.Values,
+	onPage func(*httpx.Response) error) ([]map[string]any, error) {
 	var all []map[string]any
 	offset, limit := 0, 0
 	for page := 0; page < maxListPages; page++ {
@@ -482,6 +490,11 @@ func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token,
 		resp, err := getListPage(ctx, client, target, token)
 		if err != nil {
 			return all, err
+		}
+		if onPage != nil {
+			if err := onPage(resp); err != nil {
+				return all, err
+			}
 		}
 		if resp.StatusCode == http.StatusNotFound && page == 0 {
 			return nil, errCollectionNotServed

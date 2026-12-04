@@ -63,7 +63,11 @@ const (
 
 	// portalAdminDeployTimeout bounds the wait for a change to be pending and for a deploy that
 	// another deploy holds up.
-	portalAdminDeployTimeout = 2 * time.Minute
+	portalAdminDeployTimeout = 5 * time.Minute
+
+	// identityPlatformRequestTimeout bounds one Identity Platform request, within
+	// portalAdminDeployTimeout.
+	identityPlatformRequestTimeout = 3 * time.Minute
 
 	// gatewayApplyInProgress is the Identity Platform's answer to a deploy while another one runs.
 	gatewayApplyInProgress = "GTW-1018"

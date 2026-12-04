@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -72,6 +73,117 @@ func (s *Steps) assertResponseReports(ctx context.Context, table *godog.Table) e
 	sort.Strings(differing)
 	if len(differing) > 0 {
 		return fmt.Errorf("the response does not report the expected fields: %s", strings.Join(differing, "; "))
+	}
+	return nil
+}
+
+// publishedDocument decodes the published response as JSON.
+func publishedDocument(ctx context.Context) (any, *httpx.Response, error) {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return nil, response, fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	return document, response, nil
+}
+
+// publishedListItem finds the item of a list in the published response whose field has the value.
+func publishedListItem(ctx context.Context, listPath, field, value string) (map[string]any, bool, *httpx.Response, error) {
+	value, err := expandCloudValue(ctx, value)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	document, response, err := publishedDocument(ctx)
+	if err != nil {
+		return nil, false, response, err
+	}
+	list, present := documentPath(document, listPath)
+	items, ok := list.([]any)
+	if !present || !ok {
+		return nil, false, response, fmt.Errorf("the response has no list %q (%s)", listPath, response.Describe())
+	}
+	for _, entry := range items {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if got, present := item[field]; present && fmt.Sprint(got) == value {
+			return item, true, response, nil
+		}
+	}
+	return nil, false, response, nil
+}
+
+// assertListHoldsItem checks whether a list in the published response holds an item whose field has
+// the value.
+func (s *Steps) assertListHoldsItem(ctx context.Context, listPath, should, field, value string) error {
+	_, found, response, err := publishedListItem(ctx, listPath, field, value)
+	if err != nil {
+		return err
+	}
+	switch {
+	case should == "should" && !found:
+		return fmt.Errorf("%s holds no item with %s %q (%s)", listPath, field, value, response.Describe())
+	case should == "should not" && found:
+		return fmt.Errorf("%s holds an item with %s %q (%s)", listPath, field, value, response.Describe())
+	}
+	return nil
+}
+
+// assertListItemReports checks fields of the item of a list in the published response whose field
+// has the value, against a table of dotted paths and expected values.
+func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, value string, table *godog.Table) error {
+	item, found, response, err := publishedListItem(ctx, listPath, field, value)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%s holds no item with %s %q (%s)", listPath, field, value, response.Describe())
+	}
+	values, err := tableValues(table)
+	if err != nil {
+		return err
+	}
+	var differing []string
+	for path, raw := range values {
+		want, err := expandCloudValue(ctx, raw)
+		if err != nil {
+			return fmt.Errorf("expanding %q: %w", path, err)
+		}
+		got, present := documentPath(item, path)
+		if !present || fmt.Sprint(got) != want {
+			differing = append(differing, fmt.Sprintf("%s is %v, want %s", path, got, want))
+		}
+	}
+	if len(differing) > 0 {
+		sort.Strings(differing)
+		return fmt.Errorf("the %s item with %s %q does not report the expected fields: %s", listPath, field, value,
+			strings.Join(differing, "; "))
+	}
+	return nil
+}
+
+// assertFieldMatches checks that a text field of the published response matches a regular
+// expression, anchored at both ends.
+func (s *Steps) assertFieldMatches(ctx context.Context, path, pattern string) error {
+	expression, err := regexp.Compile("^(?:" + pattern + ")$")
+	if err != nil {
+		return fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	document, response, err := publishedDocument(ctx)
+	if err != nil {
+		return err
+	}
+	got, present := documentPath(document, path)
+	text, ok := got.(string)
+	if !present || !ok {
+		return fmt.Errorf("the response has no text %s (%s)", path, response.Describe())
+	}
+	if !expression.MatchString(text) {
+		return fmt.Errorf("%s is %q, which does not match %s", path, text, pattern)
 	}
 	return nil
 }

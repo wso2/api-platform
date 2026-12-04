@@ -271,6 +271,65 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 401
     And the portal answer should carry no "X-Powered-By" header
 
+  # The cloud counterpart of on-premises HEALTH-024, on the organisation's portal: each health path,
+  # with and without the portal's own prefix, answers through the cloud as on-premises.
+  @ID_APIP_PORTAL_073 @layer:core-smoke
+  Scenario Outline: The portal health path <path> reports its database up
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "<path>" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the response header "Cache-Control" should be "no-store"
+    And the cloud API response should report:
+      | status                 | ok |
+      | checks.database.status | up |
+    And the cloud API response should report "timestamp"
+    And the cloud API response should not report "checks.database.error"
+
+    Examples:
+      | path               |
+      | /health            |
+      | /ready             |
+      | /api-portal/health |
+      | /api-portal/ready  |
+
+  # The cloud counterpart of on-premises HEALTH-025.
+  @ID_APIP_PORTAL_074 @layer:core-smoke
+  Scenario: A HEAD probe of the portal's readiness gets the status without a body
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I send a "HEAD" request for "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Cache-Control" should be "no-store"
+    And the response body should be empty
+
+  # The cloud counterpart of on-premises HEALTH-026. A GET of the same path answers first.
+  @ID_APIP_PORTAL_075 @layer:core-smoke @type:negative
+  Scenario Outline: The portal's readiness refuses the <method> method and names the allowed ones
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I send a "<method>" request for "/ready" from the managed API Portal
+    Then the cloud API response status code should be 405
+    And the response header "Allow" should be "GET, HEAD"
+
+    Examples:
+      | method |
+      | POST   |
+      | PUT    |
+      | DELETE |
+
+  # The cloud counterpart of on-premises HEALTH-027.
+  @ID_APIP_PORTAL_076 @layer:core-smoke
+  Scenario: A portal health probe starts no session
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    When I request "/ready" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "Set-Cookie" header
+
   # Local cloud only: it has no CP Thunder, so the portal sign-in names no identity provider (consumer-login-not-configured.invalid).
   @known-issue
   @ID_APIP_PORTAL_047 @layer:cloud-owned
@@ -765,6 +824,1696 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/specification.json" from the managed API Portal until status 200
     Then the portal answer should contain "/ping"
 
+  # The cloud counterpart of on-premises APIP-010 ("An administrator manages a view's labels and
+  # handle, within its deletion and access rules"). The managed portal's administrator is the run's
+  # portal administrator, and its developer the runner's consumer. The on-premises block on API
+  # workflows is left out with the other AI portal scenarios. A rename moves a view to a new handle,
+  # which is registered for cleanup under that handle.
+  @ID_APIP_PORTAL_079 @layer:inherited @type:negative
+  Scenario: The portal administrator manages a view's labels and handle, within its deletion and access rules
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # Views with and without labels
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Partner APIs |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "labelledViewId" with:
+      | displayName | Partner View         |
+      | labels      | ["${CTX:labelId}"]   |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "unlabelledViewId" with:
+      | displayName | Empty View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:labelledViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Partner View       |
+      | labels      | ["${CTX:labelId}"] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:unlabelledViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | [] |
+    # Relabel and rename a view, and refuse a rename onto another view
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "firstLabel" with:
+      | displayName | First Label |
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "secondLabel" with:
+      | displayName | Second Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Original View         |
+      | labels      | ["${CTX:firstLabel}"] |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "otherViewId" with:
+      | displayName | Other View |
+    And the portal administrator sends a "GET" request to "/labels" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:firstLabel}"
+    When the portal administrator sends a "PUT" request to "/views/${CTX:viewId}" on the managed API Portal with:
+      | displayName | Updated View           |
+      | labels      | ["${CTX:secondLabel}"] |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Updated View           |
+      | labels      | ["${CTX:secondLabel}"] |
+    When I generate a portal handle stored as "renamedViewId"
+    And the portal resource "/views/${CTX:renamedViewId}" is registered for cleanup
+    And the portal administrator sends a "PUT" request to "/views/${CTX:viewId}" on the managed API Portal with:
+      | id          | ${CTX:renamedViewId} |
+      | displayName | Updated View         |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:renamedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | ["${CTX:secondLabel}"] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "PUT" request to "/views/${CTX:otherViewId}" on the managed API Portal with:
+      | id          | ${CTX:renamedViewId} |
+      | displayName | Other View           |
+    Then the cloud API response status code should be 409
+    When the portal administrator sends a "GET" request to "/views/${CTX:otherViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Other View |
+    When the portal administrator sends a "GET" request to "/views/${CTX:renamedViewId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Updated View |
+    # A view is addressed by its handle, never by its display name
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "handleViewId" with:
+      | displayName | Handle Resolution View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Handle Resolution View |
+    When the portal administrator sends a "GET" request to "/views/Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis?view=Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/mcp-servers?view=${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/mcp-servers?view=Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/views/Handle%20Resolution%20View" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:handleViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Delete a view; deleting it again is not found
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "deletableViewId" with:
+      | displayName | Deletable View |
+    And the portal administrator sends a "DELETE" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/views/${CTX:deletableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/default" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # A duplicate view, a view with an unknown label and the consumer's change are refused
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "guardedViewId" with:
+      | displayName | Guarded View |
+    And the portal administrator sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:guardedViewId} |
+      | displayName | Duplicate View       |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When I generate a portal handle stored as "unknownLabel"
+    And I generate a portal handle stored as "unknownLabelViewId"
+    And the portal resource "/views/${CTX:unknownLabelViewId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:unknownLabelViewId} |
+      | displayName | Unknown Label View        |
+      | labels      | ["${CTX:unknownLabel}"]   |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:unknownLabelViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "PUT" request to "/views/${CTX:guardedViewId}" on the managed API Portal with:
+      | displayName | Changed by the consumer |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/views/${CTX:guardedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded View |
+    # The consumer can read labels and views but cannot create them
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "readableLabelId" with:
+      | displayName | Public APIs |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "readableViewId" with:
+      | displayName | Public View |
+    And the consumer sends a "GET" request to "/labels/${CTX:readableLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/views/${CTX:readableViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I generate a portal handle stored as "deniedLabelId"
+    And I generate a portal handle stored as "deniedViewId"
+    And the portal resource "/labels/${CTX:deniedLabelId}" is registered for cleanup
+    And the portal resource "/views/${CTX:deniedViewId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:deniedLabelId} |
+      | displayName | Denied Label         |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "POST" request to "/views" on the managed API Portal with:
+      | id          | ${CTX:deniedViewId} |
+      | displayName | Denied View         |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/labels/${CTX:deniedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:deniedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
+  # The cloud counterpart of on-premises APIP-011. The API that carries the label is published from
+  # the control plane with the label on its publication draft, as a cloud API reaches the portal, and
+  # the view's public page of the API shows whether the view still lists it.
+  @ID_APIP_PORTAL_080 @layer:inherited @type:negative
+  Scenario: The portal administrator manages a label, and deleting it takes it off every API and view
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    And I sign in to the managed API Portal as the portal administrator
+    # A label from creation to deletion
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Premium APIs |
+    And the portal administrator sends a "GET" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Premium APIs |
+    When the portal administrator sends a "GET" request to "/labels" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:labelId}"
+    When the portal administrator sends a "PUT" request to "/labels/${CTX:labelId}" on the managed API Portal with:
+      | id          | ${CTX:labelId} |
+      | displayName | Partner APIs   |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Partner APIs |
+    When the portal administrator sends a "DELETE" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Deleting a label takes it off every API and view that carried it
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "doomedLabelId" with:
+      | displayName | Doomed Label |
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "keptLabelId" with:
+      | displayName | Kept Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "doomedViewId" with:
+      | displayName | Doomed Label View                                |
+      | labels      | ["${CTX:doomedLabelId}", "${CTX:keptLabelId}"]   |
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | labels | ["${CTX:doomedLabelId}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:doomedViewId}/api/${CTX:cloudAPIID}.md" from the managed API Portal until status 200
+    And the portal administrator sends a "GET" request to "/apis?view=${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:cloudAPIID}"
+    When the portal administrator sends a "DELETE" request to "/labels/${CTX:doomedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/labels/${CTX:doomedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | [] |
+    When the portal administrator sends a "GET" request to "/views/${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | labels | ["${CTX:keptLabelId}"] |
+    When the portal administrator sends a "GET" request to "/apis?view=${CTX:doomedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:cloudAPIID}"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:doomedViewId}/api/${CTX:cloudAPIID}.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    # A duplicate label, and a label without a display name, without a handle or with an unknown field, are refused and store nothing
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "guardedLabelId" with:
+      | displayName | Guarded Label |
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:guardedLabelId} |
+      | displayName | Duplicate Label       |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id | ${CTX:refusedLabelId} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | displayName | Nameless Label |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+    When I generate a portal handle stored as "refusedLabelId"
+    And the portal resource "/labels/${CTX:refusedLabelId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:refusedLabelId} |
+      | displayName | X                     |
+      | x           | 1                     |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "constraint"
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/labels/${CTX:refusedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/labels/${CTX:guardedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Guarded Label |
+
+  # The cloud counterpart of on-premises APIP-050 ("An administrator manages webhook subscribers, and
+  # only enabled ones are sent events"). Each subscriber delivers to the scenario's own partition of
+  # the testbench webhook mock, and an event is told apart by the key or application it names, since
+  # the shared portal also sends the events other scenarios cause.
+  @ID_APIP_PORTAL_081 @layer:inherited
+  Scenario: The portal administrator manages webhook subscribers, and only enabled ones are sent events
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # A subscriber from creation to deletion, its secret never shown
+    When I generate a portal handle stored as "secretValue"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Credential Subscriber           |
+      | targetUrl   | https://example.invalid/webhook |
+      | secret      | ${CTX:secretValue}              |
+      | events      | ["apikey.*"]                    |
+    Then the cloud API response status code should be 201
+    And the cloud API response should report:
+      | hasSecret | true         |
+      | enabled   | true         |
+      | timeoutMs | 5000         |
+      | events    | ["apikey.*"] |
+    And the cloud API response should not report "secret"
+    And the cloud API response body should not contain "${CTX:secretValue}"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | targetUrl | https://example.invalid/webhook |
+    And the cloud API response body should not contain "${CTX:secretValue}"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:subscriberId}"
+    # An update that sends no secret keeps the stored one
+    When the portal administrator sends a "PUT" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal with:
+      | displayName | Credential Subscriber                   |
+      | targetUrl   | https://updated.example.invalid/webhook |
+      | events      | ["subscription.*"]                      |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response should report:
+      | targetUrl | https://updated.example.invalid/webhook |
+      | events    | ["subscription.*"]                      |
+      | hasSecret | true                                    |
+    # The kept secret is the original one: a later delivery is signed with it
+    When the portal administrator sends a "PUT" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal with:
+      | displayName | Credential Subscriber   |
+      | targetUrl   | ${CTX:cloudWebhookURL}  |
+      | events      | ["apikey.*"]            |
+    Then the cloud API response status code should be 200
+    When I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    Then the webhook receiver should get an "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}"
+    And the webhook receiver's "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}" should be signed with "${CTX:secretValue}"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Subscribers created without a handle each get their own, and no secret
+    When I generate a portal handle stored as "generatedName"
+    And the portal resources at "/webhook-subscribers" named "${CTX:generatedName}" are registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | displayName | ${CTX:generatedName}            |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "firstSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:firstSubscriberId}" is registered for cleanup
+    And the cloud API response should report:
+      | hasSecret | false |
+    When the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | displayName | ${CTX:generatedName}            |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "secondSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:secondSubscriberId}" is registered for cleanup
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:secondSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:firstSubscriberId}"
+    # A disabled subscriber is sent nothing while an enabled one is sent the event
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "disabledSubscriberId" with:
+      | displayName | Disabled Subscriber    |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+      | enabled     | false                  |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "enabledSubscriberId" with:
+      | displayName | Enabled Subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+    And the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:enabledSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:disabledSubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | list | [] |
+
+  # The cloud counterpart of on-premises APIP-050's second scenario ("Invalid subscribers are refused,
+  # and only an administrator can see or register one"). A managed portal has no publisher role, so
+  # the access checks are the consumer's and an anonymous visitor's.
+  @ID_APIP_PORTAL_082 @layer:inherited @type:negative
+  Scenario: Invalid webhook subscribers are refused, and only the portal administrator can see or register one
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # A subscriber without a target URL is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber |
+      | events      | ["meter.*"]        |
+      | secret      | not-a-real-secret  |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber without a display name is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | targetUrl | https://example.invalid/webhook |
+      | events    | ["meter.*"]                     |
+      | secret    | not-a-real-secret               |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber whose target is not a URL is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber |
+      | targetUrl   | not a url          |
+      | events      | ["meter.*"]        |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A subscriber with a field the portal lacks is refused and stores nothing
+    When I generate a portal handle stored as "refusedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:refusedSubscriberId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id | ${CTX:refusedSubscriberId} |
+      | displayName | Refused Subscriber              |
+      | targetUrl   | https://example.invalid/webhook |
+      | colour      | red                             |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:refusedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A second subscriber with an existing handle is refused
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Original Subscriber             |
+      | targetUrl   | https://example.invalid/webhook |
+      | events      | ["meter.*"]                     |
+    And the portal administrator sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id          | ${CTX:subscriberId}             |
+      | displayName | Duplicate Subscriber            |
+      | targetUrl   | https://example.invalid/webhook |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal
+    Then the cloud API response should report:
+      | displayName | Original Subscriber |
+    # Only the portal administrator can see or register webhook subscribers
+    When the portal administrator sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/webhook-subscribers" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When I request "/api-portal/api/v0.9/webhook-subscribers" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When I generate a portal handle stored as "deniedSubscriberId"
+    And the portal resource "/webhook-subscribers/${CTX:deniedSubscriberId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/webhook-subscribers" on the managed API Portal with:
+      | id          | ${CTX:deniedSubscriberId}       |
+      | displayName | Consumer Subscriber             |
+      | targetUrl   | https://example.invalid/webhook |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:deniedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
+  # The cloud counterpart of on-premises APIP-052 ("Application and API key events reach only the
+  # subscribers that asked for them"). The shared portal also delivers the events other scenarios
+  # cause, so where on-premises expects a subscriber's delivery list to be empty, the cloud checks
+  # that it holds no event of the kind the subscriber did not ask for. The publisher's key actions
+  # are the consumer's, who owns the key.
+  @ID_APIP_PORTAL_083 @layer:inherited
+  Scenario: Application and API key events reach only the webhook subscribers that asked for them
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # An application's whole life is delivered to a subscriber
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "appSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type        | application.created                     |
+      | data.handle       | ${CTX:cloudPortalApplicationID}         |
+      | data.display_name | Synthetic ${CTX:cloudPortalApplicationID} |
+      | data.type         | web                                     |
+      | encrypted_fields  | []                                      |
+    And the cloud API response should report "org.ref_id"
+    And the portal webhook subscriber "${CTX:appSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the consumer updates the synthetic application on the managed API Portal with:
+      | displayName | Updated Webhook Application |
+      | description | after                       |
+    And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.display_name | Updated Webhook Application |
+      | data.description  | after                       |
+    When the consumer deletes the synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.deleted" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalApplicationID} |
+    # Deleting it again finds nothing, and so reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer sends a "DELETE" request to "/applications/${CTX:cloudPortalApplicationID}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    And the webhook receiver should get no "application.deleted" event containing "${CTX:cloudPortalApplicationID}"
+    # A subscriber is not sent application events it did not ask for
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keySubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["apikey.*"] |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "appControlSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:appControlSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:keySubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "application."
+    # A subscriber with an exact event name receives only that event
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "exactSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.created"] |
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "allAppsSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"] |
+    When the consumer creates a synthetic application on the managed API Portal
+    Then the portal webhook subscriber "${CTX:exactSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the consumer updates the synthetic application on the managed API Portal with:
+      | displayName | Renamed Webhook Application |
+      | description | Renamed                     |
+    And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the portal webhook subscriber "${CTX:allAppsSubscriberId}" should have a "application.updated" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:exactSubscriberId}/deliveries" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "application.updated"
+    # An API key's life is delivered, without the key, to a subscriber that has no secret
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keyLifeSubscriberId" with:
+      | displayName | Webhook subscriber     |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["apikey.*"] |
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    When the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the webhook receiver should get an "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle      | ${CTX:cloudPortalAPIKeyID} |
+      | encrypted_fields | []                         |
+    And the cloud API response should not report "data.key"
+    And the cloud API response body should not contain "${CTX:cloudAPIKey}"
+    And the portal webhook subscriber "${CTX:keyLifeSubscriberId}" should have a "apikey.generated" delivery for "${CTX:cloudPortalAPIKeyID}" that is "DELIVERED"
+    When the consumer regenerates the API key on the managed API Portal
+    And the webhook receiver should get an "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalAPIKeyID} |
+    And the cloud API response should not report "data.key"
+    When the consumer revokes the API key on the managed API Portal
+    And the webhook receiver should get an "apikey.revoked" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalAPIKeyID} |
+    # A revoked key cannot be rotated, and the refused rotation reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer sends a "POST" request to "/apis/${CTX:cloudAPIID}/api-keys/regenerate" on the managed API Portal with:
+      | keyId | ${CTX:cloudPortalAPIKeyID} |
+    Then the cloud API response status code should be 409
+    And the webhook receiver should get no "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
+    # Linking an API key to an application, and unlinking it, are delivered
+    When the consumer creates a synthetic application on the managed API Portal
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the consumer associates the API key with the synthetic application on the managed API Portal
+    And the webhook receiver should get an "apikey.application_updated" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | data.handle             | ${CTX:cloudPortalAPIKeyID}      |
+      | data.application.handle | ${CTX:cloudPortalApplicationID} |
+    When the webhook receiver's deliveries are cleared
+    And the consumer dissociates the API key from the synthetic application on the managed API Portal
+    And the webhook receiver should get an "apikey.application_updated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.application | null |
+    # A key that is no longer linked has nothing to unlink, so a second unlink reports nothing
+    When the webhook receiver's deliveries are cleared
+    And the consumer dissociates the API key from the synthetic application on the managed API Portal
+    Then the cloud API response status code should be 204
+    And the webhook receiver should get no "apikey.application_updated" event containing "${CTX:cloudPortalAPIKeyID}"
+
+  # The cloud counterpart of on-premises APIP-052's subscription scenario. Each block subscribes the
+  # consumer afresh to the same published API, the block before having unsubscribed, and the
+  # previous block's events are cleared from the scenario's own receiver before the next.
+  @ID_APIP_PORTAL_084 @layer:inherited @type:negative
+  Scenario: A subscription's life is delivered in turn to a webhook subscriber, and a refused plan change sends nothing
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "subscriberId" with:
+      | displayName | Subscription subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL}  |
+      | events      | ["subscription.*"]      |
+    And I create a synthetic subscription plan
+    And I create another synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | subscriptionPlanIds | ["${CTX:cloudSubscriptionPlanID}", "${CTX:cloudSecondSubscriptionPlanID}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    # A subscription's whole life is delivered, without its token, to a subscriber that has no secret
+    When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+      | encrypted_fields     | []                               |
+    And the cloud API response should not report "data.token"
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.created" delivery for "${CTX:cloudPortalSubscriptionID}" that is "DELIVERED"
+    When the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report "data.previous_plan"
+    And the cloud API response should report "data.subscription_plan"
+    When the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.status | INACTIVE |
+    When the consumer regenerates the token of the synthetic subscription on the managed API Portal
+    And the webhook receiver should get a "subscription.token_regenerated" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should not report "data.token"
+    When the consumer unsubscribes from the synthetic REST API on the managed API Portal
+    And the webhook receiver should get a "subscription.deleted" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+    # A refused plan change sends no event and leaves the subscription unchanged
+    When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the webhook receiver's deliveries are cleared
+    And the consumer moves the synthetic subscription to a missing synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the webhook receiver should get no "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response should report:
+      | subscriptionPlanName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+    When the consumer unsubscribes from the synthetic REST API on the managed API Portal
+    # A resumed subscription is delivered as updated to ACTIVE, and a plan change names the previous plan
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the webhook receiver should get a "subscription.created" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.plan_changed" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.subscription_id    | ${CTX:cloudPortalSubscriptionID}         |
+      | data.previous_plan.name | Synthetic ${CTX:cloudSubscriptionPlanID} |
+    And the cloud API response should report "data.subscription_plan"
+    When the webhook receiver's deliveries are cleared
+    And the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.subscription_id | ${CTX:cloudPortalSubscriptionID} |
+      | data.status          | INACTIVE                         |
+    When the webhook receiver's deliveries are cleared
+    And the consumer sets the synthetic subscription ACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    Then the webhook receiver should get a "subscription.updated" event containing "${CTX:cloudPortalSubscriptionID}"
+    And the cloud API response should report:
+      | data.status | ACTIVE |
+    And the portal webhook subscriber "${CTX:subscriberId}" should have a "subscription.updated" delivery for "${CTX:cloudPortalSubscriptionID}" that is "DELIVERED"
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response should report:
+      | status | ACTIVE |
+
+  # The cloud counterpart of on-premises APIP-051's first scenario. Each block uses a subscriber of
+  # its own and deletes it before the next, so the scenario's receiver holds only that block's
+  # deliveries of a marker. The publisher's key actions are the consumer's, who owns the key; the
+  # API is published and subscribed to once, for the key and token blocks.
+  @ID_APIP_PORTAL_085 @layer:inherited @type:security
+  Scenario: Deliveries are signed, carry their event's envelope, and never carry a credential in plain text
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # A subscriber's secret signs the exact payload it is sent, and is never in it
+    When I generate a portal handle stored as "signingSecret"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "signedSubscriberId" with:
+      | displayName | Signed subscriber      |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+      | secret      | ${CTX:signingSecret}   |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type | application.created |
+    And the cloud API response body should not contain "${CTX:signingSecret}"
+    And the webhook receiver's "application.created" event containing "${CTX:cloudPortalApplicationID}" should be signed with "${CTX:signingSecret}"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:signedSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    # Every delivery repeats its event in its headers and carries the event envelope
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "envelopeSubscriberId" with:
+      | displayName | Envelope subscriber           |
+      | targetUrl   | ${CTX:cloudWebhookURL}        |
+      | events      | ["application.*", "apikey.*"] |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer updates the synthetic application on the managed API Portal with:
+      | displayName | Updated Envelope Application |
+      | description | Still receives events        |
+    And the consumer deletes the synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.deleted" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type       | application.deleted             |
+      | data.handle      | ${CTX:cloudPortalApplicationID} |
+      | encrypted_fields | []                              |
+    And the cloud API response should report "event_id"
+    And the cloud API response should report "occurred_at"
+    And the cloud API response should report "org.ref_id"
+    And the webhook receiver's deliveries containing "${CTX:cloudPortalApplicationID}" should be 3, each carrying its event headers and envelope
+    When I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the consumer regenerates the API key on the managed API Portal
+    And the consumer regenerates the API key on the managed API Portal
+    And the webhook receiver should get an "apikey.regenerated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | data.handle | ${CTX:cloudPortalAPIKeyID} |
+    And the cloud API response should report "occurred_at"
+    And the webhook receiver's deliveries containing "${CTX:cloudPortalAPIKeyID}" should be 3, each carrying its event headers and envelope
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:envelopeSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    And the consumer revokes the API key on the managed API Portal
+    # A delivery to a subscriber with a secret carries the hash of that secret
+    When I generate a portal handle stored as "hashedSecret"
+    And I store the webhook secret hash of "${CTX:hashedSecret}" as "expectedHash"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "hashSubscriberId" with:
+      | displayName | Secret hash subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+      | secret      | ${CTX:hashedSecret}    |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type  | application.created |
+      | secret_hash | ${CTX:expectedHash} |
+    And the cloud API response body should not contain "${CTX:hashedSecret}"
+    And the portal webhook subscriber "${CTX:hashSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:hashSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    # A delivery to a subscriber without a secret carries no hash
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "plainSubscriberId" with:
+      | displayName | No secret subscriber   |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    Then the cloud API response should report:
+      | event_type | application.created |
+    And the cloud API response should not report "secret_hash"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:plainSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    # A subscriber with a secret is sent the API key encrypted with it, never in plain text
+    When I generate a portal handle stored as "keySecret"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keySubscriberId" with:
+      | displayName | Encrypted key subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL}   |
+      | events      | ["apikey.*"]             |
+      | secret      | ${CTX:keySecret}         |
+    And the consumer generates an API key for the synthetic REST API on the managed API Portal
+    And the webhook receiver should get an "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}"
+    Then the cloud API response should report:
+      | encrypted_fields | ["key"] |
+    And the cloud API response body should not contain "${CTX:cloudAPIKey}"
+    And the webhook receiver's event field "data.key" should decrypt to "${CTX:cloudAPIKey}" with "${CTX:keySecret}"
+    And the webhook receiver's "apikey.generated" event containing "${CTX:cloudPortalAPIKeyID}" should be signed with "${CTX:keySecret}"
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:keySubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    # A subscriber with a secret is sent the rotated subscription token encrypted with it
+    When I generate a portal handle stored as "tokenSecret"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "tokenSubscriberId" with:
+      | displayName | Encrypted token subscriber |
+      | targetUrl   | ${CTX:cloudWebhookURL}     |
+      | events      | ["subscription.*"]         |
+      | secret      | ${CTX:tokenSecret}         |
+    And the consumer regenerates the token of the synthetic subscription on the managed API Portal
+    And the synthetic subscription's token should be replaced
+    And the webhook receiver should get a "subscription.token_regenerated" event containing "${CTX:cloudPortalSubscriptionID}"
+    Then the cloud API response should report:
+      | encrypted_fields | ["token"] |
+    And the cloud API response body should not contain "${CTX:cloudPortalSubscriptionToken}"
+    And the webhook receiver's event field "data.token" should decrypt to "${CTX:cloudPortalSubscriptionToken}" with "${CTX:tokenSecret}"
+
+  # The cloud counterpart of on-premises APIP-051's second scenario. A managed portal maps only the
+  # administrator and consumer roles, so the publisher's read has no counterpart: the administrator
+  # reads the event and the consumer is refused. An event is ALL_DELIVERED only when every
+  # subscriber it matches accepted it; the run sweeps the shared portal's leftover subscribers at
+  # its start, and the failing subscriber is deleted before the delivered block.
+  @ID_APIP_PORTAL_086 @layer:inherited @type:negative
+  Scenario: Every delivery's outcome is recorded, and only the portal administrator can read an event
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use a webhook receiver of the scenario's own
+    # A delivery the target refuses is recorded as failed, with the status it answered
+    When the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "failingSubscriberId" with:
+      | displayName | Failing subscriber                |
+      | targetUrl   | ${CTX:cloudWebhookURL}?status=500 |
+      | events      | ["application.*"]                 |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    And I store the response field "event_id" as "failedEventId"
+    Then the portal webhook event "${CTX:failedEventId}" should reach status "FAILED"
+    And the portal webhook subscriber "${CTX:failingSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "FAILED" with HTTP status 500
+    When the portal administrator sends a "DELETE" request to "/webhook-subscribers/${CTX:failingSubscriberId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    # An event every subscriber accepts is recorded as delivered
+    When I generate a portal handle stored as "missingEventId"
+    And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "deliveredSubscriberId" with:
+      | displayName | Delivered subscriber   |
+      | targetUrl   | ${CTX:cloudWebhookURL} |
+      | events      | ["application.*"]      |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the webhook receiver should get an "application.created" event containing "${CTX:cloudPortalApplicationID}"
+    And I store the response field "event_id" as "deliveredEventId"
+    Then the portal webhook event "${CTX:deliveredEventId}" should reach status "ALL_DELIVERED"
+    When the portal administrator sends a "GET" request to "/webhook-events/${CTX:deliveredEventId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | eventType | application.created |
+    And the cloud API response should hold a delivery to "${CTX:cloudWebhookURL}" that is "DELIVERED"
+    # Only the portal administrator can read an event, and an event that does not exist is not found
+    When the consumer sends a "GET" request to "/webhook-events/${CTX:deliveredEventId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/webhook-events/${CTX:missingEventId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
+  # The cloud counterpart of on-premises APIP-015's first scenario. Key managers point at the
+  # scenario's own partition of the testbench OAuth2 mock, whose fixed client is "test-client" /
+  # "test-secret", a mock credential. The on-premises developer is the portal's consumer, who reads
+  # key managers through their metadata: the managed portal answers 403 to the consumer's key-manager
+  # list, so the hidden and shown checks read the metadata. A key manager created without an id has
+  # a display name only this scenario uses, registered for cleanup before it is created.
+  @ID_APIP_PORTAL_087 @layer:inherited @type:security
+  Scenario: The portal administrator manages key managers, reads their discovery metadata and controls their token issuance
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # The portal administrator manages a key manager from creation to deletion
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Orders Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Key Manager |
+    When the portal administrator sends a "GET" request to "/key-managers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "${CTX:kmId}"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:kmId}" on the managed API Portal with:
+      | displayName | Renamed Key Manager |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Renamed Key Manager |
+    When the portal administrator sends a "DELETE" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A key manager registered without an id gets one, and its provisioning credential is never returned
+    When I generate a portal handle stored as "provisioningPassword"
+    And I generate a portal handle stored as "provisioningName"
+    And the portal resources at "/key-managers" named "${CTX:provisioningName}" are registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | displayName   | ${CTX:provisioningName}                |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
+    Then the cloud API response status code should be 201
+    And I store the response field "id" as "generatedKmId"
+    And the portal resource "/key-managers/${CTX:generatedKmId}" is registered for cleanup
+    And the cloud API response field "id" should match "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:generatedKmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | ${CTX:provisioningName} |
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the portal administrator sends a "GET" request to "/key-managers" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:generatedKmId}"
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "${CTX:provisioningPassword}"
+    # Discovery reads nothing from a URL without a discovery document, and metadata describes each enabled key manager
+    When I generate a portal handle stored as "metadataPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "metadataKmId" with:
+      | displayName   | Import Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:metadataPassword}"}} |
+    And the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | ${CTX:cloudOAuth2MockURL}/.well-known/openid-configuration |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "apip-testbench-mocks"
+    When the consumer sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | ${CTX:cloudOAuth2MockURL}/.well-known/openid-configuration |
+    Then the cloud API response status code should be 403
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" item with "id" "${CTX:metadataKmId}" should report:
+      | type        | provision          |
+      | keyCreation | provide            |
+      | displayName | Import Key Manager |
+    # The consumer gets a token through an application's key-manager mapping, and only with the right secret
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "tokenKmId" with:
+      | displayName   | Token Key Manager                               |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token?ttl=3600 |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:tokenKmId} |
+      | type        | PRODUCTION       |
+      | consumerKey | test-client      |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | wrong-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "wrong-secret"
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    And the cloud API response should report:
+      | validityTime | 3600        |
+      | tokenScopes  | ["default"] |
+    And the cloud API response body should not contain "test-secret"
+    When the consumer sends a "GET" request to "/applications/${CTX:cloudPortalApplicationID}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "test-secret"
+    # A disabled key manager is hidden and issues no token through its keys, until it is enabled again
+    When I generate a portal handle stored as "switchPassword"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "switchKmId" with:
+      | displayName   | Switchable Key Manager                 |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"${CTX:cloudOAuth2MockURL}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:switchPassword}"}} |
+    And the consumer imports OAuth2 keys for client "test-client" from key manager "${CTX:switchKmId}" on the managed API Portal stored as "switchKeyId"
+    And the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
+      | enabled | false |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should not hold an item with "id" "${CTX:switchKmId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "mock-token"
+    And the cloud API response body should not contain "test-secret"
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
+      | enabled | true |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "mock-token"
+
+  # The cloud counterpart of on-premises APIP-015's second scenario. A key manager the scenario expects
+  # to be refused is registered for cleanup before the request, so a portal that stores it anyway
+  # leaves nothing behind; each refusal is followed by an accepted create on the same route.
+  @ID_APIP_PORTAL_088 @layer:inherited @type:security @type:validation
+  Scenario: Invalid key managers and internal addresses are refused, and the consumer cannot register one
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    # A key manager with a taken id, no token endpoint or an invalid id is refused, and an unknown one cannot be updated
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Orders Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:kmId}                            |
+      | displayName   | Second Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "stack"
+    When I generate a portal handle stored as "noEndpointKmId"
+    And the portal resource "/key-managers/${CTX:noEndpointKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id          | ${CTX:noEndpointKmId} |
+      | displayName | No Endpoint           |
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:noEndpointKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | Invalid id!                            |
+      | displayName   | Invalid Id                             |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 400
+    When I generate a portal handle stored as "unknownKmId"
+    And the portal administrator sends a "PUT" request to "/key-managers/${CTX:unknownKmId}" on the managed API Portal with:
+      | displayName | Never Created |
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Orders Key Manager |
+    # A key manager or discovery URL at the cloud metadata address is refused and nothing is stored
+    When I generate a portal handle stored as "metadataAddressKmId"
+    And the portal resource "/key-managers/${CTX:metadataAddressKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:metadataAddressKmId}               |
+      | displayName   | Denied Endpoint                          |
+      | tokenEndpoint | http://169.254.169.254/latest/meta-data/ |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:metadataAddressKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | http://169.254.169.254/latest/meta-data/ |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "metadataControlKmId" with:
+      | displayName   | Allowed Endpoint                       |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    # A key manager or discovery URL at a local file is refused and nothing is stored
+    When I generate a portal handle stored as "fileKmId"
+    And the portal resource "/key-managers/${CTX:fileKmId}" is registered for cleanup
+    And the portal administrator sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:fileKmId}    |
+      | displayName   | Denied Endpoint    |
+      | tokenEndpoint | file:///etc/passwd |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:fileKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
+      | url | file:///etc/passwd |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "fileControlKmId" with:
+      | displayName   | Allowed Endpoint                       |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    # The consumer cannot register a key manager
+    When I generate a portal handle stored as "consumerKmId"
+    And the portal resource "/key-managers/${CTX:consumerKmId}" is registered for cleanup
+    And the consumer sends a "POST" request to "/key-managers" on the managed API Portal with:
+      | id            | ${CTX:consumerKmId}                    |
+      | displayName   | Denied Key Manager                     |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/key-managers/${CTX:consumerKmId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "allowedKmId" with:
+      | displayName   | Allowed Key Manager                    |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the portal administrator sends a "GET" request to "/key-managers/${CTX:allowedKmId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-015's third scenario, which wso2/api-platform#4143 keeps
+  # from passing: the client mapping's token route never checks whether the key manager is enabled.
+  @ID_APIP_PORTAL_089 @layer:inherited @known-issue
+  Scenario: A disabled key manager issues no token through an application's client mapping
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Disabled Mapping Key Manager           |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:kmId} |
+      | type        | PRODUCTION  |
+      | consumerKey | test-client |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "PUT" request to "/key-managers/${CTX:kmId}" on the managed API Portal with:
+      | enabled | false |
+    Then the cloud API response status code should be 200
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "mock-token"
+
+  # The cloud counterpart of on-premises APIP-015's fourth scenario, which wso2/api-platform#3164 keeps
+  # from passing: deleting a key manager an application's client mapping still names answers 500.
+  @ID_APIP_PORTAL_090 @layer:inherited @known-issue
+  Scenario: A deleted key manager issues no more tokens to the applications mapped to it
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I use an OAuth2 token mock of the scenario's own
+    When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "kmId" with:
+      | displayName   | Deleted Key Manager                    |
+      | tokenEndpoint | ${CTX:cloudOAuth2MockURL}/oauth2/token |
+    And the consumer creates a synthetic application on the managed API Portal
+    And the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/generate-keys" on the managed API Portal with:
+      | keyManager  | ${CTX:kmId} |
+      | type        | PRODUCTION  |
+      | consumerKey | test-client |
+    Then the cloud API response status code should be 200
+    And I store the response field "keyMappingId" as "keyMappingId"
+    And the consumer's key mapping "${CTX:keyMappingId}" of the synthetic application is registered for cleanup
+    When the portal administrator sends a "DELETE" request to "/key-managers/${CTX:kmId}" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the consumer sends a "POST" request to "/applications/${CTX:cloudPortalApplicationID}/oauth-keys/${CTX:keyMappingId}/generate-token" on the managed API Portal with:
+      | consumerSecret | test-secret |
+    Then the cloud API response status code should be a client error
+    And the cloud API response body should not contain "mock-token"
+
+  # The cloud counterpart of on-premises APIP-009's first scenario, for an API. Its MCP server half
+  # is left out with the portal's MCP servers (an AI portal feature, dropped for now). A managed
+  # portal has no publisher role, so the portal administrator, who holds dp:api_content:manage,
+  # changes the content; the on-premises developer is the consumer, and an API's page, which sends
+  # a visitor without a session to sign in, is read by the signed-in consumer. Each block publishes
+  # an API of its own, as on-premises each block creates one.
+  @ID_APIP_PORTAL_091 @layer:inherited
+  Scenario: The portal administrator uploads, replaces and removes an API's content, and the consumer sees its icon and documents
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    And I create a synthetic subscription plan
+    # The portal administrator uploads an API's content, replaces its image and removes it
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "API Portal content"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image"
+    When the portal administrator PUTs API content "alternate" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001aabbccdd0000000049454e44ae426082"
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # An API's content gives its page an icon and its documents their sections
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "with-docs" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "api-icon.png"
+    And the cloud API response body should not contain "aov-api-avatar"
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_HowTo&fileName=setup.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "Setup guide"
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_Other&fileName=overview.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "This API answers ping requests."
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/HowTo/setup.md" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}/docs/HowTo/missing.md" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:cloudAPIID}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "aov-api-avatar"
+    # A second upload through PUT replaces everything the API held
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator PUTs API content "replace-and-add" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001aabbccdd0000000049454e44ae426082"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=DOC_HowTo&fileName=extra.md" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "Added by a later upload."
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 404
+
+  # The cloud counterpart of on-premises APIP-009's second scenario. The publisher's changes are the
+  # portal administrator's and the developer's refused changes the consumer's; an image is read
+  # without a session through the portal's REST API, as on-premises.
+  @ID_APIP_PORTAL_092 @layer:inherited @type:negative @type:security
+  Scenario: Unsafe or repeated content is refused, and only the portal administrator can change content
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I create a synthetic subscription plan
+    # A content upload holding files the portal does not serve is refused and stores nothing
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "no-content-dirs" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "unknown top-level entry"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=readme.txt" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs API content "skips" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "web/ holds only"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=deep.md" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=run.sh" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # Content requests that name nothing, or repeat an upload, are refused
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And I generate a portal handle stored as "missingApiId"
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=missing.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=missing.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:missingApiId}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE" on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 409
+    And the cloud API response body should not contain "constraint"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Only the portal administrator can change an API's content, and only its images are public
+    When I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the portal administrator POSTs API content "default" for the synthetic REST API on the managed API Portal
+    And the portal administrator sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    And I store the cloud API response body as "originalImage"
+    When the consumer POSTs API content "default" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer PUTs API content "alternate" for the synthetic REST API on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "DELETE" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal the stored "originalImage"
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image"
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=IMAGE&fileName=api-icon.png&orgId=00000000-0000-0000-0000-000000000000" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" from the managed API Portal
+    Then the cloud API response status code should be 401
+    When the consumer sends a "GET" request to "/apis/${CTX:cloudAPIID}/assets?type=MARKETING&fileName=api-content.hbs" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-012's first scenario. Each block themes a view the
+  # scenario creates, so no view of the shared portal changes. A view's page sends a visitor without
+  # a session to sign in, so it is read by the signed-in consumer.
+  @ID_APIP_PORTAL_093 @layer:inherited
+  Scenario: The portal administrator applies, exports and resets a theme on one view
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The portal administrator applies a theme, exports it, replaces it and resets it
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "default" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/png"
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "text/css"
+    And the cloud API response body should contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/zip"
+    And the cloud API response should be an archive holding the files of theme "default"
+    When the portal administrator applies theme "old" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "new" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=old.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "POST" request to "/views/${CTX:viewId}/reset-theme" on the managed API Portal
+    Then the cloud API response status code should be 204
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:viewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "#123456"
+    # A favicon theme serves its icon
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "faviconViewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "favicon" to view "${CTX:faviconViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:faviconViewId}/asset?fileType=image&fileName=favicon.ico" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/x-icon"
+    And the cloud API response body should equal hex "00000100010010100000010020002801000016000000"
+    # Exporting a view with no theme of its own returns the default theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "unthemedViewId" with:
+      | displayName | Themed View |
+    And the portal administrator sends a "GET" request to "/views/${CTX:unthemedViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/zip"
+    And the cloud API response body should not contain "brand-mark.png"
+    # A theme applies only to the view it was uploaded for
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "themedViewId" with:
+      | displayName | Themed View |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "plainViewId" with:
+      | displayName | Plain View |
+    And the portal administrator applies theme "default" to view "${CTX:themedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:themedViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:plainViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:plainViewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response body should not contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:plainViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "brand-mark.png"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:plainViewId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-012's second scenario. A managed portal has no
+  # publisher role, so the publisher's refused upload has no counterpart; the developer's refusals
+  # are the consumer's. Each block applies the "new" theme first and checks the view keeps it.
+  @ID_APIP_PORTAL_094 @layer:inherited @type:negative @type:security
+  Scenario: Invalid themes are refused, scripts are dropped, and only the portal administrator can change a theme
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # A theme with an entry outside its extraction root is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "zipSlipViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:zipSlipViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "zip-slip" to view "${CTX:zipSlipViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:zipSlipViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:zipSlipViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme larger than the upload limit is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "oversizedViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:oversizedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "oversized" to view "${CTX:oversizedViewId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:oversizedViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:oversizedViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme that holds only scripts is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptsOnlyViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:scriptsOnlyViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "scripts-only" to view "${CTX:scriptsOnlyViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptsOnlyViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptsOnlyViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme whose template embeds a script element is refused and the view keeps its current theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptTemplateViewId" with:
+      | displayName | Guarded Theme View |
+    And the portal administrator applies theme "new" to view "${CTX:scriptTemplateViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator applies theme "script-in-template" to view "${CTX:scriptTemplateViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "/tmp/"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptTemplateViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptTemplateViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A theme's script files are never stored or served
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "scriptViewId" with:
+      | displayName | Script Theme View |
+    And the portal administrator applies theme "with-script" to view "${CTX:scriptViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptViewId}/asset?fileType=style&fileName=main.css" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "#123456"
+    When the portal administrator sends a "GET" request to "/views/${CTX:scriptViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should contain "brand-mark.png"
+    And the cloud API response body should not contain "app.js"
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:scriptViewId}" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "window.themeScript"
+    # Theme requests without theme files, for an unknown view, or without asset details are refused
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "requestsViewId" with:
+      | displayName | Themed View |
+    And I generate a portal handle stored as "missingViewId"
+    And the portal administrator applies theme "unsupported" to view "${CTX:requestsViewId}" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/views/${CTX:requestsViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator applies theme "default" to view "${CTX:missingViewId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:missingViewId}/export-theme" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:requestsViewId}/asset?fileType=image" on the managed API Portal
+    Then the cloud API response status code should be 400
+    # Themed images are public, and only the portal administrator can change a theme
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "publicViewId" with:
+      | displayName | Themed View |
+    And the portal administrator applies theme "default" to view "${CTX:publicViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "image/png"
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png&orgId=00000000-0000-0000-0000-000000000000" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/api-portal/api/v0.9/views/${CTX:publicViewId}/asset?fileType=image&fileName=no-such-asset.png" from the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer applies theme "new" to view "${CTX:publicViewId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the consumer sends a "POST" request to "/views/${CTX:publicViewId}/reset-theme" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/views/${CTX:publicViewId}/asset?fileType=image&fileName=new.png" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "GET" request to "/views/${CTX:publicViewId}/asset?fileType=image&fileName=brand-mark.png" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should equal hex "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
+
+  # The cloud counterpart of on-premises APIP-035's first scenario. A managed portal has no publisher
+  # role, so the portal administrator creates the API, and a page sends a visitor without a session to
+  # sign in, so it is read by the signed-in consumer. Each route's status is asserted first, and every
+  # refusal is paired with the same request succeeding.
+  @ID_APIP_PORTAL_095 @layer:inherited @type:security
+  Scenario: Responses name no internals, and uploads are limited without naming the limit
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The health route, an API route and a page do not expose the X-Powered-By header
+    When I request "/api-portal/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "X-Powered-By" header
+    When I request "/api-portal/api/v0.9/webhook-subscribers" from the managed API Portal
+    Then the cloud API response status code should be 401
+    And the portal answer should carry no "X-Powered-By" header
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should carry no "X-Powered-By" header
+    # A refused request is answered with a generic error that names no internals
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | displayName | Label without an id |
+    Then the cloud API response status code should be 400
+    And the cloud API response should report:
+      | code | 400 |
+    And the cloud API response should report "message"
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "/app/"
+    And the cloud API response body should not contain "SELECT"
+    And the cloud API response body should not contain "    at "
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Label with an id |
+    # A definition, content archive or theme just over the upload limit is refused without naming the
+    # limit, and one just under it is accepted
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest oversized" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest near-limit" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator POSTs API content "oversized" for the portal API "${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator POSTs API content "near-limit" for the portal API "${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator creates a resource at "/views" on the managed API Portal stored as "viewId" with:
+      | displayName | Upload Limit View |
+    And the portal administrator applies theme "oversized" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "10485760"
+    And the cloud API response body should not contain "10 MB"
+    When the portal administrator applies theme "near-limit" to view "${CTX:viewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  # The cloud counterpart of on-premises APIP-035's second scenario. The try-it proxy is behind the
+  # page's sign-in on a managed portal, so the signed-in consumer calls it, and the portal
+  # administrator creates the APIs. Each block shows the route works (a request without browser fetch
+  # metadata is refused as cross-site, and the registered public endpoint, whose .invalid name never
+  # resolves, fails upstream with 502), so only the address decides the refusal. The internal host name
+  # is the cluster's own API server name, which every Kubernetes cluster resolves.
+  @ID_APIP_PORTAL_096 @layer:inherited @type:security
+  Scenario: The try-it proxy refuses internal addresses and calls the API's registered public endpoint
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And I follow the front door of the managed API Portal to its view
+    # The try-it proxy refuses the metadata address registered as its endpoint
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://169.254.169.254/latest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/http://169.254.169.254/latest/meta-data/" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "169.254.169.254"
+    # The try-it proxy refuses a loopback address, and a public target the API never registered
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://127.0.0.1:9243/api-portal/health" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://unregistered.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/http://127.0.0.1:9243/api-portal/health" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "127.0.0.1"
+    # The try-it proxy refuses an internal host name it never registered
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates the portal API "${CTX:apiId}" with definition "rest" and sandbox endpoint "http://169.254.169.254/latest" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | Request origin is not allowed. |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://backend.example.invalid/ping" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 502
+    And the cloud API response should report:
+      | error | bad_gateway |
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:apiId}/tryout-proxy/https://kubernetes.default.svc/healthz" from the managed API Portal with header "Sec-Fetch-Site" set to "same-origin"
+    Then the cloud API response status code should be 422
+    And the cloud API response should report:
+      | error | invalid_request |
+    And the cloud API response field "message" should match "The requested target could not be called\."
+    And the cloud API response body should not contain "kubernetes.default.svc"
+
+  # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
+  # on-premises "default". A view sends a visitor without a session to the identity provider, so
+  # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
+  # the portal's own view that loads; the AI discovery file is the page that loads without one.
+  @ID_APIP_PORTAL_077 @layer:core-smoke @type:negative
+  Scenario: The portal's roots redirect to a view, health checks answer, and unknown paths are not found
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    When I request "/api-portal" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/default"
+    When I request "/api-portal/${CTX:cloudPortalOrg}" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the response header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/"
+    When I request "/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the cloud API response should report:
+      | status | ok |
+    When I request "/api-portal/health" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the response header "Content-Type" should contain "application/json"
+    And the cloud API response should report:
+      | status | ok |
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/llms.txt" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When I request "/not-the-portal/apis" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/plain"
+    And the portal answer should contain "Not Found"
+    And the portal answer should not contain "<html"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/no-such-page" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/html"
+    And the portal answer should contain "Page not found"
+    And the portal answer should not contain "stack"
+    When I sign in to the managed API Portal as the consumer
+    And the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/apis" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/no-such-view/apis" from the managed API Portal
+    Then the cloud API response status code should be 404
+    And the response header "Content-Type" should contain "text/html"
+    And the portal answer should contain "Page not found"
+    And the portal answer should not contain "stack"
+
   @ID_APIP_PORTAL_059 @layer:inherited
   Scenario: A consumer creates an application, renames it and deletes it
     Given I obtain an APIP cloud console token
@@ -910,6 +2659,44 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the consumer's subscriptions on the managed API Portal should not include the synthetic subscription
     When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
     Then the cloud API response status code should be 201
+
+  # The cloud counterpart of the invalid-change half of on-premises APIP-024 (its lifecycle half is
+  # ID_APIP_PORTAL_060 to 064). Each refused change follows an accepted one on the same route.
+  @ID_APIP_PORTAL_078 @layer:inherited @type:negative
+  Scenario: A consumer's invalid change to a subscription is refused and leaves it as it was, and a subscription that does not exist is not found
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I create a synthetic subscription plan
+    And I create another synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project
+    And I save a publication draft of the synthetic REST API with:
+      | subscriptionPlanIds | ["${CTX:cloudSubscriptionPlanID}", "${CTX:cloudSecondSubscriptionPlanID}"] |
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the cloud API response status code should be 201
+    And I sign in to the managed API Portal as the consumer
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the cloud API response status code should be 201
+    When the consumer moves the synthetic subscription to the other synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer moves the synthetic subscription to a missing synthetic subscription plan on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sets the synthetic subscription INACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sets the synthetic subscription ACTIVE on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer sets the synthetic subscription PAUSED on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer sets the synthetic subscription EXPIRED on the managed API Portal
+    Then the cloud API response status code should be 400
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | subscriptionPlanName | Synthetic ${CTX:cloudSecondSubscriptionPlanID} |
+      | status               | ACTIVE                                         |
+    When the consumer reads a missing subscription on the managed API Portal
+    Then the cloud API response status code should be 404
 
   @ID_APIP_PORTAL_065 @ID_APIP_PORTAL_066 @layer:cloud-owned
   Scenario: The gateway accepts a consumer's API key from the portal, then only its regenerated value, and none once it is revoked

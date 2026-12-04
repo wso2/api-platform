@@ -37,7 +37,7 @@ named with the prefix `apip-test-`:
 
 | Project | Runners |
 |---|---|
-| `apip-test-project-1` | `apip-basic` (with the GraphQL features), `apip-deploy`, `apip-gateway`, `apip-gateway-config`, `apip-secrets`, `apip-self-hosted-gateway-runtime` |
+| `apip-test-project-1` | `apip-basic` (with the GraphQL and subscription plan features), `apip-deploy` (with the managed gateway runtime, route and policy features), `apip-gateway`, `apip-gateway-config`, `apip-secrets`, `apip-self-hosted-gateway-runtime` |
 | `apip-test-project-2` | every other runner: `apip-auth`, `apip-self-hosted-gateway`, `apip-promotion`, `apip-portal` (and `apip-project`) |
 
 A scenario works in the project of its feature file (one feature file is one runner). The default
@@ -73,6 +73,7 @@ run.
 | `pipeline-project@<project>` | the project is bound to a deployment pipeline named with the prefix `apip-test-` that the platform lists, with at least one promotion path | not built: skipped, and the run **fails** | the scenarios that start with `I find the pipeline-bound APIP project` |
 | `pipeline-chain-2@<project>`, `pipeline-chain-3@<project>` | that pipeline holds a promotion chain of 2 (3) environments the suite may select, each with an active regular gateway | not built: skipped, and the run **fails** | the promotion scenarios of `apip-test-project-2` (the chain of 3 is `ID_APIP_PROMOTION_006`), `ID_APIP_DEPLOY_011` of `apip-test-project-1`, `ID_APIP_PROJECT_009` |
 | `api-portal` | the organisation holds an active managed API Portal that no scenario created | not built while `starterCreatesPortal` is `false` (the cloud intermittently fails to build one): skipped and the run **fails**, so provide an active portal for these scenarios. Built and waited for until it is `active` once the constant is `true` | the scenarios that start with `I find an active managed API Portal` (the portal feature) |
+| `portal-admin` | the starter made the portal administrator when it prepared `api-portal` (it needs `CLOUD_IAM_ACCESS_TOKEN`, see below) | without an Identity Platform token: skipped, and the run does not fail. With one, a failure to make the administrator: skipped, and the run **fails** | the scenarios that sign in with `I sign in to the managed API Portal as the portal administrator`; the starter hands each of them the administrator's sign-in, never published or reported |
 
 The starter never creates an environment or a deployment pipeline, and never changes a project's
 pipeline: the WSO2 Cloud console manages them. A scenario never creates them either. The starter
@@ -180,7 +181,7 @@ with a suffix of **this run**:
 | managed API Portals | only a portal a scenario built for itself (`syn-portal-`) |
 | REST APIs and GraphQL APIs | the run's APIs, in `apip-test-project-1`, `apip-test-project-2` and the projects the run created |
 | subscription plans | the plans the run created (`syn-plan-`) |
-| secrets, self-hosted gateways, managed gateways, projects | the run's entries |
+| secrets, service accounts, self-hosted gateways, managed gateways, projects | the run's entries |
 
 Whatever the finalizer removes is a leak the per-scenario cleanup missed and is logged as one.
 

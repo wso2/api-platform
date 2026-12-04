@@ -71,7 +71,7 @@ var publicationSubjects = map[string]publicationSubject{
 const subjectPattern = `(synthetic REST API|synthetic GraphQL API)`
 
 // draftListKeys are the draft fields a values table sets as JSON arrays.
-var draftListKeys = map[string]bool{"subscriptionPlanIds": true, "docIds": true, "tags": true}
+var draftListKeys = map[string]bool{"subscriptionPlanIds": true, "docIds": true, "tags": true, "labels": true}
 
 // draftTextKeys are the draft fields a values table sets as text.
 var draftTextKeys = map[string]bool{"displayName": true, "version": true, "description": true, "agentVisibility": true}
