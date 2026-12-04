@@ -22,17 +22,57 @@ if [[ ! -f "$INPUT" ]]; then
   exit 1
 fi
 
-mkdir -p "$OUTDIR"
-
-# Every write below goes through `>` or `sed -i`, and both follow a symbolic
-# link: a link planted in OUTDIR under a generated name would have its section
-# written wherever the link points. Refuse rather than follow.
+# A symbolic link anywhere a file is written would have that file written
+# wherever the link points. Two guards cover that, and each write site uses
+# both:
+#
+#   refuse_symlink  — refuses a link at the path about to be written. It also
+#                     runs on OUTDIR itself, below: a link there (a committed
+#                     `docs` pointing elsewhere, say) would send every write to
+#                     its target. Links higher up the path are allowed, since
+#                     the script only creates and fills OUTDIR itself, and a
+#                     parent is routinely a link (/tmp on macOS, a checkout
+#                     under a linked home directory).
+#   write_file      — writes stdin to a file without following a link at that
+#                     path, so a link that appears between the check above and
+#                     the write is replaced, not written through: the content
+#                     goes to a temporary file in the same directory, which is
+#                     then renamed over the target, and rename(2) replaces a
+#                     link rather than following it. An existing regular file
+#                     is replaced as before; a directory (or a link to one) is
+#                     refused, since a rename would move the file into it.
+#                     `sed -i` needs no helper: it already writes a temporary
+#                     file and renames it into place.
 refuse_symlink() {
   if [[ -L "$1" ]]; then
     echo "Error: $1 is a symbolic link; refusing to write through it" >&2
     exit 1
   fi
 }
+
+write_file() {
+  local target="$1" tmp
+  if [[ -d "$target" ]]; then
+    echo "Error: $target is a directory; refusing to write into it" >&2
+    exit 1
+  fi
+  tmp=$(mktemp "${target}.XXXXXX")
+  # mktemp creates the file mode 0600; give it the mode a plain `>` would.
+  chmod "$(printf '%o' "$(( 0666 & ~0$(umask) ))")" "$tmp"
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"
+    exit 1
+  fi
+  mv -f "$tmp" "$target"
+}
+
+# A trailing slash would make the link check below resolve the link instead
+# of seeing it.
+if [[ "$OUTDIR" != "/" ]]; then
+  OUTDIR="${OUTDIR%/}"
+fi
+refuse_symlink "$OUTDIR"
+mkdir -p "$OUTDIR"
 
 total_lines=$(wc -l < "$INPUT")
 
@@ -119,7 +159,7 @@ for ((i = 0; i < num_sections; i++)); do
     done
     [[ "$is_protected" == true ]] && { section_files+=("$filename"); section_titles+=("$title"); continue; }
 
-    echo "$section_content" > "$OUTDIR/$filename"
+    printf '%s\n' "$section_content" | write_file "$OUTDIR/$filename"
     section_files+=("$filename")
     section_titles+=("$title")
   fi
@@ -170,7 +210,7 @@ refuse_symlink "$OUTDIR/README.md"
       echo ""
     fi
   done
-} > "$OUTDIR/README.md"
+} | write_file "$OUTDIR/README.md"
 
 # Also rewrite schema refs in README.md
 if [[ -n "$schemas_file" ]]; then
