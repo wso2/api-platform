@@ -408,6 +408,45 @@ Feature: Global backend management
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 200
 
+  # The positive control for GWBE-009 in backend_templated_access_control.feature: the same
+  # Backend, API, policy and request reach env-dev.testbench on this block's gateway, which allows
+  # private networks. Only the private-network refusal differs, so the 503 there comes from it and
+  # not from a broken request.
+  @GWBE-009
+  Scenario: Where private networks are allowed, the same templated Backend request reaches the host its key expands to
+    Given I generate a unique resource name from "ep-private" and store it as "backendName"
+    And I generate a unique value from "backend-private-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-private" and store it as "apiContext"
+
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                     |
+      | name                 | ${CTX:backendName}                           |
+      | spec.endpoints       | [{"url":"http://env-{key}.testbench:3000"}]   |
+    Then the response status code should be 201
+
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName}                      |
+      | spec.displayName       | ${CTX:apiName}                      |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext}/$version          |
+      | spec.upstream.main.url | http://unused.invalid:3000          |
+      | spec.policies          | [{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendName}","backendKeyExpression":"request.Headers['env'][0]"}}] |
+      | spec.operations        | [{"method":"GET","path":"/items"}]  |
+    Then the response should be successful
+
+    When I set header "env" to "dev"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 200
+    Then the JSON response field "path" should be "/items"
+    And the response should contain echoed header "Host" containing "env-dev.testbench"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
   @GWBE-010
   Scenario: An API whose own upstream refers to a Backend routes to it, and holds it
     Given I generate a unique resource name from "ep-main" and store it as "backendName"

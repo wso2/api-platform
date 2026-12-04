@@ -64,9 +64,9 @@ Feature: Network access control for templated Backends
       | spec.operations        | [{"method":"GET","path":"/items"}]  |
     Then the response should be successful
 
-    # env-dev.testbench resolves in this block (GWBE-008 reaches it in the gateway-core block), but
-    # only to a private address: as a fixed endpoint, which the gateway resolves when it is saved,
-    # it is refused.
+    # env-dev.testbench resolves, but only to a private address (GWBE-009's control in
+    # backend_management.feature reaches it with the same request where private networks are
+    # allowed): as a fixed endpoint, which the gateway resolves when it is saved, it is refused.
     When I create Backend from "resources/templates/backend.yaml" with values:
       | apiVersion           | ${CTX:backendSpecVersion}                     |
       | name                 | ${CTX:fixedName}                             |
