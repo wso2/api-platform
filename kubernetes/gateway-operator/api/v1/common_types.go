@@ -73,6 +73,15 @@ const (
 	// ConditionProgrammed indicates the resource is successfully deployed
 	// to the gateway.
 	ConditionProgrammed = "Programmed"
+	// ConditionDeletionBlocked is True while the gateway refuses to delete the
+	// resource because deployed APIs still refer to it.
+	ConditionDeletionBlocked = "DeletionBlocked"
+)
+
+// DeletionBlocked condition reasons.
+const (
+	// ReasonInUse means deployed APIs still refer to the resource.
+	ReasonInUse = "InUse"
 )
 
 // Accepted condition reasons.

@@ -66,7 +66,7 @@ helm install apip-operator oci://ghcr.io/wso2/api-platform/helm-charts/gateway-o
 |-----------|-------------|---------|
 | `gateway.controlPlaneHost` | Control plane API endpoint | `http://platform-api:3001` |
 | `gateway.helm.chartName` | Gateway Helm chart OCI or repo reference (ignored if `chartPath` is set) | `oci://ghcr.io/wso2/api-platform/helm-charts/gateway` |
-| `gateway.helm.chartVersion` | Gateway chart version (for remote pulls; also used in upgrade signatures) | `1.2.5` |
+| `gateway.helm.chartVersion` | Gateway chart version (for remote pulls; also used in upgrade signatures) | `1.2.6` |
 | `gateway.helm.chartPath` | Local chart dir or `.tgz` path **inside the operator pod**; when non-empty, remote chart lookup (`chartName`/`chartVersion`) and registry auth are ignored | `""` |
 | `gateway.helm.valuesFilePath` | Path to gateway values file | `/config/gateway_values.yaml` |
 | `gateway.helm.insecureRegistry` | Skip TLS verification for OCI registries (still HTTPS) | `false` |
@@ -192,6 +192,27 @@ spec:
     - method: GET
       path: /
 ```
+
+### 3. Certificate
+
+Uploads a certificate to matching gateways for mutual TLS and backend trust. The gateway names it after `metadata.name` (at most 100 characters), which is the name `RestApi` `upstreamDefinitions[].tls` and the `mtls-auth` policy's `accept[].ca` refer to; `spec.displayName` is a control-plane label only.
+
+```yaml
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Certificate
+metadata:
+  name: gateway-billing
+  namespace: default
+spec:
+  displayName: Gateway identity for billing
+  usage: identity             # upstream (default) | downstream | identity
+  certificate:
+    valueFrom: {name: gateway-billing-tls, key: tls.crt}
+  privateKey:                 # usage identity only, Secret reference only
+    valueFrom: {name: gateway-billing-tls, key: tls.key}
+```
+
+`usage`, `role` and `match` cannot change after creation. A `usage: identity` certificate is rotated on the gateway when the chain or key in its Secret changes. Other usages can't change after upload: the API server rejects a changed `certificate`, and a changed Secret sets `Programmed` to `False`. See [Manage certificates with the Kubernetes operator](https://github.com/wso2/api-platform/blob/main/docs/gateway/mutual-tls/manage-certificates-with-the-operator.md) for an example of each usage.
 
 ## Usage
 
@@ -396,6 +417,8 @@ helm upgrade apip-operator ./operator-helm-chart \
 ```
 
 > **Note:** CRDs in `crds/` are **not** re-applied on `helm upgrade` (a Helm limitation). If a chart upgrade includes CRD schema changes, apply the updated CRDs manually with `kubectl apply -f crds/`. Because the operator requires the `v1` version to be served, do this **before** rolling out an operator image that expects it.
+
+> **Upgrading to the release that adds `Certificate` `usage` and upstream `tls`:** apply the updated CRDs (`kubectl apply --server-side -f crds/`), upgrade the chart, and wait for the operator rollout to finish before you create or change resources that use `Certificate` `usage`, `role`, `match` or `privateKey`, or `RestApi` `upstreamDefinitions[].tls`. These fields need a gateway that supports mutual TLS certificates: the gateway 1.2.0 images do not, so use a gateway 1.2.0 update that adds them. An earlier operator writes a resource back without fields it does not know: a `RestApi` it reconciles first loses its `tls` block (apply it again after the upgrade), while the API server refuses its write to a `Certificate` that uses the new fields, so that certificate waits for the new operator. Existing `Certificate` resources default to `usage: upstream` and are not uploaded again. Certificates an earlier operator uploaded keep the name it gave them (their `displayName`); newly uploaded ones are named after `metadata.name`. Once uploaded, a `Certificate` that isn't `usage: identity` can no longer change its `certificate`: an earlier operator accepted that change without sending it to the gateway, and the API server now rejects it.
 
 ### Upgrade with New Values
 

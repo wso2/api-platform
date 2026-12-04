@@ -145,7 +145,7 @@ func DeleteResource(ctx context.Context, gatewayEndpoint, resourcePath, handle s
 		if IsRetryableStatusCode(resp.StatusCode) {
 			return &RetryableError{Err: err, StatusCode: resp.StatusCode}
 		}
-		return &NonRetryableError{Err: err, StatusCode: resp.StatusCode}
+		return &NonRetryableError{Err: err, StatusCode: resp.StatusCode, Body: body}
 	}
 }
 
