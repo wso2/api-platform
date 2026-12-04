@@ -53,6 +53,7 @@ type SubscriptionPlanCondition struct {
 // controller persists it to .status.id and uses it for subsequent
 // PUT/DELETE.
 // +kubebuilder:validation:XValidation:rule="!has(self.conditions) || (!has(self.throttleLimitCount) && !has(self.throttleLimitUnit))",message="set conditions or throttleLimitCount/throttleLimitUnit, not both"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.conditions) || size(oldSelf.conditions) == 0 || (!has(self.throttleLimitCount) && !has(self.throttleLimitUnit))",message="a plan that uses conditions can't go back to throttleLimitCount/throttleLimitUnit; keep using conditions"
 type SubscriptionPlanSpec struct {
 	// PlanName is the human-readable plan name.
 	// +kubebuilder:validation:Required

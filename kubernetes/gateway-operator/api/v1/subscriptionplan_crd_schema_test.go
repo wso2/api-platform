@@ -173,3 +173,67 @@ func subscriptionPlanCRD(t *testing.T) apiextensionsv1.CustomResourceDefinition 
 	}
 	return crd
 }
+
+// TestSubscriptionPlanCRDNoSwitchBack checks, as the API server would on update, that a plan using
+// conditions can't be changed to the legacy throttle fields, while legacy plans can move to
+// conditions and stay on the throttle fields.
+func TestSubscriptionPlanCRDNoSwitchBack(t *testing.T) {
+	withConditions := func() map[string]interface{} {
+		obj := map[string]interface{}{}
+		if err := yaml.Unmarshal([]byte(subscriptionPlanWithConditions), &obj); err != nil {
+			t.Fatalf("unmarshal example: %v", err)
+		}
+		return obj
+	}
+	legacy := func(count int64) map[string]interface{} {
+		obj := withConditions()
+		spec := obj["spec"].(map[string]interface{})
+		delete(spec, "conditions")
+		spec["throttleLimitCount"] = count
+		spec["throttleLimitUnit"] = "Min"
+		return obj
+	}
+	noLimits := func() map[string]interface{} {
+		obj := withConditions()
+		delete(obj["spec"].(map[string]interface{}), "conditions")
+		return obj
+	}
+	cases := map[string]struct {
+		old, updated map[string]interface{}
+		wantErr      string
+	}{
+		"conditions to throttle fields rejected": {old: withConditions(), updated: legacy(10), wantErr: "can't go back"},
+		"throttle fields to conditions accepted": {old: legacy(10), updated: withConditions()},
+		"throttle fields changed accepted":       {old: legacy(10), updated: legacy(20)},
+		"conditions removed accepted":            {old: withConditions(), updated: noLimits()},
+		"no limits to throttle fields accepted":  {old: noLimits(), updated: legacy(10)},
+	}
+
+	crd := subscriptionPlanCRD(t)
+	for _, v := range crd.Spec.Versions {
+		internal := &apiextensions.JSONSchemaProps{}
+		if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(
+			v.Schema.OpenAPIV3Schema, internal, nil); err != nil {
+			t.Fatalf("convert %q schema: %v", v.Name, err)
+		}
+		structural, err := structuralschema.NewStructural(internal)
+		if err != nil {
+			t.Fatalf("build structural schema for %q: %v", v.Name, err)
+		}
+		celValidator := cel.NewValidator(structural, true, celconfig.PerCallLimit)
+		for name, tc := range cases {
+			t.Run(v.Name+"/"+name, func(t *testing.T) {
+				errs, _ := celValidator.Validate(t.Context(), nil, structural, tc.updated, tc.old, celconfig.RuntimeCELCostBudget)
+				if tc.wantErr == "" {
+					if len(errs) > 0 {
+						t.Fatalf("rejected: %v", errs.ToAggregate())
+					}
+					return
+				}
+				if len(errs) == 0 || !strings.Contains(errs.ToAggregate().Error(), tc.wantErr) {
+					t.Fatalf("want error containing %q, got %v", tc.wantErr, errs.ToAggregate())
+				}
+			})
+		}
+	}
+}
