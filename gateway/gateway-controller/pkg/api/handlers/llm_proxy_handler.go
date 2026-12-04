@@ -132,7 +132,8 @@ func (s *APIServer) CreateLLMProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusCreated, buildResourceResponseFromStored(proxy, stored))
+	httputil.WriteJSON(w, http.StatusCreated, buildLLMResourceResponseWithFailoverWarnings(proxy, stored,
+		s.llmDeploymentService.ResolveProxyTransformerWarnings(proxy)...))
 }
 
 // GetLLMProxyById implements ServerInterface.GetLLMProxyById
@@ -165,7 +166,8 @@ func (s *APIServer) GetLLMProxyById(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(proxy, cfg))
+	httputil.WriteJSON(w, http.StatusOK, buildLLMResourceResponseWithFailoverWarnings(proxy, cfg,
+		s.llmDeploymentService.ResolveProxyTransformerWarnings(proxy)...))
 }
 
 // UpdateLLMProxy implements ServerInterface.UpdateLLMProxy
@@ -233,7 +235,8 @@ func (s *APIServer) UpdateLLMProxy(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(proxy, updated))
+	httputil.WriteJSON(w, http.StatusOK, buildLLMResourceResponseWithFailoverWarnings(proxy, updated,
+		s.llmDeploymentService.ResolveProxyTransformerWarnings(proxy)...))
 }
 
 // DeleteLLMProxy implements ServerInterface.DeleteLLMProxy

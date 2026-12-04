@@ -1,0 +1,43 @@
+# FAILOVER ON AN LlmProvider — same vendor.
+#
+# No proxy involved. The provider declares its own upstreams and the policy chains
+# two models on one of them, exactly as it would on a proxy: Envoy walks the groups,
+# and the per-attempt chain rewrites the model even though the publisher authored no
+# upstream policies at all.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProvider
+metadata:
+  name: demo-prov-same
+spec:
+  displayName: Demo Provider Same Vendor
+  version: v1.0
+  template: openai
+  context: /demo/prov-same
+  upstreamDefinitions:
+    - name: primary
+      basePath: /v1
+      upstreams:
+        - url: http://openai-primary:9080
+  upstream:
+    ref: primary
+  accessControl:
+    mode: allow_all
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              # Both members name the upstream definition explicitly, because it
+              # reads better in a demo — not because it is required. Leaving
+              # `provider:` off means this API's own main upstream and works the
+              # same way (FR-012j); it did not before 2026-11-18, and the README
+              # has the story.
+              - model: gpt-4o
+                provider: primary
+                fallbacks:
+                  - model: gpt-4o-mini
+                    provider: primary

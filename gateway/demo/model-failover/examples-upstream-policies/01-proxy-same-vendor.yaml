@@ -1,0 +1,48 @@
+# SAME-VENDOR proxy (apis/01) with upstream policies added.
+#
+# One provider, two models. Both chain members resolve to the SAME cluster, so both
+# attempts run this same per-attempt chain — the only thing that differs between them
+# is the model the failover policy substitutes into the payload.
+#
+# Note there is nothing here to tell the two attempts apart by configuration. If a
+# policy needs to know which attempt it is on, it reads the engine's reserved
+# `wso2.attempt` namespace (cluster + 1-based number) at runtime.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-same-vendor
+spec:
+  displayName: Demo Same Vendor
+  version: v1.0
+  context: /demo/same-vendor
+  providers:
+    - id: demo-openai
+      isPrimary: true
+      # Per-attempt policies ON THE PRIMARY. This is the part the legacy
+      # `provider` + `additionalProviders` shape could not express: there was
+      # nowhere to hang a policy on the primary entry.
+      policies:
+        - name: set-headers
+          version: v1
+          params:
+            request:
+              headers:
+                - name: X-Attempt-Provider
+                  value: openai
+                # A per-tenant budget header the vendor expects on every call.
+                - name: X-Cost-Center
+                  value: ml-platform
+
+  operationPolicies:
+    # model-failover stays HERE, never in providers[].policies.
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: gpt-4o-mini

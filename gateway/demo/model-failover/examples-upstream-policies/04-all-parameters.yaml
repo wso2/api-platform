@@ -1,0 +1,131 @@
+# EVERY model-failover parameter, set explicitly.
+#
+# Reference only — the values below are written out so each knob is visible, not
+# because a real deployment should set them all. Anything you omit takes the default
+# shown in the comment, and most deployments only set `targets`.
+#
+# Parameter names and units come from the policy definition the gateway loads
+# (gateway/dev-policies/model-failover/policy-definition.yaml).
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: example-all-params
+spec:
+  displayName: Example All Params
+  version: v1.0
+  context: /example/all-params
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+    - id: demo-google
+      alias: google
+      isPrimary: false
+
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+
+            # ---- the chain -------------------------------------------------
+            # Keyed by the model the CLIENT asked for. An exact entry wins over
+            # "*". Each entry owns its own ordered fallbacks, which are spent
+            # before any routing policy's remaining ranking.
+            targets:
+              - model: gpt-4o                 # the client-requested model
+                provider: ""                  # "" / omitted = the primary provider
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic       # must match a providers[].alias
+                  - model: gemini-2.5-pro
+                    provider: google
+              # Catch-all for any model no other entry names. A fallback with no
+              # `model` is not valid; to keep the client's own model, use "*".
+              - model: "*"
+                fallbacks:
+                  - model: gpt-4o-mini
+
+            # ---- what counts as a failure ----------------------------------
+            # The NON-5xx codes that trigger failover. Setting this REPLACES the
+            # non-5xx default (429) rather than extending it — list every non-5xx
+            # code you want, 429 included, or you lose it.
+            #
+            # The 5xx range is always failover-worthy and cannot be removed:
+            # Envoy's generated retry_on carries the `5xx` token regardless, so
+            # grading follows it. Listing or omitting 5xx codes changes nothing.
+            #
+            # Connect failure, reset and per-attempt timeout always fail over and
+            # have no field — they happen before any response exists.
+            #
+            # Nothing REJECTS an auth or input code here: the schema allows
+            # 400-599, so listing 401 really does retry on 401. They are absent
+            # from the default on purpose — retrying them elsewhere fails the same
+            # way, or bills a second inference call to mask a client bug.
+            statusCodes: [429, 408, 409]
+
+            # Seconds ONE attempt may take before it is failed over. Must satisfy
+            # perTryTimeout x chain length <= the route's overall timeout.
+            # Default 0 = leave the route timeout in effect.
+            perTryTimeout: 20
+
+            # ---- suspension: three independent rules ------------------------
+            # Any one of them can suspend a member on its own.
+
+            # Rule 1 — consecutive failures. Catches a hard-down target fast.
+            # Default 1 (minimum 1, so this rule is never fully disabled).
+            suspendAfterFailures: 3
+
+            # Base suspension window, in seconds. Default 0 = suspension OFF
+            # entirely; failover still works, a failing member is just retried
+            # on every request rather than skipped.
+            suspendDuration: 30
+
+            # Caps the doubling for a member that keeps failing right after it
+            # returns, as a MULTIPLE of suspendDuration. 8 x 30s = 240s ceiling.
+            # 1 disables doubling. Default 8.
+            maxSuspendMultiplier: 8
+
+            # How long a restored member must stay healthy before its next
+            # suspension starts from suspendDuration again. A flapping member
+            # never earns this and keeps doubling toward the ceiling.
+            # Default 600.
+            backoffResetSeconds: 600
+
+            # Rule 2 — windowed error rate. Catches sustained partial degradation,
+            # which never produces a run of consecutive failures. 0 disables.
+            # Default 50.
+            errorRatePercent: 50
+
+            # The rolling window for BOTH the error-rate and p95 rules, seconds.
+            # Default 60.
+            windowSeconds: 60
+
+            # Sample-size floor before the windowed rules fire. Without it, two
+            # failures out of two overnight reads as a 100% error rate. Health is
+            # per replica, so a quiet replica must not draw conclusions from a
+            # handful of requests. Default 20.
+            minimumRequests: 20
+
+            # Rule 3 — windowed p95 latency, milliseconds. Catches creeping
+            # slowness that never crosses perTryTimeout. 0 disables, and that is
+            # the DEFAULT, because a sensible threshold depends entirely on the
+            # models in use.
+            p95LatencyMs: 8000
+
+            # ---- recovery ---------------------------------------------------
+            # Successful probes in a row needed to restore a member once its
+            # window ends. Probes go out ONE AT A TIME (half-open); any failed
+            # probe re-suspends with the doubled window. Default 3.
+            recoverAfterSuccesses: 3

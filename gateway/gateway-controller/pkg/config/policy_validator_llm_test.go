@@ -411,3 +411,123 @@ func TestPolicyValidator_ValidateLLMProviderPolicies_TemplateExtractionParamsNot
 	def := paramDefs()["token-based-ratelimit|v1.0.0"]
 	assert.NotEmpty(t, validator.validatePolicyParams(merged, *def.Parameters, "p", nil))
 }
+
+// FR-040 on BOTH provider shapes (T024a0). The per-upstream walk read
+// spec.AdditionalProviders directly, so a proxy authored in the canonical `providers` form
+// could list model-failover per upstream and deploy clean — the rule existed but was
+// unreachable from the shape the approved design document's own example uses.
+func TestPolicyValidator_FailoverRefusedPerUpstream_BothProviderShapes(t *testing.T) {
+	validator := NewPolicyValidator(ratelimitDefs(), nil)
+	offending := []api.Policy{{Name: FailoverPolicyName}}
+
+	t.Run("legacy additionalProviders", func(t *testing.T) {
+		cfg := &api.LLMProxyConfiguration{Spec: api.LLMProxyConfigData{
+			Provider: &api.LLMProxyProvider{Id: "openai-provider"},
+			AdditionalProviders: &[]api.LLMProxyAdditionalProvider{
+				{Id: "anthropic-provider", Policies: &offending},
+			},
+		}}
+		errs := validator.ValidateLLMProxyPolicies(cfg)
+		require.NotEmpty(t, errs)
+		assert.Equal(t, "spec.additionalProviders[0].policies[0].name", errs[0].Field)
+	})
+
+	t.Run("canonical providers", func(t *testing.T) {
+		cfg := &api.LLMProxyConfiguration{Spec: api.LLMProxyConfigData{
+			Providers: &[]api.LLMProxyProviderEntry{
+				{Id: "openai-provider", IsPrimary: true},
+				{Id: "anthropic-provider", Policies: &offending},
+			},
+		}}
+		errs := validator.ValidateLLMProxyPolicies(cfg)
+		require.NotEmpty(t, errs, "model-failover per upstream must be refused on the canonical shape too")
+		// The path names the entry the operator wrote, at its authored index — not the
+		// position normalisation moved it to.
+		assert.Equal(t, "spec.providers[1].policies[0].name", errs[0].Field)
+	})
+
+	// The canonical shape is the only one that can attach policies to the PRIMARY, so the
+	// rule has to reach there as well.
+	t.Run("canonical primary", func(t *testing.T) {
+		cfg := &api.LLMProxyConfiguration{Spec: api.LLMProxyConfigData{
+			Providers: &[]api.LLMProxyProviderEntry{
+				{Id: "openai-provider", IsPrimary: true, Policies: &offending},
+			},
+		}}
+		errs := validator.ValidateLLMProxyPolicies(cfg)
+		require.NotEmpty(t, errs)
+		assert.Equal(t, "spec.providers[0].policies[0].name", errs[0].Field)
+	})
+}
+
+// model-failover is refused on the kinds whose requests carry no model at all. Unlike an
+// unresolvable target, which is dropped so the same configuration still deploys in an
+// environment that lacks the provider (FR-006a), this configuration is meaningless in EVERY
+// environment — and it is not inert, because the route still generates a retry policy that
+// re-attempts each request against providers the API never named (FR-030a, amended 2026-11-16).
+func TestPolicyValidator_FailoverRefusedOnKindsWithoutModels(t *testing.T) {
+	validator := NewPolicyValidator(ratelimitDefs(), nil)
+	failover := []api.Policy{{Name: FailoverPolicyName, Version: "v0"}}
+
+	graphql := &api.GraphQLAPI{Spec: api.GraphQLAPIConfigData{Policies: &failover}}
+	errs := validator.ValidateGraphQLAPIPolicies(graphql)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.policies[0]", errs[0].Field)
+	assert.Contains(t, errs[0].Message, "not supported on GraphQLApi")
+
+	agent := &api.AgentConfiguration{}
+	agent.Spec.A2a.OperationConfigs.Policies = &failover
+	errs = validator.ValidateAgentPolicies(agent)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Field, "policies[0]")
+	assert.Contains(t, errs[0].Message, "not supported on Agent")
+}
+
+// The refusal is scoped to kinds that structurally cannot carry a model. RestApi proxies
+// anything — including an LLM backend whose body does carry one — which is the case FR-030a
+// exists to keep open, so refusing there would reintroduce the kind allowlist it forbids.
+//
+// Without this, refusing model-failover everywhere would pass the test above.
+func TestPolicyValidator_FailoverAllowedOnRestAPI(t *testing.T) {
+	validator := NewPolicyValidator(map[string]models.PolicyDefinition{
+		FailoverPolicyName + "|v0.1.0": {Name: FailoverPolicyName, Version: "v0.1.0"},
+	}, nil)
+
+	rest := &api.RestAPI{Spec: api.APIConfigData{
+		Policies: &[]api.Policy{{Name: FailoverPolicyName, Version: "v0"}},
+	}}
+	assert.Empty(t, validator.ValidateRestAPIPolicies(rest),
+		"model-failover on a RestApi must not be refused: FR-030a forbids a kind allowlist, and a "+
+			"RestApi can proxy an LLM backend whose body carries a model")
+}
+
+// The refusal must name model-failover specifically, not every policy on those kinds.
+func TestPolicyValidator_OtherPoliciesStillAllowedOnKindsWithoutModels(t *testing.T) {
+	validator := NewPolicyValidator(ratelimitDefs(), nil)
+
+	mcp := &api.MCPProxyConfiguration{Spec: api.MCPProxyConfigData{
+		Policies: &[]api.Policy{{Name: "basic-ratelimit", Version: "v1"}},
+	}}
+	assert.Empty(t, validator.ValidateMCPProxyPolicies(mcp))
+}
+
+// Mcp is deliberately NOT in the denylist, even though its requests carry no model either.
+//
+// Unlike GraphQLApi and Agent, an MCP proxy has upstreamDefinitions and no failover mechanism of
+// its own — spec.resilience carries timeouts only. Attaching model-failover there generates the
+// priority groups and retry budget, and although the policy itself goes inert at request time
+// (FR-060, no model to steer on), Envoy still retries one MCP server onto the next. That is the
+// only endpoint failover available to an MCP proxy today, so refusing it would remove a working
+// capability and offer nothing in its place.
+func TestPolicyValidator_FailoverAllowedOnMCP(t *testing.T) {
+	validator := NewPolicyValidator(map[string]models.PolicyDefinition{
+		FailoverPolicyName + "|v0.1.0": {Name: FailoverPolicyName, Version: "v0.1.0"},
+	}, nil)
+
+	mcp := &api.MCPProxyConfiguration{Spec: api.MCPProxyConfigData{
+		Policies: &[]api.Policy{{Name: FailoverPolicyName, Version: "v0"}},
+	}}
+	assert.Empty(t, validator.ValidateMCPProxyPolicies(mcp),
+		"model-failover on an Mcp must not be refused: it is that kind's only endpoint-failover "+
+			"mechanism, and spec.resilience offers timeouts only")
+}

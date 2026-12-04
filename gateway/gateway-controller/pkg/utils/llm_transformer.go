@@ -76,6 +76,32 @@ func HydrateLLMConfig(cfg *models.StoredConfig, store *storage.ConfigStore, db s
 	return nil
 }
 
+// ProviderPolicies is one provider's per-attempt work, named rather than positional.
+//
+// A positional list would be a trap: a provider with a credential and no transformer has one
+// entry, and reading index 0 as "the transformer" would apply its credential as a translator.
+type ProviderPolicies struct {
+	// Transformer reshapes the request for this provider's API. Runs FIRST.
+	Transformer *api.Policy
+	// Auth applies this provider's credential. Runs LAST, so no policy in the chain can
+	// observe it (FR-039).
+	Auth *api.Policy
+}
+
+// TransformWithUpstreamPolicies is Transform, additionally returning each provider's per-attempt
+// policies keyed by the alias an attempt is routed to.
+//
+// The map is empty unless per-attempt placement is enabled — when it is not, a provider's
+// transformer and credential are on the downstream chain instead, exactly as before.
+func (t *LLMProviderTransformer) TransformWithUpstreamPolicies(input any, output *api.RestAPI) (*api.RestAPI, map[string]ProviderPolicies, error) {
+	proxy, ok := input.(*api.LLMProxyConfiguration)
+	if !ok {
+		result, err := t.Transform(input, output)
+		return result, nil, err
+	}
+	return t.transformProxyWithUpstreamPolicies(proxy, output)
+}
+
 func (t *LLMProviderTransformer) Transform(input any, output *api.RestAPI) (*api.RestAPI, error) {
 	switch v := input.(type) {
 	case *api.LLMProviderConfiguration:
@@ -140,31 +166,41 @@ func (t *LLMProviderTransformer) getTemplateByHandle(handle string) (*models.Sto
 	return t.db.GetLLMProviderTemplateByHandle(handle)
 }
 
+// transformProxy keeps the two-value shape every existing caller expects.
 func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration,
 	output *api.RestAPI) (*api.RestAPI, error) {
+	result, _, err := t.transformProxyWithUpstreamPolicies(proxy, output)
+	return result, err
+}
+
+// transformProxyWithUpstreamPolicies also returns each provider's per-attempt policies, keyed by
+// the alias an attempt is routed to. Non-empty only when per-attempt placement is enabled; when
+// it is not, those policies are on the downstream chain instead and this map is empty.
+func (t *LLMProviderTransformer) transformProxyWithUpstreamPolicies(proxy *api.LLMProxyConfiguration,
+	output *api.RestAPI) (*api.RestAPI, map[string]ProviderPolicies, error) {
 
 	// Step 0: Normalise whichever provider shape arrived into one attachment
 	// list, primary first. Nothing below this line looks at the raw shapes, so
 	// the canonical and legacy forms cannot diverge.
 	attachments, err := models.NormaliseLLMProxyAttachments(proxy.Spec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	primary := attachments[0]
 
 	// Step 1: Retrieve and validate provider reference
 	provider, err := t.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), primary.Id)
 	if err != nil {
-		return nil, fmt.Errorf("failed to look up provider '%s': %w", primary.Id, err)
+		return nil, nil, fmt.Errorf("failed to look up provider '%s': %w", primary.Id, err)
 	}
 	if provider == nil {
-		return nil, fmt.Errorf("failed to retrieve provider by id '%s'", primary.Id)
+		return nil, nil, fmt.Errorf("failed to retrieve provider by id '%s'", primary.Id)
 	}
 
 	// Step 1.5: Get provider's template and extract template params
 	providerConfig, ok := provider.SourceConfiguration.(api.LLMProviderConfiguration)
 	if !ok {
-		return nil, fmt.Errorf("provider source configuration is not LLMProviderConfiguration")
+		return nil, nil, fmt.Errorf("provider source configuration is not LLMProviderConfiguration")
 	}
 
 	// The template that drives extraction is a property of the PROXY, not of
@@ -183,9 +219,9 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	tmpl, err := t.getTemplateByHandle(templateHandle)
 	if err != nil {
 		if declaredInbound {
-			return nil, fmt.Errorf("failed to retrieve inbound interface template '%s': %w", templateHandle, err)
+			return nil, nil, fmt.Errorf("failed to retrieve inbound interface template '%s': %w", templateHandle, err)
 		}
-		return nil, fmt.Errorf("failed to retrieve template '%s' from provider: %w", templateHandle, err)
+		return nil, nil, fmt.Errorf("failed to retrieve template '%s' from provider: %w", templateHandle, err)
 	}
 
 	// Step 2: Configure API metadata and basic spec
@@ -208,7 +244,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	// 3. Self-signed listener certificates can cause TLS verification failures
 	providerContext, err := provider.GetContext()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get provider context: %w", err)
+		return nil, nil, fmt.Errorf("failed to get provider context: %w", err)
 	}
 	upstream := fmt.Sprintf("%s://%s:%d%s",
 		constants.SchemeHTTP, constants.LocalhostIP, t.routerConfig.ListenerPort, providerContext)
@@ -237,28 +273,28 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 		seen := map[string]bool{primary.EffectiveName(): true}
 		for _, ap := range attachments[1:] {
 			if ap.Id == "" {
-				return nil, fmt.Errorf("additionalProviders entry must have a non-empty id")
+				return nil, nil, fmt.Errorf("additionalProviders entry must have a non-empty id")
 			}
 			name := ap.EffectiveName()
 			if seen[name] {
-				return nil, fmt.Errorf("duplicate upstream name '%s' in additionalProviders (must be unique within the proxy and not collide with the primary provider id)", name)
+				return nil, nil, fmt.Errorf("duplicate upstream name '%s' in additionalProviders (must be unique within the proxy and not collide with the primary provider id)", name)
 			}
 			seen[name] = true
 
 			addCfg, err := t.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), ap.Id)
 			if err != nil {
-				return nil, fmt.Errorf("failed to look up additional provider '%s': %w", ap.Id, err)
+				return nil, nil, fmt.Errorf("failed to look up additional provider '%s': %w", ap.Id, err)
 			}
 			if addCfg == nil {
-				return nil, fmt.Errorf("additional provider '%s' not found", ap.Id)
+				return nil, nil, fmt.Errorf("additional provider '%s' not found", ap.Id)
 			}
 			addCtx, err := addCfg.GetContext()
 			if err != nil {
-				return nil, fmt.Errorf("failed to get context for additional provider '%s': %w", ap.Id, err)
+				return nil, nil, fmt.Errorf("failed to get context for additional provider '%s': %w", ap.Id, err)
 			}
 			addProviderConfig, ok := addCfg.SourceConfiguration.(api.LLMProviderConfiguration)
 			if !ok {
-				return nil, fmt.Errorf("additional provider '%s' source configuration is not LLMProviderConfiguration", ap.Id)
+				return nil, nil, fmt.Errorf("additional provider '%s' source configuration is not LLMProviderConfiguration", ap.Id)
 			}
 			additionalValuePrefixByID[ap.Id] = apiKeyAuthValuePrefix(addProviderConfig.Spec.GlobalPolicies)
 			// UpstreamDefinition URLs are host[:port] only. Keep the provider's
@@ -282,11 +318,11 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 		// Add host header adding policy at API level
 		hParams, err := GetHostAdditionPolicyParams(providerVhost)
 		if err != nil {
-			return nil, fmt.Errorf("failed to build host addition policy params: %w", err)
+			return nil, nil, fmt.Errorf("failed to build host addition policy params: %w", err)
 		}
 		policyVersion, err := t.resolvePolicyVersion(constants.PROXY_HOST__HEADER_POLICY_NAME)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		hh := api.Policy{
@@ -313,6 +349,10 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	// and inline translators declared per additional provider. Both are attached as
 	// conditional policies so they run only when their provider is selected.
 	var upstreamAuthPolicies []api.Policy
+	// Per-provider policies for the PER-ATTEMPT chain, keyed by the alias an attempt is
+	// routed to. Built alongside the downstream copies so the two placements cannot drift;
+	// which one is actually used is decided below.
+	perProvider := map[string]ProviderPolicies{}
 	var transformerPolicies []api.Policy
 	// Every attachment is treated alike — the primary differs only in its
 	// execution condition, which is also true when no provider was selected.
@@ -331,10 +371,19 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 		if ap.Auth != nil {
 			pol, err := t.proxyUpstreamAuthPolicy(ap.Auth, valuePrefix, authField)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			// "other"/"none" auth yield no policy - nothing to attach.
 			if pol != nil {
+				// Copied BEFORE the execution condition and request-body phase are
+				// applied below: both are downstream concerns. The per-attempt chain is
+				// already scoped to one provider, so gating it on the provider selected
+				// downstream would be redundant at best and unevaluable at worst — that
+				// metadata need not exist at the upstream position.
+				entry := perProvider[name]
+				credential := *pol
+				entry.Auth = &credential
+				perProvider[name] = entry
 				condition := selectedProviderExecutionCondition(name, ap.IsPrimary)
 				pol.ExecutionCondition = &condition
 				// A router may pick the provider while processing the request body,
@@ -349,8 +398,16 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 		if ap.Transformer != nil {
 			pol, err := t.proxyTransformerPolicy(ap.Transformer, name, transformerField, ap.IsPrimary)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+			// Transformer BEFORE auth in the per-attempt chain, so the request is already
+			// in the provider's shape when its credential is applied, and no policy after
+			// the credential can observe it (FR-039).
+			bare := *pol
+			bare.ExecutionCondition = nil
+			entry := perProvider[name]
+			entry.Transformer = &bare
+			perProvider[name] = entry
 			transformerPolicies = append(transformerPolicies, *pol)
 		}
 	}
@@ -404,7 +461,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 
 							templateParams, err := buildTemplateParams(tmpl, targetPath)
 							if err != nil {
-								return nil, fmt.Errorf("failed to build template params: %w", err)
+								return nil, nil, fmt.Errorf("failed to build template params: %w", err)
 							}
 							pol := api.Policy{
 								Name:               attachment.policy.Name,
@@ -433,6 +490,64 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	}
 	ops = sortOperationsBySpecificity(ops)
 
+	// PLACEMENT, derived from what the proxy attaches rather than from a flag (FR-012h).
+	//
+	// Downstream, a provider's transformer and credential run once per client request, gated on
+	// the provider selected at that moment — correct until failover, when a later attempt
+	// reaches a DIFFERENT provider carrying the first one's shape and key (FR-042).
+	//
+	// So: failover attached means they belong in each provider's PER-ATTEMPT chain and must not
+	// also remain downstream, or both copies run and the transformer is applied twice.
+	//
+	// A flag could not express this: the right answer differs per API, and everything needed to
+	// decide it is already here. The flag that used to live here never enabled per-attempt
+	// placement either — the chains were built unconditionally, so it only deleted the
+	// downstream copy, and with it off the shipped default applied both.
+	//
+	// MORE THAN ONE PROVIDER IS THE SECOND REASON, and it does not need failover (FR-012i).
+	// Downstream, the only way to run a provider's work for that provider alone is an execution
+	// condition on the provider selected so far — and the request-header phase, where such a
+	// condition is evaluated, runs before any policy that selects from the request body has.
+	// The gate is therefore a PREDICTION, and the primary's spelling of it is true when nothing
+	// has been selected, so it over-runs rather than merely missing: on a request a body-phase
+	// router later sends elsewhere, the primary's policies, transformer and credential all run
+	// anyway. Per-attempt placement has no gate at all — Envoy picking the cluster is what picks
+	// the chain, and it has already picked by the time the filter fires.
+	//
+	// ONE provider needs neither mechanism. There is nothing to choose between, the condition is
+	// true for every request that reaches the proxy, and the downstream placement is exact — so
+	// it keeps the cheaper position. Probe E3 measured the upstream filter at ~0.6ms warm and
+	// 17ms on a cold stream, per request, and that is what a single-provider proxy keeps.
+	//
+	// Nothing synthesises a wso2.attempt namespace for the downstream chain. Its PRESENCE is
+	// how a policy detects that it is at the per-attempt position, so writing it where that is
+	// untrue would make every policy branching on it take the wrong branch — the failover
+	// policy does exactly that. Its absence downstream is accurate.
+	if !ProxyUsesPerAttemptPlacement(proxy.Spec) {
+		authored, err := t.providerPoliciesDownstream(proxy.Spec)
+		if err != nil {
+			return nil, nil, err
+		}
+		// BEFORE the transformers and the credential, which are appended below. Order is the
+		// security property: a policy placed after the credential could read it out of the
+		// request headers (FR-039), and that must hold in this placement too.
+		for i := range ops {
+			for _, p := range authored {
+				appendOperationPolicy(&ops[i], p)
+			}
+		}
+		// Nothing left for the per-attempt position. Clearing the map is what stops
+		// buildUpstreamPolicyChains generating a chain, and so what stops
+		// attachUpstreamChainTo putting an ext_proc filter on a cluster with no work.
+		for name, entry := range perProvider {
+			entry.Transformer, entry.Auth = nil, nil
+			perProvider[name] = entry
+		}
+	} else {
+		transformerPolicies = nil
+		upstreamAuthPolicies = nil
+	}
+
 	// Translators must run before upstream auth so the request is rewritten into
 	// the selected provider's shape before the upstream key is added.
 	if len(transformerPolicies) > 0 {
@@ -452,7 +567,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	// Phase 4: Attach loopback marker policy to all operations so the gateway can identify
 	loopbackMarkerPolicy, err := t.proxyInternalLoopbackMarkerPolicy()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for i := range ops {
 		appendOperationPolicy(&ops[i], *loopbackMarkerPolicy)
@@ -486,7 +601,126 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	spec.FaultPolicies = proxy.Spec.GlobalFaultPolicies
 
 	output.Spec = spec
-	return output, nil
+	return output, perProvider, nil
+}
+
+// providerPoliciesDownstream renders each provider's authored policies for the DOWNSTREAM chain,
+// gated so they still run only for requests routed to that provider (FR-012h).
+//
+// Used only when the proxy attaches no failover. The gate is the same expression the transformer
+// and credential already carry downstream, so "only on attempts routed to this provider" holds by
+// the same mechanism rather than a new one.
+//
+// Read from the NORMALISED attachments so both provider shapes reach this identically — reading
+// a raw shape is what once left canonically-authored proxies with no per-attempt chain at all.
+func (t *LLMProviderTransformer) providerPoliciesDownstream(spec api.LLMProxyConfigData) ([]api.Policy, error) {
+	attachments, err := models.NormaliseLLMProxyAttachments(spec)
+	if err != nil {
+		return nil, err
+	}
+	var out []api.Policy
+	for _, ap := range attachments {
+		if ap.Policies == nil {
+			continue
+		}
+		for _, authored := range *ap.Policies {
+			gate := selectedProviderExecutionCondition(ap.EffectiveName(), ap.IsPrimary)
+			p := authored
+			// COMBINE with the authored condition, never replace it. Replacing turned a
+			// publisher's explicit `executionCondition: "false"` into the provider gate, which
+			// is true on a default-primary request — so a policy the publisher had disabled
+			// ran. The gate narrows which requests the policy applies to; it was never meant
+			// to decide whether the publisher wanted it at all.
+			if authored.ExecutionCondition != nil && *authored.ExecutionCondition != "" {
+				combined := "(" + gate + ") && (" + *authored.ExecutionCondition + ")"
+				p.ExecutionCondition = &combined
+			} else {
+				p.ExecutionCondition = &gate
+			}
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// ProxyUsesPerAttemptPlacement reports whether a proxy's per-provider work — the publisher's
+// own policies, the provider transformer and the provider credential — belongs in the
+// per-attempt chains rather than on the downstream chain (FR-012h, FR-012i).
+//
+// TWO call sites must agree on this exactly. This package decides WHERE that work is placed;
+// pkg/transform decides WHETHER the per-attempt chains are built at all. A disagreement does
+// not degrade, it DELETES: work placed per-attempt with no chain built reaches no position at
+// all, so a provider's credential would silently vanish from every request. One exported
+// predicate, read by both, is what makes that disagreement unrepresentable — the alternative is
+// two spellings of the same rule drifting apart, which is exactly how a canonically-authored
+// proxy once lost its per-attempt chain entirely.
+//
+// Two conditions, either sufficient:
+//
+//   - FAILOVER ATTACHED. Attempts can reach different providers, so once-per-request placement
+//     would hand a later attempt the first provider's shape and key (FR-042).
+//   - MORE THAN ONE PROVIDER. The downstream gate has to predict which provider a request will
+//     reach, in a phase that runs before a body-phase router has chosen (FR-012i). One provider
+//     needs no prediction, so it keeps the cheaper downstream position.
+func ProxyUsesPerAttemptPlacement(spec api.LLMProxyConfigData) bool {
+	if proxyAttachesFailover(spec) {
+		return true
+	}
+	attachments, err := models.NormaliseLLMProxyAttachments(spec)
+	if err != nil {
+		// Validation rejects a shape this malformed before translation. Should one reach here,
+		// the downstream placement is the safe answer: it is where the work ran before this
+		// rule existed, so a half-understood shape degrades to the previous behaviour rather
+		// than to no provider work at all.
+		return false
+	}
+	return len(attachments) > 1
+}
+
+// proxyAttachesFailover reports whether this proxy attaches model-failover anywhere, which is
+// what decides where a provider's transformer and credential execute (FR-012h).
+//
+// Scans the API level as well as every operation: attachment point decides which operations the
+// policy covers, never whether the per-attempt half is installed — the same rule
+// transform.ResolveFailoverAttachment applies, and the same omission that once left an API-level
+// attachment with no per-attempt instance (FR-030r).
+//
+// Duplicated from pkg/transform rather than imported: pkg/transform already imports this package,
+// so the dependency cannot run the other way. Pinned by TestProxyAttachesFailover_SeesEveryAttachmentLevel.
+//
+// It must read EVERY list the transformation reads. The deprecated `policies` field is the one
+// that was missed: collectOperationLevelLLMPolicies folds it into the generated operations, so a
+// proxy attaching failover there got the retry policy while this scan said no failover — which
+// left the transformer and credential downstream, and a fallback attempt reached its provider
+// with neither. The transform side cannot catch that, because by the time it runs the deprecated
+// list has already been merged and looks identical to an operationPolicies entry.
+func proxyAttachesFailover(spec api.LLMProxyConfigData) bool {
+	if spec.GlobalPolicies != nil {
+		for _, p := range *spec.GlobalPolicies {
+			if p.Name == config.FailoverPolicyName {
+				return true
+			}
+		}
+	}
+	// An operationPolicies entry IS a policy, carrying the paths and methods it covers, so the
+	// name is read directly rather than from a nested list.
+	if spec.OperationPolicies != nil {
+		for _, p := range *spec.OperationPolicies {
+			if p.Name == config.FailoverPolicyName {
+				return true
+			}
+		}
+	}
+	// DEPRECATED but still honoured: the API documents `policies` as "treated identically to
+	// operationPolicies", and the transformation merges it, so attachment through it counts.
+	if spec.Policies != nil {
+		for _, p := range *spec.Policies {
+			if p.Name == config.FailoverPolicyName {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t *LLMProviderTransformer) transformProvider(provider *api.LLMProviderConfiguration,

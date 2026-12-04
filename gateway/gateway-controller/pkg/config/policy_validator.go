@@ -118,6 +118,10 @@ func (pv *PolicyValidator) ValidateGraphQLAPIPolicies(apiConfig *api.GraphQLAPI)
 			errors = append(errors, err)
 			continue
 		}
+		if err, refused := refuseFailoverWithoutModels(policy.Name, "GraphQLApi", fieldPath); refused {
+			errors = append(errors, err)
+			continue
+		}
 		errs := pv.validatePolicy(policy, fieldPath)
 		errors = append(errors, errs...)
 	}
@@ -215,6 +219,10 @@ func (pv *PolicyValidator) ValidateAgentPolicies(agentConfig *api.AgentConfigura
 				errors = append(errors, err)
 				continue
 			}
+			if err, refused := refuseFailoverWithoutModels(policy.Name, "Agent", fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
 			errors = append(errors, pv.validatePolicy(policy, fieldPath)...)
 		}
 	}
@@ -294,8 +302,42 @@ func (pv *PolicyValidator) ValidateLLMProviderPolicies(cfg *api.LLMProviderConfi
 // ValidateLLMProxyPolicies validates all policy references in an LLM proxy configuration.
 // See ValidateLLMProviderPolicies for the rationale on validating the source configuration.
 func (pv *PolicyValidator) ValidateLLMProxyPolicies(cfg *api.LLMProxyConfiguration) []ValidationError {
-	return pv.validateLLMPolicyRefs(cfg.Spec.GlobalPolicies, cfg.Spec.OperationPolicies, cfg.Spec.Policies,
+	errors := pv.validateLLMPolicyRefs(cfg.Spec.GlobalPolicies, cfg.Spec.OperationPolicies, cfg.Spec.Policies,
 		cfg.Spec.GlobalFaultPolicies, cfg.Spec.OperationFaultPolicies)
+
+	// Per-upstream policies run once per attempt and are resolved like any other policy
+	// reference, so they need the same name/version/params validation as the operation-level
+	// ones — plus the rule that model-failover cannot live here (FR-040).
+	//
+	// Walked over the NORMALISED attachments so both provider shapes are checked. Reading
+	// spec.AdditionalProviders directly let a canonically-authored proxy list model-failover
+	// per upstream unchallenged, and skipped name/version resolution for those policies
+	// entirely — the same omission that left those providers with no per-attempt chain.
+	attachments, err := models.NormaliseLLMProxyAttachments(cfg.Spec)
+	if err != nil {
+		// The shape itself is invalid and is reported by the shape validator. Returning what
+		// we have avoids a second, confusing error about policies on a provider list that
+		// could not be read.
+		return errors
+	}
+	canonical := cfg.Spec.Providers != nil
+	for _, attachment := range attachments {
+		if attachment.Policies == nil {
+			continue
+		}
+		// Field paths name the field the operator actually wrote. SourceIndex is the
+		// pre-normalisation position: 0-based into `providers`, and 1-based in the legacy
+		// shape where 0 is the primary (which has no policies field at all).
+		fieldPath := fmt.Sprintf("spec.additionalProviders[%d].policies", attachment.SourceIndex-1)
+		if canonical {
+			fieldPath = fmt.Sprintf("spec.providers[%d].policies", attachment.SourceIndex)
+		}
+		errors = append(errors, ValidateUpstreamPolicies(attachment.Policies, fieldPath)...)
+		for j, p := range *attachment.Policies {
+			errors = append(errors, pv.validatePolicy(p, fmt.Sprintf("%s[%d]", fieldPath, j))...)
+		}
+	}
+	return errors
 }
 
 // validateLLMPolicyRefs validates the policy collections shared by LLM providers and proxies:
@@ -749,6 +791,15 @@ func (pv *PolicyValidator) validatePolicyParams(params map[string]interface{}, s
 	if !result.Valid() {
 		for _, validationErr := range result.Errors() {
 			if keep != nil && !keep(validationErr) {
+				continue
+			}
+			// A draft-7 if/then/else produces a wrapper error ("Must validate \"then\" as
+			// \"if\" was valid") ALONGSIDE the specific sub-errors that actually failed.
+			// The wrapper names the keyword rather than the problem, so it is noise to a
+			// publisher reading the rejection; the sub-errors below it say what to change.
+			// Dropped generically, for every policy: no schema expresses a constraint whose
+			// only useful description is the wrapper.
+			if t := validationErr.Type(); t == "condition_then" || t == "condition_else" {
 				continue
 			}
 			// Extract field path from the error context

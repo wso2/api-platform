@@ -100,6 +100,13 @@ type PolicyExecutionContext struct {
 
 	// Request ID for correlation
 	requestID string
+	// attemptKey keys the per-request attempt stores (baseline, serving cluster). It is NOT
+	// the request id: Envoy preserves a client-supplied x-request-id — measured, with no
+	// x-forwarded-for needed — so two concurrent requests can carry the same one and would
+	// share a store entry, unwinding one response with the other's provider chain. Minted
+	// here, published in the engine's dynamic-metadata namespace, and read back at the
+	// upstream position, which is the only channel both positions can see.
+	attemptKey string
 
 	// correlationToken keys this stream's correlation-store entry. It is unique
 	// per ext_proc stream (see newCorrelationToken) rather than the request id,
@@ -1110,6 +1117,13 @@ func (ec *PolicyExecutionContext) needsResponseBody() bool {
 	if ec.policyChain.RequiresResponseBody {
 		return true
 	}
+	// The serving attempt's chain counts too. It is not part of the route chain, so reading
+	// only the route chain let an API whose single body policy is a provider transformer tell
+	// Envoy to skip the body -- and the body unwind that FR-037h added then had nothing to run
+	// on. See servingUpstreamChainRequiresResponseBody for why streaming is excluded.
+	if ec.servingUpstreamChainRequiresResponseBody() {
+		return true
+	}
 	return ec.policyChain.RequiresResponseBodyOnFault && ec.responseHeaderCtx != nil &&
 		isFaultResponse(ec.responseHeaderCtx.ResponseStatus, false)
 }
@@ -1521,14 +1535,6 @@ func (ec *PolicyExecutionContext) processResponseHeaders(
 	}
 	ec.buildResponseContexts(headers)
 
-	// Reject here, at the last point an HTTP status can still be chosen: response
-	// headers have not been forwarded downstream yet, so this becomes a clean 502
-	// rather than a mid-stream reset. As on the request side, this only applies
-	// when the chain actually inspects the response body.
-	if ec.responseEncodingBlocksBodyPolicies() {
-		return ec.rejectUnsupportedResponseEncoding(ctx), nil
-	}
-
 	// Detect streaming response: upgrade when chain supports streaming AND
 	// upstream signals chunked/SSE AND body is coming (not EndOfStream).
 	slog.Debug("[mode] response headers received — streaming detection",
@@ -1559,6 +1565,29 @@ func (ec *PolicyExecutionContext) processResponseHeaders(
 			"code_details", ec.responseCodeDetails)
 	}
 
+	// Reject here, at the last point an HTTP status can still be chosen: response headers
+	// have not been forwarded downstream yet, so this becomes a clean 502 rather than a
+	// mid-stream reset. As on the request side, this only applies when the chain actually
+	// inspects the response body.
+	//
+	// AFTER the streaming decision above, not before it. needsResponseBody() excludes the
+	// serving upstream chain for a streamed response -- the unwind cannot run chunk by chunk
+	// -- so asking it while isStreamingResponse is still false answers for a buffered
+	// response that will never happen, and an SSE body with an encoding no policy will read
+	// is rejected with a 502 on behalf of a chain that was never going to inspect it.
+	if ec.responseEncodingBlocksBodyPolicies() {
+		return ec.rejectUnsupportedResponseEncoding(ctx), nil
+	}
+
+	// Unwind the serving attempt's upstream chain FIRST, so a provider's reverse translation
+	// has run before the route's own response policies see the body (FR-037h). A response is
+	// unwrapped in the order opposite to the one that wrapped it, and the upstream chain
+	// wrapped it last.
+	unwindResult, err := ec.unwindServingUpstreamChain(ctx)
+	if err != nil {
+		return ec.handlePolicyError(ctx, err, "response_headers_upstream_unwind"), nil
+	}
+
 	headerPols, headerSpecs := ec.responsePolicies()
 	execResult, err := ec.server.executor.ExecuteResponseHeaderPolicies(
 		ctx,
@@ -1571,6 +1600,23 @@ func (ec *PolicyExecutionContext) processResponseHeaders(
 	)
 	if err != nil {
 		return ec.handlePolicyError(ctx, err, "response_headers"), nil
+	}
+
+	// The unwound chain's results lead, so the provider's own response work is applied
+	// before the route's — the head position FR-037h asks for — and a route-level policy
+	// setting the same header still wins, because translation applies ops in order.
+	if unwindResult != nil && len(unwindResult.Results) > 0 {
+		execResult.Results = append(append(
+			make([]executor.ResponseHeaderPolicyResult, 0, len(unwindResult.Results)+len(execResult.Results)),
+			unwindResult.Results...), execResult.Results...)
+	}
+	// A short circuit in the unwound chain has to carry too. Merging only Results dropped it,
+	// which is the same class of bug as discarding the whole result: the policy ran, decided to
+	// replace the response, and the decision went nowhere. Only adopted when the route's own
+	// chain did not already short-circuit — the route runs after and its decision is later.
+	if unwindResult != nil && unwindResult.ShortCircuited && !execResult.ShortCircuited {
+		execResult.ShortCircuited = true
+		execResult.FinalAction = unwindResult.FinalAction
 	}
 
 	// Propagate header mutations into the shared in-memory context so that body-phase
@@ -1659,6 +1705,15 @@ func (ec *PolicyExecutionContext) processResponseBody(
 			Present:     true,
 		}
 
+		// Unwind the serving attempt's chain FIRST, so the provider's reverse translation has
+		// put the payload back in the API's shape before the route's own body policies read it
+		// (FR-037h). The header half of this runs in processResponseHeaders; this is the half
+		// that actually converts a cross-vendor response.
+		unwindBody, err := ec.unwindServingUpstreamChainBody(ctx)
+		if err != nil {
+			return ec.handlePolicyError(ctx, err, "response_body_upstream_unwind"), nil
+		}
+
 		bodyPols, bodySpecs := ec.responsePolicies()
 		execResult, err := ec.server.executor.ExecuteResponsePolicies(
 			ctx,
@@ -1671,6 +1726,21 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		)
 		if err != nil {
 			return ec.handlePolicyError(ctx, err, "response_body"), nil
+		}
+		// The unwound chain's results lead, same ordering rule as the header half.
+		if unwindBody != nil && len(unwindBody.Results) > 0 {
+			execResult.Results = append(append(
+				make([]executor.ResponsePolicyResult, 0, len(unwindBody.Results)+len(execResult.Results)),
+				unwindBody.Results...), execResult.Results...)
+		}
+		// And its short circuit, on the same terms as the header half. Merging only Results
+		// dropped it: an upstream body policy returning an ImmediateResponse had its
+		// replacement thrown away and the route's body result translated in its place.
+		// Adopted only when the route's own chain did not short-circuit, because the route
+		// runs after and its decision is the later one.
+		if unwindBody != nil && unwindBody.ShortCircuited && !execResult.ShortCircuited {
+			execResult.ShortCircuited = true
+			execResult.FinalAction = unwindBody.FinalAction
 		}
 		rejected := responseRejectedByPolicy(execResult.Results)
 		if responseStatusOverriddenByPolicy(execResult.Results) {
@@ -1860,6 +1930,34 @@ func (ec *PolicyExecutionContext) processStreamingResponseBody(
 	)
 	ec.streamAccumulator = nil
 
+	// Unwind the serving attempt's chain FIRST, so a provider's reverse translation has
+	// converted this chunk before the route's own streaming policies see it — the same
+	// ordering the header and body halves already use (FR-037h, FR-037i).
+	unwindStream, err := ec.unwindServingUpstreamChainStreaming(ctx, flushChunk)
+	if err != nil {
+		ec.streamAccumulator = nil
+		ec.handleFault(ctx, faultFromStream(err, nil))
+		return ec.handlePolicyError(ctx, err, "response_body_streaming_upstream_unwind"), nil
+	}
+	if unwindStream != nil {
+		// The TRANSLATED chunk is what the route chain must run on, not the bytes the
+		// provider sent. Dropping this is the streaming equivalent of discarding the header
+		// half's Results: every policy runs, every log line says so, and the output is
+		// thrown away.
+		if unwindStream.FinalChunk != nil {
+			flushChunk = unwindStream.FinalChunk
+		}
+		// A terminating unwind policy ends the stream here; the route chain must not then
+		// run on a chunk the provider's own chain decided to withhold.
+		if unwindStream.StreamTerminated {
+			ec.streamTerminated = true
+			if isFault, declared := streamTerminationIsFault(unwindStream.FinalAction); isFault {
+				ec.handleFault(ctx, faultFromStream(nil, declared))
+			}
+			return TranslateStreamingResponseChunkAction(unwindStream, flushChunk, ec)
+		}
+	}
+
 	execResult, err := ec.server.executor.ExecuteStreamingResponsePolicies(
 		ctx,
 		ec.policyChain.Policies,
@@ -1888,6 +1986,13 @@ func (ec *PolicyExecutionContext) processStreamingResponseBody(
 			ec.handleFault(ctx, faultFromStream(nil, declared))
 		}
 	}
+	// The unwind's Results are deliberately NOT merged in, unlike the header and body halves.
+	// There they are load-bearing: TranslateResponseHeaderActions builds its mutation list from
+	// them alone, so dropping them ran the chain and discarded the outcome. The streaming
+	// translator reads result.FinalChunk and never Results, and the executor has already
+	// emitted this chain's spans and metrics from inside the unwind call — so merging here
+	// would be code that looks load-bearing and changes nothing. A mutation deleting it kills
+	// no test, which is how it was found.
 	return TranslateStreamingResponseChunkAction(execResult, flushChunk, ec)
 }
 
@@ -2016,6 +2121,7 @@ func (ec *PolicyExecutionContext) buildRequestContexts(headers *extprocv3.HttpHe
 
 	ec.sharedCtx = sharedCtx
 	ec.requestID = requestID
+	ec.attemptKey = newAttemptKey()
 
 	wrappedHeaders := policy.NewHeaders(headersMap)
 
@@ -2251,7 +2357,14 @@ func isServerSentEventResponse(headers *policy.Headers) bool {
 // (processResponseBody), so the two can never disagree. Callable only once
 // responseHeaderCtx has been populated (i.e. from processResponseHeaders).
 func (ec *PolicyExecutionContext) responseStreamingEnabled(endOfStream bool) bool {
-	if !ec.policyChain.SupportsResponseStreaming || endOfStream {
+	if endOfStream {
+		return false
+	}
+	// Both chains that could read this response body get a veto, and only a chain that
+	// actually reads it has one (FR-037i). See chainBlocksResponseStreaming for why the flag
+	// cannot be read directly: it is cleared for a chain with no body policy at all, which
+	// would turn "nothing here reads the body" into "this must be buffered".
+	if chainBlocksResponseStreaming(ec.policyChain) || ec.servingUpstreamChainBlocksResponseStreaming() {
 		return false
 	}
 	if !isStreamingUpstreamResponse(ec.responseHeaderCtx.ResponseHeaders) {
@@ -2422,14 +2535,31 @@ func (ec *PolicyExecutionContext) anyPolicyNeedsMoreRequestData(accumulated []by
 // would actually execute (enabled and condition met) is not yet ready to process
 // the accumulated bytes.
 func (ec *PolicyExecutionContext) anyPolicyNeedsMoreResponseData(accumulated []byte) bool {
-	specs := ec.policyChain.PolicySpecs
+	if ec.chainNeedsMoreResponseData(ec.policyChain, accumulated) {
+		return true
+	}
+	// The serving attempt's chain is asked as well (FR-037i), and this is not a nicety: a
+	// provider transformer holds back a PARTIAL SSE event here, so that OnResponseBodyChunk
+	// never receives a fragment of one. Flushing on the route chain's answer alone would hand
+	// it exactly the fragment its own NeedsMoreResponseData exists to prevent.
+	if chain, _, ok := ec.servingUpstreamChain(); ok {
+		return ec.chainNeedsMoreResponseData(chain, accumulated)
+	}
+	return false
+}
+
+// chainNeedsMoreResponseData is anyPolicyNeedsMoreResponseData for ONE chain.
+func (ec *PolicyExecutionContext) chainNeedsMoreResponseData(
+	chain *registry.PolicyChain, accumulated []byte,
+) bool {
+	specs := chain.PolicySpecs
 	celEval := ec.server.executor.GetCELEvaluator()
-	for i, pol := range ec.policyChain.Policies {
+	for i, pol := range chain.Policies {
 		spec := specs[i]
 		if !spec.Enabled {
 			continue
 		}
-		if ec.policyChain.HasExecutionConditions && spec.ExecutionCondition != nil && *spec.ExecutionCondition != "" {
+		if chain.HasExecutionConditions && spec.ExecutionCondition != nil && *spec.ExecutionCondition != "" {
 			if celEval != nil {
 				conditionMet, err := celEval.EvaluateStreamingResponseCondition(*spec.ExecutionCondition, ec.responseStreamContext)
 				if err == nil && !conditionMet {

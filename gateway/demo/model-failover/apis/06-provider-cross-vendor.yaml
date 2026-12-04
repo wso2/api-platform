@@ -1,0 +1,46 @@
+# FAILOVER ON AN LlmProvider — ACROSS vendors.
+#
+# This one is here to show a LIMIT, not a feature.
+#
+# The fallback names a second upstreamDefinition, so Envoy routes to it correctly
+# and the model is substituted. But an UpstreamDefinition has nowhere to carry a
+# transformer or a credential — those live on an LlmProxy's providers[] entry. So
+# the Anthropic upstream receives OpenAI's wire format and no x-api-key.
+#
+# Watch the dashboard's "wire shape" column flag the mismatch. This is why
+# cross-vendor failover belongs on a proxy.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProvider
+metadata:
+  name: demo-prov-cross
+spec:
+  displayName: Demo Provider Cross Vendor
+  version: v1.0
+  template: openai
+  context: /demo/prov-cross
+  upstreamDefinitions:
+    - name: primary
+      basePath: /v1
+      upstreams:
+        - url: http://openai-primary:9080
+    - name: anthropic
+      basePath: /v1
+      upstreams:
+        - url: http://anthropic-fallback:9080
+  upstream:
+    ref: primary
+  accessControl:
+    mode: allow_all
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

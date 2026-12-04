@@ -70,6 +70,69 @@ blocks:
       - name: api-deploy
         features:
           - features/gateway/core/api_deploy.feature
+      # Failover re-attempts one client request against several providers, so it needs
+      # the testbench as a healthy fallback and an unresolvable host as the dead primary.
+      #
+      # Every failover runner is gated on a gateway newer than 1.2.0, here and in the two
+      # other blocks that carry one. model-failover is not in a released gateway yet, so a
+      # released leg has no policy to attach and every scenario would fail for a reason that
+      # is not about failover. The gate lifts itself the moment the policy ships.
+      - name: model-failover-core
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_core.feature
+      - name: model-failover-per-attempt
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_per_attempt.feature
+      - name: model-failover-attachment-scope
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_attachment_scope.feature
+      - name: model-failover-layered
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_routing_layered.feature
+      - name: model-failover-chain
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_chain.feature
+      - name: model-failover-suspension
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_suspension.feature
+      - name: model-failover-per-provider
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_per_provider.feature
+      - name: model-failover-request-integrity
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_request_integrity.feature
+      - name: model-failover-other-kinds
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_other_kinds.feature
+      - name: model-failover-error-surface
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_error_surface.feature
+      - name: model-failover-health-grading
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_health_grading.feature
+      - name: model-failover-steering
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_steering.feature
+      - name: model-failover-streaming
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_streaming.feature
+      - name: model-failover-abandoned-caller
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_abandoned_caller.feature
       - name: upstream-url-validation
         tags: "gateway-version>=1.2.0"
         features:
@@ -326,6 +389,23 @@ blocks:
         features:
           - features/gateway/mtls/default_identity_off.feature
 
+  # The fault-flow posture, which is process-level: with handle_upstream_faults on, a failing
+  # response runs through the fault chain instead of the response chain. It cannot be a tag or a
+  # scenario setting, because the gateway has to be started with it - which is why it gets a
+  # block rather than joining an existing one.
+  - name: gateway-faultflow
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: tests/framework/core/catalog/overlays/gateway-faultflow.toml
+        db: sqlite
+      - name: testbench
+    runners:
+      - name: model-failover-fault-flow
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_fault_flow.feature
+
   # The relayed client certificate header is believed from any connection here, a gateway-wide
   # setting the other mutual TLS blocks must not see.
   - name: gateway-mtls-trust-any
@@ -452,6 +532,22 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/mtls/hostnames.feature
+
+  # Failover grading with the collector OFF, which is the branch no other block reaches: the
+  # shared gateway-analytics overlay enables analytics everywhere else, so every other run
+  # exercises the collector's path-filtered sink. Here the gateway emits the failover-only,
+  # response-flag-filtered sink instead, and a post-commitment truncation must still suspend
+  # the member that produced it (FR-030o).
+  - name: model-failover-collector-off
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: tests/framework/core/catalog/overlays/gateway-collector-disabled.toml
+      - name: testbench
+    runners:
+      - name: model-failover-verdict-no-collector
+        features:
+          - features/gateway/ai/model_failover_verdict_sink.feature
 
   # Metrics are turned on (metrics.toml) and their counts read, so runners take turns on a
   # gateway of their own.
@@ -629,6 +725,14 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/observability/mcp_analytics.feature
+      - name: model-failover-inert
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_inert.feature
+      - name: model-failover-accounting
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/ai/model_failover_accounting.feature
 
   # New block: the gateway is configured with a public gateway URL for Agent Card rewriting
   # (agent-card-gateway-url.toml). The setting is gateway-wide and changes every rewritten card,
