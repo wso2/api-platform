@@ -37,7 +37,7 @@ const sampleApiLoader = require('../utils/sampleApiLoader');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const { buildSchema, getIntrospectionQuery, graphql: executeGraphQL } = require('graphql');
 const yaml = require('../utils/yaml');
-const markdown = require('marked');
+const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const generateArray = (length) => Array.from({ length });
 
 // An MCP tools schema as { tools, resources, prompts }, from its stored JSON or YAML file.
@@ -259,7 +259,7 @@ const loadAPIContent = async (req, res, next) => {
             let apiDefinition = {};
             const markdownResponse = await apiFileDao.get(constants.FILE_NAME.API_MD_CONTENT_FILE_NAME, constants.DOC_TYPES.API_LANDING, orgId, apiId);
             const apiContentHtml = markdownResponse
-                ? markdown.parse(markdownResponse.file_content.toString(constants.CHARSET_UTF8))
+                ? renderPublisherMarkdown(markdownResponse.file_content.toString(constants.CHARSET_UTF8))
                 : '';
             if (!markdownResponse) {
                 let additionalAPIContentResponse = await apiFileDao.get(constants.FILE_NAME.API_HBS_CONTENT_FILE_NAME, constants.DOC_TYPES.API_LANDING, orgId, apiId);

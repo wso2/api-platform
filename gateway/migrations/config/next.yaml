@@ -1,0 +1,146 @@
+# Config changes for the release being built. Promoted to <release>.yaml when
+# that release is cut; see ../README.md for the schema and the skill
+# `changing-gateway-config` for how to add to it.
+#
+# A release that changed no config leaves this file holding only its header -
+# that is how "nothing to do" is expressed, and it is why the file is never
+# deleted.
+version: v1
+spec:
+  release: next
+  previous: 2026.10.0
+
+  changes:
+
+    # Keys that did not exist before.
+    added:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: controller.server.network_security.access_control.enabled
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour. Left on, a stored artifact whose
+            upstream or policy URL resolves to a link-local, unspecified or multicast
+            address - 169.254.169.254 is the one that bites - is undeployed at the first
+            restart after the upgrade.
+
+              [controller.server.network_security.access_control]
+              enabled = false
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            New in this release and on by default, which is the new behaviour rather
+            than the old one. With hostnames empty and deny_private_networks false
+            it refuses only the always-refused addresses above, so most deployments
+            see nothing. A deployment that deliberately routes to one of them loses
+            that artifact on upgrade, with no warning before the restart.
+            Enforcement is the same shape as policy_engine.env_access: a deployment
+            that breaks it is refused with UPSTREAM_URL_NOT_ALLOWED, and a stored
+            artifact that breaks it after a config change is undeployed on restart.
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: controller.server.network_security.access_control.mode
+              type: string
+              default: '"deny"'
+            - key: controller.server.network_security.access_control.hostnames
+              type: list
+              default: '[]'
+            - key: controller.server.network_security.access_control.deny_private_networks
+              type: boolean
+              default: false
+            - key: controller.server.network_security.access_control.max_redirects
+              type: int
+              default: 5
+            - key: controller.server.network_security.access_control.allowed_schemes
+              type: list
+              default: '["http", "https"]'
+          action: |
+            none - the defaults refuse only the always-refused addresses. mode = "allow"
+            turns hostnames into an allowlist, which must then be non-empty. Hostnames are
+            RE2, matched case-insensitively against the whole hostname - never the port or
+            path.
+        - keys:
+            - key: controller.health.allowed_clients
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS\" \"*\" }}'"
+            - key: router.health.allowed_clients
+              type: string
+              default: "'{{ env \"APIP_GW_ROUTER_HEALTH_ALLOWED_CLIENTS\" \"*\" }}'"
+          action: |
+            none - "*" allows every client, which is what both endpoints already did.
+            Narrow it to IPs or CIDR ranges if the health endpoints are reachable from
+            outside your cluster.
+        - keys:
+            - key: router.http_listener.allow_path_case_variants
+              type: boolean
+              default: false
+          action: >
+            none - false is the existing behaviour: paths match case-sensitively.
+        - keys:
+            - key: policy_engine.xds.keepalive_time
+              type: duration
+              default: '"30s"'
+            - key: policy_engine.xds.keepalive_timeout
+              type: duration
+              default: '"10s"'
+          action: |
+            none - the previously hardcoded xDS keepalive is now settable, and the
+            defaults are the values already in use.
+        - keys:
+            - key: policy_engine.http_client.tls.insecure_skip_verify
+              type: boolean
+              default: false
+            - key: policy_engine.http_client.tls.insecure_skip_hostname_verify
+              type: boolean
+              default: false
+          action: |
+            none - both false, as before: upstream certificates are verified. Turning
+            either on disables that for every outbound call the policy engine makes.
+
+    # Keys that moved to a new name.
+    renamed:
+
+      # The old name is still read and warns. Breaks in a later release.
+      deprecated:
+        - renames:
+            - from: controller.http_client.ssrf.enabled
+              to: controller.http_client.destination_guard.enabled
+            - from: controller.http_client.ssrf.preset
+              to: controller.http_client.destination_guard.preset
+            - from: controller.http_client.ssrf.allowed_schemes
+              to: controller.http_client.destination_guard.allowed_schemes
+            - from: controller.http_client.ssrf.max_redirects
+              to: controller.http_client.destination_guard.max_redirects
+            - from: policy_engine.http_client.ssrf.enabled
+              to: policy_engine.http_client.destination_guard.enabled
+            - from: policy_engine.http_client.ssrf.preset
+              to: policy_engine.http_client.destination_guard.preset
+            - from: policy_engine.http_client.ssrf.allowed_schemes
+              to: policy_engine.http_client.destination_guard.allowed_schemes
+            - from: policy_engine.http_client.ssrf.max_redirects
+              to: policy_engine.http_client.destination_guard.max_redirects
+          action: |
+            rename - ssrf becomes destination_guard, under both controller and
+            policy_engine. Every key keeps its name and value. The old name still loads
+            with a warning, and setting both at once is an error, so rename rather than
+            copy.
+
+              [controller.http_client.destination_guard]
+              enabled = false
+              preset = "standard"
+              allowed_schemes = ["http", "https"]
+              max_redirects = 5
+
+              [policy_engine.http_client.destination_guard]
+              enabled = false
+              preset = "standard"
+              allowed_schemes = ["http", "https"]
+              max_redirects = 5
+
+            Helm: both blocks under gateway.config_toml.
