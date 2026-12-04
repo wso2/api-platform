@@ -405,11 +405,12 @@ Feature: Sandbox routing
     And the JSON response field "path" should be "/whoami"
 
     # The sandbox route names a Backend that doesn't exist, so it fails closed with the generic 503.
+    # The sandbox upstream is delivered separately from the main route, so poll for that answer.
     When I clear all headers
     And I set request host to "${CTX:sandboxHost14b}"
-    And I send a "GET" request to "${CTX:apiContext14b}/v1.0/whoami"
-    Then the response status code should be 503
-    And the response body should contain "The request could not be processed."
+    And I send a "GET" request to "${CTX:apiContext14b}/v1.0/whoami" until status 503 and the response body contains "The request could not be processed." with body:
+      """
+      """
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
