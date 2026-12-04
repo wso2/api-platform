@@ -104,7 +104,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A templated Backend reaches the host each request's key expands to"
   - id: GWBE-009
-    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message before any DNS lookup, a request whose key expands it to env-missing.testbench, which doesn't resolve, gets the router's 503 DNS resolution failure with no address counted as dropped, and a request whose key expands it to env-dev.testbench gets the same 503 without reaching the backend, with the router counting the private address its DNS cache dropped (dns_address_filter_out)."
+    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message before any DNS lookup, a request whose key expands it to env-missing.testbench, which doesn't resolve, gets the router's 503 DNS resolution failure with no address counted as dropped, and a request whose key expands it to env-dev.testbench gets the same 503 without reaching the backend, with the router counting the private address its DNS cache dropped (dns_address_filter_out); on a gateway that allows private networks, the same Backend, API and request reach env-dev.testbench with 200."
     priority: P0
     ui:
       status: exempt
@@ -114,6 +114,8 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/backend_templated_access_control.feature
           scenario: "A templated Backend is refused by host when saved and by address when a request resolves it"
+        - feature: suites/it/features/gateway/core/backend_management.feature
+          scenario: "Where private networks are allowed, the same templated Backend request reaches the host its key expands to"
   - id: GWBE-010
     title: "Deploy an API whose upstream.main.ref names a Backend that does not exist; the deploy succeeds with a BACKEND_NOT_FOUND warning for spec.upstream.main.ref and requests get 503 with the generic message; once a Backend with no base path is created, requests reach it with the API-relative path; deleting the Backend gets 409 naming the API and spec.upstream.main.ref, and after the API is deleted the Backend is deleted with 200."
     priority: P0
