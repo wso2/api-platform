@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package gatewayclient
@@ -27,6 +28,13 @@ import (
 	"time"
 )
 
+// SubscriptionPlanCondition mirrors the management-API SubscriptionPlanCondition.
+type SubscriptionPlanCondition struct {
+	Id     string          `json:"id,omitempty"`
+	Type   string          `json:"type"`
+	Params json.RawMessage `json:"params"`
+}
+
 // SubscriptionPlanCreatePayload mirrors the management-API
 // SubscriptionPlanCreateRequest. Pointer fields are omitted when nil so the
 // gateway-controller fills in defaults.
@@ -38,6 +46,8 @@ type SubscriptionPlanCreatePayload struct {
 	StopOnQuotaReach   *bool      `json:"stopOnQuotaReach,omitempty"`
 	ThrottleLimitCount *int64     `json:"throttleLimitCount,omitempty"`
 	ThrottleLimitUnit  *string    `json:"throttleLimitUnit,omitempty"`
+
+	Conditions []SubscriptionPlanCondition `json:"conditions,omitempty"`
 }
 
 // SubscriptionPlanUpdatePayload mirrors SubscriptionPlanUpdateRequest.
@@ -49,6 +59,10 @@ type SubscriptionPlanUpdatePayload struct {
 	StopOnQuotaReach   *bool      `json:"stopOnQuotaReach,omitempty"`
 	ThrottleLimitCount *int64     `json:"throttleLimitCount,omitempty"`
 	ThrottleLimitUnit  *string    `json:"throttleLimitUnit,omitempty"`
+
+	// Conditions replaces the plan's conditions when non-nil; an empty list
+	// removes them all.
+	Conditions *[]SubscriptionPlanCondition `json:"conditions,omitempty"`
 }
 
 // SubscriptionPlanResponse captures the gateway-issued fields returned from
@@ -57,6 +71,9 @@ type SubscriptionPlanResponse struct {
 	Id        string `json:"id"`
 	PlanName  string `json:"planName"`
 	GatewayId string `json:"gatewayId"`
+	// ConditionCount is how many conditions the gateway reports for the plan. A gateway that
+	// predates subscription plan conditions ignores them and reports none.
+	ConditionCount int `json:"-"`
 }
 
 func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanResponse, error) {
@@ -65,6 +82,8 @@ func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanRespon
 		PlanId    string `json:"planId"`
 		PlanName  string `json:"planName"`
 		GatewayId string `json:"gatewayId"`
+		// Conditions is decoded loosely: only how many there are matters here.
+		Conditions []json.RawMessage `json:"conditions"`
 	}
 	if err := json.Unmarshal(respBody, &aux); err != nil {
 		return SubscriptionPlanResponse{}, err
@@ -74,9 +93,10 @@ func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanRespon
 		id = strings.TrimSpace(aux.PlanId)
 	}
 	return SubscriptionPlanResponse{
-		Id:        id,
-		PlanName:  aux.PlanName,
-		GatewayId: aux.GatewayId,
+		Id:             id,
+		PlanName:       aux.PlanName,
+		GatewayId:      aux.GatewayId,
+		ConditionCount: len(aux.Conditions),
 	}, nil
 }
 
