@@ -24,6 +24,16 @@ fi
 
 mkdir -p "$OUTDIR"
 
+# Every write below goes through `>` or `sed -i`, and both follow a symbolic
+# link: a link planted in OUTDIR under a generated name would have its section
+# written wherever the link points. Refuse rather than follow.
+refuse_symlink() {
+  if [[ -L "$1" ]]; then
+    echo "Error: $1 is a symbolic link; refusing to write through it" >&2
+    exit 1
+  fi
+}
+
 total_lines=$(wc -l < "$INPUT")
 
 # --- Find all top-level heading line numbers ---
@@ -96,6 +106,8 @@ for ((i = 0; i < num_sections; i++)); do
       schemas_file="$filename"
     fi
 
+    refuse_symlink "$OUTDIR/$filename"
+
     # Skip protected files that already exist
     is_protected=false
     for protected in "${PROTECTED_FILES[@]}"; do
@@ -124,6 +136,7 @@ if [[ -n "$schemas_file" ]]; then
     [[ "$f" == "$schemas_file" ]] && continue
 
     filepath="$OUTDIR/$f"
+    refuse_symlink "$filepath"
     # (#schemaXXX) -> (schemas_file#schemaXXX)
     # macOS sed requires an explicit backup suffix with -i; use .bak then remove (portable with GNU sed).
     sed -i.bak -E "s|\(#(schema[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$filepath" && rm -f "${filepath}.bak"
@@ -133,6 +146,7 @@ if [[ -n "$schemas_file" ]]; then
 fi
 
 # --- Build README.md ---
+refuse_symlink "$OUTDIR/README.md"
 {
   echo "$intro_content"
   echo ""
@@ -161,6 +175,7 @@ fi
 # Also rewrite schema refs in README.md
 if [[ -n "$schemas_file" ]]; then
   readme_path="$OUTDIR/README.md"
+  refuse_symlink "$readme_path"
   sed -i.bak -E "s|\(#(schema[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$readme_path" && rm -f "${readme_path}.bak"
   sed -i.bak -E "s|\(#(tocS_[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$readme_path" && rm -f "${readme_path}.bak"
 fi
