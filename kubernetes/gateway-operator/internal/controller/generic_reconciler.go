@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"log/slog"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,6 +51,9 @@ const (
 	ResourceStatusProcessing ResourceTrackingStatus = "Processing"
 	ResourceStatusRetrying   ResourceTrackingStatus = "Retrying"
 	ResourceStatusDeployed   ResourceTrackingStatus = "Deployed"
+	// ResourceStatusFailed is a terminal failure at the entry's generation. A status
+	// that does not show it yet gets FailedCondition, never a success.
+	ResourceStatusFailed ResourceTrackingStatus = "Failed"
 )
 
 // ResourceTrackingEntry mirrors APITrackingEntry but is decoupled from the
@@ -69,6 +73,22 @@ type ResourceTrackingEntry struct {
 	// so a failed Status().Update does not strand the tracker on Deployed with
 	// stale observedGeneration (see decideAndProcess + handleDeploymentSuccess).
 	GatewayDeploySucceeded bool
+	// CertificatesObserved is the state of the certificates the resource names when
+	// the latest deployment attempt called the gateway (certificateDependent adapters).
+	CertificatesObserved certificateObservation
+	// ExternalDepsObserved is the external-dependency fingerprint when the latest
+	// deployment attempt called the gateway (externalDepsObserver adapters).
+	ExternalDepsObserved externalDepsObservation
+	// FailedCondition is the Programmed condition of a Failed entry, written again
+	// while the status does not show it.
+	FailedCondition *metav1.Condition
+}
+
+// externalDepsObservation is an externalDepsObserver fingerprint taken by a
+// deployment attempt. Recorded is false until one is taken.
+type externalDepsObservation struct {
+	Recorded    bool
+	Fingerprint string
 }
 
 // ResourceTracker is the shared in-memory tracker used by the generic
@@ -119,8 +139,9 @@ type DeployResult struct {
 	Id string
 	// Fingerprint is the external-dependency fingerprint captured at deploy time.
 	// When non-empty it is stored on the tracking entry and forwarded to
-	// onExternalDepsApplied so the annotation reflects the exact state deployed
-	// rather than a re-computed (potentially racy) value.
+	// onExternalDepsApplied, and written to status for a deployedContentRecorder,
+	// so the record reflects the exact state deployed rather than a re-computed
+	// (potentially racy) value.
 	Fingerprint string
 }
 
@@ -174,6 +195,22 @@ type GenericReconciler struct {
 	Config  *config.OperatorConfig
 	Logger  *slog.Logger
 	Tracker *ResourceTracker
+	// Recorder emits Kubernetes Events; nil emits none.
+	Recorder record.EventRecorder
+}
+
+// bindEventRecorder gives the reconciler mgr's event recorder unless it has one.
+func (r *GenericReconciler) bindEventRecorder(mgr ctrl.Manager) {
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorderFor("gateway-operator")
+	}
+}
+
+// finalizerPatch patches only metadata.finalizers. A full Update would write back
+// the whole object as this build's Go types see it, dropping any spec field a newer
+// CRD added. The optimistic lock keeps a concurrent finalizer change from being lost.
+func finalizerPatch(base client.Object) client.Patch {
+	return client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
 }
 
 // trackingKey is the per-CR key used in ResourceTracker.
@@ -210,8 +247,9 @@ func (r *GenericReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	if !controllerutil.ContainsFinalizer(obj, r.Adapter.FinalizerName()) {
+		base := obj.DeepCopyObject().(client.Object)
 		controllerutil.AddFinalizer(obj, r.Adapter.FinalizerName())
-		if err := r.Update(ctx, obj); err != nil {
+		if err := r.Patch(ctx, obj, finalizerPatch(base)); err != nil {
 			log.Error("failed to add finalizer", slog.Any("error", err))
 			return ctrl.Result{}, err
 		}
@@ -241,6 +279,24 @@ type externalDepsDrifter interface {
 	// is the value returned by Deploy so the annotation is set to the exact
 	// state that was deployed, avoiding a racy re-computation.
 	onExternalDepsApplied(ctx context.Context, c client.Client, obj client.Object, fingerprint string) error
+}
+
+// externalDepsObserver is implemented by adapters whose deployment can fail on an
+// external dependency, such as a Secret created after the resource, that a later
+// change fixes without a metadata.generation bump.
+type externalDepsObserver interface {
+	// observeExternalDeps fingerprints the dependencies. One that does not exist is
+	// part of the fingerprint, not an error.
+	observeExternalDeps(ctx context.Context, c client.Client, obj client.Object) (string, error)
+}
+
+// deployedContentRecorder is implemented by adapters that keep in status a fingerprint
+// of what the gateway accepted (DeployResult.Fingerprint). It is written in the same
+// status update as status.id, so a failed write or a restart cannot leave one without
+// the other.
+type deployedContentRecorder interface {
+	// recordDeployedContent sets fingerprint on obj's status, reporting whether it changed.
+	recordDeployedContent(obj client.Object, fingerprint string) bool
 }
 
 func deploymentAlreadySyncedToGeneration(status *apiv1.ResourceStatus, generation int64) bool {
@@ -311,6 +367,52 @@ func (r *GenericReconciler) decideAndProcess(
 		return ctrl.Result{}, nil
 	}
 
+	// A deployment the gateway rejected because a certificate the resource names was
+	// not uploaded yet is retried once such a certificate is uploaded or replaced.
+	if dep, ok := r.Adapter.(certificateDependent); ok && deployRejectedAt(r.Adapter.GetStatus(obj).Conditions, crGeneration) {
+		var observed certificateObservation
+		if hasEntry && entry != nil && entry.Generation == crGeneration {
+			observed = entry.CertificatesObserved
+		}
+		if certificatesChangedSinceFailure(ctx, r.Client, dep.certificateRefs(obj), observed, r.Adapter.GetStatus(obj).LastUpdateTime) {
+			log.Info("a certificate this resource names was uploaded after its deployment failed; retrying deployment",
+				slog.String("name", obj.GetName()),
+				slog.Int64("generation", crGeneration))
+			retry := &ResourceTrackingEntry{Generation: crGeneration, Status: ResourceStatusRetrying,
+				CertificatesObserved: observed}
+			if hasEntry && entry != nil {
+				retry.Id = entry.Id
+			}
+			r.Tracker.Set(trackingKey, retry)
+			return r.processDeployment(ctx, obj, trackingKey, crGeneration)
+		}
+	}
+
+	// A deployment that failed on an external dependency, such as a Secret that did not
+	// exist yet, is retried once that dependency changes. Without an observation from the
+	// failed attempt (the operator restarted since), it is retried once to take one.
+	if obs, ok := r.Adapter.(externalDepsObserver); ok && deployRejectedAt(r.Adapter.GetStatus(obj).Conditions, crGeneration) {
+		retry := &ResourceTrackingEntry{Generation: crGeneration, Status: ResourceStatusRetrying}
+		if hasEntry && entry != nil && entry.Generation == crGeneration {
+			retry.ExternalDepsObserved = entry.ExternalDepsObserved
+			retry.CertificatesObserved = entry.CertificatesObserved
+		}
+		now, err := obs.observeExternalDeps(ctx, r.Client, obj)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !retry.ExternalDepsObserved.Recorded || now != retry.ExternalDepsObserved.Fingerprint {
+			log.Info("an external dependency changed after this resource failed; retrying deployment",
+				slog.String("name", obj.GetName()),
+				slog.Int64("generation", crGeneration))
+			if hasEntry && entry != nil {
+				retry.Id = entry.Id
+			}
+			r.Tracker.Set(trackingKey, retry)
+			return r.processDeployment(ctx, obj, trackingKey, crGeneration)
+		}
+	}
+
 	if crGeneration > statusObservedGen {
 		if hasEntry {
 			if entry.Generation == crGeneration {
@@ -343,6 +445,19 @@ func (r *GenericReconciler) decideAndProcess(
 						slog.String("name", obj.GetName()),
 						slog.Int64("generation", crGeneration))
 					return ctrl.Result{}, nil
+				case ResourceStatusFailed:
+					// The status does not show the failure yet: the cache still has this attempt's
+					// Pending status, or writing the failure failed. Write it rather than read
+					// Pending as a success or as work in progress.
+					if entry.FailedCondition != nil {
+						log.Info("writing failure status (tracker failed, status not yet propagated)",
+							slog.String("name", obj.GetName()),
+							slog.Int64("generation", crGeneration))
+						if err := r.updateProgrammed(ctx, obj, *entry.FailedCondition); err != nil {
+							return ctrl.Result{}, err
+						}
+					}
+					return ctrl.Result{}, nil
 				}
 			}
 			if entry.Generation < crGeneration {
@@ -374,8 +489,12 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 
 	existingEntry, hasExisting := r.Tracker.Get(trackingKey)
 	retryCount := 0
+	var previousCertificates certificateObservation
+	var previousExternalDeps externalDepsObservation
 	if hasExisting && existingEntry.Generation == generation {
 		retryCount = existingEntry.RetryCount
+		previousCertificates = existingEntry.CertificatesObserved
+		previousExternalDeps = existingEntry.ExternalDepsObserved
 		if !existingEntry.NextRetryTime.IsZero() {
 			wait := time.Until(existingEntry.NextRetryTime)
 			if wait > 0 {
@@ -389,11 +508,13 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 	}
 
 	entry := &ResourceTrackingEntry{
-		Generation: generation,
-		Status:     ResourceStatusProcessing,
-		GatewayKey: gatewayKey,
-		Id:         r.Adapter.GetStatus(obj).Id,
-		RetryCount: retryCount,
+		Generation:           generation,
+		Status:               ResourceStatusProcessing,
+		GatewayKey:           gatewayKey,
+		Id:                   r.Adapter.GetStatus(obj).Id,
+		RetryCount:           retryCount,
+		CertificatesObserved: previousCertificates,
+		ExternalDepsObserved: previousExternalDeps,
 	}
 	r.Tracker.Set(trackingKey, entry)
 
@@ -403,6 +524,20 @@ func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Ob
 			return ctrl.Result{}, err
 		}
 	}
+
+	// Dependencies are observed right before the call, so one that changes while this
+	// attempt fails still triggers a retry afterwards. Until then the entry keeps the
+	// previous attempt's observation, so a failed initial status write loses no change.
+	observed := *entry
+	if dep, ok := r.Adapter.(certificateDependent); ok {
+		observed.CertificatesObserved = observeCertificates(ctx, r.Client, dep.certificateRefs(obj))
+	}
+	if obs, ok := r.Adapter.(externalDepsObserver); ok {
+		fp, err := obs.observeExternalDeps(ctx, r.Client, obj)
+		observed.ExternalDepsObserved = externalDepsObservation{Recorded: err == nil, Fingerprint: fp}
+	}
+	entry = &observed
+	r.Tracker.Set(trackingKey, entry)
 
 	authFn := r.buildAuthFn(gateway)
 	endpoint := gateway.GetGatewayServiceEndpoint()
@@ -488,14 +623,20 @@ func (r *GenericReconciler) handleDeploymentSuccess(ctx context.Context, obj cli
 	log := r.Logger.With(slog.String("controller", r.Adapter.Kind()), slog.String("name", obj.GetName()))
 	log.Info("deployment succeeded", slog.String("gateway", gatewayKey))
 
-	if err := r.updateProgrammed(ctx, obj, metav1.Condition{
+	// The id and fingerprint come from the entry: when this write is retried by a later
+	// reconcile, obj was read before the deploy and has neither.
+	id := entry.Id
+	if id == "" {
+		id = r.Adapter.GetStatus(obj).Id
+	}
+	if err := r.updateStatus(ctx, obj, metav1.Condition{
 		Type:               apiv1.ConditionProgrammed,
 		Status:             metav1.ConditionTrue,
 		ObservedGeneration: entry.Generation,
 		Reason:             apiv1.ReasonProgrammed,
 		Message:            fmt.Sprintf("Successfully deployed to gateway %s", gatewayKey),
 		LastTransitionTime: metav1.Now(),
-	}); err != nil {
+	}, id, entry.Fingerprint); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -538,20 +679,14 @@ func (r *GenericReconciler) handleRetryableError(ctx context.Context, obj client
 			slog.Any("error", err.Err),
 			slog.Int("retryCount", entry.RetryCount),
 			slog.Int("maxRetries", maxRetries))
-		if updateErr := r.updateProgrammed(ctx, obj, metav1.Condition{
+		return r.recordTerminalFailure(ctx, obj, trackingKey, entry, metav1.Condition{
 			Type:               apiv1.ConditionProgrammed,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: entry.Generation,
 			Reason:             apiv1.ReasonDeploymentFailed,
 			Message:            fmt.Sprintf("Max retries (%d) exceeded. Last error: %s", maxRetries, err.Error()),
 			LastTransitionTime: metav1.Now(),
-		}); updateErr != nil {
-			return ctrl.Result{}, updateErr
-		}
-		entry.Status = ResourceStatusDeployed
-		entry.GatewayDeploySucceeded = false
-		r.Tracker.Set(trackingKey, entry)
-		return ctrl.Result{}, nil
+		})
 	}
 
 	backoff := r.calculateBackoff(entry.RetryCount)
@@ -563,6 +698,9 @@ func (r *GenericReconciler) handleRetryableError(ctx context.Context, obj client
 		slog.Duration("nextRetryIn", backoff),
 		slog.String("error", err.Error()))
 
+	// Recorded before the status write, so a failed write still leaves a retry due.
+	entry.Status = ResourceStatusRetrying
+	r.Tracker.Set(trackingKey, entry)
 	if updateErr := r.updateProgrammed(ctx, obj, metav1.Condition{
 		Type:               apiv1.ConditionProgrammed,
 		Status:             metav1.ConditionFalse,
@@ -573,10 +711,6 @@ func (r *GenericReconciler) handleRetryableError(ctx context.Context, obj client
 	}); updateErr != nil {
 		return ctrl.Result{}, updateErr
 	}
-
-	entry.Status = ResourceStatusRetrying
-	entry.GatewayDeploySucceeded = false
-	r.Tracker.Set(trackingKey, entry)
 	return ctrl.Result{RequeueAfter: backoff}, nil
 }
 
@@ -586,27 +720,31 @@ func (r *GenericReconciler) handleNonRetryableError(ctx context.Context, obj cli
 		slog.Any("error", err.Err),
 		slog.Int("statusCode", err.StatusCode))
 
-	entry.GatewayDeploySucceeded = false
-
 	reason := apiv1.ReasonDeploymentFailed
 	if err.StatusCode == http.StatusBadRequest || err.StatusCode == http.StatusUnprocessableEntity {
 		reason = apiv1.ReasonInvalid
 	}
-
-	if updateErr := r.updateProgrammed(ctx, obj, metav1.Condition{
+	return r.recordTerminalFailure(ctx, obj, trackingKey, entry, metav1.Condition{
 		Type:               apiv1.ConditionProgrammed,
 		Status:             metav1.ConditionFalse,
 		ObservedGeneration: entry.Generation,
 		Reason:             reason,
 		Message:            fmt.Sprintf("Deployment failed: %s", err.Error()),
 		LastTransitionTime: metav1.Now(),
-	}); updateErr != nil {
-		return ctrl.Result{}, updateErr
-	}
+	})
+}
 
-	entry.Status = ResourceStatusDeployed
+// recordTerminalFailure marks the entry Failed before writing cond, so a status write
+// that fails is written again by the next reconcile instead of leaving the resource
+// looking in progress.
+func (r *GenericReconciler) recordTerminalFailure(ctx context.Context, obj client.Object, trackingKey string, entry *ResourceTrackingEntry, cond metav1.Condition) (ctrl.Result, error) {
+	entry.Status = ResourceStatusFailed
 	entry.GatewayDeploySucceeded = false
+	entry.FailedCondition = &cond
 	r.Tracker.Set(trackingKey, entry)
+	if err := r.updateProgrammed(ctx, obj, cond); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -643,21 +781,30 @@ func (r *GenericReconciler) calculateBackoff(retryCount int) time.Duration {
 	return backoff
 }
 
-// updateProgrammed updates the Programmed condition on a fresh copy of the
-// CR (mirrors RestApiReconciler.updateProgrammedCondition). It also
-// persists Status.Id changes set by the adapter on the in-memory object.
+// updateProgrammed writes cond (the Programmed condition, or another type such as
+// DeletionBlocked) on a fresh copy of the CR (mirrors
+// RestApiReconciler.updateProgrammedCondition). It also persists Status.Id changes
+// set by the adapter on the in-memory object.
 func (r *GenericReconciler) updateProgrammed(ctx context.Context, obj client.Object, cond metav1.Condition) error {
+	return r.updateStatus(ctx, obj, cond, r.Adapter.GetStatus(obj).Id, "")
+}
+
+// updateStatus writes cond, id and, for a deployedContentRecorder, fingerprint in one
+// status update on a fresh copy of the CR. An empty id or fingerprint is left as stored.
+func (r *GenericReconciler) updateStatus(ctx context.Context, obj client.Object, cond metav1.Condition, id, fingerprint string) error {
 	latest := r.Adapter.NewObject()
 	if err := r.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, latest); err != nil {
 		return err
 	}
-
-	desiredStatus := r.Adapter.GetStatus(obj)
 	latestStatus := r.Adapter.GetStatus(latest)
 
-	// Detect whether we need to carry over the gateway-issued id (must not
-	// mutate latestStatus.Id before the no-op check, or we skip persisting it).
-	idChanged := desiredStatus.Id != "" && latestStatus.Id != desiredStatus.Id
+	changed := id != "" && latestStatus.Id != id
+	if changed {
+		latestStatus.Id = id
+	}
+	if rec, ok := r.Adapter.(deployedContentRecorder); ok && fingerprint != "" {
+		changed = rec.recordDeployedContent(latest, fingerprint) || changed
+	}
 
 	existing := meta.FindStatusCondition(latestStatus.Conditions, cond.Type)
 	if existing != nil {
@@ -665,16 +812,12 @@ func (r *GenericReconciler) updateProgrammed(ctx context.Context, obj client.Obj
 			existing.Reason == cond.Reason &&
 			existing.ObservedGeneration == cond.ObservedGeneration &&
 			existing.Message == cond.Message &&
-			!idChanged {
+			!changed {
 			return nil
 		}
 		if existing.Status == cond.Status {
 			cond.LastTransitionTime = existing.LastTransitionTime
 		}
-	}
-
-	if idChanged {
-		latestStatus.Id = desiredStatus.Id
 	}
 
 	meta.SetStatusCondition(&latestStatus.Conditions, cond)
@@ -693,13 +836,15 @@ func (r *GenericReconciler) reconcileDeletion(ctx context.Context, obj client.Ob
 
 	if err := r.cleanupAllGateways(ctx, obj); err != nil {
 		log.Error("failed to clean up deployments", slog.Any("error", err))
+		r.reportDeletionBlocked(ctx, obj, err)
 		return ctrl.Result{}, err
 	}
 
 	r.Tracker.Delete(r.trackingKey(ctrl.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}}))
 
+	base := obj.DeepCopyObject().(client.Object)
 	controllerutil.RemoveFinalizer(obj, r.Adapter.FinalizerName())
-	if err := r.Update(ctx, obj); err != nil {
+	if err := r.Patch(ctx, obj, finalizerPatch(base)); err != nil {
 		log.Error("failed to remove finalizer", slog.Any("error", err))
 		return ctrl.Result{}, err
 	}
