@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -412,8 +412,7 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// resolveAPIIDByHandle resolves an API identifier (deployment ID or handle) to the internal deployment ID.
-// It first attempts a direct ID lookup; if that fails, it falls back to handle-based resolution.
+// resolveAPIIDByHandle resolves a REST API or MCP proxy ID or handle to its internal deployment ID.
 // Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
 func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request, handle string, log *slog.Logger) (string, error) {
 	// First, try treating the input as a deployment ID.
@@ -430,27 +429,40 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 			return "", fmt.Errorf("database error")
 		}
 	} else if cfgByID != nil {
-		if cfgByID.Kind != string(api.RestAPIKindRestApi) {
-			log.Warn("Configuration is not a REST API",
+		if !models.TakesSubscriptions(cfgByID.Kind) {
+			log.Warn("Configuration is not a REST API or MCP proxy",
 				slog.String("id", handle),
 				slog.String("kind", cfgByID.Kind))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API", handle),
+				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
 			})
 			return "", fmt.Errorf("invalid api kind")
 		}
 		return cfgByID.UUID, nil
 	}
 
-	// Fallback: resolve by handle (metadata.name)
+	// Fallback: resolve by handle (metadata.name). A REST API and an MCP proxy may share a handle;
+	// then the handle can't say which is meant, and the ID must be used.
 	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
+	mcpCfg, mcpErr := s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
+	switch {
+	case err == nil && cfg != nil && mcpErr == nil && mcpCfg != nil:
+		log.Warn("Handle names both a REST API and an MCP proxy", slog.String("handle", handle))
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Status:  "error",
+			Message: fmt.Sprintf("'%s' is the handle of both a REST API and an MCP proxy; use its ID instead", handle),
+		})
+		return "", fmt.Errorf("ambiguous handle")
+	case storage.IsNotFoundError(err):
+		cfg, err = mcpCfg, mcpErr
+	}
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("RestAPI with identifier '%s' not found", handle),
+				Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
 			})
 			return "", fmt.Errorf("api not found")
 		}
@@ -467,7 +479,7 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("RestAPI with identifier '%s' not found", handle),
+			Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
 		})
 		return "", fmt.Errorf("api not found")
 	}

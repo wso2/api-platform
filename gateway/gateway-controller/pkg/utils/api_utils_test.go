@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -742,6 +742,29 @@ func TestAPIUtilsService_FetchAPIKeysByKind_WebSubAPI(t *testing.T) {
 		assert.Equal(t, "api-1", keys[0].ArtifactUUID)
 		assert.Equal(t, "abc123", keys[0].APIKey)
 	}
+}
+
+// The bulk sync of subscription plans keeps each plan's conditions as the control plane sends them,
+// a tool-call-count condition among them.
+func TestAPIUtilsService_FetchSubscriptionPlans_KeepsConditions(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/subscription-plans", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"plan-mcp","planName":"Agents","status":"ACTIVE","stopOnQuotaReach":true,
+			"conditions":[{"id":"tool-calls","type":"tool-call-count","params":{"limits":[{"count":500,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}]}]`))
+	}))
+	defer server.Close()
+
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}, testHTTPClient(), logger)
+	plans, err := svc.FetchSubscriptionPlans()
+	require.NoError(t, err)
+	require.Len(t, plans, 1)
+	require.Len(t, plans[0].Conditions, 1)
+	assert.Equal(t, "tool-calls", plans[0].Conditions[0].ID)
+	assert.Equal(t, models.ConditionTypeToolCallCount, plans[0].Conditions[0].Type)
+	assert.JSONEq(t, `{"limits":[{"count":500,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}`, string(plans[0].Conditions[0].Params))
 }
 
 func TestAPIUtilsService_ExtractDeploymentsFromBatchZip(t *testing.T) {

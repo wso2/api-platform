@@ -14,3 +14,6 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: ADD COLUMN IF NOT EXISTS, CREATE ... IF NOT EXISTS.
+
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS conditions TEXT;

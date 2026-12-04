@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -970,7 +970,7 @@ func TestSQLite_RepairsVersion6DatabaseWithoutGraphQLAPIs(t *testing.T) {
 		`ALTER TABLE certificates ADD COLUMN match_json TEXT`,
 		`ALTER TABLE certificates ADD COLUMN private_key_ciphertext TEXT`,
 		`ALTER TABLE certificates ADD COLUMN key_algorithm TEXT`,
-		fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion),
+		fmt.Sprintf("PRAGMA user_version = %d", conditionsSchemaVersion),
 	} {
 		_, err = rawDB.Exec(statement)
 		assert.NilError(t, err)

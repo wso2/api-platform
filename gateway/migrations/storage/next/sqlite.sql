@@ -14,3 +14,6 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.
+
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+ALTER TABLE subscription_plans ADD COLUMN conditions TEXT;
