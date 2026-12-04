@@ -304,6 +304,9 @@ func (s *Steps) registerSecretSteps(sc stepRegistrar) {
 	for _, step := range s.publicationStepDefinitions() {
 		sc.Step(step.pattern, step.handler)
 	}
+	for _, step := range s.planStepDefinitions() {
+		sc.Step(step.pattern, step.handler)
+	}
 }
 
 // RegisterDeleters installs cloud-target cleanup handlers for a block containing cloud-console.

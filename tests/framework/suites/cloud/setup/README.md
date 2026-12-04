@@ -38,7 +38,7 @@ named with the prefix `apip-test-`:
 | Project | Runners |
 |---|---|
 | `apip-test-project-1` | `apip-basic` (with the GraphQL features), `apip-deploy`, `apip-gateway`, `apip-gateway-config`, `apip-secrets`, `apip-self-hosted-gateway-runtime` |
-| `apip-test-project-2` | every other runner: `apip-auth`, `apip-self-hosted-gateway`, `apip-promotion`, `apip-portal` (and `apip-project`) |
+| `apip-test-project-2` | every other runner: `apip-auth`, `apip-self-hosted-gateway`, `apip-promotion`, `apip-portal`, `apip-subscription-plans` (and `apip-project`) |
 
 A scenario works in the project of its feature file (one feature file is one runner). The default
 gateway of a project is in a first stage of that project's pipeline, an environment no promotion
