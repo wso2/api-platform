@@ -15,6 +15,10 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
       control-plane: controller-manager
   replicas: {{ .Values.replicaCount }}
+  {{- with include "gateway-operator.strategy" . }}
+  strategy:
+    {{- . | nindent 4 }}
+  {{- end }}
   template:
     metadata:
       annotations:
@@ -40,6 +44,12 @@ spec:
       {{- end }}
       {{- end }}
       serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      {{- end }}
+      {{- with include "gateway-operator.dnsPolicy" . }}
+      dnsPolicy: {{ . }}
+      {{- end }}
       terminationGracePeriodSeconds: 10
       containers:
         - name: manager
@@ -59,7 +69,7 @@ spec:
             - "--log"
             - --
             - --leader-elect
-            - --health-probe-bind-address=:8081
+            - --health-probe-bind-address=:{{ include "gateway-operator.healthProbePort" . }}
             - --metrics-bind-address=0
             {{- include "gateway-operator.conversionWebhookArgs" . | nindent 12 }}
           {{ else }}
@@ -67,13 +77,18 @@ spec:
             - /manager
           args:
             - --leader-elect
-            - --health-probe-bind-address=:8081
+            - --health-probe-bind-address=:{{ include "gateway-operator.healthProbePort" . }}
             - --metrics-bind-address=0
             {{- include "gateway-operator.conversionWebhookArgs" . | nindent 12 }}
           {{ end }}
           ports:
             - name: webhook-server
               containerPort: {{ include "gateway-operator.conversionWebhookPort" . }}
+              protocol: TCP
+            # Declared so that, on hostNetwork, the scheduler treats it as a host port
+            # and never puts two operator pods on the same node.
+            - name: health
+              containerPort: {{ include "gateway-operator.healthProbePort" . }}
               protocol: TCP
           env:
             # The conversion webhook keeps its certificate Secret and points the
@@ -104,7 +119,7 @@ spec:
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 8081
+              port: health
             initialDelaySeconds: 15
             periodSeconds: 20
           # Probed often: the conversion webhook Service only routes to ready pods, so
@@ -113,7 +128,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /readyz
-              port: 8081
+              port: health
             initialDelaySeconds: 1
             periodSeconds: 2
           {{- with .Values.securityContext }}

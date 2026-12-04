@@ -54,6 +54,10 @@ helm install apip-operator oci://ghcr.io/wso2/api-platform/helm-charts/gateway-o
 | `conversionWebhook.port` | Container port of the APIGateway conversion webhook (the `<fullname>-webhook` Service exposes it on 443) | `9443` |
 | `conversionWebhook.maxRequestBytes` | Largest conversion request body accepted, in bytes (a list through `v1alpha1`/`v2alpha1` converts every object in one request) | `67108864` |
 | `conversionWebhook.pqcKeyExchange` | Prefer the hybrid post-quantum `X25519MLKEM768` TLS key exchange on the webhook; classical groups stay as fallback | `true` |
+| `hostNetwork` | Run the operator in the node's network namespace, for clusters where the API server cannot reach pod IPs (for example EKS with an overlay CNI) and so cannot call the conversion webhook. `conversionWebhook.port` and `healthProbe.port` are then bound on the node, and rollouts stop an old pod before starting its replacement (see `strategy`), so with `replicaCount: 1` the operator and its conversion webhook are briefly unavailable on each rollout | `false` |
+| `dnsPolicy` | Pod DNS policy. Empty: `ClusterFirstWithHostNet` when `hostNetwork` is `true`, otherwise the cluster default | `""` |
+| `strategy` | Deployment strategy. Empty: `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` when `hostNetwork` is `true` (a replacement pod cannot start on a node whose operator pod still holds the host ports), otherwise the Kubernetes default | `{}` |
+| `healthProbe.port` | Port of the operator's `/healthz` and `/readyz` probes | `8081` |
 | `watchNamespaces` | Namespaces to watch (cluster-wide if empty) | `[]` |
 | `image.repository` | Operator image repository | `ghcr.io/wso2/api-platform/gateway-operator` |
 | `image.tag` | Operator image tag | `0.13.0` |
