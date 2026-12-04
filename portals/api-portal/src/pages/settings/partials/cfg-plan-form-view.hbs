@@ -1,0 +1,43 @@
+<!--
+  ~ Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+  ~
+  ~ Choreo Labs licenses this file to you under the Apache License,
+  ~ Version 2.0 (the "License"); you may not use this file except
+  ~ in compliance with the License.
+  ~ You may obtain a copy of the License at
+  ~
+  ~ http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing,
+  ~ software distributed under the License is distributed on an
+  ~ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  ~ KIND, either express or implied.  See the License for the
+  ~ specific language governing permissions and limitations
+  ~ under the License.
+  -->
+
+      <!-- ══ Add / Edit subscription plan (inline view) ══ -->
+      <!-- Sibling of #pln-list-view inside the Subscription Plans panel; plan-editor.js swaps which
+           of the two is displayed, as the Webhooks panel does. -->
+      <div id="pln-form-view" style="display:none;">
+        <a href="#" class="cfg-wizard-back" id="pln-form-back">
+          <i class="bi bi-arrow-left"></i> Back to subscription plans
+        </a>
+        <div class="cfg-panel-header">
+          <div>
+            <h2 class="cfg-panel-title" id="pln-form-title">Add subscription plan</h2>
+            <p class="cfg-panel-desc">Set the conditions subscribers get on each API and MCP server that offers this plan, and what it costs.</p>
+          </div>
+        </div>
+
+        <div class="pln-layout">
+          <div class="pln-main" id="pol-form">
+            {{> cfg-plan-form}}
+            <div class="pln-actions">
+              <button type="button" class="cfg-btn-secondary" id="pol-cancel">Cancel</button>
+              <button type="button" class="cfg-btn-primary" id="pol-save">Add plan</button>
+            </div>
+          </div>
+
+        </div>
+      </div>

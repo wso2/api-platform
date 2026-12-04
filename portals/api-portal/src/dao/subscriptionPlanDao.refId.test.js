@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 /*
@@ -31,6 +32,7 @@ const path = require('node:path');
 const PATHS = {
     driver: path.resolve(__dirname, '../db/driver.js'),
     orgContext: path.resolve(__dirname, '../utils/orgContext.js'),
+    logger: path.resolve(__dirname, '../config/logger.js'),
     dao: path.resolve(__dirname, './subscriptionPlanDao.js'),
 };
 
@@ -38,11 +40,14 @@ function loadDao(statements) {
     const stubs = {
         driver: {
             execute: async (sql, params) => { statements.push({ sql, params }); return { rowCount: 1 }; },
-            // create/update re-read the plan; the shape is irrelevant here.
-            queryOne: async () => null,
+            // The plan tables exist; create/update re-read the plan, whose shape is irrelevant here.
+            queryOne: async (sql) => (/sqlite_master/.test(sql) ? { found: 1 } : null),
             query: async () => [],
+            getDialect: () => 'sqlite',
+            binaryParam: (value) => value,
         },
         orgContext: { getPortalId: () => 'portal-a' },
+        logger: { warn() {}, info() {}, error() {}, debug() {} },
     };
     for (const [k, exports] of Object.entries(stubs)) {
         require.cache[PATHS[k]] = { id: PATHS[k], filename: PATHS[k], loaded: true, exports };

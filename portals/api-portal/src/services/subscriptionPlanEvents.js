@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 /*
@@ -44,7 +45,7 @@ function platformHandle(plan) {
 }
 
 function buildPlanPayload(plan) {
-    return {
+    const payload = {
         handle: platformHandle(plan),
         display_name: plan.display_name,
         description: plan.description || null,
@@ -55,6 +56,11 @@ function buildPlanPayload(plan) {
             time_amount: Number(l.time_amount) || 1,
         })),
     };
+    // Left out when the plan wasn't loaded with its conditions: the Platform API then reads the limits.
+    if (plan.conditions) {
+        payload.conditions = plan.conditions.map((c) => ({ id: c.id, type: c.type, params: c.params }));
+    }
+    return payload;
 }
 
 /** A paid plan's pricing (planPricingDao row) as the plan events carry it; null for a free plan. */

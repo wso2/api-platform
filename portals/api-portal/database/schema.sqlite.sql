@@ -1,6 +1,6 @@
--- Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+-- Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 --
--- WSO2 LLC. licenses this file to you under the Apache License,
+-- Choreo Labs licenses this file to you under the Apache License,
 -- Version 2.0 (the "License"); you may not use this file except
 -- in compliance with the License.
 -- You may obtain a copy of the License at
@@ -220,7 +220,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_api_tag_mappings_tag_api ON api_tag_mapping
 CREATE INDEX IF NOT EXISTS idx_api_tag_mappings_api_uuid ON api_tag_mappings(api_uuid, portal_id);
 
 -- Subscription Plans table (portal-scoped rate/billing plans)
--- Throttling limits live in subscription_plan_limits (one row per limit).
+-- A plan's limits are in subscription_plan_conditions.
 CREATE TABLE IF NOT EXISTS subscription_plans (
     uuid VARCHAR(40) NOT NULL,
     handle VARCHAR(255) NOT NULL,
@@ -234,12 +234,19 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- Set when the plan is deprecated (DELETE /subscription-plans/{planId}). A deprecated plan is kept,
+    -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
+    -- SQLite has no ADD COLUMN IF NOT EXISTS: the portal adds it at startup to a table from an earlier
+    -- release (src/db/sqliteColumns.js).
+    deprecated_at DATETIME,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_org_handle ON subscription_plans(org_uuid, handle, portal_id);
 
--- Subscription Plan Limits table (throttling limits for a plan)
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
 CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     uuid VARCHAR(40) NOT NULL,
     plan_uuid VARCHAR(40) NOT NULL,
@@ -258,6 +265,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits
     ON subscription_plan_limits(plan_uuid, limit_type, time_amount, time_unit, portal_id) WHERE time_unit IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits_null_unit
     ON subscription_plan_limits(plan_uuid, limit_type, time_amount, portal_id) WHERE time_unit IS NULL;
+
+-- Subscription Plan Conditions table: a plan's conditions in order. condition_type is request-count,
+-- tool-call-count, token-count or custom. params is JSON, for example
+-- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
+-- Replaces subscription_plan_limits. A plan with no rows here is read from that table.
+CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
+    uuid VARCHAR(40) NOT NULL,
+    plan_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    condition_id VARCHAR(63) NOT NULL,
+    condition_type VARCHAR(40) NOT NULL,
+    params BLOB NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, plan_uuid) REFERENCES subscription_plans(portal_id, uuid) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_conditions
+    ON subscription_plan_conditions(plan_uuid, condition_id, portal_id);
 
 -- API-Subscription Plan mappings (many-to-many: which plans an API offers)
 CREATE TABLE IF NOT EXISTS api_subscription_plan_mappings (

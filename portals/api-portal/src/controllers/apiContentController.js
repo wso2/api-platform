@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const { renderTemplate, renderTemplateFromAPI, isAiDisabledForPortal } = require('../utils/util');
 const { config } = require('../config/configLoader');
@@ -96,6 +97,8 @@ const loadAPIs = async (req, res, next) => {
             for (const metaData of metaDataList) {
                 const listedApiId = metaData.subscriptionPlans?.length ? await apiDao.getId(orgId, metaData.id) : null;
                 metaData.subscriptionPlanDetails = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, listedApiId);
+                // Subscriptions name the API by its uuid; the card is keyed by handle.
+                metaData.listedApiId = listedApiId;
             }
 
             // Load subscriptions for APIs with subscription plans (single call for all)
@@ -107,7 +110,7 @@ const loadAPIs = async (req, res, next) => {
                     for (const metaData of metaDataList) {
                         const hasPlans = (metaData.subscriptionPlans || []).length > 0;
                         if (hasPlans) {
-                            metaData.hasSubscription = subscribedApiIds.has(metaData.id);
+                            metaData.hasSubscription = subscribedApiIds.has(metaData.listedApiId || metaData.id);
                         }
                     }
                 } catch (err) {
@@ -251,7 +254,33 @@ const loadAPIContent = async (req, res, next) => {
                 apiId: apiId,
             });
             
-            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId);
+            // Load subscriptions for APIs with subscription plans
+            let subscriptions = [];
+            // A subscription to a plan the API still offers, deprecated or not, is shown through the plan's card.
+            const hasPlans = (metaData.subscriptionPlans || []).length > 0;
+            if (req.user && hasPlans) {
+                try {
+                    const createdBy = req.user && util.resolveActor(req);
+                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
+                    subscriptions = (localSubs || []).map(sub => ({
+                        subscriptionId: sub.uuid,
+                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
+                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
+                        policyName: sub.subscription_plan?.handle || '',
+                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
+                        status: sub.status,
+                        subscriptionToken: sub.token,
+                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
+                        customerName: null
+                    }));
+                } catch (err) {
+                    logger.warn('Failed to load subscriptions', {
+                        error: err.message, orgId, apiId
+                    });
+                }
+            }
+            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId,
+                subscriptions.map((sub) => sub.policyName));
             //check whether api content exists
             let loadDefault = false
             let apiDetails = "";
@@ -333,30 +362,6 @@ const loadAPIContent = async (req, res, next) => {
                             });
                         }
                     }
-                }
-            }
-            // Load subscriptions for APIs with subscription plans
-            let subscriptions = [];
-            const hasPlans = (subscriptionPlans || []).length > 0;
-            if (req.user && hasPlans) {
-                try {
-                    const createdBy = req.user && util.resolveActor(req);
-                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
-                    subscriptions = (localSubs || []).map(sub => ({
-                        subscriptionId: sub.uuid,
-                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
-                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
-                        policyName: sub.subscription_plan?.handle || '',
-                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
-                        status: sub.status,
-                        subscriptionToken: sub.token,
-                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
-                        customerName: null
-                    }));
-                } catch (err) {
-                    logger.warn('Failed to load subscriptions', {
-                        error: err.message, orgId, apiId
-                    });
                 }
             }
             let profile = null;

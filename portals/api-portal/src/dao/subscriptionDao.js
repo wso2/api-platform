@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 const crypto = require('crypto');
@@ -34,7 +35,8 @@ const SUBSCRIPTION_PLANS_TABLE = 'subscription_plans';
 
 // Matches the previous include's `attributes:` restriction on each association.
 const API_METADATA_COLUMNS = 'uuid, name, version, handle, ref_id, type';
-const SUBSCRIPTION_PLAN_COLUMNS = 'uuid, display_name, handle, ref_id';
+// Every column, so deprecated_at is read where the database has it (a row without it reads as current).
+const SUBSCRIPTION_PLAN_COLUMNS = '*';
 
 function encryptToken(token) {
     return subCrypto.encrypt(token);
@@ -204,7 +206,11 @@ async function get(orgId, subId, createdBy) {
     return decryptSubRecord(sub);
 }
 
-async function updateStatus(orgId, subId, status, createdBy, transaction) {
+/**
+ * Sets the subscription's status. With `createdBy`, only that user's subscription changes; without it
+ * (an admin), any in the organization. `updatedBy` defaults to `createdBy`.
+ */
+async function updateStatus(orgId, subId, status, createdBy, transaction, updatedBy = createdBy) {
     const exec = transaction || db;
     const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
     const params = [subId, orgId, getPortalId()];
@@ -214,17 +220,26 @@ async function updateStatus(orgId, subId, status, createdBy, transaction) {
     }
     const { rowCount } = await exec.execute(
         `UPDATE ${SUBSCRIPTIONS_TABLE} SET status = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
-        [status, createdBy, new Date(), ...params]
+        [status, updatedBy, new Date(), ...params]
     );
     return rowCount > 0;
 }
 
-async function updatePlan(orgId, subId, planId, updatedBy, transaction) {
+/**
+ * Moves the subscription to another plan. Only `createdBy`'s subscription moves (by default the one
+ * changing it); a null `createdBy` (an admin) moves any in the organization.
+ */
+async function updatePlan(orgId, subId, planId, updatedBy, transaction, createdBy = updatedBy) {
     const exec = transaction || db;
+    const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
+    const params = [subId, orgId, getPortalId()];
+    if (createdBy) {
+        where.push('created_by = ?');
+        params.push(createdBy);
+    }
     const { rowCount } = await exec.execute(
-        `UPDATE ${SUBSCRIPTIONS_TABLE} SET plan_uuid = ?, updated_by = ?, updated_at = ?
-         WHERE uuid = ? AND org_uuid = ? AND portal_id = ? AND created_by = ?`,
-        [planId, updatedBy, new Date(), subId, orgId, getPortalId(), updatedBy]
+        `UPDATE ${SUBSCRIPTIONS_TABLE} SET plan_uuid = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
+        [planId, updatedBy, new Date(), ...params]
     );
     return rowCount > 0;
 }

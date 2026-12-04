@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
@@ -26,6 +27,7 @@ const { buildOutboundAgents } = require('./config/httpClientOptions');
 const webhookDispatcher = require('./services/webhooks/dispatcher');
 const webhookDeliveryWorker = require('./services/webhooks/deliveryWorker');
 const db = require('./db/driver');
+const sqliteColumns = require('./db/sqliteColumns');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
@@ -147,6 +149,9 @@ async function ensureSchema() {
     for (const statement of splitSchemaStatements(schemaSql)) {
         await db.execute(statement);
     }
+    // Columns this release adds to tables a database from an earlier release already has.
+    const added = await sqliteColumns.ensureColumns(db);
+    if (added.length > 0) logger.info('Database: SQLite columns added', { columns: added });
     logger.info('Database: SQLite schema ensured ✓');
 }
 

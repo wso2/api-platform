@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const crypto = require('crypto');
 const db = require('../db/driver');
@@ -174,6 +175,7 @@ const createAPIMetadata = async (req, res) => {
         if (apiMetadata.subscriptionPlans) {
             await resolveApiSubscriptionPlans(orgId, null, apiMetadata.subscriptionPlans);
         }
+        await refuseDeprecatedPlansAdded(orgId, apiMetadata.subscriptionPlans, new Set());
         // Paid plans are created with the billing provider before anything is saved: when any part
         // fails, what was created is removed and the request fails, and the API is not created.
         const billing = await buildPaidPlans(orgId, billingApi(null, apiMetadata), apiMetadata.subscriptionPlans);
@@ -594,13 +596,17 @@ const updateAPIMetadata = async (req, res) => {
         apiMetadata.endPoints.productionURL = changeEndpoint(apiMetadata.endPoints.productionURL);
         apiMetadata.endPoints.sandboxURL = changeEndpoint(apiMetadata.endPoints.sandboxURL);
         normalizeGraphQLEndpoints(apiMetadata);
-        // The plans the update lists must exist, and the ones it removes from the API must have no
-        // subscriptions to it.
+        // The plans the update lists must exist, the ones it removes from the API must have no
+        // subscriptions to it, and a deprecated plan the API doesn't offer yet can't be added.
         let removedPlans = [];
         if (Array.isArray(apiMetadata.subscriptionPlans)) {
             await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans);
+            // A plan already offered stays even when deprecated; one added now must be current.
+            const offered = await subscriptionPlanDao.listByApi(apiId);
+            const offeredHandles = new Set(offered.map((plan) => plan.handle));
+            await refuseDeprecatedPlansAdded(orgId, apiMetadata.subscriptionPlans, offeredHandles);
             const kept = new Set(apiMetadata.subscriptionPlans.map((plan) => plan && plan.id));
-            removedPlans = (await subscriptionPlanDao.listByApi(apiId)).filter((plan) => !kept.has(plan.handle));
+            removedPlans = offered.filter((plan) => !kept.has(plan.handle));
             await refuseSubscribedPlans(orgId, apiId, removedPlans);
         }
         // Paid plans the update newly enables are created with the billing provider before anything
@@ -1291,6 +1297,7 @@ const updateSubscriptionPlan = async (req, res) => {
         let updatedPlanUuid;
         let saved;
         await db.withTransaction(async (t) => {
+            await refuseDeprecatedPlanEdit(orgId, subscriptionPlan, !echo, t);
             const { subscriptionPlanResponse, statusCode } =  await subscriptionPlanDao.put(orgId, subscriptionPlan, userId, t);
             if (statusCode === 201) checkNewPlanHandle(subscriptionPlan);
             if (subscriptionPlanResponse) {
@@ -1337,6 +1344,7 @@ const updateSubscriptionPlans = async (req, res) => {
         await db.withTransaction(async (t) => {
             for (const plan of subscriptionPlans) {
                 normalizePlanHandle(plan);
+                await refuseDeprecatedPlanEdit(orgId, plan, !echo, t);
                 const result = await subscriptionPlanDao.put(orgId, plan, userId, t);
                 if (result?.statusCode === 201) checkNewPlanHandle(plan);
                 if (!result?.subscriptionPlanResponse) {
@@ -1372,60 +1380,103 @@ const updateSubscriptionPlans = async (req, res) => {
     }
 };
 
-const PLAN_IN_USE = 'PLAN_IN_USE';
+const PLAN_DEPRECATED = 'PLAN_DEPRECATED';
+const DEPRECATED_PLAN_NOT_ADDED = 'can\'t be added to an API';
 
-/** The refusal for deleting a plan that an API offers or subscriptions use. */
-function planInUseMessage(name) {
-    return `The plan ${name} is in use and can't be deleted.`;
+/** The refusal (409 PLAN_DEPRECATED) for using a deprecated plan as `action` describes, such as "can't be edited". */
+function planDeprecatedError(plan, action) {
+    return Object.assign(
+        new CustomError(409, `The plan ${plan.display_name || plan.handle} is deprecated and ${action}.`),
+        { catalogCode: PLAN_DEPRECATED });
 }
 
 /**
- * Deletes a plan that no API offers and no subscription uses. A plan an API offers, or with
- * subscriptions, is kept and the request is refused (409 PLAN_IN_USE); the counts and the delete run
- * in one transaction, so a subscription or an offer added meanwhile cannot be left without its plan.
+ * Refuses (409 PLAN_DEPRECATED) an edit of a deprecated plan, which is kept read-only for its
+ * subscriptions. The Platform API's own updates are applied: they never undo the deprecation
+ * (subscriptionPlanDao.update leaves deprecated_at as it is).
+ */
+async function refuseDeprecatedPlanEdit(orgId, plan, fromPlatformApi, t) {
+    if (fromPlatformApi || !plan || !plan.handle) return;
+    const current = await subscriptionPlanDao.getByName(orgId, plan.handle, t);
+    if (subscriptionPlanDao.isDeprecated(current)) throw planDeprecatedError(current, 'can\'t be edited');
+}
+
+/**
+ * Refuses (409 PLAN_DEPRECATED) a request that has an API offer a deprecated plan it doesn't offer yet
+ * (`plans` as the request lists them, { id }; `offeredHandles`, the handles of the plans the API
+ * offers). An API keeps offering a plan deprecated since it was added. A plan that is not found is left
+ * to the request, which fails on it.
+ */
+async function refuseDeprecatedPlansAdded(orgId, plans, offeredHandles) {
+    for (const plan of Array.isArray(plans) ? plans : []) {
+        if (!plan || !plan.id || offeredHandles.has(plan.id)) continue;
+        const found = await subscriptionPlanDao.getByName(orgId, plan.id);
+        if (subscriptionPlanDao.isDeprecated(found)) throw planDeprecatedError(found, DEPRECATED_PLAN_NOT_ADDED);
+    }
+}
+
+const PLAN_IN_USE = 'PLAN_IN_USE';
+
+/**
+ * Removes a plan the Platform API created here for a publish that then failed. No API offers it
+ * and nothing subscribes to it, so nothing needs it kept. A plan in use is kept as it is (409
+ * PLAN_IN_USE): the publish's listing was saved after all, and offers it. Nothing is published:
+ * the Platform API made the request.
+ */
+async function removeUnusedPlan(req, res, orgId, planId, existing) {
+    const { deleted, inUse } = await db.withTransaction((t) => subscriptionPlanDao.deleteUnused(orgId, planId, t));
+    if (inUse) {
+        throw Object.assign(new CustomError(409,
+            `The plan ${existing.display_name || existing.handle} is offered by an API or has subscriptions, so it is kept.`),
+            { catalogCode: PLAN_IN_USE });
+    }
+    if (deleted === 0) {
+        throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
+    }
+    // A deleted plan can no longer be bought: any checkout opened for it meanwhile is ended.
+    await endOpenCheckouts(orgId, { planUuid: existing.uuid });
+    res.status(204).send();
+    logUserAction('SUBSCRIPTION_PLAN_DELETED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
+}
+
+/**
+ * Deprecates a plan; plans are never deleted. The plan is kept with its conditions, pricing, API
+ * offers and subscriptions, which keep working, and it can no longer be edited, subscribed to or
+ * newly offered by an API. A plan created here is reported to the Platform API with a
+ * subscription_plan.deleted event, which the Platform API treats as a deprecation. Deprecating a
+ * deprecated plan changes nothing and publishes nothing. The Platform API's own request is the undo
+ * of a failed publish, and removes the plan instead (removeUnusedPlan).
  */
 const deleteSubscriptionPlan = async (req, res) => {
     const orgId = req.orgId;
     const { planId } = req.params;
-    logger.info('Deleting subscription plan...', {
+    logger.info('Deprecating subscription plan...', {
         orgId,
         planId
     });
     try {
-        // A deleted plan can no longer be bought: its open checkouts are ended first. Not when an API
-        // offers it or it has subscriptions, which the delete refuses below.
         const existing = await subscriptionPlanDao.getByName(orgId, planId);
-        if (existing && await subscriptionPlanDao.countApis(orgId, existing.uuid) === 0
-            && await subscriptionPlanDao.countSubscriptions(orgId, existing.uuid) === 0) {
-            await endOpenCheckouts(orgId, { planUuid: existing.uuid });
+        if (!existing) {
+            throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
         }
-        await db.withTransaction(async (t) => {
-            const plan = await subscriptionPlanDao.getByName(orgId, planId, t);
-            // A plan that an API offers is not deleted (409): subscribers see it on that API's page.
-            // This also covers a Platform API publish that timed out after its listing was saved: the
-            // Platform API then deletes the plans it created here, and the ones the API offers are kept.
-            const offeredBy = plan ? await subscriptionPlanDao.countApis(orgId, plan.uuid, t) : 0;
-            if (offeredBy > 0) {
-                throw Object.assign(new CustomError(409, planInUseMessage(plan.display_name || plan.handle)),
-                    { catalogCode: PLAN_IN_USE });
-            }
-            const { deleted, subscriptionCount } = plan
-                ? await subscriptionPlanDao.delete(orgId, planId, t)
-                : { deleted: 0, subscriptionCount: 0 };
-            if (subscriptionCount > 0) {
-                throw Object.assign(
-                    new CustomError(409, planInUseMessage(plan.display_name || plan.handle)),
-                    { catalogCode: PLAN_IN_USE });
-            }
-            if (deleted === 0) {
-                throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
-            }
-            if (!sharedKeyAuth.madeByPlatformApi(req)) await subscriptionPlanEvents.publishPlanDeleted(orgId, plan, t);
-        });
+        if (sharedKeyAuth.madeByPlatformApi(req)) {
+            await removeUnusedPlan(req, res, orgId, planId, existing);
+            return;
+        }
+        if (!subscriptionPlanDao.isDeprecated(existing)) {
+            // A deprecated plan can no longer be bought: its open checkouts are ended first.
+            await endOpenCheckouts(orgId, { planUuid: existing.uuid });
+            await db.withTransaction(async (t) => {
+                const deprecated = await subscriptionPlanDao.deprecate(orgId, existing.uuid, util.resolveActor(req), t);
+                if (deprecated && !sharedKeyAuth.madeByPlatformApi(req)) {
+                    await subscriptionPlanEvents.publishPlanDeleted(orgId, existing, t);
+                }
+            });
+        }
         res.status(204).send();
-        logUserAction('SUBSCRIPTION_PLAN_DELETED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
+        logUserAction('SUBSCRIPTION_PLAN_DEPRECATED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
     } catch (error) {
-        logger.error('subscription plan delete error failed', {
+        logger.error('subscription plan deprecate error failed', {
             error: error.message,
             stack: error.stack,
             orgId,
@@ -2076,13 +2127,16 @@ function parseApiMetadataFromYamlRequest(req) {
     return parseApiMetadataFromYamlFile(metadataFile.originalname, metadataFile.buffer);
 }
 
+/*
+ * The YAML shorthand `requestCount` as a limit, which sets the plan's request-count condition. It names
+ * no window, and the portal has always shown it per minute, so it is a per-minute limit. Undefined when
+ * the YAML has no shorthand; `eventCount` has no condition and is not read.
+ */
 function legacyLimitsFromSpec(spec) {
     const type = (spec.type || '').toLowerCase();
     if (type === 'requestcount' && spec.requestCount != null)
-        return [{ limitType: 'REQUEST_COUNT', limitCount: spec.requestCount, timeUnit: null, timeAmount: 1 }];
-    if (type === 'eventcount' && spec.eventCount != null)
-        return [{ limitType: 'EVENT_COUNT', limitCount: spec.eventCount, timeUnit: null, timeAmount: 1 }];
-    return [];
+        return [{ limitType: 'REQUEST_COUNT', limitCount: spec.requestCount, timeUnit: 'MINUTE', timeAmount: 1 }];
+    return undefined;
 }
 
 /**
@@ -2091,14 +2145,18 @@ function legacyLimitsFromSpec(spec) {
  */
 function mapYamlToSubscriptionPlan(item) {
     const { metadata = {}, spec = {} } = item;
-    return {
+    const plan = {
         id: metadata.name,
         displayName: spec.displayName,
         description: spec.description,
         refId: spec.refId,
-        limits: Array.isArray(spec.limits) ? spec.limits : legacyLimitsFromSpec(spec),
+        conditions: spec.conditions,
         pricing: spec.pricing,
     };
+    // Only limits the YAML gives: an empty list would remove the plan's request-count condition.
+    const limits = Array.isArray(spec.limits) ? spec.limits : legacyLimitsFromSpec(spec);
+    if (limits !== undefined) plan.limits = limits;
+    return plan;
 }
 
 function parseSubscriptionPlansFromYamlFile(fileBuffer) {

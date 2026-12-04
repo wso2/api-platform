@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const path = require('path');
 const fs = require('fs');
@@ -33,6 +34,7 @@ const db = require('../db/driver');
 const apiDao = require('../dao/apiDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const subscriptionPlanDTO = require('../dto/subscriptionPlanDto');
+const planConditions = require('./subscriptionPlanConditions');
 const billingVisibility = require('../services/billing/billingVisibility');
 const { currentRequest } = require('./requestContext');
 const { pageAccess } = require('./pageAccess');
@@ -1399,14 +1401,17 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A paid plan is left out unless
- * the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, unless
+ * it is one of `subscribedPlanIds`: the user's subscription to it is shown through its card, marked
+ * `deprecated` so it isn't offered. A paid plan is left out unless the API can sell it now (see
+ * services/billing/billingVisibility.js) or the user is subscribed to it.
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
  * @param {string} [apiUuid]  the API; without it no paid plan is offered
+ * @param {string[]} [subscribedPlanIds]  the plans, by handle, the user is subscribed to on the API
  */
-async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) {
+async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, subscribedPlanIds = []) {
     const enrichedPlans = [];
     if (subscriptionPlans) {
         let sellable;
@@ -1419,8 +1424,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            const subscribed = subscribedPlanIds.includes(plan.id);
+            // A deprecated plan keeps its subscriptions but is not offered for new ones.
+            const deprecated = subscriptionPlanDao.isDeprecated(planRow);
+            if (deprecated && !subscribed) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
-            if (subscriptionPlan.paid) {
+            if (subscriptionPlan.paid && !subscribed) {
                 // Loaded once, and only when the API offers a paid plan.
                 sellable = sellable || await billingVisibility.sellablePlanUuids(orgId, apiUuid);
                 if (!sellable.has(planRow.uuid)) continue;
@@ -1429,9 +1438,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 id: subscriptionPlan.id,
                 displayName: subscriptionPlan.displayName,
                 description: subscriptionPlan.description,
-                limits: subscriptionPlan.limits || [],
+                limits: planConditions.displayLimits(subscriptionPlan.conditions),
+                limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+                conditions: subscriptionPlan.conditions,
                 paid: subscriptionPlan.paid,
                 pricing: subscriptionPlan.pricing,
+                deprecated,
             });
         }
     }

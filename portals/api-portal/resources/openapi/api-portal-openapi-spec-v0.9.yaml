@@ -1,7 +1,6 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
-#
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -11,9 +10,10 @@
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied. See the License for the
+# KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+
 #
 
 openapi: 3.0.3
@@ -495,7 +495,8 @@ paths:
         update returns `200` when every plan already existed and `201` when at least one plan was created. A plan
         created here may carry its `pricing`, saved with it in the same transaction. Pricing is given only when a plan
         is created: a plan that already exists keeps its pricing when it is updated without `pricing`, and the request
-        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists.
+        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists,
+        and with `409` and code `PLAN_DEPRECATED` when the plan is deprecated.
       operationId: putSubscriptionPlans
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionPlanBody"
@@ -541,23 +542,39 @@ paths:
     delete:
       tags:
         - Subscription Plans
-      summary: Delete a subscription plan
+      summary: Deprecate a subscription plan
       operationId: deleteSubscriptionPlan
       description: >-
-        Deletes a subscription plan by `planId`. A plan that an API offers, or that has subscriptions, is kept and
-        the request is refused with `409` and code `PLAN_IN_USE`, naming the plan, such as "The plan Gold is in use
-        and can't be deleted."
+        Deprecates a subscription plan by `planId`; plans are never deleted. A deprecated plan is kept with its
+        conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code
+        `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the
+        current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. Returns `503` when the
+        database has not been upgraded for deprecation yet. A request from the Platform API (shared key) is the undo
+        of a failed publish: it removes the plan when no API offers it and it has no subscriptions, and otherwise
+        keeps it as it is (`409` with code `PLAN_IN_USE`).
       responses:
         "204":
-          description: Subscription plan deleted successfully.
+          description: Subscription plan deprecated, or already deprecated.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: Platform API requests only. The plan is offered by an API or has subscriptions, so it is kept.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "503":
+          description: >-
+            The database has no `subscription_plans.deprecated_at` column yet: run this release's database schema
+            script.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
       security:
         - OAuth2Security:
             - dp:subscription_plan:delete
@@ -1638,8 +1655,9 @@ paths:
       operationId: listSubscriptions
       summary: List subscriptions
       description: >-
-        Lists subscriptions owned by the authenticated user. When `artifactId` is provided, results are additionally filtered
-        by the API ID.
+        Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
+        with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those
+        the caller does not own. When `artifactId` is provided, results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
         - $ref: "#/components/parameters/limit"
@@ -1671,7 +1689,9 @@ paths:
         - Subscriptions
       operationId: getSubscription
       summary: Get a subscription
-      description: Retrieves a single subscription by subscription ID.
+      description: >-
+        Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
+        `dp:subscription:admin`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1689,8 +1709,10 @@ paths:
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways
+        until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped
+        by deleting it. An administrator (see `dp:subscription:admin`) can update any subscription in the
+        organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -1719,7 +1741,8 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true.
+        answer, unless `immediate` is true. An administrator (see `dp:subscription:admin`) can delete any
+        subscription in the organization.
       parameters:
         - name: immediate
           in: query
@@ -1770,7 +1793,8 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan.").
+        the new plan."). An administrator (see `dp:subscription:admin`) can change the plan of any
+        subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
       responses:
@@ -1797,7 +1821,8 @@ paths:
       operationId: regenerateSubscriptionToken
       summary: Regenerate subscription token
       description: >-
-        Regenerates the subscription token, immediately invalidating the old one. A
+        Regenerates the subscription token, immediately invalidating the old one. Only the subscription's
+        owner can regenerate its token, administrators included. A
         `subscription.token_regenerated` webhook event is published to the organization's
         configured webhook subscribers so they can update the token at the gateway.
         The new plaintext token is returned in the response.
@@ -3701,6 +3726,10 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
+            dp:subscription:admin: >-
+              Read, suspend, resume, move to another plan and delete every subscription in the organization, not
+              only the caller's own. Another user's subscription token is never returned, and only its owner can
+              regenerate it.
             dp:api_key:read: Read API keys.
             dp:api_key:create: Generate API keys.
             dp:api_key:update: Regenerate API keys.
@@ -4086,7 +4115,8 @@ components:
         create/upsert; each object carries its rate/quota rules in `limits`. Alternatively, upload a YAML file in
         the `subscriptionPlan` multipart field; use `kind: SubscriptionPlan` for a single plan or
         `kind: SubscriptionPlanList` with an `items` array for bulk operations. YAML uploads may use the legacy
-        `type: requestcount` or `type: eventcount` shorthand, which is converted into `limits` before storage. A
+        `type: requestcount` shorthand, which is converted into `limits` before storage (a per-minute
+        request-count condition); `type: eventcount` has no condition and is not read. A
         paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules.
       content:
         application/json:
@@ -4972,7 +5002,7 @@ components:
     SubscriptionPlanPutConflict:
       description: >-
         The request conflicts with an existing plan. Code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan
-        that already exists.
+        that already exists, and `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited.
       content:
         application/json:
           schema:
@@ -4984,6 +5014,12 @@ components:
                 status: error
                 code: PLAN_PRICING_LOCKED
                 message: The plan gold already exists; its pricing can't be updated once a plan is created.
+            planDeprecated:
+              summary: The plan is deprecated
+              value:
+                status: error
+                code: PLAN_DEPRECATED
+                message: The plan Gold is deprecated and can't be edited.
     UnsupportedMediaType:
       description: Unsupported request media type.
       content:
@@ -6204,9 +6240,18 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          description: >-
+            The plan's conditions. A plan saved before conditions shows its REQUEST_COUNT limits as its
+            request-count condition and its TOTAL_TOKEN_COUNT limits as a token-count condition.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
-          description: Rate/quota limits enforced for this plan. Empty when the plan is unlimited.
+          description: >-
+            The windows of the plan's request-count condition as REQUEST_COUNT limits, kept for older clients.
+            Empty when the plan has no request-count condition.
           items:
             type: object
             properties:
@@ -6251,6 +6296,15 @@ components:
             - $ref: "#/components/schemas/PlanPricing"
           description: >-
             What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.
+        deprecated:
+          type: boolean
+          description: >-
+            Whether the plan is deprecated (`DELETE /subscription-plans/{planId}`). A deprecated plan is kept, read-only,
+            for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.
+        deprecatedAt:
+          type: string
+          format: date-time
+          description: When the plan was deprecated; absent for a current plan.
         createdBy:
           type: string
           description: >-
@@ -6450,6 +6504,41 @@ components:
           type: object
           description: Free-form organization configuration.
           additionalProperties: true
+    SubscriptionPlanCondition:
+      type: object
+      required:
+        - type
+        - params
+      description: >-
+        One condition of a subscription plan. A built-in condition (request-count, tool-call-count,
+        token-count) has the id its type fixes (requests, tool-calls, tokens) and its windows as params: `{"limits": [{"count", "timeAmount",
+        "timeUnit"}], "onExceed", "tokenType"}`, with timeUnit one of MINUTE, HOUR, DAY or MONTH, onExceed reject
+        (default) or allow, and tokenType total (default), prompt or completion for a token-count condition only. A
+        custom condition has an id of its own (lowercase letters, digits and hyphens) and key-value pairs as params,
+        at most 4 KB.
+      properties:
+        id:
+          type: string
+          example: requests
+        type:
+          type: string
+          enum:
+            - request-count
+            - tool-call-count
+            - token-count
+            - custom
+        params:
+          type: object
+          additionalProperties: true
+      example:
+        id: requests
+        type: request-count
+        params:
+          limits:
+            - count: 100
+              timeAmount: 1
+              timeUnit: MINUTE
+          onExceed: reject
     SubscriptionPlanRequest:
       type: object
       example:
@@ -6457,11 +6546,15 @@ components:
         refId: string
         displayName: string
         description: string
-        limits:
-          - limitType: REQUEST_COUNT
-            limitCount: 10000
-            timeUnit: MINUTE
-            timeAmount: 1
+        conditions:
+          - id: requests
+            type: request-count
+            params:
+              limits:
+                - count: 10000
+                  timeAmount: 1
+                  timeUnit: MINUTE
+              onExceed: reject
       required:
         - displayName
       properties:
@@ -6491,11 +6584,23 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          maxItems: 20
+          description: >-
+            The plan's conditions: at most one of each built-in type (request-count, tool-call-count,
+            token-count) and any number of custom conditions, up to 20. Replaces all of them on update, and [] removes them all;
+            omit it to keep them.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
           description: >-
-            Rate/quota limits enforced for this plan. Omit or leave empty for an unlimited plan. Replaces the
-            whole limit set on update.
+            Kept for older clients: use `conditions` instead. Sent without `conditions`, the REQUEST_COUNT limits
+            that have a timeUnit set the plan's request-count condition, and its other conditions are kept; with
+            no such limits the request-count condition is removed. Unlimited (-1) limits and other limit types are
+            not kept. Ignored when
+            `conditions` is sent.
           items:
             type: object
             required:
@@ -6545,7 +6650,7 @@ components:
           oneOf:
             - type: integer
             - type: string
-          description: "Legacy YAML shorthand paired with `type: eventcount`. Use -1 for unlimited."
+          description: "Legacy YAML shorthand paired with `type: eventcount`. Not read: there is no event-count condition."
     LabelRequest:
       type: object
       required:
@@ -6644,6 +6749,25 @@ components:
         subscriptionPlanName:
           type: string
           example: Gold
+        subscriptionPlanId:
+          type: string
+          nullable: true
+          description: Handle of the subscription's plan.
+          example: gold
+        subscriptionPlanDeprecated:
+          type: boolean
+          description: Whether the plan is deprecated; the subscription keeps working on it.
+          example: false
+        artifactName:
+          type: string
+          nullable: true
+          description: Name of the subscribed API or MCP server.
+          example: Weather API
+        artifactType:
+          type: string
+          nullable: true
+          description: Type of the subscribed artifact, such as `RestApi` or `Mcp`.
+          example: RestApi
         status:
           type: string
           enum:

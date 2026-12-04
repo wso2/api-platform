@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,8 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
-
 
 @APIPORTAL @apiportal-meter
 Feature: Meters in the API Portal
@@ -193,7 +190,7 @@ Feature: Meters in the API Portal
     When I send an authenticated API Portal "GET" request to "/meters/${CTX:meterId}" as "admin"
     Then the response status code should be 404
 
-    # A meter a plan prices is locked until the plan is deleted
+    # A meter a plan prices is locked, also once the plan is deprecated: its subscriptions are still billed by it
     Given I generate a unique resource name from "portal-locked" and store it as "meterId"
     And I generate a unique resource name from "portal-payg" and store it as "planId"
     And a unique API Portal resource is created at "/meters" as "admin" with values and stored as "meterId":
@@ -226,7 +223,8 @@ Feature: Meters in the API Portal
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
     When I send an authenticated API Portal "DELETE" request to "/meters/${CTX:meterId}" as "admin"
-    Then the response status code should be 204
+    Then the response status code should be 409
+    And the JSON response field "code" should be "METER_IN_USE"
 
     # Only administrators can see and define meters
     Given I generate a unique resource name from "portal-developer-meter" and store it as "meterId"

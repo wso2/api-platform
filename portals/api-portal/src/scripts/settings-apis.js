@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
  
 
 (function () {
@@ -188,6 +189,8 @@
     var q = (query||'').toLowerCase().trim();
     var matches = allPolicies.filter(function(p) {
       if (policyChips.some(function(c){ return c.planName === p.planName; })) return false;
+      // A deprecated plan can't be added to an API; one an API already offers stays as its chip.
+      if (p.deprecated) return false;
       if (!q) return true;
       return (p.displayName||'').toLowerCase().indexOf(q) >= 0 ||
              (p.planName||'').toLowerCase().indexOf(q) >= 0 ||
