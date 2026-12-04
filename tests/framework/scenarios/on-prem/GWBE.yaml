@@ -104,7 +104,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A templated Backend reaches the host each request's key expands to"
   - id: GWBE-009
-    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a templated Backend env-{key}.testbench is saved, a request whose key expands it to a private address gets the router's 503 without reaching the backend, and a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message before any DNS lookup."
+    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message before any DNS lookup, and a request whose key expands it to env-dev.testbench gets the router's 503 DNS resolution failure without reaching the backend."
     priority: P0
     ui:
       status: exempt
