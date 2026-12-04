@@ -426,29 +426,18 @@ func newPlanTestDB(t *testing.T) *database.DB {
 	return db
 }
 
-// asLegacyDatabase turns the test database into one created by a release before conditions: it has
-// subscription_plan_limits, as those releases created it. withConditions false also takes away what
-// this release adds (subscription_plan_conditions and subscription_plans.description, origin,
+// asLegacyDatabase turns the test database into one created by a release before conditions. Every
+// database has subscription_plan_limits, as those releases created it. withConditions false takes away
+// what this release adds (subscription_plan_conditions and subscription_plans.description, origin,
 // source_changed_at and deprecated_at), as on a server database whose upgrade script has not run.
 func asLegacyDatabase(t *testing.T, db *database.DB, withConditions bool) {
 	t.Helper()
-	stmts := []string{`CREATE TABLE subscription_plan_limits (
-		uuid VARCHAR(40) PRIMARY KEY,
-		subscription_plan_uuid VARCHAR(40) NOT NULL,
-		limit_type VARCHAR(20) NOT NULL DEFAULT 'REQUEST_COUNT',
-		time_unit VARCHAR(20) NOT NULL,
-		time_amount INTEGER NOT NULL DEFAULT 1,
-		limit_count BIGINT NOT NULL,
-		limit_count_unit VARCHAR(10),
-		stop_on_quota_reach SMALLINT NOT NULL DEFAULT 1,
-		FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
-		UNIQUE(subscription_plan_uuid, limit_type, time_amount, time_unit))`}
-	if !withConditions {
-		stmts = append(stmts, `DROP TABLE subscription_plan_conditions`, `ALTER TABLE subscription_plans DROP COLUMN description`,
-			`ALTER TABLE subscription_plans DROP COLUMN origin`, `ALTER TABLE subscription_plans DROP COLUMN source_changed_at`,
-			`ALTER TABLE subscription_plans DROP COLUMN deprecated_at`)
+	if withConditions {
+		return
 	}
-	for _, stmt := range stmts {
+	for _, stmt := range []string{`DROP TABLE subscription_plan_conditions`, `ALTER TABLE subscription_plans DROP COLUMN description`,
+		`ALTER TABLE subscription_plans DROP COLUMN origin`, `ALTER TABLE subscription_plans DROP COLUMN source_changed_at`,
+		`ALTER TABLE subscription_plans DROP COLUMN deprecated_at`} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

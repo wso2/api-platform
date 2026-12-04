@@ -88,6 +88,7 @@ func TestSubscriptionPlanRepo_LegacyStorageDetails(t *testing.T) {
 func TestSubscriptionPlanRepo_NoConditionStorage(t *testing.T) {
 	db := newPlanTestDB(t)
 	dropTable(t, db, "subscription_plan_conditions")
+	dropTable(t, db, "subscription_plan_limits")
 	repo := NewSubscriptionPlanRepo(db)
 
 	if err := repo.Create(newPlan("free")); err != nil {

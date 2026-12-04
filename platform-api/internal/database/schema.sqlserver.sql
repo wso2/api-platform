@@ -129,10 +129,29 @@ CREATE TABLE dbo.subscription_plans (
     UNIQUE(organization_uuid, handle)
 );
 
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
+IF OBJECT_ID(N'dbo.subscription_plan_limits', N'U') IS NULL
+CREATE TABLE dbo.subscription_plan_limits (
+    uuid VARCHAR(40) PRIMARY KEY,
+    subscription_plan_uuid VARCHAR(40) NOT NULL,
+    limit_type VARCHAR(20) NOT NULL DEFAULT 'REQUEST_COUNT',
+    time_unit VARCHAR(20) NOT NULL,
+    time_amount INT NOT NULL DEFAULT 1,
+    limit_count BIGINT NOT NULL,
+    limit_count_unit VARCHAR(10),
+    stop_on_quota_reach SMALLINT NOT NULL DEFAULT 1,
+    -- Cleanup happens via the subscription_plan_uuid -> subscription_plans CASCADE edge
+    -- (plans themselves cascade from organizations).
+    FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
+    UNIQUE(subscription_plan_uuid, limit_type, time_amount, time_unit)
+);
+
 -- Subscription plan conditions (one row per condition, in sort_order). condition_type is
 -- request-count, tool-call-count, token-count or custom. params is JSON, for example
 -- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
--- Replaces subscription_plan_limits; a plan with no rows here is read from that table if it exists.
+-- Replaces subscription_plan_limits; a plan with no rows here is read from that table.
 -- organization_uuid uses NO ACTION (multiple cascade paths); deleting an
 -- organization still removes these rows via subscription_plans.
 IF OBJECT_ID(N'dbo.subscription_plan_conditions', N'U') IS NULL
@@ -881,6 +900,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plans_o
 CREATE INDEX idx_subscription_plans_org    ON dbo.subscription_plans(organization_uuid);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plans_status' AND object_id = OBJECT_ID(N'dbo.subscription_plans'))
 CREATE INDEX idx_subscription_plans_status ON dbo.subscription_plans(status);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plan_limits_plan' AND object_id = OBJECT_ID(N'dbo.subscription_plan_limits'))
+CREATE INDEX idx_subscription_plan_limits_plan ON dbo.subscription_plan_limits(subscription_plan_uuid);
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_artifact_subscription_plans_plan' AND object_id = OBJECT_ID(N'dbo.artifact_subscription_plans'))
 CREATE INDEX idx_artifact_subscription_plans_plan ON dbo.artifact_subscription_plans(subscription_plan_uuid);

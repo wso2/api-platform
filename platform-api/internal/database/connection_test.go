@@ -239,8 +239,8 @@ func TestInitSchema_SQLiteAddsMissingColumns(t *testing.T) {
 	}
 	conditions, err1 := db.HasTable("subscription_plan_conditions")
 	legacy, err2 := db.HasTable("subscription_plan_limits")
-	if err1 != nil || err2 != nil || !conditions || legacy {
-		t.Fatal("this release creates subscription_plan_conditions and no longer subscription_plan_limits")
+	if err1 != nil || err2 != nil || !conditions || !legacy {
+		t.Fatal("this release creates subscription_plan_conditions, and keeps subscription_plan_limits for the previous release")
 	}
 }
 

@@ -38,8 +38,9 @@ import (
 )
 
 // planSchema records which plan tables and columns exist. Server databases are set up by the operator,
-// so the new table or column may be missing until the upgrade script runs, and new installs have no
-// subscription_plan_limits. Checked again on each use until the table and column are both found.
+// so the new table or column may be missing until the upgrade script runs. subscription_plan_limits is
+// kept for the previous release, and checked rather than assumed. Checked again on each use until the
+// table and column are both found.
 type planSchema struct {
 	conditions   bool // subscription_plan_conditions
 	legacyLimits bool // subscription_plan_limits
