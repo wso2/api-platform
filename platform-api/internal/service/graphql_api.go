@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -24,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/platform-api/api"
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
@@ -45,6 +47,7 @@ type GraphQLAPIService struct {
 	gatewayEventsService *GatewayEventsService
 	identity             *IdentityService
 	secretService        *SecretService
+	subscriptionPlanRepo repository.SubscriptionPlanRepository
 	slogger              *slog.Logger
 	maxSDLFetchBytes     int64
 }
@@ -72,6 +75,12 @@ func NewGraphQLAPIService(
 		identity:             identity,
 		slogger:              slogger,
 	}
+}
+
+// SetSubscriptionPlanRepo injects the plan catalog, used to store each attached plan with its name
+// and to report on a read whether it changed since (see stampAttachedPlans).
+func (s *GraphQLAPIService) SetSubscriptionPlanRepo(repo repository.SubscriptionPlanRepository) {
+	s.subscriptionPlanRepo = repo
 }
 
 // SetSecretService injects the SecretService used to validate
@@ -102,6 +111,9 @@ func (s *GraphQLAPIService) toGraphQLAPI(m *model.GraphQLAPI) (*api.GraphQLAPI, 
 	if resp == nil {
 		return nil, nil
 	}
+	if err := annotatePlanRefs(s.subscriptionPlanRepo, resp.SubscriptionPlans, m.Configuration.SubscriptionPlans, m.OrganizationID); err != nil {
+		return nil, err
+	}
 	if s.projectRepo != nil {
 		project, err := s.projectRepo.GetProjectByUUID(resp.ProjectId)
 		if err != nil {
@@ -127,6 +139,9 @@ func (s *GraphQLAPIService) toGraphQLAPIDetail(m *model.GraphQLAPI) (*api.GraphQ
 	resp := mapGraphQLAPIModelToDetail(m)
 	if resp == nil {
 		return nil, nil
+	}
+	if err := annotatePlanRefs(s.subscriptionPlanRepo, resp.SubscriptionPlans, m.Configuration.SubscriptionPlans, m.OrganizationID); err != nil {
+		return nil, err
 	}
 	if s.projectRepo != nil {
 		project, err := s.projectRepo.GetProjectByUUID(resp.ProjectId)
@@ -274,9 +289,13 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 			WithDetails(map[string]any{"sdlErrors": resolution.SDLErrors})
 	}
 
-	var subscriptionPlans []string
-	if req.SubscriptionPlans != nil {
-		subscriptionPlans = *req.SubscriptionPlans
+	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, nil); err != nil {
+		return nil, err
+	}
+	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
 	apiContext := utils.ValueOrEmpty(req.Context)
@@ -312,6 +331,8 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		}
 		return nil, fmt.Errorf("failed to create GraphQL API: %w", err)
 	}
+
+	logAttachedPlanChanges(s.slogger, orgUUID, m.ID, "graphql", createdBy, nil, subscriptionPlans)
 
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("CREATE", m.ID, "graphql_api", orgUUID, createdBy)
@@ -781,9 +802,13 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		sdl, introspectionMode, storedSchemaSource = resolution.SDL, resolution.IntrospectionMode, resolution.SchemaSource
 	}
 
-	var subscriptionPlans []string
-	if req.SubscriptionPlans != nil {
-		subscriptionPlans = *req.SubscriptionPlans
+	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, existing.Configuration.SubscriptionPlans.Handles()); err != nil {
+		return nil, err
+	}
+	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
 	apiContext := utils.ValueOrEmpty(req.Context)
@@ -794,6 +819,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	existing.Version = req.Version
 	existing.Description = utils.ValueOrEmpty(req.Description)
 	existing.UpdatedBy = updatedBy
+	previousPlans := existing.Configuration.SubscriptionPlans
 	existing.Configuration = model.GraphQLAPIConfig{
 		Name:              req.DisplayName,
 		Version:           req.Version,
@@ -812,6 +838,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		}
 		return nil, fmt.Errorf("failed to update GraphQL API: %w", err)
 	}
+	logAttachedPlanChanges(s.slogger, orgUUID, existing.ID, "graphql", updatedBy, previousPlans, subscriptionPlans)
 
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.ID, "graphql_api", orgUUID, updatedBy)

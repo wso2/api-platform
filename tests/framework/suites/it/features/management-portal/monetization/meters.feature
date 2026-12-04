@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-meters
 Feature: Meters for usage-based plans
@@ -150,11 +148,12 @@ Feature: Meters for usage-based plans
     And the JSON response field "code" should be "METER_IN_USE"
     And the JSON response field "message" should be "The meter is in use, so it can't be deleted."
 
-    # Once the plan is gone, so is the lock.
+    # Deleting the plan deprecates it: it keeps its pricing for its subscribers, so the meter stays locked.
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planId}"
     Then the response status code should be 204
     When I send a "DELETE" request to the control plane at "/meters/${CTX:meterId}"
-    Then the response status code should be 204
+    Then the response status code should be 409
+    And the JSON response field "code" should be "METER_IN_USE"
 
   Scenario: Publishers can read meters, only administrators define them, and subscribers see none
     Given I generate a unique resource name from "roles" and store it as "meterId"

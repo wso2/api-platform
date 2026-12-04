@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -51,6 +52,9 @@ import (
 // tables) are reused as-is; only the REST-specific artifact lookup and YAML
 // builder are kind-specific, exactly as they are for LLM Provider/Proxy.
 type GraphQLAPIDeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	graphqlRepo          repository.GraphQLAPIRepository
 	deploymentRepo       repository.DeploymentRepository
 	gatewayRepo          repository.GatewayRepository
@@ -60,6 +64,11 @@ type GraphQLAPIDeploymentService struct {
 	builds               *BuildService
 	cfg                  *config.Server
 	slogger              *slog.Logger
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *GraphQLAPIDeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 // NewGraphQLAPIDeploymentService creates a new GraphQL API deployment service.
@@ -160,7 +169,7 @@ func generateGraphQLAPIDeploymentYAML(apiModel *model.GraphQLAPI, projectHandle 
 			DisplayName:       apiModel.Name,
 			Version:           apiModel.Version,
 			Context:           contextValue,
-			SubscriptionPlans: apiModel.Configuration.SubscriptionPlans,
+			SubscriptionPlans: apiModel.Configuration.SubscriptionPlans.Handles(),
 			Upstream:          upstream,
 			Policies:          policies,
 		},
@@ -370,6 +379,10 @@ func (s *GraphQLAPIDeploymentService) DeployGraphQLAPI(apiID string, req *api.De
 		// Push existing active API keys for this artifact to the (possibly newly
 		// associated) gateway — see BackfillAPIKeysToGateway.
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, gatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(
@@ -459,6 +472,10 @@ func (s *GraphQLAPIDeploymentService) RestoreGraphQLAPIDeployment(apiID, deploym
 			s.slogger.Warn("Failed to broadcast GraphQL API deployment event", "error", err)
 		}
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, targetDeployment.GatewayID, "")
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, targetDeployment.GatewayID)
+		}
 	}
 
 	resp, err := toAPIDeploymentResponse(

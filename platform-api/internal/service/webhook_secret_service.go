@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -287,6 +288,21 @@ func (s *WebhookSecretService) PortalSecretByHash(ctx context.Context, orgID, ha
 		return "", fmt.Errorf("failed to decrypt webhook secret version: %w", err)
 	}
 	return plaintext, nil
+}
+
+// PortalSecretOwner returns the PORTAL secret whose hash a delivery names, and the UUID of the
+// organization that owns it: the organization the delivery is for. It returns "" for both when no
+// retained version has that hash, and model.ErrWebhookSecretHashAmbiguous when more than one has.
+func (s *WebhookSecretService) PortalSecretOwner(ctx context.Context, hash string) (string, string, error) {
+	version, orgID, err := s.repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, hash)
+	if err != nil || version == nil {
+		return "", "", err
+	}
+	plaintext, err := s.vault.Decrypt(ctx, version.SecretEnc)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to decrypt webhook secret version: %w", err)
+	}
+	return plaintext, orgID, nil
 }
 
 // PortalSecrets decrypts every retained version of every PORTAL secret in an organization,

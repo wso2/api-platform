@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -229,7 +230,7 @@ type SubscriptionPlanRepository interface {
 	// GetHandlesByIDs maps subscription_plan_uuid to handle, for reconstructing
 	// a subscriptionPlanIds response from stored mapping rows.
 	GetHandlesByIDs(planUUIDs []string, orgUUID string) (map[string]string, error)
-	// CreateWithPricing inserts the plan, its limit and, for a paid plan (pricing not nil), its
+	// CreateWithPricing inserts the plan, its conditions and, for a paid plan (pricing not nil), its
 	// pricing, in one transaction. The plan is dated with the CreatedAt the caller sets, or now.
 	CreateWithPricing(plan *model.SubscriptionPlan, pricing *model.SubscriptionPlanPricing) error
 	// GetUsage returns what offers or uses the plan: the REST APIs listing its handle, the
@@ -240,6 +241,15 @@ type SubscriptionPlanRepository interface {
 	// kept. The publication rows that offer it are kept too, with their own copy of the plan. Its
 	// limits and pricing go with it. It returns false when the plan does not exist.
 	DeleteWithReferences(planUUID, handle, orgUUID string) (bool, error)
+	// Deprecate marks the plan deprecated: kept for its subscriptions, closed to changes, new
+	// attachments, publications and subscriptions. It returns false when the plan doesn't exist or is
+	// already deprecated. sourceChangedAt is set for a deprecation an API Portal sent.
+	Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error)
+	// ExistsByNameAndOrg reports whether another plan of the organization (deprecated included) has the name.
+	ExistsByNameAndOrg(name, orgUUID, exceptUUID string) (bool, error)
+	// SubscribedPlanUUIDsForGateway returns the plans that subscriptions (any status) to the gateway's
+	// artifacts are on.
+	SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error)
 }
 
 // PublicationRepository defines the interface for api_publications and its
@@ -571,6 +581,10 @@ type WebhookSecretRepository interface {
 	// GetVersionByHash returns the version of an organization's secret of the given type whose
 	// secret_hash equals hash, or nil when there is none.
 	GetVersionByHash(orgID, secretType, hash string) (*model.WebhookSecret, error)
+	// GetVersionOwnerByHash returns the version of a secret of the given type whose secret_hash equals
+	// hash, in any organization, with the UUID of the organization that owns it. It returns nil and ""
+	// when there is none, and model.ErrWebhookSecretHashAmbiguous when more than one secret has it.
+	GetVersionOwnerByHash(secretType, hash string) (*model.WebhookSecret, string, error)
 	// DeleteVersion removes one version; the last remaining version is refused.
 	DeleteVersion(secretUUID string, version int, actor string) error
 	Delete(orgID, handle string) error

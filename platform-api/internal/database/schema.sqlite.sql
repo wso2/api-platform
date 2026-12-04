@@ -1,19 +1,18 @@
-/*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *  http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
- */
+-- Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+--
+-- Choreo Labs licenses this file to you under the Apache License,
+-- Version 2.0 (the "License"); you may not use this file except
+-- in compliance with the License.
+-- You may obtain a copy of the License at
+--
+-- http://www.apache.org/licenses/LICENSE-2.0
+--
+-- Unless required by applicable law or agreed to in writing,
+-- software distributed under the License is distributed on an
+-- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+-- KIND, either express or implied.  See the License for the
+-- specific language governing permissions and limitations
+-- under the License.
 
 -- Organizations table
 CREATE TABLE IF NOT EXISTS organizations (
@@ -99,11 +98,12 @@ CREATE TABLE IF NOT EXISTS rest_apis (
 );
 
 -- Subscription plans table (organization-scoped rate/billing plans)
--- Throttling limits now live in subscription_plan_limits (one row per limit).
+-- A plan's limits are in subscription_plan_conditions.
 CREATE TABLE IF NOT EXISTS subscription_plans (
     uuid VARCHAR(40) PRIMARY KEY,
     handle VARCHAR(40) NOT NULL,
     display_name VARCHAR(255) NOT NULL,
+    description VARCHAR(1023),
     expiry_time DATETIME,
     organization_uuid VARCHAR(40) NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
@@ -112,11 +112,19 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(200),
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- Where the plan was made: control-plane, or api-portal for a plan an API Portal sent; NULL reads as control-plane.
+    origin VARCHAR(20),
+    -- When the plan last changed at the API Portal that sent it, by the portal's clock; an older event changes nothing.
+    source_changed_at DATETIME,
+    -- When the plan was deprecated; NULL while it is current. Plans are deprecated, never deleted.
+    deprecated_at DATETIME,
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
     UNIQUE(organization_uuid, handle)
 );
 
--- Subscription plan limits table (throttling limits for a plan).
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
 CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     uuid VARCHAR(40) PRIMARY KEY,
     subscription_plan_uuid VARCHAR(40) NOT NULL,
@@ -129,6 +137,24 @@ CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
     UNIQUE(subscription_plan_uuid, limit_type, time_amount, time_unit)
 );
+
+-- Subscription plan conditions (one row per condition, in sort_order). condition_type is
+-- request-count, tool-call-count, token-count or custom. params is JSON, for example
+-- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
+-- Replaces subscription_plan_limits; a plan with no rows here is read from that table.
+CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
+    uuid VARCHAR(40) PRIMARY KEY,
+    subscription_plan_uuid VARCHAR(40) NOT NULL,
+    organization_uuid VARCHAR(40) NOT NULL,
+    condition_id VARCHAR(63) NOT NULL,
+    condition_type VARCHAR(40) NOT NULL,
+    params BLOB NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
+    FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
+    UNIQUE(subscription_plan_uuid, condition_id)
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_plan_conditions_org ON subscription_plan_conditions(organization_uuid, condition_id);
 
 -- Records which subscription plans an API (artifact) offers/supports: one artifact can
 CREATE TABLE IF NOT EXISTS artifact_subscription_plans (

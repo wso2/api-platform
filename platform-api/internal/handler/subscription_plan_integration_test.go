@@ -1,19 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  WSO2 LLC. licenses this file to you under the Apache License,
- *  Version 2.0 (the "License"); you may not use this file except
- *  in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing,
- *  software distributed under the License is distributed on an
- *  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- *  KIND, either express or implied.  See the License for the
- *  specific language governing permissions and limitations
- *  under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 // End-to-end coverage for /subscription-plans over the real handler, service and
@@ -289,7 +289,7 @@ func TestPlanHandler_CreateRefusesAnIdOverFortyCharacters(t *testing.T) {
 // TestPlanHandler_UpdateLocksNameAndLimitWhileInUse: while a subscription uses a plan, a
 // PUT that changes its name or limit is refused, and one that changes only its status
 // goes through, even though the Management Portal sends every field on each save.
-func TestPlanHandler_UpdateLocksNameAndLimitWhileInUse(t *testing.T) {
+func TestPlanHandler_UpdateLocksNameAndConditionsWhileInUse(t *testing.T) {
 	h, db := setupPlanHandlerTestEnvWithDB(t)
 
 	const limits = `"limits":[{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"MINUTE","timeAmount":1}]`
@@ -311,8 +311,8 @@ func TestPlanHandler_UpdateLocksNameAndLimitWhileInUse(t *testing.T) {
 
 	// A single plan's read says whether it is in use, and by what.
 	usage := decodePlan(t, planRequest(t, h, http.MethodGet, planITPath+"/gold", ""))["usage"]
-	if want := map[string]any{"inUse": false, "restApis": float64(0), "drafts": float64(0), "publications": float64(0),
-		"subscriptions": float64(0)}; !reflect.DeepEqual(usage, want) {
+	if want := map[string]any{"inUse": false, "nameLocked": false, "conditionsLocked": false, "restApis": float64(0),
+		"mcpProxies": float64(0), "drafts": float64(0), "publications": float64(0), "subscriptions": float64(0)}; !reflect.DeepEqual(usage, want) {
 		t.Fatalf("unused plan usage = %v, want %v", usage, want)
 	}
 
@@ -326,20 +326,23 @@ func TestPlanHandler_UpdateLocksNameAndLimitWhileInUse(t *testing.T) {
 	}
 
 	usage = decodePlan(t, planRequest(t, h, http.MethodGet, planITPath+"/gold", ""))["usage"]
-	if used, _ := usage.(map[string]any); used["inUse"] != true || used["subscriptions"] != float64(1) {
-		t.Fatalf("used plan usage = %v, want in use by 1 subscription", usage)
+	if used, _ := usage.(map[string]any); used["inUse"] != true || used["subscriptions"] != float64(1) ||
+		used["nameLocked"] != true || used["conditionsLocked"] != true {
+		t.Fatalf("used plan usage = %v, want in use by 1 subscription, name and conditions locked", usage)
 	}
 
 	const current = `"limits":[{"limitType":"REQUEST_COUNT","limitCount":500,"timeUnit":"MINUTE","timeAmount":1}]`
-	refused := []struct{ name, body string }{
-		{"rename", `{"id":"gold","displayName":"Gold Plus",` + current + `}`},
-		{"new limit", `{"id":"gold","displayName":"Gold",` + limits + `}`},
-		{"limit removed", `{"id":"gold","displayName":"Gold","limits":[]}`},
+	refused := []struct{ name, body, message string }{
+		{"rename", `{"id":"gold","displayName":"Gold Plus",` + current + `}`, "To change its name, create a new plan."},
+		{"new limit", `{"id":"gold","displayName":"Gold",` + limits + `}`, "To change its conditions or expiry, create a new plan."},
+		{"limit removed", `{"id":"gold","displayName":"Gold","limits":[]}`, "To change its conditions or expiry, create a new plan."},
+		{"expiry set", `{"id":"gold","displayName":"Gold","expiryTime":"2031-01-01T00:00:00Z",` + current + `}`,
+			"To change its conditions or expiry, create a new plan."},
 	}
 	for _, tc := range refused {
 		rec := planRequest(t, h, http.MethodPut, planITPath+"/gold", tc.body)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SUBSCRIPTION_PLAN_IN_USE") ||
-			!strings.Contains(rec.Body.String(), "To change its name or limit, create a new plan.") {
+			!strings.Contains(rec.Body.String(), tc.message) {
 			t.Errorf("%s: status %d, body %s", tc.name, rec.Code, rec.Body.String())
 		}
 	}

@@ -3334,7 +3334,7 @@ export interface paths {
         put?: never;
         /**
          * Create subscription plan
-         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter.
+         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter. A plan's name must differ from every other plan of the organization, deprecated ones included, since gateways keep plans by name: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         post: operations["CreateSubscriptionPlan"];
         delete?: never;
@@ -3354,13 +3354,17 @@ export interface paths {
         get: operations["GetSubscriptionPlan"];
         /**
          * Update subscription plan
-         * @description Updates the plan's name, limits, status and expiry. The name and the request limit can change only while nothing uses the plan: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use. To change its name or limit, create a new plan." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it. Status and expiry can always change. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
+         * @description Updates the plan's name, description, conditions, status and expiry. What a plan is offered on locks parts of it, as its `usage` (GET /subscription-plans/{subscriptionPlanId}) reports: - the name can't change while an API Portal publication draft or publication offers the plan, or it has
+         *       subscriptions (`usage.nameLocked`);
+         *     - the conditions and the expiry can't change while a publication offers the plan, or it has subscriptions
+         *       (`usage.conditionsLocked`).
+         *     A change to a locked field gets `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is published or has subscriptions. To change its conditions or expiry, create a new plan." Attaching a plan to an API locks nothing. The description and status can always change. A deprecated plan can't change: `409` SUBSCRIPTION_PLAN_DEPRECATED. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. Changing a plan isn't sent to gateways: a plan reaches a gateway with its subscriptions. A new name must differ from every other plan of the organization, deprecated ones included: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         put: operations["UpdateSubscriptionPlan"];
         post?: never;
         /**
-         * Delete subscription plan
-         * @description Deletes the plan with its pricing, only while nothing uses it: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use and can't be deleted." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it.
+         * Deprecate subscription plan
+         * @description Deprecates the plan: plans are never deleted, so the subscriptions on a plan keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Deprecating a deprecated plan changes nothing.
          */
         delete: operations["DeleteSubscriptionPlan"];
         options?: never;
@@ -4363,14 +4367,19 @@ export interface components {
             /** @description List of channels exposed by this API */
             channels?: components["schemas"]["Channel"][];
             /**
-             * @description List of subscription plan names enabled for this API (e.g. Gold, Silver).
-             *     When set, only these plans can be used when subscribing to the API.
+             * @description The subscription plans attached to this API, with the name each had when attached and how it
+             *     compares now. When set, only these plans can be used when subscribing to the API.
+             *     On create and update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is
+             *     also accepted. `displayName` and `sourceStatus` are read-only.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /**
          * Security Configuration
@@ -5396,13 +5405,17 @@ export interface components {
              */
             policies?: components["schemas"]["Policy"][];
             /**
-             * @description List of subscription plan names enabled for this API.
+             * @description The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+             *     update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /** GraphQL API detail (without sdl) */
         GraphQLAPIDetail: {
@@ -5497,13 +5510,17 @@ export interface components {
              */
             policies?: components["schemas"]["Policy"][];
             /**
-             * @description List of subscription plan names enabled for this API.
+             * @description The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+             *     update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /** GraphQL API SDL */
         GraphQLAPISDLResponse: {
@@ -5828,6 +5845,73 @@ export interface components {
              */
             stopOnQuotaReach: boolean;
         };
+        /**
+         * @description One condition of a subscription plan. A built-in condition (request-count, tool-call-count, token-count) has the id its type fixes (requests, tool-calls, tokens), so the policy that enforces it finds it in every plan; params holds its limits. A custom condition has an id the admin gives it and key-value pairs as params, which a policy the customer writes reads.
+         * @example {
+         *       "id": "requests",
+         *       "type": "request-count",
+         *       "params": {
+         *         "limits": [
+         *           {
+         *             "count": 100,
+         *             "timeAmount": 1,
+         *             "timeUnit": "MINUTE"
+         *           },
+         *           {
+         *             "count": 10000,
+         *             "timeAmount": 1,
+         *             "timeUnit": "DAY"
+         *           }
+         *         ],
+         *         "onExceed": "reject"
+         *       }
+         *     }
+         */
+        SubscriptionPlanCondition: {
+            /**
+             * @description Required for a custom condition, unique in the plan and not one of the built-in ids. For a built-in condition it may be omitted; when sent, it must be the id the type fixes.
+             * @example requests
+             */
+            id?: string;
+            /** @enum {string} */
+            type: "request-count" | "tool-call-count" | "token-count" | "custom";
+            /** @description For a built-in type, a SubscriptionPlanConditionLimits object. For a custom condition, any JSON object of key-value pairs, at most 4096 bytes. */
+            params: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description The params of a built-in condition: windows on the same counter, all of which must have room. No two windows may be the same length (60 MINUTE and 1 HOUR are the same window). A field not listed here is refused. */
+        SubscriptionPlanConditionLimits: {
+            limits: components["schemas"]["SubscriptionPlanConditionWindow"][];
+            /**
+             * @description What happens once a window is used up: reject the request (429), or let it through and mark it as overage.
+             * @default reject
+             * @enum {string}
+             */
+            onExceed: "reject" | "allow";
+            /**
+             * @description token-count only (default total). Refused for the other types.
+             * @enum {string}
+             */
+            tokenType?: "total" | "prompt" | "completion";
+        };
+        SubscriptionPlanConditionWindow: {
+            /**
+             * @description The requests, tool calls or tokens allowed in the window.
+             * @example 100
+             */
+            count: number;
+            /**
+             * @description How many timeUnit the window lasts (2 with HOUR is per 2 hours).
+             * @default 1
+             */
+            timeAmount: number;
+            /**
+             * @description A MONTH is a calendar month.
+             * @enum {string}
+             */
+            timeUnit: "MINUTE" | "HOUR" | "DAY" | "MONTH";
+        };
         CreateSubscriptionPlanRequest: {
             /**
              * @description Handle (URL-friendly slug) for the plan. Immutable after creation. At most 40 characters; a longer one is refused with 400 "id must be at most 40 characters".
@@ -5839,7 +5923,17 @@ export interface components {
              * @example Gold
              */
             displayName: string;
-            /** @description Throttling limits for the plan (e.g. requests per hour, requests per month). The table backing this API already supports multiple limits per plan, but the platform-api currently only persists and enforces the first entry in this array; any additional entries are accepted but ignored. */
+            /**
+             * @description What the plan offers, in words for developers and subscribers. Optional.
+             * @example 100 requests per minute and 10,000 tool calls per day
+             */
+            description?: string;
+            /** @description What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both. */
+            conditions?: components["schemas"]["SubscriptionPlanCondition"][];
+            /**
+             * @deprecated
+             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one.
+             */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
              * Format: date-time
@@ -5859,7 +5953,17 @@ export interface components {
             id?: string;
             /** @description Human-readable name for the subscription plan */
             displayName: string;
-            /** @description Throttling limits configured for the plan. Only one entry is currently supported and returned, even though the underlying storage allows multiple. */
+            /**
+             * @description What the plan offers, in words for developers and subscribers. Optional.
+             * @example 100 requests per minute and 10,000 tool calls per day
+             */
+            description?: string;
+            /** @description What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition. */
+            conditions?: components["schemas"]["SubscriptionPlanCondition"][];
+            /**
+             * @deprecated
+             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it.
+             */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
              * Format: date-time
@@ -5889,15 +5993,33 @@ export interface components {
             updatedAt?: string;
             /** @description The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. */
             readonly pricing?: components["schemas"]["SubscriptionPlanPricing"];
-            /** @description What offers or uses the plan. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. A plan in use cannot be deleted, and its name and limit cannot be updated. */
+            /**
+             * @description Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.
+             * @example control-plane
+             */
+            readonly origin?: string;
+            /** @description Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
+            readonly deprecated?: boolean;
+            /**
+             * Format: date-time
+             * @description When the plan was deprecated. Absent while it is current.
+             */
+            readonly deprecatedAt?: string;
+            /** @description What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. */
             readonly usage?: components["schemas"]["SubscriptionPlanUsage"];
         };
         /** @description Counts of what offers or uses a plan. Only counts are given: a plan may be offered by more APIs than a response or message can list. */
         SubscriptionPlanUsage: {
             /** @description Whether anything counted below offers or uses the plan. */
             inUse: boolean;
+            /** @description Whether the plan's name can't change: a publication draft or a publication offers it, or it has subscriptions. */
+            nameLocked?: boolean;
+            /** @description Whether the plan's conditions and expiry can't change: a publication offers it, or it has subscriptions. */
+            conditionsLocked?: boolean;
             /** @description How many REST APIs list the plan in their configuration. */
             restApis: number;
+            /** @description How many MCP proxies list the plan in their configuration. */
+            mcpProxies?: number;
             /** @description How many APIs offer the plan in a publication draft (each API once). */
             drafts: number;
             /** @description How many APIs offer the plan in a publication (each API once). */
@@ -7628,6 +7750,16 @@ export interface components {
             /** @description List of policies to be applied */
             policies?: components["schemas"]["Policy"][];
             /**
+             * @description IDs (handles) of the subscription plans enabled for this MCP proxy (e.g. gold, silver).
+             *     When set, only these plans can be used when subscribing to the MCP proxy.
+             *     Each plan must exist in the organization and be ACTIVE.
+             * @example [
+             *       "gold",
+             *       "silver"
+             *     ]
+             */
+            subscriptionPlans?: string[];
+            /**
              * @description Kind of the API based on its communication protocol or architectural style
              * @default Mcp
              * @example Mcp
@@ -8159,10 +8291,39 @@ export interface components {
              * @description How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
              *     - UNCHANGED: It has not changed since.
              *     - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+             *     - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+             *       and it can't be offered anew.
              *     - DELETED: It no longer exists. The publication keeps the selection until the next publish.
              * @enum {string}
              */
-            sourceStatus: "UNCHANGED" | "UPDATED" | "DELETED";
+            sourceStatus: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
+        };
+        /**
+         * @description A subscription plan attached to an API, as a publication selection reports it: the plan's
+         *     handle, the name stored when it was attached, and how the plan compares with that.
+         */
+        SubscriptionPlanRef: {
+            /**
+             * @description The plan's handle (GET /subscription-plans), not the database UUID.
+             * @example gold
+             */
+            id: string;
+            /**
+             * @description The plan's current name, or the name stored when it was attached if the plan no longer
+             *     exists.
+             * @example Gold
+             */
+            readonly displayName?: string;
+            /**
+             * @description How the plan compares with the copy stored when it was attached (the API was last saved):
+             *     - UNCHANGED: It has not changed since.
+             *     - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
+             *     - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+             *       once removed.
+             *     - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
+             * @enum {string}
+             */
+            readonly sourceStatus?: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
         };
         PublicationDraftDetailsInput: components["schemas"]["PublicationDetailsCore"] & {
             subscriptionPlanIds?: components["schemas"]["SubscriptionPlanIdList"];
@@ -8962,7 +9123,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Conflict. code identifies which: PUBLICATION_STATE_CONFLICT when the action is not valid for the publication's current status, PUBLICATION_DRAFT_CHANGED when the draft was saved while a publish of it was in flight (the API Portal may hold the earlier copy; review the draft and publish again), PUBLICATION_PLAN_PRICING_CONFLICT when the API Portal already has a plan with the handle of an offered plan but different pricing (a portal cannot change a plan's pricing; offer a plan with another handle), PUBLICATION_METER_CONFLICT when it already has a meter with the same id as one an offered plan charges for, but with other settings (price a new plan with a meter of another id), or PUBLICATION_PORTAL_CONFLICT when the API Portal refused the change: the handle or display name and version is taken, the listing still has subscriptions or active API keys, a plan the publish removes from the API still has subscriptions to it there, or a subscription plan could not be created or updated. A portal conflict does not clear on retry (rename, remove the consumers, or deprecate instead), except a plan conflict from a concurrent publish, which usually does. No local state was changed by any of these. Before the API is pushed, the API Portal's copy of each offered plan is created, after the meters its prices charge for, or, when its name or limit differs, updated. When the push then fails, the plans and meters this publish created are removed again; the name and limit updates stay. */
+        /** @description Conflict. code identifies which: PUBLICATION_STATE_CONFLICT when the action is not valid for the publication's current status, PUBLICATION_DRAFT_CHANGED when the draft was saved while a publish of it was in flight (the API Portal may hold the earlier copy; review the draft and publish again), PUBLICATION_PLAN_PRICING_CONFLICT when the API Portal already has a plan with the handle of an offered plan but different pricing (a portal cannot change a plan's pricing; offer a plan with another handle), PUBLICATION_METER_CONFLICT when it already has a meter with the same id as one an offered plan charges for, but with other settings (price a new plan with a meter of another id), or PUBLICATION_PORTAL_CONFLICT when the API Portal refused the change: the handle or display name and version is taken, the listing still has subscriptions or active API keys, a plan the publish removes from the API still has subscriptions to it there, or a subscription plan could not be created or updated. A portal conflict does not clear on retry (rename, remove the consumers, or deprecate instead), except a plan conflict from a concurrent publish, which usually does. No local state was changed by any of these. Before the API is pushed, the API Portal's copy of each offered plan is created, after the meters its prices charge for, or, when its name, description, limits or conditions differ, updated. When the push then fails, the plans and meters this publish created are removed again; the updates stay. */
         PublicationConflict: {
             headers: {
                 [name: string]: unknown;
@@ -15687,7 +15848,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Subscription plan deleted (no content) */
+            /** @description Subscription plan deprecated (no content) */
             204: {
                 headers: {
                     [name: string]: unknown;

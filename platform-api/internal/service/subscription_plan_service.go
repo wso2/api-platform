@@ -1,29 +1,32 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
@@ -117,11 +120,38 @@ func (s *SubscriptionPlanService) CreatePlan(orgUUID, actor string, plan *model.
 		}
 		pricing.CreatedAt = time.Now().UTC()
 	}
+	if err := s.checkNameFree(plan.Name, orgUUID, ""); err != nil {
+		return nil, err
+	}
 	return s.createPlan(orgUUID, actor, plan, pricing)
 }
 
-// createPlan stores a new plan with its checked pricing (nil for a free plan) in one transaction and
-// sends it to the gateways.
+// warnIfNameTaken logs a plan an API Portal names like another plan here. The portal is the source of
+// that plan, so it isn't refused; but a gateway can keep only one plan of a name.
+func (s *SubscriptionPlanService) warnIfNameTaken(name, orgUUID, exceptUUID string) {
+	if taken, err := s.planRepo.ExistsByNameAndOrg(name, orgUUID, exceptUUID); err == nil && taken {
+		s.slogger.Warn("An API Portal plan has the name of another subscription plan; gateways keep one plan per name",
+			"orgId", orgUUID, "name", name)
+	}
+}
+
+// checkNameFree refuses a name another plan of the organization has, deprecated plans included: gateways
+// keep plans by name, and a deprecated plan stays on them for its subscribers, so two plans with one name
+// can't both be there. exceptUUID is the plan being renamed ("" for a new plan).
+func (s *SubscriptionPlanService) checkNameFree(name, orgUUID, exceptUUID string) error {
+	taken, err := s.planRepo.ExistsByNameAndOrg(strings.TrimSpace(name), orgUUID, exceptUUID)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return apperror.SubscriptionPlanNameExists.New(fmt.Sprintf(
+			"A subscription plan named %s already exists, perhaps deprecated. Give the plan another name.", strings.TrimSpace(name)))
+	}
+	return nil
+}
+
+// createPlan stores a new plan with its checked pricing (nil for a free plan) in one transaction. Nothing
+// is sent to gateways: a plan reaches a gateway with the first subscription on it (plan_gateway_sync.go).
 func (s *SubscriptionPlanService) createPlan(orgUUID, actor string, plan *model.SubscriptionPlan, pricing *model.SubscriptionPlanPricing) (*model.SubscriptionPlan, error) {
 	exists, err := s.planRepo.ExistsByHandleAndOrg(plan.Handle, orgUUID)
 	if err != nil {
@@ -134,32 +164,29 @@ func (s *SubscriptionPlanService) createPlan(orgUUID, actor string, plan *model.
 	plan.OrganizationUUID = orgUUID
 	plan.CreatedBy = actor
 	plan.UpdatedBy = actor
+	if plan.Origin == "" {
+		plan.Origin = model.SubscriptionPlanOriginControlPlane
+	}
+	plan.DeprecatedAt = nil
 	if plan.Status == "" {
 		plan.Status = model.SubscriptionPlanStatusActive
 	}
-	if plan.ThrottleLimitUnit != "" && !constants.ValidThrottleLimitUnits[plan.ThrottleLimitUnit] {
-		return nil, apperror.ValidationFailed.New("Invalid throttle limit unit")
+	if err := checkPlanDescription(plan.Description); err != nil {
+		return nil, err
 	}
+	conditions, err := normalizeConditions(plan.Conditions)
+	if err != nil {
+		return nil, err
+	}
+	plan.Conditions = conditions
+	plan.SetLegacyLimit()
 
 	if err := s.planRepo.CreateWithPricing(plan, pricing); err != nil {
-		return nil, err
+		return nil, planStorageError(err)
 	}
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("CREATE", plan.UUID, "subscription_plan", orgUUID, actor)
 	}
-
-	s.broadcastPlanEvent(orgUUID, "created", &model.SubscriptionPlanCreatedEvent{
-		PlanId:             plan.UUID,
-		Handle:             plan.Handle,
-		PlanName:           plan.Name,
-		BillingPlan:        defaultBillingPlan,
-		StopOnQuotaReach:   plan.StopOnQuotaReach,
-		ThrottleLimitCount: plan.ThrottleLimitCount,
-		ThrottleLimitUnit:  plan.ThrottleLimitUnit,
-		ExpiryTime:         plan.ExpiryTime,
-		Status:             string(plan.Status),
-	})
-
 	return plan, nil
 }
 
@@ -179,8 +206,8 @@ func (s *SubscriptionPlanService) GetPlan(handle, orgUUID string) (*model.Subscr
 }
 
 // GetUsage returns what offers or uses the plan: the REST APIs, publication drafts and publications
-// that offer it, and how many subscriptions use it. A plan in use keeps its name and limit and
-// cannot be deleted.
+// that offer it, and how many subscriptions use it, which lock its name, conditions and expiry
+// (model.SubscriptionPlanUsage.NameLocked, ConditionsLocked).
 func (s *SubscriptionPlanService) GetUsage(plan *model.SubscriptionPlan) (*model.SubscriptionPlanUsage, error) {
 	return s.planRepo.GetUsage(plan.UUID, plan.Handle, plan.OrganizationUUID)
 }
@@ -202,10 +229,14 @@ func (s *SubscriptionPlanService) CountPlans(orgUUID, search, status string) (in
 	return s.planRepo.CountByOrganization(orgUUID, search, status)
 }
 
-// UpdatePlan updates a subscription plan through the REST API. A change made here is not sent to
-// the API Portals that have the plan, and they show its name and request limit. So the name and
-// limit can change only while nothing offers or uses the plan; the next publish that offers it then
-// brings each portal's copy up to date. Pricing never changes.
+// UpdatePlan updates a plan through the REST API. Changes aren't sent to API Portals, and subscribers are
+// already on the plan, so:
+//   - the name can't change while a publication draft or publication offers the plan, or it has
+//     subscriptions;
+//   - the conditions and expiry can't change while a publication offers it, or it has subscriptions.
+//
+// Attaching the plan to an API locks nothing: the API shows its current name. The description and
+// status can always change. Pricing never changes. A deprecated plan can't change.
 func (s *SubscriptionPlanService) UpdatePlan(handle, orgUUID, actor string, update *model.SubscriptionPlanUpdate) (*model.SubscriptionPlan, error) {
 	existing, err := s.planRepo.GetByHandleAndOrg(handle, orgUUID)
 	if err != nil {
@@ -217,61 +248,94 @@ func (s *SubscriptionPlanService) UpdatePlan(handle, orgUUID, actor string, upda
 	if existing == nil {
 		return nil, apperror.SubscriptionPlanNotFound.New()
 	}
-	if changesPortalValues(existing, update) {
+	if existing.Deprecated() {
+		return nil, apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(existing.Name))
+	}
+	conditions, err := updatedConditions(existing, update)
+	if err != nil {
+		return nil, err
+	}
+	nameChanged := changesName(existing, update)
+	valuesChanged := !sameConditions(existing.Conditions, conditions) || changesExpiry(existing, update)
+	if nameChanged || valuesChanged {
 		usage, err := s.planRepo.GetUsage(existing.UUID, existing.Handle, orgUUID)
 		if err != nil {
 			return nil, err
 		}
-		if usage.InUse() {
-			return nil, apperror.SubscriptionPlanInUse.New(planEditInUseMessage(existing.Name))
+		if nameChanged && usage.NameLocked() {
+			return nil, apperror.SubscriptionPlanInUse.New(planNameLockedMessage(existing.Name))
+		}
+		if valuesChanged && usage.ConditionsLocked() {
+			return nil, apperror.SubscriptionPlanInUse.New(planConditionsLockedMessage(existing.Name))
 		}
 	}
-	return s.applyPlanUpdate(existing, orgUUID, actor, update)
-}
-
-// changesPortalValues reports whether update changes what an API Portal shows of the plan: its
-// name or its request limit. It compares the values, not which fields were sent, since a client
-// sends every field on each save. Names are compared without surrounding spaces, since a client
-// may trim the name it sends.
-func changesPortalValues(existing *model.SubscriptionPlan, update *model.SubscriptionPlanUpdate) bool {
-	if update.Name != nil && strings.TrimSpace(*update.Name) != strings.TrimSpace(existing.Name) {
-		return true
-	}
-	if update.ThrottleLimitCount != nil {
-		if existing.ThrottleLimitCount == nil || *existing.ThrottleLimitCount != *update.ThrottleLimitCount {
-			return true
+	if nameChanged {
+		if err := s.checkNameFree(*update.Name, orgUUID, existing.UUID); err != nil {
+			return nil, err
 		}
-	} else if update.ClearLimit && existing.ThrottleLimitCount != nil {
-		return true
 	}
-	return update.ThrottleLimitUnit != nil && existing.ThrottleLimitCount != nil &&
-		*update.ThrottleLimitUnit != existing.ThrottleLimitUnit
+	return s.applyPlanUpdate(existing, orgUUID, actor, update, conditions)
 }
 
-// applyPlanUpdate applies update to existing, saves it and tells the gateways.
-func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPlan, orgUUID, actor string, update *model.SubscriptionPlanUpdate) (*model.SubscriptionPlan, error) {
+// changesName reports whether the update changes the plan's name; names ignore surrounding spaces.
+func changesName(existing *model.SubscriptionPlan, update *model.SubscriptionPlanUpdate) bool {
+	return update.Name != nil && strings.TrimSpace(*update.Name) != strings.TrimSpace(existing.Name)
+}
+
+// changesExpiry reports whether the update changes the plan's expiry: setting another time or
+// clearing a set one. Times are compared to the second, so sending the stored expiry back, as read
+// from a database that keeps less precision, isn't a change.
+func changesExpiry(existing *model.SubscriptionPlan, update *model.SubscriptionPlanUpdate) bool {
+	switch {
+	case update.ExpiryTime != nil:
+		return existing.ExpiryTime == nil ||
+			!existing.ExpiryTime.Truncate(time.Second).Equal(update.ExpiryTime.Truncate(time.Second))
+	case update.ClearExpiryTime:
+		return existing.ExpiryTime != nil
+	}
+	return false
+}
+
+// updatedConditions returns the plan's conditions after the update, normalized. An old plan read from
+// subscription_plan_limits equals the same limit sent as conditions, so saving it unchanged isn't a change.
+func updatedConditions(existing *model.SubscriptionPlan, update *model.SubscriptionPlanUpdate) ([]model.SubscriptionPlanCondition, error) {
+	current, err := normalizeConditions(existing.Conditions)
+	if err != nil {
+		// Keep a stored condition that no longer validates as it is.
+		current = existing.Conditions
+	}
+	existing.Conditions = current
+	switch {
+	case update.Conditions != nil:
+		return normalizeConditions(*update.Conditions)
+	case update.RequestLimit != nil:
+		return normalizeConditions(withRequestLimit(current, update.RequestLimit))
+	case update.ClearLimit:
+		return normalizeConditions(withRequestLimit(current, nil))
+	default:
+		return current, nil
+	}
+}
+
+// applyPlanUpdate saves the update with the given conditions. Nothing is sent to gateways: a plan reaches a
+// gateway with its subscriptions (plan_gateway_sync.go), and once it has subscriptions the values a gateway
+// enforces (name, conditions, expiry) are locked.
+func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPlan, orgUUID, actor string, update *model.SubscriptionPlanUpdate, conditions []model.SubscriptionPlanCondition) (*model.SubscriptionPlan, error) {
 	if update.Name != nil {
-		if *update.Name == "" {
+		name := strings.TrimSpace(*update.Name)
+		if name == "" {
 			return nil, apperror.ValidationFailed.New("name is required")
 		}
-		existing.Name = *update.Name
+		existing.Name = name
 	}
-	if update.StopOnQuotaReach != nil {
-		existing.StopOnQuotaReach = *update.StopOnQuotaReach
-	}
-	if update.ThrottleLimitCount != nil {
-		existing.ThrottleLimitCount = update.ThrottleLimitCount
-	} else if update.ClearLimit {
-		existing.ThrottleLimitCount = nil
-		existing.ThrottleLimitUnit = ""
-		existing.StopOnQuotaReach = true
-	}
-	if update.ThrottleLimitUnit != nil {
-		if !constants.ValidThrottleLimitUnits[*update.ThrottleLimitUnit] {
-			return nil, apperror.ValidationFailed.New("Invalid throttle limit unit")
+	if update.Description != nil {
+		existing.Description = strings.TrimSpace(*update.Description)
+		if err := checkPlanDescription(existing.Description); err != nil {
+			return nil, err
 		}
-		existing.ThrottleLimitUnit = *update.ThrottleLimitUnit
 	}
+	existing.Conditions = conditions
+	existing.SetLegacyLimit()
 	if update.ExpiryTime != nil {
 		existing.ExpiryTime = update.ExpiryTime
 	} else if update.ClearExpiryTime {
@@ -288,101 +352,134 @@ func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPl
 
 	existing.UpdatedBy = actor
 	if err := s.planRepo.Update(existing); err != nil {
-		return nil, err
+		return nil, planStorageError(err)
 	}
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.UUID, "subscription_plan", orgUUID, actor)
 	}
-
-	s.broadcastPlanEvent(orgUUID, "updated", &model.SubscriptionPlanUpdatedEvent{
-		PlanId:             existing.UUID,
-		Handle:             existing.Handle,
-		PlanName:           existing.Name,
-		BillingPlan:        defaultBillingPlan,
-		StopOnQuotaReach:   existing.StopOnQuotaReach,
-		ThrottleLimitCount: existing.ThrottleLimitCount,
-		ThrottleLimitUnit:  existing.ThrottleLimitUnit,
-		ExpiryTime:         existing.ExpiryTime,
-		Status:             string(existing.Status),
-	})
-
 	return existing, nil
 }
 
-// DeletePlan deletes a subscription plan through the REST API, only while nothing here offers or
-// uses it. API Portals that have the plan keep it: a delete made here is not sent to them.
+// checkPlanDescription refuses a description longer than the column holds.
+func checkPlanDescription(description string) error {
+	if utf8.RuneCountInString(description) > model.MaxSubscriptionPlanDescriptionChars {
+		return apperror.ValidationFailed.New(fmt.Sprintf("description must be at most %d characters", model.MaxSubscriptionPlanDescriptionChars))
+	}
+	return nil
+}
+
+// truncateRunes cuts s to at most n characters.
+func truncateRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}
+
+// gatewayThrottleUnits maps platform-api time units to the names gateways use for a plan's throttle
+// unit (Min, Hour, Day, Month), which subscription-validation v1 reads.
+var gatewayThrottleUnits = map[string]string{
+	constants.ThrottleLimitUnitMinute: "Min",
+	constants.ThrottleLimitUnitHour:   "Hour",
+	constants.ThrottleLimitUnitDay:    "Day",
+	constants.ThrottleLimitUnitMonth:  "Month",
+}
+
+// gatewayThrottleUnit converts a time unit for gateways. Unknown values are passed through.
+func gatewayThrottleUnit(unit string) string {
+	if gw, ok := gatewayThrottleUnits[strings.ToUpper(unit)]; ok {
+		return gw
+	}
+	return unit
+}
+
+// planStorageError reports a database not yet upgraded for conditions with a clear message.
+func planStorageError(err error) error {
+	switch {
+	case errors.Is(err, repository.ErrPlanConditionsTableMissing):
+		return apperror.SubscriptionPlanConditionsUnsupported.Wrap(err,
+			"Only request limits can be saved until the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())
+	case errors.Is(err, repository.ErrPlanDescriptionColumnMissing):
+		return apperror.SubscriptionPlanConditionsUnsupported.Wrap(err,
+			"A plan description can be saved only after the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())
+	case errors.Is(err, repository.ErrPlanLifecycleColumnsMissing):
+		return apperror.SubscriptionPlanConditionsUnsupported.Wrap(err,
+			"A plan can be deprecated only after the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())
+	}
+	return err
+}
+
+// DeletePlan deprecates a subscription plan through the REST API: plans are never deleted, so the
+// subscriptions on a plan keep working. A deprecated plan stays, read only; it can't be changed,
+// attached, offered or subscribed to again, and the APIs and publications that offer it keep it until
+// it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating
+// a deprecated plan changes nothing.
 func (s *SubscriptionPlanService) DeletePlan(handle, orgUUID, actor string) error {
 	existing, err := s.GetPlan(handle, orgUUID)
 	if err != nil {
 		return err
 	}
-	usage, err := s.planRepo.GetUsage(existing.UUID, existing.Handle, orgUUID)
-	if err != nil {
-		return err
-	}
-	if usage.InUse() {
-		return apperror.SubscriptionPlanInUse.New(planInUseMessage(existing.Name))
-	}
-	return s.deletePlanWithReferences(existing, orgUUID, actor)
+	return s.deprecate(existing, orgUUID, actor, nil)
 }
 
-// deletePlanWithReferences deletes a plan and its references, in one transaction:
-//   - the plan is removed from the REST APIs and artifact_subscription_plans rows that offer it;
-//   - the publication drafts and live publications that offer it are kept, showing it as deleted;
-//   - its subscriptions are kept, without a plan;
-//   - the plan is deleted, with its limits and pricing.
-//
-// The gateways are then told the plan is deleted. DeletePlan calls it only once nothing uses the
-// plan, so there it deletes just the plan. DeletePlanFromWebhook calls it for a plan the API Portal
-// deleted, which may still be offered or used here.
-func (s *SubscriptionPlanService) deletePlanWithReferences(plan *model.SubscriptionPlan, orgUUID, actor string) error {
-	deleted, err := s.planRepo.DeleteWithReferences(plan.UUID, plan.Handle, orgUUID)
-	if err != nil {
-		return err
-	}
-	if !deleted {
-		// A concurrent delete removed it first.
+// deprecate marks the plan deprecated now. sourceChangedAt is when an API Portal deprecated it, by the
+// portal's clock (nil for a deprecation made here).
+func (s *SubscriptionPlanService) deprecate(plan *model.SubscriptionPlan, orgUUID, actor string, sourceChangedAt *time.Time) error {
+	if plan.Deprecated() {
 		return nil
 	}
-	if s.auditRepo != nil {
-		_ = s.auditRepo.Record("DELETE", plan.UUID, "subscription_plan", orgUUID, actor)
+	now := time.Now().UTC()
+	deprecated, err := s.planRepo.Deprecate(plan.UUID, orgUUID, actor, now, sourceChangedAt)
+	if err != nil {
+		return planStorageError(err)
 	}
-
-	s.broadcastPlanEvent(orgUUID, "deleted", &model.SubscriptionPlanDeletedEvent{
-		PlanId:   plan.UUID,
-		Handle:   plan.Handle,
-		PlanName: plan.Name,
-	})
-
+	if !deprecated {
+		// A concurrent request deprecated it first.
+		return nil
+	}
+	plan.DeprecatedAt = &now
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DEPRECATE", plan.UUID, "subscription_plan", orgUUID, actor)
+	}
+	s.slogger.Info("Subscription plan deprecated", "orgId", orgUUID, "plan", plan.Handle, "actor", actor)
 	return nil
 }
 
-// planInUseMessage refuses deleting a plan in use, for example "The plan Gold is in use and can't
-// be deleted."
-func planInUseMessage(name string) string {
-	return fmt.Sprintf("The plan %s is in use and can't be deleted.", name)
+// planDeprecatedMessage refuses changing, attaching, offering or subscribing to a deprecated plan,
+// for example "The plan Gold is deprecated. Create a new plan instead."
+func planDeprecatedMessage(name string) string {
+	return fmt.Sprintf("The plan %s is deprecated. Create a new plan instead.", name)
 }
 
-// planEditInUseMessage refuses a change to the name or limit of a plan in use, for example "The
-// plan Gold is in use. To change its name or limit, create a new plan."
-func planEditInUseMessage(name string) string {
-	return fmt.Sprintf("The plan %s is in use. To change its name or limit, create a new plan.", name)
+// planNameLockedMessage refuses renaming a plan that a portal offers (in a draft or a publication) or
+// that has subscriptions.
+func planNameLockedMessage(name string) string {
+	return fmt.Sprintf("The plan %s is offered on an API Portal or has subscriptions. To change its name, create a new plan.", name)
 }
 
-// UpsertPlanFromWebhook reconciles a plan created or changed in the API Portal. Both events carry
-// the plan's pricing (nil for a free plan), which the portal never changes.
-//   - When the organization does not have the plan, it is created with its pricing, in one
-//     transaction. It is dated occurredAt, when it was made in the API Portal, not when the event
-//     was processed, so that the portal's later deletion of it is not taken for the deletion of an
-//     older plan with the same handle.
-//   - Otherwise its pricing is checked against the stored one (reconcilePricing), and the name and
-//     request limit are applied when they differ, so an echo of a change made here changes nothing.
-//     The portal has no stop-on-quota or status setting, so those are left as they are.
+// planConditionsLockedMessage refuses changing the conditions or expiry of a plan that is published to
+// an API Portal or has subscriptions.
+func planConditionsLockedMessage(name string) string {
+	return fmt.Sprintf("The plan %s is published to an API Portal or has subscriptions. To change its conditions or expiry, create a new plan.", name)
+}
+
+// UpsertPlanFromWebhook applies a plan created or changed in the API Portal.
+//   - A new plan is created with its pricing, dated when the portal made it, so a later deletion
+//     event isn't mistaken for the deletion of an older plan with the same handle. Its origin is
+//     api-portal.
+//   - An event older than the plan's last change at the portal (SourceChangedAt) is out of date and
+//     changes nothing, so events applied out of order can't bring back an older plan.
+//   - A deprecated plan doesn't change.
+//   - An existing plan must keep its pricing (reconcilePricing); its name, description and conditions
+//     are updated when they differ, so an echo of a change made here changes nothing.
 //
-// Each meter the prices count with must already be here. Created and updated plans are sent to
-// the gateways as for REST changes. Webhook events carry no user, so the actor is empty, as for
-// applications.
-func (s *SubscriptionPlanService) UpsertPlanFromWebhook(orgUUID, handle, name string, limitCount *int, limitUnit string, pricing *model.SubscriptionPlanPricing, occurredAt time.Time) (*model.SubscriptionPlan, error) {
+// Portals that predate conditions send only request limits (requestWindows); those change only the
+// request-count condition (portalConditions). Meters used by the prices must already exist here.
+func (s *SubscriptionPlanService) UpsertPlanFromWebhook(orgUUID, handle, name, description string, conditions *[]model.SubscriptionPlanCondition, requestWindows []model.ConditionWindow, pricing *model.SubscriptionPlanPricing, occurredAt time.Time) (*model.SubscriptionPlan, error) {
+	// Stored trimmed, so compare trimmed: a name with edge spaces would otherwise update on every event.
+	name = strings.TrimSpace(name)
+	// A portal on SQLite may hold a longer description than the column; keep the plan in sync.
+	description = truncateRunes(strings.TrimSpace(description), model.MaxSubscriptionPlanDescriptionChars)
 	if pricing != nil {
 		if s.meterRepo == nil || s.pricingRepo == nil {
 			return nil, apperror.Internal.New().WithLogMessage("plan pricing storage is not configured")
@@ -397,14 +494,22 @@ func (s *SubscriptionPlanService) UpsertPlanFromWebhook(orgUUID, handle, name st
 		return nil, err
 	}
 	if existing == nil {
-		plan := &model.SubscriptionPlan{
-			Handle:             handle,
-			Name:               name,
-			StopOnQuotaReach:   true,
-			ThrottleLimitCount: limitCount,
-			ThrottleLimitUnit:  limitUnit,
-			CreatedAt:          occurredAt.UTC(),
+		planConditions, err := portalConditions(nil, conditions, requestWindows)
+		if err != nil {
+			return nil, err
 		}
+		changedAt := occurredAt.UTC()
+		plan := &model.SubscriptionPlan{
+			Handle:              handle,
+			Name:                name,
+			Description:         description,
+			DescriptionOptional: true,
+			Conditions:          planConditions,
+			CreatedAt:           changedAt,
+			Origin:              model.SubscriptionPlanOriginAPIPortal,
+			SourceChangedAt:     &changedAt,
+		}
+		s.warnIfNameTaken(name, orgUUID, "")
 		created, err := s.createPlan(orgUUID, "", plan, pricing)
 		if err == nil || !apperror.SubscriptionPlanExists.Is(err) {
 			return created, err
@@ -414,33 +519,74 @@ func (s *SubscriptionPlanService) UpsertPlanFromWebhook(orgUUID, handle, name st
 			return nil, err
 		}
 	}
+	if existing.Deprecated() {
+		s.slogger.Info("Ignoring an API Portal change to a deprecated subscription plan", "orgId", orgUUID, "plan", handle)
+		return existing, nil
+	}
 	if err := s.reconcilePricing(existing, orgUUID, pricing); err != nil {
 		return nil, err
 	}
+	if existing.SourceChangedAt != nil && occurredAt.Before(*existing.SourceChangedAt) {
+		s.slogger.Info("Ignoring an out-of-date API Portal change to a subscription plan", "orgId", orgUUID, "plan", handle,
+			"occurredAt", occurredAt, "lastChangedAt", existing.SourceChangedAt)
+		return existing, nil
+	}
 
-	update := &model.SubscriptionPlanUpdate{}
+	current, err := updatedConditions(existing, &model.SubscriptionPlanUpdate{})
+	if err != nil {
+		return nil, err
+	}
+	planConditions, err := portalConditions(current, conditions, requestWindows)
+	if err != nil {
+		return nil, err
+	}
+	update := &model.SubscriptionPlanUpdate{Conditions: &planConditions}
 	changed := false
 	if existing.Name != name {
 		update.Name = &name
 		changed = true
+		s.warnIfNameTaken(name, orgUUID, existing.UUID)
 	}
-	switch {
-	case limitCount == nil:
-		if existing.ThrottleLimitCount != nil {
-			update.ClearLimit = true
-			changed = true
-		}
-	case existing.ThrottleLimitCount == nil || *existing.ThrottleLimitCount != *limitCount || existing.ThrottleLimitUnit != limitUnit:
-		update.ThrottleLimitCount = limitCount
-		update.ThrottleLimitUnit = &limitUnit
+	if existing.Description != description {
+		update.Description = &description
+		changed = true
+	}
+	if !sameConditions(current, planConditions) {
 		changed = true
 	}
 	if !changed {
 		return existing, nil
 	}
-	// The change comes from the portal itself, so UpdatePlan's rule that a plan in use keeps its
-	// name and limit does not apply.
-	return s.applyPlanUpdate(existing, orgUUID, "", update)
+	// The change comes from the portal itself, so UpdatePlan's rule that a plan offered or used keeps
+	// its name, conditions and expiry does not apply.
+	existing.DescriptionOptional = true
+	changedAt := occurredAt.UTC()
+	existing.SourceChangedAt = &changedAt
+	return s.applyPlanUpdate(existing, orgUUID, "", update, planConditions)
+}
+
+// portalConditions returns the conditions a portal event gives the plan: the event's conditions, or,
+// from an older portal, the current ones with only the request-count condition replaced by its limits
+// (keeping onExceed, which that portal can't set).
+func portalConditions(current []model.SubscriptionPlanCondition, conditions *[]model.SubscriptionPlanCondition, requestWindows []model.ConditionWindow) ([]model.SubscriptionPlanCondition, error) {
+	if conditions != nil {
+		return normalizeConditions(*conditions)
+	}
+	if len(requestWindows) == 0 {
+		return normalizeConditions(withRequestLimit(current, nil))
+	}
+	stopOnQuotaReach := true
+	if c := model.FindCondition(current, model.ConditionTypeRequestCount); c != nil {
+		var params model.ConditionLimits
+		if err := json.Unmarshal(c.Params, &params); err == nil {
+			stopOnQuotaReach = params.OnExceed != model.ConditionOnExceedAllow
+		} else {
+			slog.Warn("Stored request-count condition params are unreadable; the synced limit rejects requests over it",
+				"condition", c.ID, "error", err)
+		}
+	}
+	requestLimit := model.NewRequestCountCondition(requestWindows, stopOnQuotaReach)
+	return normalizeConditions(withRequestLimit(current, &requestLimit))
 }
 
 // reconcilePricing accepts an event for a plan that is already here only when it carries the
@@ -467,10 +613,12 @@ func (s *SubscriptionPlanService) reconcilePricing(plan *model.SubscriptionPlan,
 		WithLogMessage(fmt.Sprintf("plan event for %q carries other pricing than the plan has", plan.Handle))
 }
 
-// DeletePlanFromWebhook follows a plan deletion the API Portal reported (deletePlanWithReferences).
-//   - A plan that is already gone counts as deleted, so a repeated delivery succeeds.
+// DeletePlanFromWebhook follows a plan deletion the API Portal reported by deprecating the plan: plans
+// are never deleted here, so the subscriptions on it keep working (deprecate).
+//   - A plan that is gone or already deprecated counts as deprecated, so a repeated delivery succeeds.
 //   - A plan created after occurredAt is a newer plan with the same handle (made again through the
 //     REST API); the deletion was of the older one, so the newer plan is kept.
+//   - A deletion older than the plan's last change at the portal is out of date and changes nothing.
 //
 // A plan copied from a portal is dated when it was made in the portal (UpsertPlanFromWebhook), so
 // the portal's deletion of it is always later than that date.
@@ -486,36 +634,10 @@ func (s *SubscriptionPlanService) DeletePlanFromWebhook(orgUUID, handle string, 
 		s.slogger.Info("Ignoring the deletion of an older subscription plan with the same handle", "orgId", orgUUID, "plan", handle)
 		return nil
 	}
-	return s.deletePlanWithReferences(existing, orgUUID, "")
-}
-
-// broadcastPlanEvent sends a subscriptionPlan.* event to all gateways in the organization.
-func (s *SubscriptionPlanService) broadcastPlanEvent(orgUUID, action string, payload interface{}) {
-	if s.gatewayEvents == nil || s.gatewayRepo == nil {
-		return
+	if existing.SourceChangedAt != nil && occurredAt.Before(*existing.SourceChangedAt) {
+		s.slogger.Info("Ignoring an out-of-date API Portal deletion of a subscription plan", "orgId", orgUUID, "plan", handle)
+		return nil
 	}
-	gateways, err := s.gatewayRepo.GetByOrganizationID(orgUUID)
-	if err != nil {
-		s.slogger.Warn("Failed to load gateways for subscriptionPlan broadcast",
-			"orgId", orgUUID, "action", action, "error", err)
-		return
-	}
-	for _, gw := range gateways {
-		if gw == nil || gw.ID == "" {
-			continue
-		}
-		var broadcastErr error
-		switch action {
-		case "created":
-			broadcastErr = s.gatewayEvents.BroadcastSubscriptionPlanCreatedEvent(gw.ID, payload.(*model.SubscriptionPlanCreatedEvent))
-		case "updated":
-			broadcastErr = s.gatewayEvents.BroadcastSubscriptionPlanUpdatedEvent(gw.ID, payload.(*model.SubscriptionPlanUpdatedEvent))
-		case "deleted":
-			broadcastErr = s.gatewayEvents.BroadcastSubscriptionPlanDeletedEvent(gw.ID, payload.(*model.SubscriptionPlanDeletedEvent))
-		}
-		if broadcastErr != nil {
-			s.slogger.Warn("Failed to broadcast subscriptionPlan event",
-				"gatewayId", gw.ID, "action", action, "error", broadcastErr)
-		}
-	}
+	changedAt := occurredAt.UTC()
+	return s.deprecate(existing, orgUUID, "", &changedAt)
 }

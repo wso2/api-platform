@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-publication-drafts
 Feature: API publication drafts are prepared and validated before anything reaches a portal
@@ -134,7 +132,7 @@ Feature: API publication drafts are prepared and validated before anything reach
     Then the response status code should be 200
     And the JSON response field "subscriptionPlans[0].id" should be "${CTX:plan}"
 
-  Scenario: A draft shows when a plan it offers was deleted in the API Portal
+  Scenario: A draft shows when a plan it offers was deleted, and so deprecated, in the API Portal
     When I send a "PUT" request to the control plane at "/api-portals/${CTX:portal}/apis/rest-api/${CTX:api}/draft" with body:
       """
       {"displayName": "${CTX:apiName}", "version": "v1", "subscriptionPlanIds": ["${CTX:plan}"]}
@@ -142,7 +140,7 @@ Feature: API publication drafts are prepared and validated before anything reach
     Then the response status code should be 200
     And the JSON response field "subscriptionPlans[0].sourceStatus" should be "UNCHANGED"
 
-    # A plan the draft offers can't be deleted here; the API Portal deleting it does.
+    # The API Portal deleting a plan deprecates it here: the draft keeps it, marked DEPRECATED.
     When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
       """
       {"handle":"${CTX:plan}"}
@@ -152,7 +150,7 @@ Feature: API publication drafts are prepared and validated before anything reach
     Then the response status code should be 200
     And the JSON response field "subscriptionPlans[0].id" should be "${CTX:plan}"
     And the JSON response field "subscriptionPlans[0].displayName" should be "${CTX:plan}"
-    And the JSON response field "subscriptionPlans[0].sourceStatus" should be "DELETED"
+    And the JSON response field "subscriptionPlans[0].sourceStatus" should be "DEPRECATED"
 
   Scenario: Publishing needs a definition, and an unreachable portal leaves the draft unpublished
     When I send a "POST" request to the control plane at "/api-portals/${CTX:portal}/apis/rest-api/${CTX:api}/publish"

@@ -1,0 +1,204 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package repository
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/wso2/api-platform/platform-api/internal/model"
+)
+
+// A plan records where it was made and, for a plan an API Portal sent, when it last changed there; a
+// plan made here reads as made in the control plane.
+func TestSubscriptionPlanRepo_OriginAndSourceTime(t *testing.T) {
+	repo := NewSubscriptionPlanRepo(newPlanTestDB(t))
+	if err := repo.Create(newPlan("gold")); err != nil {
+		t.Fatalf("Create gold: %v", err)
+	}
+	changedAt := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	portal := newPlan("portal-gold")
+	portal.Origin = model.SubscriptionPlanOriginAPIPortal
+	portal.SourceChangedAt = &changedAt
+	if err := repo.Create(portal); err != nil {
+		t.Fatalf("Create portal-gold: %v", err)
+	}
+
+	gold, err := repo.GetByHandleAndOrg("gold", "org-1")
+	if err != nil || gold.Origin != model.SubscriptionPlanOriginControlPlane || gold.SourceChangedAt != nil || gold.Deprecated() {
+		t.Fatalf("gold = %+v, %v: want made here, current", gold, err)
+	}
+	got, err := repo.GetByHandleAndOrg("portal-gold", "org-1")
+	if err != nil || got.Origin != model.SubscriptionPlanOriginAPIPortal || got.SourceChangedAt == nil || !got.SourceChangedAt.Equal(changedAt) {
+		t.Fatalf("portal-gold = %+v, %v: want made at the portal, changed at %v", got, err, changedAt)
+	}
+
+	later := changedAt.Add(time.Hour)
+	got.SourceChangedAt = &later
+	got.Description = "Updated at the portal"
+	if err := repo.Update(got); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if got, _ = repo.GetByHandleAndOrg("portal-gold", "org-1"); got.SourceChangedAt == nil || !got.SourceChangedAt.Equal(later) {
+		t.Fatalf("source time after update = %v, want %v", got.SourceChangedAt, later)
+	}
+}
+
+// Deprecating keeps the plan, once: a second deprecation reports nothing changed and keeps the first
+// time. An update doesn't undo it. Deprecated plans are listed after the current ones.
+func TestSubscriptionPlanRepo_Deprecate(t *testing.T) {
+	repo := NewSubscriptionPlanRepo(newPlanTestDB(t))
+	for _, h := range []string{"bronze", "silver", "gold"} {
+		if err := repo.Create(newPlan(h)); err != nil {
+			t.Fatalf("Create %s: %v", h, err)
+		}
+		time.Sleep(5 * time.Millisecond) // distinct created_at, newest last
+	}
+	silver, _ := repo.GetByHandleAndOrg("silver", "org-1")
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	portalAt := at.Add(-time.Minute)
+	ok, err := repo.Deprecate(silver.UUID, "org-1", "admin", at, &portalAt)
+	if err != nil || !ok {
+		t.Fatalf("Deprecate: %v, %v", ok, err)
+	}
+	if ok, err := repo.Deprecate(silver.UUID, "org-1", "admin", at.Add(time.Hour), nil); err != nil || ok {
+		t.Fatalf("Deprecate again: %v, %v, want nothing changed", ok, err)
+	}
+	if ok, err := repo.Deprecate("missing", "org-1", "admin", at, nil); err != nil || ok {
+		t.Fatalf("Deprecate a missing plan: %v, %v, want nothing changed", ok, err)
+	}
+
+	silver, _ = repo.GetByHandleAndOrg("silver", "org-1")
+	if !silver.Deprecated() || !silver.DeprecatedAt.Equal(at) || silver.UpdatedBy != "admin" ||
+		silver.SourceChangedAt == nil || !silver.SourceChangedAt.Equal(portalAt) {
+		t.Fatalf("silver = %+v, want deprecated at %v by admin, portal time %v", silver, at, portalAt)
+	}
+	silver.Description = "kept"
+	if err := repo.Update(silver); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if silver, _ = repo.GetByHandleAndOrg("silver", "org-1"); !silver.Deprecated() {
+		t.Fatal("an update must keep the plan deprecated")
+	}
+
+	list, err := repo.ListByOrganization("org-1", ListOptions{Limit: 10}, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var order []string
+	for _, p := range list {
+		order = append(order, p.Handle)
+	}
+	if want := []string{"gold", "bronze", "silver"}; !slices.Equal(order, want) {
+		t.Fatalf("list order = %v, want current plans newest first, then the deprecated one: %v", order, want)
+	}
+}
+
+// A database whose upgrade script hasn't run has none of origin, source_changed_at and deprecated_at:
+// plans still save and read, as made here and current, and deprecating is refused with a clear error.
+func TestSubscriptionPlanRepo_WithoutLifecycleColumns(t *testing.T) {
+	db := newPlanTestDB(t)
+	for _, column := range []string{"origin", "source_changed_at", "deprecated_at"} {
+		if _, err := db.Exec(`ALTER TABLE subscription_plans DROP COLUMN ` + column); err != nil {
+			t.Fatalf("drop %s: %v", column, err)
+		}
+	}
+	repo := NewSubscriptionPlanRepo(db)
+	plan := newPlan("gold")
+	plan.Origin = model.SubscriptionPlanOriginAPIPortal
+	if err := repo.Create(plan); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := repo.GetByHandleAndOrg("gold", "org-1")
+	if err != nil || got.OriginOrDefault() != model.SubscriptionPlanOriginControlPlane || got.Deprecated() {
+		t.Fatalf("gold = %+v, %v: want read as made here and current", got, err)
+	}
+	got.Description = "updated"
+	if err := repo.Update(got); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if _, err := repo.ListByOrganization("org-1", ListOptions{Limit: 10}, ""); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if _, err := repo.Deprecate(got.UUID, "org-1", "admin", time.Now(), nil); !errors.Is(err, ErrPlanLifecycleColumnsMissing) {
+		t.Fatalf("Deprecate: err = %v, want ErrPlanLifecycleColumnsMissing", err)
+	}
+}
+
+// The plans a gateway pulls are those any subscription to its artifacts is on.
+func TestSubscriptionPlanRepo_SubscribedPlans(t *testing.T) {
+	db, cleanup := setupTestDBWithoutForeignKeys(t)
+	t.Cleanup(cleanup)
+	repo := NewSubscriptionPlanRepo(db)
+	for _, stmt := range []string{
+		`INSERT INTO artifact_gateway_mappings (artifact_uuid, organization_uuid, gateway_uuid) VALUES ('api-1', 'org-1', 'gw-1')`,
+		`INSERT INTO artifact_gateway_mappings (artifact_uuid, organization_uuid, gateway_uuid) VALUES ('api-1', 'org-1', 'gw-2')`,
+		`INSERT INTO artifact_gateway_mappings (artifact_uuid, organization_uuid, gateway_uuid) VALUES ('api-2', 'org-1', 'gw-3')`,
+		`INSERT INTO subscriptions (uuid, artifact_uuid, subscriber_id, subscription_token, subscription_token_hash,
+			subscription_plan_uuid, organization_uuid, status) VALUES ('s1', 'api-1', 'dev-1', 't1', 'h1', 'plan-gold', 'org-1', 'ACTIVE')`,
+		`INSERT INTO subscriptions (uuid, artifact_uuid, subscriber_id, subscription_token, subscription_token_hash,
+			subscription_plan_uuid, organization_uuid, status) VALUES ('s2', 'api-2', 'dev-2', 't2', 'h2', 'plan-gold', 'org-1', 'INACTIVE')`,
+		`INSERT INTO subscriptions (uuid, artifact_uuid, subscriber_id, subscription_token, subscription_token_hash,
+			subscription_plan_uuid, organization_uuid, status) VALUES ('s3', 'api-2', 'dev-3', 't3', 'h3', 'plan-silver', 'org-1', 'ACTIVE')`,
+		`INSERT INTO subscriptions (uuid, artifact_uuid, subscriber_id, subscription_token, subscription_token_hash,
+			organization_uuid, status) VALUES ('s4', 'api-2', 'dev-4', 't4', 'h4', 'org-1', 'ACTIVE')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	plans, err := repo.SubscribedPlanUUIDsForGateway("gw-3", "org-1")
+	if err != nil || len(plans) != 2 || !plans["plan-gold"] || !plans["plan-silver"] {
+		t.Fatalf("plans for gw-3 = %v, %v: want gold (an inactive subscription counts) and silver", plans, err)
+	}
+	if plans, err := repo.SubscribedPlanUUIDsForGateway("gw-1", "org-1"); err != nil || len(plans) != 1 || !plans["plan-gold"] {
+		t.Fatalf("plans for gw-1 = %v, %v: want gold", plans, err)
+	}
+}
+
+// A plan's name is taken when another plan of the organization has it, deprecated or not; the plan itself
+// and other organizations don't count.
+func TestSubscriptionPlanRepo_ExistsByNameAndOrg(t *testing.T) {
+	repo := NewSubscriptionPlanRepo(newPlanTestDB(t))
+	gold := newPlan("gold")
+	gold.Name = "Gold"
+	if err := repo.Create(gold); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if ok, err := repo.Deprecate(gold.UUID, "org-1", "admin", time.Now(), nil); err != nil || !ok {
+		t.Fatalf("Deprecate: %v, %v", ok, err)
+	}
+	for _, tc := range []struct {
+		name, org, except string
+		want              bool
+	}{
+		{"Gold", "org-1", "", true},
+		{" Gold ", "org-1", "", true},
+		{"Gold", "org-1", gold.UUID, false},
+		{"Silver", "org-1", "", false},
+		{"Gold", "org-2", "", false},
+	} {
+		if got, err := repo.ExistsByNameAndOrg(tc.name, tc.org, tc.except); err != nil || got != tc.want {
+			t.Errorf("ExistsByNameAndOrg(%q, %q, %q) = %v, %v; want %v", tc.name, tc.org, tc.except, got, err, tc.want)
+		}
+	}
+}
