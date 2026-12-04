@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package gatewayclient
 
 import (
@@ -30,9 +48,9 @@ func TestBuildRestAPIYAML_Deterministic(t *testing.T) {
 				Policies: []apiv1.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &rawParams}},
 			},
 		},
-		UpstreamDefinitions: []apiv1.UpstreamDefinition{
-			{Name: "ns-infra-backend-v1-8080", Upstreams: []apiv1.WeightedUpstream{{Url: "http://v1:8080"}}},
-			{Name: "ns-infra-backend-v2-8080", Upstreams: []apiv1.WeightedUpstream{{Url: "http://v2:8080"}}},
+		UpstreamDefinitions: []apiv1.UpstreamDefinitionWithTLS{
+			{UpstreamDefinition: apiv1.UpstreamDefinition{Name: "ns-infra-backend-v1-8080", Upstreams: []apiv1.WeightedUpstream{{Url: "http://v1:8080"}}}},
+			{UpstreamDefinition: apiv1.UpstreamDefinition{Name: "ns-infra-backend-v2-8080", Upstreams: []apiv1.WeightedUpstream{{Url: "http://v2:8080"}}}},
 		},
 		Upstream: apiv1.UpstreamConfig{Main: apiv1.Upstream{Url: stringPtr("http://v1:8080")}},
 	}
@@ -94,11 +112,11 @@ func TestBuildRestAPIYAML_CarriesUpstreamDefinitionsAndRef(t *testing.T) {
 		Operations: []apiv1.Operation{
 			{Method: apiv1.OperationMethodGET, Path: "/"},
 		},
-		UpstreamDefinitions: []apiv1.UpstreamDefinition{{
+		UpstreamDefinitions: []apiv1.UpstreamDefinitionWithTLS{{UpstreamDefinition: apiv1.UpstreamDefinition{
 			Name:      "hello-backend",
 			Timeout:   &apiv1.UpstreamTimeout{Connect: stringPtr("6s")},
 			Upstreams: []apiv1.WeightedUpstream{{Url: "http://hello.default.svc.cluster.local:9080"}},
-		}},
+		}}},
 		Upstream: apiv1.UpstreamConfig{
 			Main: apiv1.Upstream{Ref: stringPtr("hello-backend")},
 		},
@@ -128,4 +146,50 @@ func TestBuildRestAPIYAML_CarriesUpstreamDefinitionsAndRef(t *testing.T) {
 	require.Equal(t, "hello-backend", def0["name"])
 	timeout := def0["timeout"].(map[string]interface{})
 	require.Equal(t, "6s", timeout["connect"])
+}
+
+// An upstream definition's tls block must reach the management API flat on the
+// definition, as upstreamDefinitions[].tls, with verifyHostName false kept and
+// an empty definition carrying no tls key at all.
+func TestBuildRestAPIYAML_CarriesUpstreamDefinitionTLS(t *testing.T) {
+	verify := false
+	spec := apiv1.APIConfigData{
+		Context:     "/billing",
+		DisplayName: "billing",
+		Version:     "v1.0",
+		Operations:  []apiv1.Operation{{Method: apiv1.OperationMethodGET, Path: "/invoices"}},
+		UpstreamDefinitions: []apiv1.UpstreamDefinitionWithTLS{
+			{
+				UpstreamDefinition: apiv1.UpstreamDefinition{
+					Name:      "billing-backend",
+					Upstreams: []apiv1.WeightedUpstream{{Url: "https://billing.internal:8443"}},
+				},
+				TLS: &apiv1.UpstreamTLS{Identity: "gateway-billing", TrustedCAs: []string{"backend-ca"}, VerifyHostName: &verify},
+			},
+			{UpstreamDefinition: apiv1.UpstreamDefinition{
+				Name:      "plain-backend",
+				Upstreams: []apiv1.WeightedUpstream{{Url: "http://plain.internal:8080"}},
+			}},
+		},
+		Upstream: apiv1.UpstreamConfig{Main: apiv1.Upstream{Ref: stringPtr("billing-backend")}},
+	}
+
+	b, err := BuildRestAPIYAML(apiv1.GroupVersion.String(), "RestApi", RestAPIPayloadMetadata{Name: "billing"}, spec)
+	require.NoError(t, err)
+
+	var got map[string]interface{}
+	require.NoError(t, yamlv3.Unmarshal(b, &got))
+	defs := got["spec"].(map[string]interface{})["upstreamDefinitions"].([]interface{})
+	require.Len(t, defs, 2)
+
+	withTLS := defs[0].(map[string]interface{})
+	require.Equal(t, "billing-backend", withTLS["name"])
+	require.Equal(t, map[string]interface{}{
+		"identity":       "gateway-billing",
+		"trustedCAs":     []interface{}{"backend-ca"},
+		"verifyHostName": false,
+	}, withTLS["tls"])
+
+	_, hasTLS := defs[1].(map[string]interface{})["tls"]
+	require.False(t, hasTLS, "a definition without tls must not send an empty tls block")
 }

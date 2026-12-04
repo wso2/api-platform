@@ -2240,6 +2240,21 @@ jobs:
           
           echo "APIGateway deletion and resource cleanup verified!"
 
+      - name: Mutual TLS end-to-end (Certificate CRs, mtls-auth, upstream tls)
+        env:
+          GATEWAY_CONTROLLER_IMAGE: ${{ env.DOCKER_REGISTRY }}/gateway-controller:${{ env.VERSION }}
+          GATEWAY_RUNTIME_IMAGE: ${{ env.DOCKER_REGISTRY }}/gateway-runtime:${{ env.VERSION }}
+          GATEWAY_IMAGE_PULL_POLICY: Never
+          MTLS_E2E_WORKDIR: ${{ runner.temp }}/mtls-e2e
+        run: |
+          # The suite's two gateways select their resources by label. A Cluster-scoped
+          # APIGateway would select them too, so this runs after test-gateway is deleted.
+          if kubectl get apigateways -A -o jsonpath='{range .items[?(@.spec.apiSelector.scope=="Cluster")]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' | grep .; then
+            echo "A Cluster-scoped APIGateway still exists; the mTLS suite needs it gone"
+            exit 1
+          fi
+          kubernetes/gateway-operator/test/e2e/mtls/run.sh
+
       - name: Verify Scoped Mode
         run: |
           echo "=== Starting Scoped Mode Integration Test ==="
@@ -2436,6 +2451,14 @@ jobs:
         run: |
           echo "=== Operator Logs ==="
           kubectl logs -n operator -l app.kubernetes.io/name=gateway-operator --tail=200 || true
+
+          echo ""
+          echo "=== mTLS e2e (mtls-e2e namespace, kept when a check failed) ==="
+          kubectl get apigateways,certificates.gateway.api-platform.wso2.com,restapis,agents,pods -n mtls-e2e -o wide || true
+          kubectl get certificates.gateway.api-platform.wso2.com,restapis,agents -n mtls-e2e \
+            -o custom-columns='KIND:.kind,NAME:.metadata.name,PROGRAMMED:.status.conditions[?(@.type=="Programmed")].status,MESSAGE:.status.conditions[?(@.type=="Programmed")].message' || true
+          kubectl logs -n mtls-e2e -l app.kubernetes.io/component=controller --tail=200 --prefix || true
+          kubectl logs -n mtls-e2e -l app.kubernetes.io/component=gateway-runtime --tail=200 --prefix || true
 
           echo ""
           echo "=== Scoped Operator Logs ==="
