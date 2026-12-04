@@ -20,6 +20,7 @@ package components
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -323,6 +324,34 @@ func TestRegistry(t *testing.T) {
 			require.NoError(t, r.Register(&Definition{Name: n, Image: ImageRef{Ref: n}, Alias: n}))
 		}
 		require.Equal(t, []string{"gateway-runtime", "mock-jwks", "redis"}, r.Names())
+	})
+
+	// Two components answering to one name on a shared network would let it resolve to either,
+	// so every alias, primary or extra, belongs to one component.
+	t.Run("an alias another component uses is refused, and the definition is not added", func(t *testing.T) {
+		image := func(name, alias string, extra ...string) *Definition {
+			return &Definition{Name: name, Image: ImageRef{Ref: name}, Alias: alias, ExtraAliases: extra}
+		}
+		for name, tc := range map[string]struct {
+			first, second *Definition
+			alias         string
+		}{
+			"alias used as an alias":             {image("bench", "bench"), image("bench-2", "bench"), "bench"},
+			"extra alias used as an alias":       {image("bench", "bench"), image("other", "other", "bench"), "bench"},
+			"alias used as an extra alias":       {image("bench", "bench", "env-dev.bench"), image("other", "env-dev.bench"), "env-dev.bench"},
+			"extra alias used as an extra alias": {image("bench", "bench", "env-dev.bench"), image("other", "other", "env-dev.bench"), "env-dev.bench"},
+		} {
+			r := NewRegistry()
+			require.NoError(t, r.Register(tc.first), name)
+			err := r.Register(tc.second)
+			require.ErrorContains(t, err, fmt.Sprintf("alias %q is already used by component %q", tc.alias, tc.first.Name), name)
+			_, added := r.Lookup(tc.second.Name)
+			require.False(t, added, name)
+		}
+
+		r := NewRegistry()
+		require.NoError(t, r.Register(image("bench", "bench", "env-dev.bench")))
+		require.NoError(t, r.Register(image("other", "other", "env-prod.bench")))
 	})
 }
 
