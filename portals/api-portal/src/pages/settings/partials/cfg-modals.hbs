@@ -214,9 +214,16 @@
       <h2 class="cfg-modal-form-title" id="cfg-plan-modal-title">Add subscription plan</h2>
       <button type="button" class="cfg-modal-close" id="cfg-plan-modal-close"><i class="bi bi-x-lg"></i></button>
     </div>
-    <div class="cfg-form-group" style="margin-bottom:16px;">
-      <label for="pol-display">Name <span class="required">*</span></label>
-      <input type="text" id="pol-display" class="cfg-form-input" placeholder="e.g. Gold" />
+    <div class="cfg-pricing-row cfg-plan-idrow">
+      <div class="cfg-form-group">
+        <label for="pol-display">Name <span class="required">*</span></label>
+        <input type="text" id="pol-display" class="cfg-form-input" placeholder="e.g. Gold" />
+      </div>
+      <div class="cfg-form-group">
+        <label for="pol-id">Handle <span id="pol-id-optional" style="color:#9aa3af;font-weight:400;">(optional)</span></label>
+        <input type="text" id="pol-id" class="cfg-form-input cfg-form-input--mono" placeholder="e.g. gold" maxlength="40" autocomplete="off" aria-describedby="pol-id-hint" />
+        <p class="cfg-field-hint" id="pol-id-hint"></p>
+      </div>
     </div>
     <div class="cfg-form-group" style="margin-bottom:16px;">
       <label for="pol-desc">Description</label>

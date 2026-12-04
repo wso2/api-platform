@@ -636,6 +636,9 @@
 }
 
 .cfg-form-input--mono { font-family: var(--font-family-mono); font-size: 0.8125rem; }
+/* Name and ID share a row; the smaller mono font would make ID's box shorter than Name's. */
+.cfg-plan-idrow { align-items: start; }
+.cfg-plan-idrow .cfg-form-input { height: 44px; box-sizing: border-box; }
 
 /* Explanatory line under a field. Matches .ok-form-hint on the OAuth2 Keys page
    so the two forms read alike. Used only where the field name genuinely is not

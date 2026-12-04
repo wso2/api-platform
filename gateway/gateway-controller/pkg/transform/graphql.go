@@ -97,8 +97,8 @@ func (t *GraphQLAPITransformer) Transform(cfg *models.StoredConfig) (*models.Run
 	chain := t.buildPolicyChain(apiPolicies)
 	// api_kind lets the analytics system policy skip body processing when request/response
 	// body capture is off, as the REST transformer does (see transform/restapi.go). Without
-	// it the policy fails safe and always buffers the body; GraphQL analytics derive nothing
-	// from the body, so the skip is safe here.
+	// it the policy fails safe and always buffers the body. GraphQL analytics read the
+	// operation and its errors from the bodies, so the policy keeps both for GraphQL routes.
 	systemPolicyProps := map[string]any{
 		utils.SharedParamsKey: map[string]interface{}{"api_kind": cfg.Kind},
 	}
