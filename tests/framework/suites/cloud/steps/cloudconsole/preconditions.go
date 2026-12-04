@@ -128,7 +128,7 @@ var stepNeeds = []struct {
 	{regexp.MustCompile(`^I find the APIP test project$`), []precondition{preProject}},
 	{regexp.MustCompile(`^I read the APIP test project$`), []precondition{preProject}},
 	{regexp.MustCompile(`^I create a synthetic (?:REST|GraphQL) API in the APIP test project`), []precondition{preProject}},
-	{regexp.MustCompile(`^I find an active APIP gateway$`), []precondition{preDefaultGateway}},
+	{regexp.MustCompile(`^I find an active APIP gateway(?: that lists a public host)?$`), []precondition{preDefaultGateway}},
 	{regexp.MustCompile(`^I find an active managed API Portal$`), []precondition{preAPIPortal}},
 	{regexp.MustCompile(`^I select an existing APIP environment for a (?:managed|self-hosted) gateway$`),
 		[]precondition{preEnvironment}},

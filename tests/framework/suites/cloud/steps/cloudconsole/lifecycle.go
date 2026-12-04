@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,17 @@ func (s *Steps) findTestProject(ctx context.Context) error {
 // found, that no suite run created for itself, and, when CLOUD_GATEWAY_ID names one, only that
 // gateway, whatever its name looks like.
 func (s *Steps) findActiveGateway(ctx context.Context) error {
+	return s.findGateway(ctx)
+}
+
+// findActiveGatewayWithHost is findActiveGateway for a scenario that checks the public host of a
+// deployment: it passes over a gateway that lists none.
+func (s *Steps) findActiveGatewayWithHost(ctx context.Context) error {
+	return s.findGateway(ctx, listsPublicHost)
+}
+
+// findGateway chooses the active gateway as findActiveGateway describes, applying extra filters too.
+func (s *Steps) findGateway(ctx context.Context, extra ...gatewayFilter) error {
 	resp, err := s.doAuthenticated(ctx, http.MethodGet, "/managed-gateways?functionalityType="+url.QueryEscape(regularGatewayKind), nil)
 	if err != nil {
 		return err
@@ -96,7 +108,7 @@ func (s *Steps) findActiveGateway(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("decoding APIP gateways: %w", err)
 	}
-	filters := gatewayFilters(strings.TrimSpace(os.Getenv(cloudGatewayPinEnv)))
+	filters := append(gatewayFilters(strings.TrimSpace(os.Getenv(cloudGatewayPinEnv))), extra...)
 	if projectID, resolveErr := tcontext.ResolveString(ctx, keyProjectID); resolveErr == nil && strings.TrimSpace(projectID) != "" {
 		paths, err := s.pipelinePaths(ctx)
 		if err != nil {
@@ -118,14 +130,44 @@ func (s *Steps) findActiveGateway(ctx context.Context) error {
 			return err
 		}
 	}
+	// Nor the public host of an earlier choice.
+	tcontext.Remove(ctx, keyGatewayHost)
+	if choice.host != "" {
+		if err := tcontext.Set(ctx, keyGatewayHost, choice.host); err != nil {
+			return err
+		}
+	}
 	return tcontext.Set(ctx, keyGatewayEndpoint, choice.endpoint)
 }
 
-// gatewayChoice is a listed gateway a scenario can deploy to and send traffic through.
+// defaultGatewaysFirst orders the listed gateways so that an environment's default gateway is
+// considered before the others, keeping the listing's order otherwise. The shared organisation also
+// holds short-lived gateways that other clients create and delete, and choosing one of those can
+// leave a scenario deploying to a gateway that is gone or no longer active.
+func defaultGatewaysFirst(items []map[string]any) []map[string]any {
+	ordered := slices.Clone(items)
+	slices.SortStableFunc(ordered, func(a, b map[string]any) int {
+		aDefault, _ := a["isDefault"].(bool)
+		bDefault, _ := b["isDefault"].(bool)
+		switch {
+		case aDefault == bDefault:
+			return 0
+		case aDefault:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return ordered
+}
+
+// gatewayChoice is a listed gateway a scenario can deploy to and send traffic through. The host is
+// the public host the gateway lists, empty when it lists none.
 type gatewayChoice struct {
 	id          string
 	environment string
 	endpoint    string
+	host        string
 }
 
 // gatewayFilter returns why a listed gateway must not be chosen, or "" when it may be.
@@ -196,6 +238,14 @@ func notScenarioGateway(item map[string]any) string {
 	return ""
 }
 
+// listsPublicHost rejects a gateway that lists no public host.
+func listsPublicHost(item map[string]any) string {
+	if host, _ := item["host"].(string); strings.TrimSpace(host) == "" {
+		return "lists no public host"
+	}
+	return ""
+}
+
 // pinnedGateway rejects every gateway but the one a run was told to use.
 func pinnedGateway(id string) gatewayFilter {
 	return func(item map[string]any) string {
@@ -231,7 +281,7 @@ func (s *Steps) chooseActiveGateway(ctx context.Context, items []map[string]any,
 	// only "none found" hides the difference between an organization with no
 	// gateways and one whose gateways were all filtered out here.
 	skipped := make([]string, 0, len(items))
-	for _, item := range items {
+	for _, item := range defaultGatewaysFirst(items) {
 		id, _ := item["id"].(string)
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -266,7 +316,9 @@ func (s *Steps) chooseActiveGateway(ctx context.Context, items []map[string]any,
 			continue
 		}
 		environment, _ := item["environment"].(string)
-		return gatewayChoice{id: id, environment: strings.TrimSpace(environment), endpoint: endpoint}, nil
+		host, _ := item["host"].(string)
+		return gatewayChoice{id: id, environment: strings.TrimSpace(environment), endpoint: endpoint,
+			host: strings.TrimSpace(host)}, nil
 	}
 	if len(items) == 0 {
 		return gatewayChoice{}, fmt.Errorf("the organization has no %ss", label)
@@ -307,6 +359,13 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 	if want < 100 || want > 599 {
 		return fmt.Errorf("sending %s request: invalid HTTP status %d", strings.ToUpper(request.Method), want)
 	}
+	return s.sendRequestUntil(ctx, request, func(response *httpx.Response) bool {
+		return response.StatusCode == want
+	}, fmt.Sprintf("to return %d", want))
+}
+
+// sendRequestUntil sends a data-plane request until the gateway's answer satisfies done.
+func (s *Steps) sendRequestUntil(ctx context.Context, request httpx.Request, done func(*httpx.Response) bool, what string) error {
 	request, err := s.prepareDataPlaneRequest(ctx, request)
 	if err != nil {
 		return err
@@ -320,9 +379,9 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 			return response, nil
 		},
 		func(response *httpx.Response) bool {
-			return response != nil && response.StatusCode == want
+			return response != nil && done(response)
 		},
-		fmt.Sprintf("waiting for %s %s to return %d", request.Method, request.URL, want))
+		fmt.Sprintf("waiting for %s %s %s", request.Method, request.URL, what))
 }
 
 func (s *Steps) assertAPIResponse(ctx context.Context, post int) error {
