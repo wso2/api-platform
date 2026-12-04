@@ -93,6 +93,24 @@ spec:
             none - the previously hardcoded xDS keepalive is now settable, and the
             defaults are the values already in use.
         - keys:
+            - key: router.upstream.backend_dns_cache.max_hosts
+              type: int
+              default: 1024
+            - key: router.upstream.backend_dns_cache.host_ttl_ms
+              type: int
+              default: 300000
+          action: |
+            none - the DNS cache serves only templated Backends, which are new, so nothing
+            used it before. Raise max_hosts if more than 1024 distinct hosts are reached
+            through templated Backends within host_ttl_ms; a request for a host beyond it
+            gets 503 until an entry expires.
+
+              [router.upstream.backend_dns_cache]
+              max_hosts = 4096
+              host_ttl_ms = 300000
+
+            Helm: the same block under gateway.config_toml.
+        - keys:
             - key: policy_engine.http_client.tls.insecure_skip_verify
               type: boolean
               default: false

@@ -131,8 +131,14 @@ blocks:
         tags: "gateway-version>=1.2.0"
         features:
           - features/gateway/routes/header_routing.feature
+      # A gateway up to 1.2.0 refuses an upstream ref that names no definition; a later one refers
+      # it to a gateway-wide Backend.
       - name: sandbox-routing
-        tags: "~@known-issue"
+        tags: "gateway-version>1.2.0;~@known-issue && ~@upstream-ref-refusal-1.2.0"
+        features:
+          - features/gateway/routes/sandbox_routing.feature
+      - name: sandbox-routing-1.2.0
+        tags: "gateway-version<=1.2.0;~@known-issue && ~@upstream-ref-backend-current"
         features:
           - features/gateway/routes/sandbox_routing.feature
       - name: sandbox-routing-wildcard

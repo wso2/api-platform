@@ -108,6 +108,7 @@ func dumpRouteMetadata(k *kernel.Kernel) RouteMetadataDump {
 			ProviderName:            cfg.Metadata.ProviderName,
 			ProjectID:               cfg.Metadata.ProjectID,
 			DefaultUpstreamCluster:  cfg.Metadata.DefaultUpstreamCluster,
+			DefaultBackend:          cfg.Metadata.DefaultBackend,
 			UpstreamBasePath:        cfg.Metadata.UpstreamBasePath,
 			UpstreamDefinitionPaths: cfg.Metadata.UpstreamDefinitionPaths,
 			DefaultUpstream:         cfg.Metadata.DefaultUpstream,

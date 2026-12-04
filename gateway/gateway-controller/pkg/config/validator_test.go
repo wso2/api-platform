@@ -951,21 +951,31 @@ func TestValidateUpstreamRef_RefNotFound(t *testing.T) {
 		},
 	}
 
+	// A name the API doesn't define refers to the gateway-wide Backend of that name.
 	errors := validator.validateUpstreamRef("main", &ref, definitions)
+	assert.Empty(t, errors)
+
+	// A name that can't be a Backend's is refused.
+	invalid := "Non_Existent"
+	errors = validator.validateUpstreamRef("main", &invalid, definitions)
 	require.Len(t, errors, 1)
 	assert.Equal(t, "spec.upstream.main.ref", errors[0].Field)
-	assert.Contains(t, errors[0].Message, "Referenced upstream definition 'non-existent' not found")
+	assert.Contains(t, errors[0].Message, "Referenced upstream 'Non_Existent' is not an entry of upstreamDefinitions")
+	assert.Contains(t, errors[0].Message, "not a valid Backend name")
 }
 
 func TestValidateUpstreamRef_NoDefinitions(t *testing.T) {
 	validator := NewAPIValidator()
 
+	// Without upstreamDefinitions, ref names a Backend.
 	ref := "my-upstream"
+	assert.Empty(t, validator.validateUpstreamRef("main", &ref, nil))
 
-	errors := validator.validateUpstreamRef("main", &ref, nil)
-	require.Len(t, errors, 1)
-	assert.Equal(t, "spec.upstream.main.ref", errors[0].Field)
-	assert.Contains(t, errors[0].Message, "no upstreamDefinitions provided")
+	for _, invalid := range []string{"ab", "My-Upstream", "my--upstream", "my_upstream", strings.Repeat("a", 41)} {
+		errors := validator.validateUpstreamRef("sandbox", &invalid, nil)
+		require.Len(t, errors, 1, invalid)
+		assert.Equal(t, "spec.upstream.sandbox.ref", errors[0].Field, invalid)
+	}
 }
 
 func TestValidateUpstream_WithRefAndDefinitions(t *testing.T) {
