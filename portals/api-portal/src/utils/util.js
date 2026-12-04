@@ -22,6 +22,7 @@ const marked = require('marked');
 const Handlebars = require('handlebars');
 const logger = require('../config/logger');
 const { CustomError, NotFoundError, ValidationError, ConflictError } = require('../utils/errors/customErrors');
+const { validateTemplateAttributes } = require('./themeTemplateCheck');
 const orgDao = require('../dao/organizationDao');
 const constants = require('../utils/constants');
 const unzipper = require('unzipper');
@@ -1102,17 +1103,20 @@ async function readFilesInDirectory(directory, orgId, protocol, host, viewName, 
                         content = Buffer.from(strContent, constants.CHARSET_UTF8);
                     }
                     validateScripts(strContent);
+                    validateTemplateAttributes(strContent);
                     validateTemplateExpressions(strContent);
                 } else if (file.name.endsWith(".hbs") && dir.endsWith("partials")) {
                     strContent = rewriteViewImages(strContent, orgId, viewName);
                     content = Buffer.from(strContent, constants.CHARSET_UTF8);
                     validateScripts(strContent);
+                    validateTemplateAttributes(strContent);
                     validateTemplateExpressions(strContent);
                     fileType = "partial"
                 } else if (file.name.endsWith(".md") && dir.endsWith("content")) {
                     fileType = "markDown";
                 } else if (file.name.endsWith(".hbs")) {
                     validateScripts(strContent);
+                    validateTemplateAttributes(strContent);
                     validateTemplateExpressions(strContent);
                     fileType = "template";
                 } else if (isImageFile(fileExtension)) {

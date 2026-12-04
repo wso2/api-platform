@@ -328,6 +328,20 @@ Feature: REST APIs are managed through the API Portal REST API
     Then the JSON response array field "subscriptionPlans" should have 2 items
     And the JSON response array "subscriptionPlans" should contain an item with "id" equal to "Silver"
 
+    # An update that lists a plan that does not exist is refused, naming it, and leaves the offered plans as they were
+    Given I generate a unique resource name from "portal-missing-plan" and store it as "missingPlanId"
+    When I update the API Portal API "${CTX:apiId}" from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}                                                 |
+      | name              | ${CTX:apiId}                                                 |
+      | subscriptionPlans | [{"id": "Silver"}, {"id": "${CTX:missingPlanId}"}]           |
+    Then the response status code should be 400
+    And the JSON response field "code" should be "COMMON_VALIDATION_ERROR"
+    And the response body should contain "Subscription plans not found: ${CTX:missingPlanId}"
+    And the response body should not contain "Silver"
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "developer"
+    Then the JSON response array field "subscriptionPlans" should have 2 items
+    And the JSON response array "subscriptionPlans" should contain an item with "id" equal to "Silver"
+
     When I update the API Portal API "${CTX:apiId}" from "resources/templates/api-portal-api.yaml" as "publisher" with values:
       | id                | ${CTX:apiId} |
       | name              | ${CTX:apiId} |
@@ -483,14 +497,16 @@ Feature: REST APIs are managed through the API Portal REST API
       | name | ${CTX:apiId} |
     Then the response status code should be 201
 
-    # A REST API offering a plan that does not exist is refused and stores nothing
+    # A REST API offering a plan that does not exist is refused, naming the plan, and stores nothing
     Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
     And I generate a unique resource name from "portal-missing-plan" and store it as "missingPlanId"
     When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
       | id                | ${CTX:apiId}                     |
       | name              | ${CTX:apiId}                     |
       | subscriptionPlans | [{"id": "${CTX:missingPlanId}"}] |
-    Then the response status code should be 404
+    Then the response status code should be 400
+    And the JSON response field "code" should be "COMMON_VALIDATION_ERROR"
+    And the response body should contain "Subscription plans not found: ${CTX:missingPlanId}"
     And the response body should not contain "stack"
     When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
     Then the response status code should be 404
@@ -498,6 +514,54 @@ Feature: REST APIs are managed through the API Portal REST API
       | id   | ${CTX:apiId} |
       | name | ${CTX:apiId} |
     Then the response status code should be 201
+
+    # A REST API offering a plan by its display name is refused: plans are referenced by their ID
+    Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
+    And I generate a unique resource name from "portal-plan-by-name" and store it as "namedPlanId"
+    And a unique API Portal resource is created at "/subscription-plans" as "admin" with values and stored as "namedPlanId":
+      | id          | ${CTX:namedPlanId}      |
+      | displayName | Team ${CTX:namedPlanId} |
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}                          |
+      | name              | ${CTX:apiId}                          |
+      | subscriptionPlans | [{"id": "Team ${CTX:namedPlanId}"}]   |
+    Then the response status code should be 400
+    And the response body should contain "Subscription plans not found: Team ${CTX:namedPlanId}"
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
+    Then the response status code should be 404
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}                    |
+      | name              | ${CTX:apiId}                    |
+      | subscriptionPlans | [{"id": "${CTX:namedPlanId}"}]  |
+    Then the response status code should be 201
+
+    # Every plan that does not exist is named, and the ones that do are not
+    Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
+    And I generate a unique resource name from "portal-missing-plan-a" and store it as "missingPlanA"
+    And I generate a unique resource name from "portal-missing-plan-b" and store it as "missingPlanB"
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}                                                                              |
+      | name              | ${CTX:apiId}                                                                              |
+      | subscriptionPlans | [{"id": "Gold"}, {"id": "${CTX:missingPlanA}"}, {"id": "${CTX:missingPlanB}"}]            |
+    Then the response status code should be 400
+    And the response body should contain "${CTX:missingPlanA}"
+    And the response body should contain "${CTX:missingPlanB}"
+    And the response body should not contain "Gold"
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
+    Then the response status code should be 404
+
+    # A control character in an unknown plan ID is shown as a replacement character, never echoed raw
+    # (the message is also logged, where a newline would start a line of its own)
+    Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:
+      | id                | ${CTX:apiId}             |
+      | name              | ${CTX:apiId}             |
+      | subscriptionPlans | [{"id": "bad\\nplan"}]   |
+    Then the response status code should be 400
+    And the response body should contain "Subscription plans not found: bad�plan"
+    And the response body should not contain "bad\nplan"
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:apiId}" as "publisher"
+    Then the response status code should be 404
 
     # A REST API with a label that does not exist is refused and stores nothing
     Given I generate a unique resource name from "portal-rest-bad-field" and store it as "apiId"
