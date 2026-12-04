@@ -332,6 +332,11 @@ jobs:
             (cd "gateway/system-policies/$m" && go test -count=1 ./...)
           done
 
+      # The integration suite's U2 legs run on the tag this script picks, so a wrong pick would
+      # report the wrong image as under test.
+      - name: Latest U2 tag resolver tests
+        run: bash tests/framework/tools/latest-u2-tag.test.sh
+
       - name: SDK unit tests
         run: |
           for m in core ai; do
