@@ -79,8 +79,8 @@ const normalizeLimits = (limits) => {
 };
 
 /*
- * Which plan tables exist. New installs have no subscription_plan_limits; databases from earlier
- * releases have it, and PostgreSQL and SQL Server get subscription_plan_conditions only when the
+ * Which plan tables exist. subscription_plan_limits is kept for earlier releases and checked rather
+ * than assumed. PostgreSQL and SQL Server get subscription_plan_conditions only when the
  * operator applies this release's migration steps. Checked again on each use until the conditions table
  * is found.
  */

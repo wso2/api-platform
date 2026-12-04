@@ -244,10 +244,32 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_org_handle ON subscription_plans(org_uuid, handle, portal_id);
 
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
+CREATE TABLE IF NOT EXISTS subscription_plan_limits (
+    uuid VARCHAR(40) NOT NULL,
+    plan_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    limit_type VARCHAR(20) NOT NULL DEFAULT 'REQUEST_COUNT',
+    time_unit VARCHAR(20),
+    time_amount INTEGER NOT NULL DEFAULT 1,
+    limit_count BIGINT NOT NULL,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, plan_uuid) REFERENCES subscription_plans(portal_id, uuid) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_plan_limits_plan ON subscription_plan_limits(plan_uuid);
+-- Split into two filtered unique indexes because time_unit is nullable (see the
+-- postgres schema for the full rationale); SQLite supports partial indexes since 3.8.0.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits
+    ON subscription_plan_limits(plan_uuid, limit_type, time_amount, time_unit, portal_id) WHERE time_unit IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits_null_unit
+    ON subscription_plan_limits(plan_uuid, limit_type, time_amount, portal_id) WHERE time_unit IS NULL;
+
 -- Subscription Plan Conditions table: a plan's conditions in order. condition_type is request-count,
 -- tool-call-count, token-count or custom. params is JSON, for example
 -- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
--- Replaces subscription_plan_limits. A plan with no rows here is read from that table if it exists.
+-- Replaces subscription_plan_limits. A plan with no rows here is read from that table.
 CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
     uuid VARCHAR(40) NOT NULL,
     plan_uuid VARCHAR(40) NOT NULL,

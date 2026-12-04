@@ -39,8 +39,9 @@ const SCHEMA = path.join(PROJECT_ROOT, 'database', 'schema.sqlite.sql');
 const ORG = 'org-uuid-1';
 const PORTAL = 'test-portal';
 
-// subscription_plan_limits as earlier releases created it.
-const LEGACY_LIMITS_TABLE = `CREATE TABLE subscription_plan_limits (
+// subscription_plan_limits as earlier releases created it. The schema keeps it too, so this is a no-op
+// there; it stays so a test doesn't depend on that.
+const LEGACY_LIMITS_TABLE = `CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     uuid VARCHAR(40) NOT NULL,
     plan_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
