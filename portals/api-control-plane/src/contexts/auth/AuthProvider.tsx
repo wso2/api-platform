@@ -36,6 +36,7 @@ import {
 } from './authTypes';
 import { hasScopeClaim, userFromClaims } from './userFromClaims';
 import { onUnauthorized } from '../../api/core/sessionEvents';
+import { clearGraphqlConsoleStorage } from '../../pages/appShell/appShellPages/graphqlApis/testConsole/consoleStorage';
 
 const contract = runtimeConfig.authContract;
 const canSwitchOrganization = supportsOrganizationSwitch(contract);
@@ -453,6 +454,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // navigation to the IDP.
     if (leaving.current) return;
     leaving.current = true;
+    // Every path below leaves the app, so the GraphQL Test console's persisted
+    // tab state goes now, before any of them: it is keyed on the API, not the
+    // user, and the next sign-in on this browser must not see this user's
+    // queries. Removing storage entries re-renders nothing, so, unlike the
+    // state changes below, it is safe ahead of the navigation.
+    clearGraphqlConsoleStorage();
     // A gateway or proxy ends the session on a plain navigation and redirects
     // on its own. Leave without touching local state, for the same reason as
     // the IDP case below.

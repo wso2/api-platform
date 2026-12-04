@@ -22,6 +22,70 @@ if [[ ! -f "$INPUT" ]]; then
   exit 1
 fi
 
+# A symbolic link anywhere a file is written would have that file written
+# wherever the link points. Two guards cover that, and each write site uses
+# both:
+#
+#   refuse_symlink  — refuses a link at the path about to be written. It also
+#                     runs on OUTDIR itself, below: a link there (a committed
+#                     `docs` pointing elsewhere, say) would send every write to
+#                     its target. Links higher up the path are allowed, since
+#                     the script only creates and fills OUTDIR itself, and a
+#                     parent is routinely a link (/tmp on macOS, a checkout
+#                     under a linked home directory).
+#   write_file      — writes stdin to a file without following a link at that
+#                     path, so a link that appears between the check above and
+#                     the write is replaced, not written through: the content
+#                     goes to a temporary file in the same directory, which is
+#                     then linked over the target with `ln -fn` and the
+#                     temporary name removed. link(2) and unlink(2) never
+#                     follow the final component, and -n keeps ln from
+#                     following a link to a directory, which mv would do,
+#                     moving the file into it (GNU mv's -T and BSD mv's -h
+#                     prevent that, but neither is portable). An existing
+#                     regular file is replaced as before; a directory at the
+#                     path is refused. `sed -i` needs no helper: it already
+#                     writes a temporary file and renames it into place.
+refuse_symlink() {
+  if [[ -L "$1" ]]; then
+    echo "Error: $1 is a symbolic link; refusing to write through it" >&2
+    exit 1
+  fi
+}
+
+write_file() {
+  local target="$1" tmp
+  if [[ -d "$target" ]]; then
+    echo "Error: $target is a directory; refusing to write into it" >&2
+    exit 1
+  fi
+  tmp=$(mktemp "${target}.XXXXXX")
+  # mktemp creates the file mode 0600; give it the mode a plain `>` would.
+  chmod "$(printf '%o' "$(( 0666 & ~0$(umask) ))")" "$tmp"
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"
+    exit 1
+  fi
+  # Whatever is at the target now, a link included, is replaced by a hard
+  # link to the temporary file; the check afterwards catches the one thing
+  # ln would still follow, a directory that appeared since the check above.
+  if ! ln -fn "$tmp" "$target" || [[ -L "$target" || ! -f "$target" ]]; then
+    rm -f "$tmp"
+    echo "Error: could not write $target" >&2
+    exit 1
+  fi
+  rm -f "$tmp"
+}
+
+# With a trailing slash or "." component ("docs/", "docs//", "docs/.",
+# "docs/./") the link check below would resolve a link at OUTDIR instead of
+# seeing it. Strip them, lexically, until none is left.
+while [[ "$OUTDIR" == */ || "$OUTDIR" == */. ]] && [[ "$OUTDIR" != / ]]; do
+  OUTDIR="${OUTDIR%/}"
+  OUTDIR="${OUTDIR%/.}"
+done
+[[ -n "$OUTDIR" ]] || OUTDIR=/
+refuse_symlink "$OUTDIR"
 mkdir -p "$OUTDIR"
 
 total_lines=$(wc -l < "$INPUT")
@@ -96,6 +160,8 @@ for ((i = 0; i < num_sections; i++)); do
       schemas_file="$filename"
     fi
 
+    refuse_symlink "$OUTDIR/$filename"
+
     # Skip protected files that already exist
     is_protected=false
     for protected in "${PROTECTED_FILES[@]}"; do
@@ -107,7 +173,7 @@ for ((i = 0; i < num_sections; i++)); do
     done
     [[ "$is_protected" == true ]] && { section_files+=("$filename"); section_titles+=("$title"); continue; }
 
-    echo "$section_content" > "$OUTDIR/$filename"
+    printf '%s\n' "$section_content" | write_file "$OUTDIR/$filename"
     section_files+=("$filename")
     section_titles+=("$title")
   fi
@@ -124,6 +190,7 @@ if [[ -n "$schemas_file" ]]; then
     [[ "$f" == "$schemas_file" ]] && continue
 
     filepath="$OUTDIR/$f"
+    refuse_symlink "$filepath"
     # (#schemaXXX) -> (schemas_file#schemaXXX)
     # macOS sed requires an explicit backup suffix with -i; use .bak then remove (portable with GNU sed).
     sed -i.bak -E "s|\(#(schema[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$filepath" && rm -f "${filepath}.bak"
@@ -133,6 +200,7 @@ if [[ -n "$schemas_file" ]]; then
 fi
 
 # --- Build README.md ---
+refuse_symlink "$OUTDIR/README.md"
 {
   echo "$intro_content"
   echo ""
@@ -156,11 +224,12 @@ fi
       echo ""
     fi
   done
-} > "$OUTDIR/README.md"
+} | write_file "$OUTDIR/README.md"
 
 # Also rewrite schema refs in README.md
 if [[ -n "$schemas_file" ]]; then
   readme_path="$OUTDIR/README.md"
+  refuse_symlink "$readme_path"
   sed -i.bak -E "s|\(#(schema[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$readme_path" && rm -f "${readme_path}.bak"
   sed -i.bak -E "s|\(#(tocS_[a-zA-Z0-9_]+)\)|(${schemas_file}#\1)|g" "$readme_path" && rm -f "${readme_path}.bak"
 fi
