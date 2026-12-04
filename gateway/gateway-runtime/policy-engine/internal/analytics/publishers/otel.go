@@ -928,6 +928,27 @@ func (o *OTel) appendAIAttributes(event *dto.Event, attrs *otelAttrs, route stri
 	attrs.anyBool(ns("gen_ai.egress"), event.Properties["isEgress"])
 	attrs.anyBool(ns("guardrail.hit"), event.Properties[constants.GuardrailHitMetadataKey])
 	attrs.anyStr(ns("guardrail.name"), event.Properties[constants.GuardrailNameMetadataKey])
+
+	if budget, ok := event.Properties[constants.BudgetPropertyKey].(map[string]interface{}); ok {
+		// The same budget fields as Moesif's metadata.budget.*.
+		for _, key := range []string{"names", "limits", "blocked"} {
+			// The policy's lists arrive as []interface{} (they went through structpb).
+			if items, ok := budget[key].([]interface{}); ok {
+				values := make([]string, 0, len(items))
+				for _, item := range items {
+					if s, ok := item.(string); ok {
+						values = append(values, s)
+					}
+				}
+				attrs.strs(ns("budget."+key), values)
+			}
+		}
+		attrs.anyStr(ns("budget.cost_status"), budget["costStatus"])
+		if cost, ok := budget["costUsd"].(float64); ok {
+			attrs.f64(ns("budget.cost_usd"), cost)
+		}
+		attrs.anyStr(ns("budget.agent"), budget["agent"])
+	}
 }
 
 // appendMCPAttributes flattens Properties["mcpAnalytics"] onto MCP conventions.

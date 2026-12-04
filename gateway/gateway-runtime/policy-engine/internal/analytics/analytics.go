@@ -129,6 +129,9 @@ type Analytics struct {
 	// a miss, falling back to decoding headers from the access-log entry's own
 	// metadata, so every existing caller keeps working unchanged.
 	correlationStore *correlation.Store
+	// loopback holds what an LLM proxy call's suppressed provider hop carried (budget,
+	// cost) until the proxy's own event for the same request takes it.
+	loopback *loopbackCarryover
 }
 
 // SetCorrelationStore wires the ext_proc↔ALS correlation store into this
@@ -197,6 +200,7 @@ func NewAnalytics(cfg *config.Config) *Analytics {
 	return &Analytics{
 		cfg:        cfg,
 		publishers: publishers,
+		loopback:   newLoopbackCarryover(),
 	}
 }
 
@@ -233,8 +237,10 @@ func (c *Analytics) Process(event *v3.HTTPAccessLogEntry) {
 			"apiType", apiType,
 			"correlationId", correlationID,
 		)
+		c.loopback.keep(event.GetRequest().GetRequestId(), analyticEvent)
 		return
 	}
+	c.loopback.apply(event.GetRequest().GetRequestId(), analyticEvent)
 
 	for _, publisher := range c.publishers {
 		publisher.Publish(analyticEvent)
@@ -601,6 +607,12 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	}
 	if guardrailName, exists := keyValuePairsFromMetadata[constants.GuardrailNameMetadataKey]; exists && guardrailName != "" {
 		event.Properties[constants.GuardrailNameMetadataKey] = guardrailName
+	}
+
+	// Forward the budget system policy's finished property: the budgets the request counted
+	// against (handles only, never usage values) and how it was priced.
+	if budget, ok := typedValuePairsFromMetadata[constants.BudgetPropertyKey].(map[string]interface{}); ok && len(budget) > 0 {
+		event.Properties[constants.BudgetPropertyKey] = budget
 	}
 
 	// Only a POST invokes a model. Reading a stored result back (GET /responses/{id}) returns

@@ -764,6 +764,47 @@ gateway:
       # Default (false) forwards to exactly the configured upstream path.
       append_resource_path_to_backend: false
 
+    # LLM cost tracking and budgets ([ai_cost_management.*]). Both keep what they count
+    # in the shared counters (counters below).
+    ai_cost_management:
+      tracking:
+        # Count every LLM request's cost and report it to the control plane.
+        enabled: false
+      budgets:
+        # Enforce budgets, serve the gateway budget APIs and sync them with the control plane.
+        enabled: false
+
+    # Shared counters ([counters]) any policy can use; budgets keep their spend in them.
+    counters:
+      # How long a counter is kept after its last add.
+      retention: 960h
+      # How long a counter keeps being synced after a policy engine last used it.
+      idle_timeout: 10m
+      # Without Redis, the policy engine syncs over a stream to the gateway-controller, with
+      # the timeouts and reconnect delays (at most 5m) of policy_engine.xds.
+      sync:
+        # How often spend is reported and totals are read.
+        interval: 1s
+      # Without Redis the counters live in the gateway-controller's memory: shared only by its
+      # own policy engines and lost on restart. With Redis (or Valkey), the gateway runtime and
+      # controller both connect, and every gateway sharing it sees the same totals. Unsent AI
+      # cost waits there: keep persistence on and eviction off. Gateways of different
+      # organizations must not share a Redis with the same key_prefix: give each its own. The
+      # password comes from gateway.controller.redis.passwordSecretRef, never from here.
+      redis:
+        enabled: false
+        address: localhost:6379
+        username: ""
+        db: 0
+        key_prefix: "{apip}:"
+        tls: false
+        dial_timeout: 5s
+        # Reconnect backoff while Redis cannot be reached.
+        retry_config:
+          initial_duration: 1s
+          progression_factor: 2
+          max_duration: 30s
+
     # Gateway signing. The JWKS endpoint (/.well-known/jwks on every virtual
     # host) is on by default; set jwks_endpoint_enabled: false to free that path,
     # e.g. when an existing API already serves it. Left unset, no [signing] table
@@ -1034,6 +1075,22 @@ gateway:
         # Used when source is file. Must be inside a directory the controller's {{ file }} token
         # may read (/secrets/gateway-controller by default; see controlPlane.token.mountPath).
         mountPath: /secrets/gateway-controller/sqlserver
+    # Redis password secret reference for the shared counters (used when
+    # gateway.config.counters.redis.enabled is true and the Redis needs a password), in one of
+    # two ways (source), like the database passwords above. The controller and the gateway
+    # runtime both get it:
+    #   env  (default) - injected into both as the env var APIP_GW_COUNTERS_REDIS_PASSWORD
+    #   file - the Secret key is mounted read-only at <mountPath>/<key> in the controller and
+    #          at /secrets/gateway-runtime/redis/<key> in the runtime, and each reads its own
+    #          with a {{ file }} token
+    redis:
+      passwordSecretRef:
+        name: ""
+        key: password
+        source: env
+        # Used when source is file. Must be inside a directory the controller's {{ file }} token
+        # may read (/secrets/gateway-controller by default; see controlPlane.token.mountPath).
+        mountPath: /secrets/gateway-controller/redis
     metrics:
       # Whether the controller's own Prometheus metrics HTTP server actually starts.
       # Defaults to false to match the gateway-controller binary's own code default

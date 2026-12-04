@@ -199,4 +199,9 @@ const (
 	LLMCostPropertyKey       = "llmCost"
 	RequestModelPropertyKey  = "requestModel" // Holds the model named in the request
 	RequestPathPropertyKey   = "requestPath"  // Holds the concrete request path, query string removed.
+
+	// BudgetPropertyKey is the budget system policy's analytics key and the event property
+	// it is forwarded to. It must equal analyticsBudget in gateway/system-policies/budget
+	// (a separate Go module, hence the duplicated literal).
+	BudgetPropertyKey = "budget"
 )

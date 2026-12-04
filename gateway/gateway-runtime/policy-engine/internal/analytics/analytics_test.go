@@ -1681,3 +1681,46 @@ func TestPrepareAnalyticEvent_DestinationDropsQueryString(t *testing.T) {
 		})
 	}
 }
+
+// budgetLogEntry builds a log entry whose analytics metadata carries a budget property
+// as the budget system policy writes it, through structpb.
+func budgetLogEntry(t *testing.T, budget map[string]interface{}) map[string]*structpb.Value {
+	t.Helper()
+	value, err := structpb.NewValue(budget)
+	require.NoError(t, err)
+	return map[string]*structpb.Value{constants.BudgetPropertyKey: value}
+}
+
+func TestPrepareAnalyticEvent_WithBudgetLimitsBlockedCostAndAgent(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+	logEntry := createLogEntryWithMetadataValues(budgetLogEntry(t, map[string]interface{}{
+		"limits":     []interface{}{"online-shop-agents ($50.00/month)"},
+		"blocked":    []interface{}{"online-shop-agents"},
+		"costUsd":    0.0325,
+		"agent":      "online-shop/returns-bot",
+		"costStatus": "priced",
+	}))
+
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	assert.Equal(t, map[string]interface{}{
+		"limits":     []interface{}{"online-shop-agents ($50.00/month)"},
+		"blocked":    []interface{}{"online-shop-agents"},
+		"costUsd":    0.0325,
+		"agent":      "online-shop/returns-bot",
+		"costStatus": "priced",
+	}, event.Properties[constants.BudgetPropertyKey])
+}
+
+func TestPrepareAnalyticEvent_WithoutBudgetMetadata(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+
+	event := analytics.prepareAnalyticEvent(createLogEntryWithMetadataValues(map[string]*structpb.Value{
+		constants.GuardrailNameMetadataKey: structpb.NewStringValue("word-count-guardrail"),
+	}))
+
+	require.NotNil(t, event)
+	_, exists := event.Properties[constants.BudgetPropertyKey]
+	assert.False(t, exists, "an event no budget covered has no budget property")
+}

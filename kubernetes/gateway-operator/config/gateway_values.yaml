@@ -35,6 +35,7 @@ gateway:
         polling_interval: 15m
         deployment_sync_enabled: true
         sync_batch_size: 50
+
         gateway_name: ""
         apim_oauth2_client_id: ""
         apim_oauth2_client_secret: ""
