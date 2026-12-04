@@ -56,6 +56,7 @@ import {
   testKeyRemainingMs,
 } from '../../test/utils/testApiKey';
 import { useGraphQLTestApiKey } from '../../test/utils/useTestApiKey';
+import { GRAPHQL_CONSOLE_STORAGE_PREFIX } from './consoleStorage';
 import { GraphiqlThemeStyles } from './GraphiqlThemeStyles';
 import { withValidOperationName } from './withValidOperationName';
 
@@ -260,7 +261,7 @@ function GraphqlTestConsolePageContent() {
     // now to v3 (to pick up DEFAULT_QUERY's added welcome/example comment).
     // Bump it again any time DEFAULT_QUERY's content changes, or affected
     // browsers keep seeing whatever they had cached before this exact fix.
-    () => createLocalStorage({ namespace: `wso2-graphql-console:v3:${graphqlApiHandler}` }),
+    () => createLocalStorage({ namespace: `${GRAPHQL_CONSOLE_STORAGE_PREFIX}v3:${graphqlApiHandler}` }),
     [graphqlApiHandler],
   );
 
