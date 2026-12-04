@@ -1284,8 +1284,11 @@ paths:
 
         Image files (`type=IMAGE`) are publicly readable so that an API's icon renders on the public
         listing and landing pages without a session; the organization is then this instance's own
-        configured one (mirrors `GET /views/{viewId}/asset`). All other content categories require a
-        session: an anonymous request for a non-image type is rejected.
+        configured one (mirrors `GET /views/{viewId}/asset`). Without a session in that organization
+        the API is resolved as the public pages resolve it: it must be published and belong to at
+        least one of the organization's views, or the response is `404`, as for an unknown handle.
+        All other content categories require a session: an anonymous request for a non-image type
+        is rejected.
       operationId: getApiContentFile
       security: []
       parameters:
