@@ -1590,3 +1590,7 @@ func TestClient_handleSubscriptionUpdatedEvent_RestoresAndKeepsBillingIDs(t *tes
 	update(map[string]interface{}{})
 	assertBillingIDs("after an update without billing ids")
 }
+
+func (m *mockStorageForDeletion) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error {
+	return m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}

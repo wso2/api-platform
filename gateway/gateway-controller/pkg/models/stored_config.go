@@ -232,6 +232,39 @@ func (c *StoredConfig) GetContext() (string, error) {
 	return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
 }
 
+// GetContextTemplate returns the context path from SourceConfiguration with the
+// "$version" placeholder rewritten to the "{version}" form used by APIM context
+// templates. Unlike GetContext, the placeholder is not resolved, so the result is
+// the same for every version of the API. GetContext stays the value used for routing.
+func (c *StoredConfig) GetContextTemplate() (string, error) {
+	var raw string
+	switch sc := c.SourceConfiguration.(type) {
+	case api.RestAPI:
+		raw = sc.Spec.Context
+	case api.LLMProviderConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.LLMProxyConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.MCPProxyConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.AgentConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.GraphQLAPI:
+		raw = sc.Spec.Context
+	default:
+		return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
+	}
+	return strings.ReplaceAll(raw, "$version", "{version}"), nil
+}
+
 func (c *StoredConfig) GetPolicies() *[]api.Policy {
 	switch sc := c.Configuration.(type) {
 	case api.RestAPI:
