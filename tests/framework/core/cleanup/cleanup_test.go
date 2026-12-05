@@ -153,7 +153,7 @@ func TestAllDefinedKindsFollowTheirConfiguredOrder(t *testing.T) {
 	kinds := []Kind{
 		KindEnvironment, KindCertificate, KindSharedScope, KindPolicy, KindMCPServer,
 		KindMCPProxy, KindAgent, KindAPI, KindAPIProduct, KindAPIKey, KindApplication, KindSubscription,
-		KindSecret, KindLLMProxy, KindLLMProvider, KindSubscriptionPlan,
+		KindSecret, KindLLMProxy, KindLLMProvider, KindSubscriptionPlan, KindSoapAPIKey, KindSoapAPI,
 	}
 	for i, kind := range kinds {
 		require.NoError(t, r.Register(Resource{Kind: kind, ID: string(rune('a' + i)), Actor: "admin"}))
