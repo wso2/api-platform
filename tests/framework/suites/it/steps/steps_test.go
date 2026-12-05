@@ -311,6 +311,7 @@ func TestCanonicalResourceTemplates(t *testing.T) {
 		"model-endpoint.yaml":          "ModelEndpoint",
 		"model.yaml":                   "Model",
 		"rest-api.yaml":                "RestApi",
+		"soap-api.yaml":                "SoapApi",
 		"subscription.yaml":            "Subscription",
 	}
 	// Control-plane and API Portal templates are publisher-API payloads, which carry no gateway
@@ -834,6 +835,14 @@ func TestNormalizeErrorResponsePinsRateLimitHeaders(t *testing.T) {
 // as TestMTLSFeatureStepsAreDefined does, so a typo is caught before a block is provisioned.
 func TestRESTAPIVersionsFeatureStepsAreDefined(t *testing.T) {
 	requireFeatureStepsDefined(t, "features", "apiportal", "core", "rest_api_versions.feature")
+}
+
+// TestSoapFeatureStepsAreDefined resolves the SOAP API features' steps without running them, so
+// a step that matches no pattern, or more than one, is caught before a block is provisioned.
+func TestSoapFeatureStepsAreDefined(t *testing.T) {
+	for _, feature := range []string{"deploy.feature", "policies.feature", "wsdl.feature"} {
+		requireFeatureStepsDefined(t, "features", "gateway", "soap", feature)
+	}
 }
 
 // TestServiceAccountsFeatureStepsAreDefined proves every service-account step matches exactly
