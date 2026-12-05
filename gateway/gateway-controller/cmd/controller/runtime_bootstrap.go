@@ -159,11 +159,11 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	}
 
 	// A Model is compiled into its endpoints rather than loaded on its own, so the
-	// loop below never renders one. A Model that reads a refused environment
-	// variable is undeployed first, so its endpoints compile without it and the
-	// undeploy is persisted like any other artifact's.
+	// loop below never renders one. A Model the gateway configuration refuses is
+	// undeployed first, so its endpoints compile without it and the undeploy is
+	// persisted like any other artifact's.
 	if secretResolver != nil {
-		undeployEnvRefusedModels(loadedConfigs, secretResolver, onEnvRefused, log)
+		undeployRefusedModels(loadedConfigs, secretResolver, onEnvRefused, log)
 	}
 
 	loadedCount := 0
@@ -236,12 +236,13 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	return loadedCount, nil
 }
 
-// undeployEnvRefusedModels undeploys each deployed Model whose spec reads an
-// environment variable outside the env access allow list. The Model is rendered
-// into a copy only: its endpoints' compiler renders it again, with its params
-// coerced.
-func undeployEnvRefusedModels(configs []*models.StoredConfig, secretResolver funcs.SecretResolver,
-	onEnvRefused func(*models.StoredConfig) error, log *slog.Logger) {
+// undeployRefusedModels undeploys each deployed Model the gateway configuration
+// refuses: its spec reads an environment variable outside the env access allow
+// list, or names a URL network access control does not permit. The Model is
+// rendered into a copy only: its endpoints' compiler renders it again, with its
+// params coerced.
+func undeployRefusedModels(configs []*models.StoredConfig, secretResolver funcs.SecretResolver,
+	onRefused func(*models.StoredConfig) error, log *slog.Logger) {
 	for _, cfg := range configs {
 		if cfg == nil || cfg.Kind != models.KindModel || cfg.DesiredState != models.StateDeployed {
 			continue
@@ -251,8 +252,8 @@ func undeployEnvRefusedModels(configs []*models.StoredConfig, secretResolver fun
 			source = cfg.Configuration
 		}
 		holder := &models.StoredConfig{UUID: cfg.UUID, Kind: cfg.Kind, Handle: cfg.Handle, Configuration: source}
-		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && funcs.IsEnvAccessError(err) {
-			utils.UndeployEnvRefusedAtStartup(cfg, onEnvRefused, log)
+		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && upstreamguard.IsArtifactRefusal(err) {
+			utils.UndeployRefusedAtStartup(cfg, onRefused, upstreamguard.RefusalReason(err), log)
 		}
 	}
 }
