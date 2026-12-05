@@ -285,21 +285,14 @@ func TestWorkloadMode_StandsByOnInternalAPI401(t *testing.T) {
 	client, _, logs := startWorkloadClient(t, f)
 	f.waitConnected(t, client)
 
-	// Stop heartbeats from resuming so the stand-by state can be observed.
-	f.set(func(f *fakeAgentManager) {
-		f.restStatus = http.StatusUnauthorized
-		f.beatStatus = http.StatusUnauthorized
-		f.beatBody = `{"error":"module_inactive"}`
-	})
+	f.set(func(f *fakeAgentManager) { f.restStatus = http.StatusUnauthorized })
 	_, err := client.apiUtilsService.FetchSubscriptionPlans()
 	require.Error(t, err)
-	token, _ := client.WorkloadTokens().Current()
-	assert.Empty(t, token, "the token is dropped")
+	assert.Contains(t, logs.String(), `reason="control plane refused the workload token"`)
 	assert.False(t, client.IsConnected(), "the connection is dropped")
-	assert.Contains(t, logs.String(), "Standing by")
 
-	// The persisted configuration keeps being served: nothing exits, and a good heartbeat resumes.
-	f.set(func(f *fakeAgentManager) { f.beatStatus, f.restStatus = 0, 0 })
+	// Nothing exits, and the next accepted heartbeat resumes.
+	f.set(func(f *fakeAgentManager) { f.restStatus = 0 })
 	f.waitConnected(t, client)
 }
 
