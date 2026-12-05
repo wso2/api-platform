@@ -60,7 +60,10 @@ type PostgresConnectionConfig struct {
 
 // PostgresStorage implements the Storage interface using PostgreSQL.
 type PostgresStorage struct {
-	db     *sql.DB
+	db *sql.DB
+	// lockDB is a one-connection pool for the route lock (route_lock.go), so the lock never
+	// holds a connection the work it protects needs from db.
+	lockDB *sql.DB
 	logger *slog.Logger
 }
 
@@ -82,6 +85,7 @@ func newPostgresStorage(cfg PostgresConnectionConfig, window *observe.Window, lo
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
+		_ = storage.lockDB.Close()
 		return nil, fmt.Errorf("failed to ping postgres database: %w", err)
 	}
 
@@ -134,8 +138,12 @@ func openPostgresStorage(cfg PostgresConnectionConfig, window *observe.Window, l
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 
+	lockDB := sql.OpenDB(stdlib.GetConnector(*connConfig))
+	lockDB.SetMaxOpenConns(1)
+
 	storage := &PostgresStorage{
 		db:     db,
+		lockDB: lockDB,
 		logger: logger,
 	}
 	return storage, connConfig, nil
@@ -212,7 +220,6 @@ func isPostgresUniqueConstraintError(err error) bool {
 	pgErr := extractPgError(err)
 	return pgErr != nil && pgErr.Code == pgUniqueViolationCode
 }
-
 
 func extractPgError(err error) *pgconn.PgError {
 	var pgErr *pgconn.PgError
