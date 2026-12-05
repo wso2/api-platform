@@ -207,3 +207,23 @@ func TestMode_ZeroValuePolicy_FallsBackToBufferStream(t *testing.T) {
 		t.Errorf("got RequestBodyMode=%v ResponseBodyMode=%v, want Buffer/Stream fallback", mode.RequestBodyMode, mode.ResponseBodyMode)
 	}
 }
+
+// SOAP analytics read nothing from the bodies, so a SoapApi route with body capture off
+// skips both directions, as a RestApi route does.
+func TestMode_SoapApi_BodyCaptureDisabled_SkipsBothDirections(t *testing.T) {
+	p, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"request_body":  false,
+		"response_body": false,
+		"api_kind":      string(policy.APIKindSoapApi),
+	})
+	if err != nil {
+		t.Fatalf("GetPolicy returned error: %v", err)
+	}
+	mode := p.Mode()
+	if mode.RequestBodyMode != policy.BodyModeSkip {
+		t.Errorf("RequestBodyMode = %v, want %v", mode.RequestBodyMode, policy.BodyModeSkip)
+	}
+	if mode.ResponseBodyMode != policy.BodyModeSkip {
+		t.Errorf("ResponseBodyMode = %v, want %v", mode.ResponseBodyMode, policy.BodyModeSkip)
+	}
+}

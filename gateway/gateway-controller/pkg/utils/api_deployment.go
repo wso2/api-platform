@@ -42,15 +42,19 @@ import (
 
 // APIDeploymentParams contains parameters for API deployment operations
 type APIDeploymentParams struct {
-	Data          []byte        // Raw configuration data (YAML/JSON)
-	ContentType   string        // Content type for parsing
-	Kind          string        // API kind: "RestApi" or "WebSubApi"
-	APIID         string        // API ID (if provided, used for updates; if empty, generates new UUID)
-	DeploymentID  string        // Platform deployment ID (empty for gateway-api origin)
-	Origin        models.Origin // Origin of the deployment: "control_plane" or "gateway_api"
-	DeployedAt    *time.Time    // Deployment timestamp from platform event (nil for gateway-api origin)
-	CorrelationID string        // Correlation ID for tracking
-	Logger        *slog.Logger  // Logger instance
+	Data         []byte              // Raw configuration data (YAML/JSON)
+	ContentType  string              // Content type for parsing
+	Kind         string              // API kind: "RestApi" or "WebSubApi"
+	APIID        string              // API ID (if provided, used for updates; if empty, generates new UUID)
+	DeploymentID string              // Platform deployment ID (empty for gateway-api origin)
+	Origin       models.Origin       // Origin of the deployment: "control_plane" or "gateway_api"
+	DeployedAt   *time.Time          // Deployment timestamp from platform event (nil for gateway-api origin)
+	DesiredState models.DesiredState // Requested state; empty means deployed
+	// CreateOnly refuses a deployment whose resolved ID (explicit or from the artifact-id
+	// annotation) already exists, so a create cannot overwrite a stored artifact.
+	CreateOnly    bool
+	CorrelationID string       // Correlation ID for tracking
+	Logger        *slog.Logger // Logger instance
 }
 
 // APIDeploymentResult contains the result of API deployment
@@ -105,6 +109,30 @@ func (s *APIDeploymentService) validateArtifactConflicts(kind, currentID, displa
 		return fmt.Errorf("failed to check existing %s handle conflict: %w", kind, err)
 	}
 
+	return nil
+}
+
+// checkIDOwnership refuses a deployment whose ID already belongs to an artifact of another
+// kind — saving it would retype that artifact and drop it from its own kind's lookups — and,
+// with createOnly, one whose ID exists at all. It runs under the route lock for the kinds that
+// take one, so it is atomic with the write that follows.
+func (s *APIDeploymentService) checkIDOwnership(apiID, kind string, createOnly bool) error {
+	existing, err := s.db.GetConfig(apiID)
+	if err != nil {
+		if storage.IsNotFoundError(err) || storage.IsDatabaseUnavailableError(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to look up existing configuration: %w", err)
+	}
+	if existing == nil {
+		return nil
+	}
+	if existing.Kind != kind {
+		return fmt.Errorf("%w: ID '%s' belongs to a %s, not a %s", storage.ErrConflict, apiID, existing.Kind, kind)
+	}
+	if createOnly {
+		return fmt.Errorf("%w: configuration with ID '%s' already exists", storage.ErrConflict, apiID)
+	}
 	return nil
 }
 
@@ -178,6 +206,112 @@ var kindDeployParsers = map[string]KindDeployParser{}
 // binary that links in support for that kind (e.g. event-gateway-controller).
 func RegisterKindDeployParser(resourceKind string, fn KindDeployParser) {
 	kindDeployParsers[resourceKind] = fn
+}
+
+// KindSpecDesiredState returns the desired state a configuration of a kind declares in its
+// own spec (spec.deploymentState), or "" when it declares none. DeployAPIConfiguration uses
+// it when the caller passed no DesiredState, so every path that deploys from a file or a
+// request body — the management API and immutable mode alike — honours the spec. An explicit
+// DesiredState (the control plane's, on reconnect) still wins.
+type KindSpecDesiredState func(cfg any) models.DesiredState
+
+// kindSpecDesiredStates holds the KindSpecDesiredState of each kind that registers one.
+var kindSpecDesiredStates = map[string]KindSpecDesiredState{}
+
+// RegisterKindSpecDesiredState registers how a resource kind declares its desired state.
+func RegisterKindSpecDesiredState(resourceKind string, fn KindSpecDesiredState) {
+	kindSpecDesiredStates[resourceKind] = fn
+}
+
+// RouteCheck is what a KindRouteChecker checks a configuration against.
+type RouteCheck struct {
+	DB     storage.Storage
+	VHosts config.VHostsConfig
+	// APIID is the ID the configuration is being saved under; that row is not "another".
+	APIID string
+	// Deployed is whether the configuration is being saved as deployed. An undeployed one
+	// publishes no routes, so only its well-formedness is checked.
+	Deployed bool
+	// Render returns a stored artifact's configuration with its templates resolved, or the
+	// error that stopped it.
+	Render func(*models.StoredConfig) (any, error)
+	Logger *slog.Logger
+}
+
+// KindRouteChecker checks, before a configuration is persisted, that the routes it will
+// publish are well-formed and, when it is deployed, that no other deployed artifact already
+// publishes any of them. It gets the rendered configuration, and returns a
+// *ValidationErrorListError for a configuration that is wrong in itself or an error wrapping
+// storage.ErrConflict for a collision with another artifact.
+type KindRouteChecker func(rc RouteCheck, cfg any) error
+
+// kindRouteCheckers holds the KindRouteChecker of each kind that registers one.
+var kindRouteCheckers = map[string]KindRouteChecker{}
+
+// RegisterKindRouteChecker registers a pre-persist route check for a resource kind.
+func RegisterKindRouteChecker(resourceKind string, fn KindRouteChecker) {
+	kindRouteCheckers[resourceKind] = fn
+}
+
+// errRouteConflict is the conflict a route check reports; it is a storage.ErrConflict.
+var errRouteConflict = storage.ErrConflict
+
+// generateRouteName builds a route key the way the transformers do.
+var generateRouteName = xds.GenerateRouteName
+
+// LockRoutesForKind takes the route lock (storage.LockRoutes) when kind has a route check,
+// and returns a release that is safe to call more than once. Hold it from CheckRoutes until
+// the configuration is written, so a concurrent deployment cannot pass the same check.
+func LockRoutesForKind(db storage.Storage, kind string) (func(), error) {
+	if _, ok := kindRouteCheckers[kind]; !ok {
+		return func() {}, nil
+	}
+	unlock, err := storage.LockRoutes(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(unlock) }, nil
+}
+
+// GuardRoutes takes the route lock for kind and runs its route check on candidate (see
+// CheckRoutes). On success it returns the release, which the caller runs once the write is
+// done; on failure the lock is already released.
+func GuardRoutes(db storage.Storage, routerConfig *config.RouterConfig, secretResolver funcs.SecretResolver,
+	kind string, candidate any, apiID string, deployed bool, logger *slog.Logger) (func(), error) {
+	release, err := LockRoutesForKind(db, kind)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckRoutes(db, routerConfig, secretResolver, kind, candidate, apiID, deployed, logger); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// CheckRoutes runs kind's registered KindRouteChecker, if it has one, against the configuration
+// about to be persisted under apiID: the rendered api.SoapAPI or api.RestAPI, or for another
+// kind its *models.StoredConfig. Every path that persists a configuration
+// of such a kind calls it, under LockRoutesForKind, before writing.
+func CheckRoutes(db storage.Storage, routerConfig *config.RouterConfig, secretResolver funcs.SecretResolver,
+	kind string, cfg any, apiID string, deployed bool, logger *slog.Logger) error {
+	fn, ok := kindRouteCheckers[kind]
+	if !ok {
+		return nil
+	}
+	rc := RouteCheck{DB: db, APIID: apiID, Deployed: deployed, Logger: logger}
+	if routerConfig != nil {
+		rc.VHosts = routerConfig.VHosts
+	}
+	rc.Render = func(stored *models.StoredConfig) (any, error) {
+		rendered := *stored
+		if err := templateengine.RenderSpec(&rendered, secretResolver, logger); err != nil {
+			return nil, err
+		}
+		return rendered.Configuration, nil
+	}
+	return fn(rc, cfg)
 }
 
 // KindConfigValidator validates a rendered configuration of a kind not known
@@ -290,13 +424,19 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		truncated := now.Truncate(time.Millisecond)
 		deployedAt = &truncated
 	}
+	// An explicit DesiredState wins. Otherwise the state the spec declares is read once the
+	// spec is rendered (below), so a templated deploymentState counts as what it renders to.
+	desiredState := params.DesiredState
+	if desiredState == "" {
+		desiredState = models.StateDeployed
+	}
 	storedCfg := &models.StoredConfig{
 		UUID:                apiID,
 		Kind:                kind,
 		Handle:              handle,
 		Configuration:       parsedConfig,
 		SourceConfiguration: parsedConfig,
-		DesiredState:        models.StateDeployed,
+		DesiredState:        desiredState,
 		DeploymentID:        params.DeploymentID,
 		Origin:              params.Origin,
 		CPSyncStatus:        cpSyncStatusForOrigin(params.Origin),
@@ -319,6 +459,13 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	// Configuration becomes the rendered version; SourceConfiguration stays unrendered.
 	if err := templateengine.RenderSpec(storedCfg, s.secretResolver, params.Logger); err != nil {
 		return nil, err
+	}
+	if params.DesiredState == "" {
+		if fn, ok := kindSpecDesiredStates[kind]; ok {
+			if declared := fn(storedCfg.Configuration); declared != "" {
+				storedCfg.DesiredState = declared
+			}
+		}
 	}
 
 	// Validate against the rendered Configuration and extract spec-level identifiers.
@@ -355,6 +502,18 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	if err := s.validateArtifactConflicts(kind, apiID, apiName, apiVersion, handle); err != nil {
 		return nil, err
 	}
+	releaseRoutes, err := LockRoutesForKind(s.db, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRoutes()
+	if err := s.checkIDOwnership(apiID, kind, params.CreateOnly); err != nil {
+		return nil, err
+	}
+	if err := CheckRoutes(s.db, s.routerConfig, s.secretResolver, kind, storedCfg.Configuration, apiID,
+		storedCfg.DesiredState == models.StateDeployed, params.Logger); err != nil {
+		return nil, err
+	}
 
 	// Compute WebSub topic diff BEFORE persisting — ConfigStore.Add populates TopicManager,
 	// so GetTopicsForUpdate must run while the store still has the old state. Runs against
@@ -370,6 +529,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	// affected=true means the row was actually inserted or updated in the DB.
 	// affected=false means a newer version already exists (stale event — no-op).
 	affected, saveErr := s.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if saveErr != nil {
 		return nil, saveErr
 	}

@@ -100,7 +100,7 @@ func (ec *PolicyExecutionContext) faultFormatInput(
 		ErrorID:          ec.engineErrorID,
 		APIKind:          ec.apiKind(),
 		Transport:        ec.resolvedTransport(),
-		ContentType:      ec.requestHeader(headerContentType),
+		ContentType:      ec.faultContentType(),
 		Accept:           ec.requestHeader(headerAccept),
 		RequestMethod:    ec.requestMethod(),
 	}
@@ -200,6 +200,20 @@ func (ec *PolicyExecutionContext) requestHeader(name string) string {
 		return ""
 	}
 	return values[0]
+}
+
+// faultContentType is the request Content-Type the fault shape is negotiated from. On a
+// SoapApi route it is the one the client sent, from the snapshot taken before any policy ran:
+// the SOAP version of the Fault must match the client's envelope, even if a request policy
+// rewrote the header on its way upstream. Other kinds read the live request header.
+func (ec *PolicyExecutionContext) faultContentType() string {
+	if ec.apiKind() == policy.APIKindSoapApi && ec.downstreamHeaders != nil {
+		if values := ec.downstreamHeaders.Get(headerContentType); len(values) > 0 {
+			return values[0]
+		}
+		return ""
+	}
+	return ec.requestHeader(headerContentType)
 }
 
 // Request headers the shape decision reads.
@@ -315,7 +329,7 @@ func (ec *PolicyExecutionContext) shapeSignals() requestShapeSignals {
 	return requestShapeSignals{
 		APIKind:     ec.apiKind(),
 		Method:      ec.requestMethod(),
-		ContentType: ec.requestHeader(headerContentType),
+		ContentType: ec.faultContentType(),
 		Accept:      ec.requestHeader(headerAccept),
 		Transport:   ec.resolvedTransport(),
 	}
