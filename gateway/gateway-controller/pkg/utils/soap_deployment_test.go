@@ -114,6 +114,22 @@ func TestResolveVhostSentinels_SoapAPI(t *testing.T) {
 		assert.Equal(t, "gw.example.com", vhosts.Main)
 		assert.Equal(t, "sb.soap.example.com", *vhosts.Sandbox)
 	})
+
+	// An omitted or blank vhost is frozen to the default too, so the stored API keeps its
+	// hostnames when the router defaults later change.
+	t.Run("omitted sandbox and blank main are frozen", func(t *testing.T) {
+		soapAPI := validSoapAPI()
+		soapAPI.Spec.Vhosts = &struct {
+			Main    string  `json:"main" yaml:"main"`
+			Sandbox *string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+		}{Main: "  "}
+		var cfg any = soapAPI
+		require.NoError(t, resolveVhostSentinels(&cfg, routerCfg))
+		vhosts := cfg.(api.SoapAPI).Spec.Vhosts
+		assert.Equal(t, "gw.example.com", vhosts.Main)
+		require.NotNil(t, vhosts.Sandbox)
+		assert.Equal(t, "sandbox.gw.example.com", *vhosts.Sandbox)
+	})
 }
 
 // A SoapApi deployed with DesiredState undeployed is stored undeployed, so the

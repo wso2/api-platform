@@ -41,6 +41,10 @@ import (
 // translator — the path every deployed SoapApi takes — and returns its Envoy routes
 // by name.
 func soapEnvoyRoutes(t *testing.T, upstreamURL string) map[string]*route.Route {
+	return soapEnvoyRoutesAt(t, "/calc/$version", upstreamURL)
+}
+
+func soapEnvoyRoutesAt(t *testing.T, context, upstreamURL string) map[string]*route.Route {
 	t.Helper()
 
 	routerCfg := routingTestRouterConfig()
@@ -52,7 +56,7 @@ func soapEnvoyRoutes(t *testing.T, upstreamURL string) map[string]*route.Route {
 	})
 	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: transform.NewRegistry(nil, nil, nil, nil, soapT)})
 
-	spec := api.SoapAPIData{DisplayName: "Calculator", Context: "/calc/$version", Version: "v1.0"}
+	spec := api.SoapAPIData{DisplayName: "Calculator", Context: context, Version: "v1.0"}
 	spec.Upstream.Main = api.Upstream{Url: api.Ptr(upstreamURL)}
 	stored := &models.StoredConfig{
 		UUID: "calc-v1.0", Kind: models.KindSoapApi, Handle: "calc-v1.0", DesiredState: models.StateDeployed,
@@ -137,4 +141,29 @@ func TestSoapAPI_EnvoyRoutesRewriteToTrailingSlashUpstream(t *testing.T) {
 		assert.Equal(t, "/calculator/v1/", rewrite(t, r, "/calc/v1.0"))
 		assert.Equal(t, "/calculator/v1/", rewrite(t, r, "/calc/v1.0/"))
 	}
+}
+
+// On the root context, the WSDL rewrite advertises the gateway's root for an address at the
+// upstream's base path, so a call to "/" must reach the base itself, not "<base>/"; a
+// sub-path still joins the base with one slash.
+func TestSoapAPI_EnvoyRoutesRewriteRootContext(t *testing.T) {
+	routes := soapEnvoyRoutesAt(t, "/", "http://backend:3002/svc")
+	vhost := routingTestRouterConfig().VHosts.Main.Default
+
+	for _, method := range []string{"POST", "GET"} {
+		r, ok := routes[xds.GenerateRouteName(method, "/", "v1.0", transform.SoapWildcardPath, vhost)]
+		require.True(t, ok, "routes: %v", routeNames(routes))
+
+		assert.Equal(t, "/svc", rewrite(t, r, "/"))
+		assert.Equal(t, "/svc/soap11", rewrite(t, r, "/soap11"))
+		assert.Equal(t, "/svc/a/", rewrite(t, r, "/a/"))
+	}
+}
+
+func routeNames(m map[string]*route.Route) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

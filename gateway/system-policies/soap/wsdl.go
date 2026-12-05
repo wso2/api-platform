@@ -149,6 +149,10 @@ func parseWSDLRewriteConfig(params map[string]any) (*wsdlRewriteConfig, error) {
 // limit and a deadline. Only the address values are replaced, in place in the original
 // bytes, so namespace prefixes, formatting and everything else the backend wrote survive.
 func (c *wsdlRewriteConfig) rewrite(ctx context.Context, body []byte, scheme, authority string) ([]byte, error) {
+	if looksLikeUTF32XML(body) {
+		// Like UTF-16 below: its markup cannot be read byte-wise.
+		return nil, fmt.Errorf("%w: UTF-32 documents are not supported", errRewriteFailed)
+	}
 	if looksLikeUTF16XML(body) {
 		// Its markup cannot be read byte-wise, so it cannot be told apart from a service
 		// description; forwarding it could publish the backend's addresses.
@@ -342,6 +346,12 @@ func escapedSuffix(escaped, basePath string) (string, bool) {
 			return "", false
 		}
 		if head != basePath {
+			// A longer prefix never decodes to something shorter, so once the decoded prefix
+			// outgrows the base no later one can equal it: stop rather than decode every prefix
+			// of a long address, which is quadratic and would hold the parse past its deadline.
+			if len(head) > len(basePath) {
+				return "", false
+			}
 			continue
 		}
 		suffix := escaped[i:]
@@ -555,6 +565,20 @@ func looksLikeXML(body []byte) bool {
 	b := bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	b = bytes.TrimLeft(b, " \t\r\n")
 	return len(b) > 0 && b[0] == '<'
+}
+
+// looksLikeUTF32XML reports whether a body carries one of XML's UTF-32 signatures: a byte order
+// mark in either order, or a '<' encoded in four bytes with no mark.
+func looksLikeUTF32XML(body []byte) bool {
+	for _, sig := range [][]byte{
+		{0x00, 0x00, 0xfe, 0xff}, {0xff, 0xfe, 0x00, 0x00},
+		{0x00, 0x00, 0x00, '<'}, {'<', 0x00, 0x00, 0x00},
+	} {
+		if bytes.HasPrefix(body, sig) {
+			return true
+		}
+	}
+	return false
 }
 
 // looksLikeUTF16XML reports whether a body is markup encoded in UTF-16: its first

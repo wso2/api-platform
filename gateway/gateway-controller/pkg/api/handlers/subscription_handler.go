@@ -33,6 +33,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
@@ -376,7 +378,23 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	if plans := apiSubscriptionPlans(cfg); len(plans) > 0 {
+	// The stored configuration keeps templates as written; the plan names are compared as they
+	// render, which is what the API was deployed with.
+	rendered := *cfg
+	var resolver funcs.SecretResolver
+	if s.secretService != nil {
+		resolver = s.secretService
+	}
+	if err := templateengine.RenderSpec(&rendered, resolver, log); err != nil {
+		log.Error("Failed to render API configuration for subscription plan validation",
+			slog.String("api_id", apiID), slog.Any("error", err))
+		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+			Status:  "error",
+			Message: "Failed to validate subscription plan",
+		})
+		return false
+	}
+	if plans := apiSubscriptionPlans(&rendered); len(plans) > 0 {
 		enabled := false
 		for _, name := range plans {
 			if strings.EqualFold(name, plan.PlanName) {
