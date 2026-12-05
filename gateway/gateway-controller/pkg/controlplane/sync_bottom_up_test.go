@@ -774,6 +774,51 @@ func TestSync_OneRunAtATimeAndTriggerIsNotLost(t *testing.T) {
 	assert.Equal(t, 1, maxConcurrent, "imports never overlapped")
 }
 
+func TestSync_BlockingCallerWaitsForTheRunAndItsRerun(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	seedGatewayAPI(t, db, shopV("v2"))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	f.onImport = func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first run never reached the import")
+	}
+
+	// A change is made while run 1 is busy, then the caller blocks for it (as the delete flow does).
+	second := seedGatewayAPI(t, db, gatewayAPI{Name: "SecondAPI", Version: "v1", Context: "/second", Upstream: "https://backend.example.com", Ops: [][2]string{{"GET", "/y"}}})
+	returned := make(chan struct{})
+	go func() {
+		c.SubmitAPIMSyncAndWait(func() { _ = c.SyncArtifactsToOnPremAPIM(f.config()) })
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		t.Fatal("the blocking caller returned while the run it depends on was still going")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the blocking caller never returned")
+	}
+	require.NoError(t, <-done)
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, second).Status, "the change was synced before the caller returned")
+}
+
 func TestSync_GuardIsReleasedAfterARun(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)

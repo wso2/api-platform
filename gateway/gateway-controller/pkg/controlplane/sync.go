@@ -787,27 +787,50 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		return nil
 	}
 	c.bottomUpRunning = true
+	c.bottomUpDone = make(chan struct{})
 	c.bottomUpMu.Unlock()
 
+	finished := false
 	defer func() {
-		// Also runs on panic so a crashed run cannot leave the guard stuck.
+		if finished {
+			return
+		}
+		// Only reached on panic: do not leave the guard stuck.
 		c.bottomUpMu.Lock()
 		c.bottomUpRunning = false
 		c.bottomUpRerun = false
+		close(c.bottomUpDone)
 		c.bottomUpMu.Unlock()
 	}()
 
 	for {
 		err := c.runBottomUpSync(apimConfig)
 
+		// Deciding to stop and clearing the running flag happen in one critical section, so a trigger
+		// cannot slip in between and be lost.
 		c.bottomUpMu.Lock()
-		again := c.bottomUpRerun
-		c.bottomUpRerun = false
-		c.bottomUpMu.Unlock()
-		if !again {
+		if !c.bottomUpRerun {
+			c.bottomUpRunning = false
+			close(c.bottomUpDone)
+			finished = true
+			c.bottomUpMu.Unlock()
 			return err
 		}
+		c.bottomUpRerun = false
+		c.bottomUpMu.Unlock()
 	}
+}
+
+// waitBottomUpIdle blocks until no bottom-up run is in progress, including any rerun queued behind it.
+func (c *Client) waitBottomUpIdle() {
+	c.bottomUpMu.Lock()
+	if !c.bottomUpRunning {
+		c.bottomUpMu.Unlock()
+		return
+	}
+	done := c.bottomUpDone
+	c.bottomUpMu.Unlock()
+	<-done
 }
 
 // runBottomUpSync does one pass over the pending APIs.

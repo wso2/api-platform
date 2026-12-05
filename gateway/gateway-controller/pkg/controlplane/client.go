@@ -184,8 +184,9 @@ type Client struct {
 
 	// Bottom-up sync run guard (see SyncArtifactsToOnPremAPIM).
 	bottomUpMu      sync.Mutex
-	bottomUpRunning bool // a sync run is in progress
-	bottomUpRerun   bool // a trigger arrived during the run; run again when it ends
+	bottomUpRunning bool          // a sync run is in progress
+	bottomUpRerun   bool          // a trigger arrived during the run; run again when it ends
+	bottomUpDone    chan struct{} // closed when the current run (and its reruns) ends
 }
 
 // NewClient creates a new control plane client
@@ -618,12 +619,16 @@ func (c *Client) SubmitAPIMSyncAndWait(task func()) {
 	}
 	if c.apimSyncPool == nil {
 		task()
+		c.waitBottomUpIdle()
 		return
 	}
 	done := make(chan struct{})
 	if !c.apimSyncPool.Submit(func() {
 		defer close(done)
 		task()
+		// The task may have returned at once because another run was in progress; wait for that run and
+		// its queued rerun so the caller's change has been synced when this returns.
+		c.waitBottomUpIdle()
 	}) {
 		c.logger.Warn("APIM sync (blocking) not scheduled: worker pool queue full; skipping (will retry on next resync)")
 		return

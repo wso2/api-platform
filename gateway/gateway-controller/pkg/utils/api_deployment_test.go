@@ -1043,3 +1043,58 @@ spec:
 	require.NoError(t, err)
 	assert.Equal(t, cpUUID, stored.UUID)
 }
+
+// TestDeployAPIConfiguration_UpdateKeepsBottomUpSyncInfo verifies that re-deploying an existing gateway API
+// keeps the bottom-up sync state (APIM revision, previous version still to retire) instead of resetting it.
+func TestDeployAPIConfiguration_UpdateKeepsBottomUpSyncInfo(t *testing.T) {
+	store := storage.NewConfigStore()
+	db := newTestMockDB()
+	validator := config.NewAPIValidator()
+	routerConfig := &config.RouterConfig{
+		VHosts: config.VHostsConfig{
+			Main:    config.VHostEntry{Default: "api.example.com"},
+			Sandbox: config.VHostEntry{Default: "sandbox.example.com"},
+		},
+	}
+	service := newTestAPIDeploymentService(store, db, nil, validator, routerConfig)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	const id = "gw-api-0000-0000-0000-000000000001"
+	deploy := func(origin models.Origin) {
+		_, err := service.DeployAPIConfiguration(APIDeploymentParams{
+			Data: []byte(`
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: sync-info-api
+spec:
+  displayName: Sync Info API
+  version: "1.0.0"
+  context: /syncinfo
+  upstream:
+    main:
+      url: https://example.com
+  operations:
+    - method: GET
+      path: /items
+`),
+			ContentType: "application/yaml", APIID: id, Origin: origin, CorrelationID: "c", Logger: logger,
+		})
+		require.NoError(t, err)
+	}
+
+	deploy(models.OriginGatewayAPI)
+	stored, err := db.GetConfig(id)
+	require.NoError(t, err)
+	assert.Empty(t, stored.CPSyncInfo, "a first deploy has no sync info")
+
+	stored.CPSyncInfo = `{"id":"apim-1","revision":"r1","previousId":"apim-0"}`
+	stored.CPArtifactID = "apim-1"
+	require.NoError(t, db.SaveConfig(stored))
+
+	deploy(models.OriginGatewayAPI)
+	updated, err := db.GetConfig(id)
+	require.NoError(t, err)
+	assert.Equal(t, `{"id":"apim-1","revision":"r1","previousId":"apim-0"}`, updated.CPSyncInfo,
+		"an update must keep the sync state needed to undeploy and to retire the previous version")
+}
