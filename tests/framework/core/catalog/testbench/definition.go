@@ -48,6 +48,7 @@ import (
 	"github.com/wso2/api-platform/tests/framework/testbench/services/oidc"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/opa"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/openai"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/otlptraces"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/specs"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/stripe"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/webhook"
@@ -194,6 +195,10 @@ func Testbench() *components.Definition {
 			// The same entra service over HTTPS with shared.JevTLS, which the gateway runtime
 			// trusts: the authority host the runtime is given, https://testbench:3029/.
 			{Name: "entra-tls", Port: entra.TLSPort, Scheme: "https", AwaitListening: true},
+			// otlp-traces is STATEFUL and block-partitioned: a gateway exports its spans to it over
+			// plaintext gRPC at testbench:3030, tagged with the block, and a scenario reads them back
+			// at http://testbench:3030/<block>/test/spans. See testbench/services/otlptraces.
+			{Name: "otlp-traces", Port: otlptraces.Port, Scheme: "http", AwaitListening: true},
 		},
 		Env: map[string]string{
 			oidc.EnvTLSCert:  string(shared.IdentityProviderTLS().CertPEM),

@@ -86,6 +86,13 @@ func serverTLSConfig(s Service) (*tls.Config, error) {
 // PartitionByBlock identifies the framework-guaranteed block partition.
 const PartitionByBlock = "block"
 
+// UnencryptedHTTP2Service is implemented by a plain HTTP Service that also accepts HTTP/2 without
+// TLS, as a gRPC client sends it.
+type UnencryptedHTTP2Service interface {
+	// UnencryptedHTTP2 reports whether the service's port accepts plaintext HTTP/2.
+	UnencryptedHTTP2() bool
+}
+
 // Partitioned identifies a stateful service whose state is isolated by a framework-guaranteed key.
 type Partitioned interface {
 	// PartitionKey returns the name of the partition guarantee.

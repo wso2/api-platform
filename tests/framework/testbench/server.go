@@ -148,6 +148,11 @@ func Serve(ctx context.Context, reg *Registry, log *slog.Logger) error {
 			ReadHeaderTimeout: 10 * time.Second,
 			MaxHeaderBytes:    maxHeaderBytes,
 		}
+		if h2c, ok := svc.(UnencryptedHTTP2Service); ok && h2c.UnencryptedHTTP2() {
+			srv.Protocols = new(http.Protocols)
+			srv.Protocols.SetHTTP1(true)
+			srv.Protocols.SetUnencryptedHTTP2(true)
+		}
 		servers = append(servers, srv)
 	}
 
