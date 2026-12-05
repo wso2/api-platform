@@ -24,12 +24,14 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -213,7 +215,7 @@ func TestCheckSoapAPIRoutes_UsesTheArtifactRouteKeysOfOtherKinds(t *testing.T) {
 		DisplayName: "openai", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
 	}
 	require.NoError(t, db.SaveConfig(provider))
-	SetArtifactRouteKeys(func(cfg *models.StoredConfig) (map[string]bool, error) {
+	SetArtifactRouteKeys(func(cfg *models.StoredConfig, _ bool) (map[string]bool, error) {
 		if cfg.Kind == models.KindLlmProvider {
 			return map[string]bool{"POST|/calc/*|gw.example.com": true, "GET|/calc/*|gw.example.com": true}, nil
 		}
@@ -274,4 +276,135 @@ func newSQLiteRouteDB(t *testing.T) storage.Storage {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func (h *routeCheckHarness) deployParams(p APIDeploymentParams) (*APIDeploymentResult, error) {
+	p.ContentType = "application/yaml"
+	p.Origin = models.OriginGatewayAPI
+	p.CorrelationID = "test-corr"
+	p.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	return h.service.DeployAPIConfiguration(p)
+}
+
+func withArtifactID(body []byte, id string) []byte {
+	return []byte(strings.Replace(string(body), "metadata:\n", "metadata:\n  annotations:\n    gateway.api-platform.wso2.com/artifact-id: "+id+"\n", 1))
+}
+
+// A create never overwrites. An artifact-id annotation naming a stored SoapApi is refused when
+// the caller asks for create-only, and one naming an artifact of another kind is refused on
+// every path, since saving it would retype that artifact.
+func TestDeployAPIConfiguration_IDOwnership(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	soap, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
+	require.NoError(t, err)
+	rest, err := h.deploy(models.KindRestApi, restRouteYAML("rest-a", "/rest", "GET", "/items"), "", "")
+	require.NoError(t, err)
+
+	_, err = h.deployParams(APIDeploymentParams{Kind: models.KindSoapApi, CreateOnly: true,
+		Data: withArtifactID(soapRouteYAML("calc-a", "/calc", ""), soap.StoredConfig.UUID)})
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "create-only over a stored SoapApi: %v", err)
+
+	_, err = h.deployParams(APIDeploymentParams{Kind: models.KindSoapApi,
+		Data: withArtifactID(soapRouteYAML("calc-b", "/calc-b", ""), rest.StoredConfig.UUID)})
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "a RestApi's ID: %v", err)
+	stillRest, err := h.service.db.GetConfig(rest.StoredConfig.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.KindRestApi, stillRest.Kind)
+
+	// Positive controls: an update of the stored SoapApi by its own ID, and a create-only
+	// deployment with a fresh ID.
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), soap.StoredConfig.UUID, "")
+	require.NoError(t, err)
+	_, err = h.deployParams(APIDeploymentParams{Kind: models.KindSoapApi, CreateOnly: true, Data: soapRouteYAML("calc-c", "/calc-c", "")})
+	require.NoError(t, err)
+}
+
+// A SoapApi body with a field the kind does not define is refused rather than the field being
+// dropped: a misspelt deploymentState would otherwise publish routes it meant to withdraw.
+func TestDeployAPIConfiguration_RefusesUnknownSoapAPIFields(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-typo", "/calc", "  deploymentSate: undeployed\n"), "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "deploymentSate")
+
+	// Free-form policy params stay open.
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-ok", "/calc", "  policies:\n    - name: set-headers\n      version: v1\n      params:\n        anything: goes\n"), "", "")
+	if err != nil {
+		assert.NotContains(t, err.Error(), "unknown field")
+	}
+}
+
+// A templated deploymentState counts as what it renders to.
+func TestDeployAPIConfiguration_ReadsTheRenderedDeploymentState(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	res, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-tpl-state", "/calc", "  deploymentState: '{{ lower \"UNDEPLOYED\" }}'\n"), "", "")
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, res.StoredConfig.DesiredState)
+}
+
+// Envoy compares domains case-insensitively, so a sandbox vhost that differs from the main one
+// only in case is the same vhost, and is refused; a SoapApi on a case variant of a deployed
+// SoapApi's vhost collides with it.
+func TestCheckSoapAPIRoutes_VhostsAreCaseInsensitive(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	body := append(soapRouteYAML("calc-case", "/calc-case", ""),
+		[]byte("    sandbox:\n      url: http://sandbox:8080/ws\n  vhosts:\n    main: soap.example.com\n    sandbox: SOAP.example.com\n")...)
+	_, err := h.deploy(models.KindSoapApi, body, "", "")
+	var listErr *ValidationErrorListError
+	require.True(t, errors.As(err, &listErr), "expected a validation error, got %v", err)
+
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-lower", "/calc", "  vhosts:\n    main: soap.example.com\n"), "", "")
+	require.NoError(t, err)
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-upper", "/calc", "  vhosts:\n    main: SOAP.Example.com\n"), "", "")
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
+}
+
+// A deployed artifact whose routes cannot be worked out refuses the check: what it serves
+// cannot be ruled out.
+func TestCheckSoapAPIRoutes_RefusesWhenAnotherArtifactsRoutesAreUnknown(t *testing.T) {
+	db := newTestMockDB()
+	other := &models.StoredConfig{
+		UUID: "0199a1b2-0000-7000-8000-00000000f001", Kind: models.KindRestApi, Handle: "unknown-routes",
+		DisplayName: "unknown-routes", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+	}
+	require.NoError(t, db.SaveConfig(other))
+	SetArtifactRouteKeys(func(cfg *models.StoredConfig, _ bool) (map[string]bool, error) {
+		if cfg.Handle == "unknown-routes" {
+			return nil, errors.New("secret not found")
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { SetArtifactRouteKeys(nil) })
+	h := newRouteCheckHarnessWithDB(t, db)
+
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot be determined")
+	assert.NotContains(t, err.Error(), "secret not found", "the reason stays in the log")
+}
+
+// The other route-publishing kinds are checked against deployed SoapApis too: an MCP proxy (in
+// its RestApi form) on a SoapApi's routes is refused, and one elsewhere is not.
+func TestCheckRoutes_OtherKindsAreCheckedAgainstSoapAPIs(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
+	require.NoError(t, err)
+
+	mcpRoutes := func(context string) *models.StoredConfig {
+		var rest api.RestAPI
+		rest.Spec.Context = context
+		rest.Spec.Version = "v1.0"
+		rest.Spec.Operations = []api.Operation{{Method: api.Ptr(api.OperationMethod("POST")), Path: api.Ptr("/*")}}
+		return &models.StoredConfig{UUID: "mcp-1", Kind: models.KindMcp, Handle: "mcp", Configuration: rest}
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err = CheckRoutes(h.service.db, routeCheckRouterConfig(), nil, models.KindMcp, mcpRoutes("/calc"), "mcp-1", true, logger)
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
+	require.NoError(t, CheckRoutes(h.service.db, routeCheckRouterConfig(), nil, models.KindMcp, mcpRoutes("/mcp"), "mcp-1", true, logger))
+	// Undeployed, it claims nothing.
+	require.NoError(t, CheckRoutes(h.service.db, routeCheckRouterConfig(), nil, models.KindMcp, mcpRoutes("/calc"), "mcp-1", false, logger))
 }

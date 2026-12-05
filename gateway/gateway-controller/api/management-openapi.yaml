@@ -1137,9 +1137,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SoapAPI"
-            application/yaml:
-              schema:
-                $ref: "#/components/schemas/SoapAPI"
         "404":
           description: SoapAPI not found
           content:
@@ -5005,6 +5002,7 @@ components:
 
     SoapAPIData:
       type: object
+      additionalProperties: false
       required:
         - displayName
         - version
@@ -5032,6 +5030,7 @@ components:
           example: /stockquote/$version
         upstream:
           type: object
+          additionalProperties: false
           description: Backend SOAP service endpoint
           required:
             - main
@@ -5042,6 +5041,7 @@ components:
               $ref: '#/components/schemas/Upstream'
         vhosts:
           type: object
+          additionalProperties: false
           required:
             - main
           description: Custom virtual hosts/domains for the API

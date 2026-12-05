@@ -29,11 +29,16 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
-// NewArtifactRouteKeys returns the function the SoapApi route check uses to work out the
-// routes any stored artifact publishes. It builds them the way startup does: a derived kind
-// (MCP proxy, LLM provider/proxy) is hydrated into its RestApi form, the spec is rendered,
-// and the kind's transformer builds the runtime configuration whose route keys are returned.
-// It works on a copy, so the stored artifact is left as it was.
+// NewArtifactRouteKeys returns the function the route checks use to work out the routes a
+// stored artifact publishes. The fresh keys are built the way startup builds them: a derived
+// kind (MCP proxy, LLM provider/proxy) is hydrated into its RestApi form, the spec is
+// rendered, and the kind's transformer builds the runtime configuration whose route keys are
+// returned. It works on a copy, so the stored artifact is left as it was.
+//
+// With live set, the keys of the runtime configuration live serves for the artifact are added:
+// those are the committed routes, which a fresh rendering can miss (a secret changed since the
+// artifact was deployed) or fail to produce (a secret was deleted). A failed rendering is then
+// an error only when nothing is live either.
 func NewArtifactRouteKeys(
 	configStore *storage.ConfigStore,
 	db storage.Storage,
@@ -42,9 +47,10 @@ func NewArtifactRouteKeys(
 	policyVersionResolver utils.PolicyVersionResolver,
 	secretResolver funcs.SecretResolver,
 	transformer models.ConfigTransformer,
+	live *storage.RuntimeConfigStore,
 	log *slog.Logger,
 ) utils.ArtifactRouteKeysFunc {
-	return func(stored *models.StoredConfig) (map[string]bool, error) {
+	fresh := func(stored *models.StoredConfig) (map[string]bool, error) {
 		cfg := *stored
 		switch cfg.Kind {
 		case models.KindMcp:
@@ -65,6 +71,29 @@ func NewArtifactRouteKeys(
 		}
 		keys := make(map[string]bool, len(rdc.Routes))
 		for key := range rdc.Routes {
+			keys[key] = true
+		}
+		return keys, nil
+	}
+	return func(stored *models.StoredConfig, includeLive bool) (map[string]bool, error) {
+		keys := map[string]bool{}
+		liveFound := false
+		if includeLive && live != nil {
+			if rdc, ok := live.Get(storage.Key(stored.Kind, stored.Handle)); ok && rdc != nil {
+				liveFound = true
+				for key := range rdc.Routes {
+					keys[key] = true
+				}
+			}
+		}
+		freshKeys, err := fresh(stored)
+		if err != nil {
+			if liveFound {
+				return keys, nil
+			}
+			return nil, err
+		}
+		for key := range freshKeys {
 			keys[key] = true
 		}
 		return keys, nil

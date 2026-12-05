@@ -475,10 +475,6 @@ func main() {
 	graphqlTransformer := transform.NewGraphQLAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	soapTransformer := transform.NewSoapAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer, soapTransformer)
-	// The SoapApi route check compares a SOAP API's routes with those of every other deployed
-	// artifact, which only the transformers can work out for every kind.
-	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
-		policyVersionResolver, secretsService, transformerRegistry, log))
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -535,6 +531,10 @@ func main() {
 	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
 	// the initial snapshots below cover all of them.
 	runtimeStore := storage.NewRuntimeConfigStore()
+	// The route checks compare an artifact's routes with those other deployed artifacts publish:
+	// what the runtime store serves for them, and a fresh rendering through the transformers.
+	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
+		policyVersionResolver, secretsService, transformerRegistry, runtimeStore, log))
 	log.Info("Loading runtime configs from existing API configurations")
 	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretsService, transformerRegistry,
 		// Coercion needs only the policy definitions; the full validator is built later.

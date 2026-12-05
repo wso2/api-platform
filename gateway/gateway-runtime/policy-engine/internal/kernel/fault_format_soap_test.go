@@ -86,3 +86,20 @@ func TestErrorFormat_SoapApiAuthoredBodyIsLeftAlone(t *testing.T) {
 	assert.Equal(t, custom, out.Body)
 	assert.Empty(t, out.Headers[contentTypeHeader])
 }
+
+// The Fault's SOAP version follows the envelope the client sent. A request policy that rewrote
+// Content-Type on its way upstream (SOAP 1.2 to text/xml here) does not turn the client's
+// SOAP 1.2 Fault into a SOAP 1.1 one: the shape is read from the pre-policy snapshot.
+func TestErrorFormat_SoapApiFaultFollowsTheClientsOriginalContentType(t *testing.T) {
+	ec := soapCtx(t, "text/xml; charset=utf-8") // the live header, as a policy rewrote it
+	ec.downstreamHeaders = policy.NewHeaders(map[string][]string{
+		"content-type": {"application/soap+xml; charset=utf-8"}, // what the client sent
+	})
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 401,
+		Fault:      &policy.FaultDetails{Code: "900901", Message: "Invalid or expired credentials."},
+	})
+	assert.Equal(t, "application/soap+xml; charset=utf-8", out.Headers[contentTypeHeader])
+	assert.Contains(t, string(out.Body), "http://www.w3.org/2003/05/soap-envelope")
+	assert.Equal(t, 401, out.StatusCode)
+}

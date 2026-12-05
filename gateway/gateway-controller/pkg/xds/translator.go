@@ -560,6 +560,18 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: upstreamPath + "\\1",
 		}
+	} else if isWildcardPath && rdc.Metadata.Kind == string(models.KindSoapApi) && contextWithVersion == "" {
+		// A SoapApi on the root context, with an upstream path not ending in "/" (that case
+		// is above). The bare root reaches the base path itself — the SOAP system policy
+		// advertises the gateway's root for an address at the base, so that call must arrive
+		// where the address pointed — and a sub-path joins it with one slash.
+		// / → <base>, /soap11 → <base>/soap11, /a/ → <base>/a/
+		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
+			Pattern: &matcher.RegexMatcher{
+				Regex: "^(/.+)?/?$",
+			},
+			Substitution: upstreamPath + "\\1",
+		}
 	} else {
 		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
 			Pattern: &matcher.RegexMatcher{

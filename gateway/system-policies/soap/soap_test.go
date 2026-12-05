@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -250,6 +251,8 @@ func TestEveryEndpointAddressPointsAtTheGateway(t *testing.T) {
 		// An escaped delimiter stays escaped data, never the delimiter it stands for.
 		{"escaped semicolon stays escaped", "http://backend:3002/svc", "http://localhost:3002/svc/a%3Bb", "http://gw:8080/calc/v1.0/a%3Bb"},
 		{"escaped slash stays escaped", "http://backend:3002/svc", "http://localhost:3002/svc/a%2Fb", "http://gw:8080/calc/v1.0/a%2Fb"},
+		// An escaped boundary means no prefix decodes to exactly the base: the context, quickly.
+		{"escaped boundary is not the base", "http://backend:3002/svc", "http://localhost:3002/svc%2Fop/a/b", "http://gw:8080/calc/v1.0"},
 		// The route consumes the slash after the context for such an upstream, so these
 		// reach /calculator/v1/soap11 and /calculator/v1/ (see the controller's routing test).
 		{"trailing-slash upstream, below it", "http://backend:3002/calculator/v1/", "http://localhost:3002/calculator/v1/soap11", "http://gw:8080/calc/v1.0/soap11"},
@@ -420,6 +423,16 @@ func TestRefusesWhatItCannotRewriteSafely(t *testing.T) {
 				requireRefused(t, respond(t, params, 200, encodeUTF16(bom, "\r\n  "+wsdlWithAddress("http://backend:3002/calculator/v1/soap11")), "http", "gw:8080"))
 			})
 		}
+		t.Run("utf-32", func(t *testing.T) {
+			for name, prefix := range map[string]string{
+				"big endian mark": "\x00\x00\xfe\xff", "little endian mark": "\xff\xfe\x00\x00",
+				"big endian, no mark": "\x00\x00\x00<", "little endian, no mark": "<\x00\x00\x00",
+			} {
+				t.Run(name, func(t *testing.T) {
+					requireRefused(t, respond(t, params, 200, prefix+"rest of the document", "http", "gw:8080"))
+				})
+			}
+		})
 		t.Run("no byte order mark, whitespace before the root", func(t *testing.T) {
 			withBOM := encodeUTF16([]byte{0xff, 0xfe}, "\n"+wsdlWithAddress("http://backend:3002/calculator/v1/soap11"))
 			requireRefused(t, respond(t, params, 200, withBOM[2:], "http", "gw:8080"))
@@ -472,6 +485,25 @@ func TestModeBuffersOnlyWhenRewriting(t *testing.T) {
 // The controller spells these names on its side (constants.SOAP_POLICY_PARAM_* and
 // SOAP_SYSTEM_POLICY_NAME), and neither module can import the other, so both sides assert
 // the literals.
+// A long address whose base boundary is escaped is classified without decoding every prefix:
+// the scan stops once the decoded prefix is longer than the base.
+func TestEscapedSuffixStopsPastTheBase(t *testing.T) {
+	long := "/svc%2Fop" + strings.Repeat("/a", 200000)
+	done := make(chan struct{})
+	go func() {
+		_, ok := escapedSuffix(long, "/svc")
+		if ok {
+			t.Error("an escaped boundary must not match the base")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("escapedSuffix scanned the whole address")
+	}
+}
+
 func TestParameterNamesMatchTheController(t *testing.T) {
 	for got, want := range map[string]string{
 		ParamWSDLRewrite:      "wsdlRewrite",
