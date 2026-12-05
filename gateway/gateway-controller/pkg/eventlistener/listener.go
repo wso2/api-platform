@@ -65,6 +65,7 @@ type EventListener struct {
 	apiKeyXDSManager      APIKeyXDSManager
 	lazyResourceManager   *lazyresourcexds.LazyResourceStateManager
 	clientAuthorities     ClientAuthorityPublisher
+	budgets               BudgetPublisher
 	certificates          certificateSnapshot
 	policyManager         *policyxds.PolicyManager
 	routerConfig          *config.RouterConfig
@@ -75,6 +76,7 @@ type EventListener struct {
 	secretResolver        funcs.SecretResolver
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
+	budgetResender        BudgetResender
 
 	eventCh <-chan eventhub.Event
 	ctx     context.Context
@@ -91,6 +93,7 @@ func NewEventListener(
 	apiKeyXDSManager APIKeyXDSManager,
 	lazyResourceManager *lazyresourcexds.LazyResourceStateManager,
 	clientAuthorities ClientAuthorityPublisher,
+	budgets BudgetPublisher,
 	policyManager *policyxds.PolicyManager,
 	routerConfig *config.RouterConfig,
 	logger *slog.Logger,
@@ -114,6 +117,9 @@ func NewEventListener(
 	if clientAuthorities == nil {
 		panic("event listener requires a non-nil client authority publisher")
 	}
+	if budgets == nil {
+		panic("event listener requires a non-nil budget publisher")
+	}
 	gatewayID := strings.TrimSpace(systemConfig.Controller.Server.GatewayID)
 	if gatewayID == "" {
 		panic("event listener requires non-empty gateway ID")
@@ -134,6 +140,7 @@ func NewEventListener(
 		apiKeyXDSManager:      apiKeyXDSManager,
 		lazyResourceManager:   lazyResourceManager,
 		clientAuthorities:     clientAuthorities,
+		budgets:               budgets,
 		certificates:          certificates,
 		policyManager:         policyManager,
 		routerConfig:          routerConfig,
@@ -152,6 +159,17 @@ func NewEventListener(
 // handler. Passing nil (the default) means webhook-secret events are ignored.
 func (l *EventListener) SetWebhookSecretHandler(h WebhookSecretEventHandler) {
 	l.webhookSecretHandler = h
+}
+
+// BudgetResender sends a budget's usage totals to the control plane again.
+type BudgetResender interface {
+	Resend(budget string)
+}
+
+// SetBudgetResender makes budgets made on any replica have this replica send the usage
+// totals it holds for them again. Call before Start; nil (the default) sends nothing.
+func (l *EventListener) SetBudgetResender(r BudgetResender) {
+	l.budgetResender = r
 }
 
 // Start begins listening for events
@@ -252,6 +270,8 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 		l.processMCPProxyEvent(event)
 	case eventhub.EventTypeAgent:
 		l.processAgentEvent(event)
+	case eventhub.EventTypeBudget:
+		l.processBudgetEvent(event)
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)

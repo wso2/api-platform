@@ -30,11 +30,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 // validConfig returns a valid configuration for testing
 func validConfig() *Config {
 	return &Config{
+		Counters: CountersConfig{Sync: defaultCountersSync()},
 		PolicyEngine: PolicyEngine{
 			Server: ServerConfig{
 				ExtProcPort: 9001,
@@ -2689,4 +2691,69 @@ func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(
 			}
 		})
 	}
+}
+
+// [counters.sync] has only the sync interval; the stream's timeouts are those of xDS.
+func TestLoad_CountersSyncSection(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0644))
+	defaults, err := Load(empty)
+	require.NoError(t, err)
+	assert.Equal(t, CountersSyncConfig{Interval: time.Second}, defaults.Counters.Sync)
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+[counters.sync]
+interval = "250ms"
+`), 0644))
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, CountersSyncConfig{Interval: 250 * time.Millisecond}, cfg.Counters.Sync)
+}
+
+func TestCountersSyncConfigValidate(t *testing.T) {
+	assert.NoError(t, CountersSyncConfig{Interval: time.Second}.validate())
+	err := CountersSyncConfig{}.validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "counters.sync.interval must be positive")
+}
+
+func defaultCountersSync() CountersSyncConfig {
+	return CountersSyncConfig{Interval: time.Second}
+}
+
+// The policy engine reads the shared [counters] section: how long it keeps syncing an idle
+// counter, and the retention and Redis it shares with the controller.
+func TestLoad_CountersSection(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configContent := `
+[counters]
+retention = "48h"
+idle_timeout = "5m"
+
+[counters.redis]
+enabled = true
+address = "redis:6379"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, cfg.Counters.IdleTimeout)
+	assert.Equal(t, 48*time.Hour, cfg.Counters.Retention)
+	assert.True(t, cfg.Counters.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Counters.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Counters.Redis.KeyPrefix)
+
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0644))
+	defaults, err := Load(empty)
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Minute, defaults.Counters.IdleTimeout)
+	assert.Equal(t, counterstore.DefaultRetention, defaults.Counters.Retention)
+	assert.Equal(t, counterstore.DefaultConfig(), defaults.Counters.Redis)
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[counters.redis]\nenabled = true\naddress = \"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "counters.redis.address is required")
 }
