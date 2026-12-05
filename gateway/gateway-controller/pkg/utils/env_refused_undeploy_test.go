@@ -150,3 +150,18 @@ func TestUndeployRefusedAtStartup_PersistFailureKeepsTheInMemoryUndeploy(t *test
 	assert.Equal(t, 2, calls)
 	assert.Equal(t, models.StateUndeployed, other.DesiredState)
 }
+
+// Every kind the controller restores at startup, and so may undeploy for a refused
+// variable, has an event type its replicas listen on; without one, the undeploy reaches
+// only the replica that made it.
+func TestReplicaSyncEventTypeCoversEveryRestoredKind(t *testing.T) {
+	for _, kind := range []string{
+		models.KindRestApi, models.KindGraphQLApi, models.KindSoapApi,
+		models.KindLlmProvider, models.KindLlmProxy, models.KindMcp, models.KindAgent,
+	} {
+		_, ok := replicaSyncEventType(kind)
+		assert.True(t, ok, "no replica event type for %s", kind)
+	}
+	eventType, _ := replicaSyncEventType(models.KindSoapApi)
+	assert.Equal(t, eventhub.EventTypeAPI, eventType)
+}

@@ -181,6 +181,36 @@ func RegisterKindDeployParser(resourceKind string, fn KindDeployParser) {
 	kindDeployParsers[resourceKind] = fn
 }
 
+// KindRouteChecker checks, before a deployed configuration is persisted, that the routes
+// it will publish are well-formed and that no other deployed artifact already publishes
+// any of them. It gets the rendered configuration and the ID it is being saved under,
+// and returns a *ValidationErrorListError for a configuration that is wrong in itself
+// or an error wrapping storage.ErrConflict for a collision with another artifact.
+type KindRouteChecker func(db storage.Storage, vhosts config.VHostsConfig, cfg any, apiID string) error
+
+// kindRouteCheckers holds the KindRouteChecker of each kind that registers one.
+var kindRouteCheckers = map[string]KindRouteChecker{}
+
+// RegisterKindRouteChecker registers a pre-persist route check for a resource kind.
+func RegisterKindRouteChecker(resourceKind string, fn KindRouteChecker) {
+	kindRouteCheckers[resourceKind] = fn
+}
+
+// CheckRoutes runs kind's registered KindRouteChecker, if it has one, against the rendered
+// configuration about to be persisted as deployed under apiID. Every path that persists a
+// deployed configuration of such a kind calls it before writing.
+func CheckRoutes(db storage.Storage, routerConfig *config.RouterConfig, kind string, cfg any, apiID string) error {
+	fn, ok := kindRouteCheckers[kind]
+	if !ok {
+		return nil
+	}
+	var vhosts config.VHostsConfig
+	if routerConfig != nil {
+		vhosts = routerConfig.VHosts
+	}
+	return fn(db, vhosts, cfg, apiID)
+}
+
 // KindConfigValidator validates a rendered configuration of a kind not known
 // to core, returning the extracted display name/version and any validation
 // errors (empty means valid).
@@ -359,6 +389,11 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 
 	if err := s.validateArtifactConflicts(kind, apiID, apiName, apiVersion, handle); err != nil {
 		return nil, err
+	}
+	if storedCfg.DesiredState == models.StateDeployed {
+		if err := CheckRoutes(s.db, s.routerConfig, kind, storedCfg.Configuration, apiID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Compute WebSub topic diff BEFORE persisting — ConfigStore.Add populates TopicManager,

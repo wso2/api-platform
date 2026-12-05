@@ -366,6 +366,11 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	if err := s.validateArtifactConflicts(models.KindRestApi, existing.UUID, renderedConfig.Spec.DisplayName, renderedConfig.Spec.Version, existing.Handle); err != nil {
 		return nil, err
 	}
+	if desiredState == models.StateDeployed {
+		if err := utils.CheckRoutes(s.db, s.routerConfig, models.KindRestApi, renderedConfig, existing.UUID); err != nil {
+			return nil, err
+		}
+	}
 
 	// Update stored configuration
 	now := time.Now()
