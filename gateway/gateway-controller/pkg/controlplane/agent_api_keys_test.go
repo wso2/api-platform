@@ -261,6 +261,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAgentKeys(t *testing.T) {
 		"/agents/api-keys",
 		"/graphql-apis/api-keys",
 		"/model-endpoints/api-keys",
+		"/soap-apis/api-keys",
 	}, srv.requested(), "every existing kind is still synced, and Agent is added")
 
 	key, err := h.db.GetAPIKeysByAPIAndName(agentEvtID, agentKeyName)
@@ -289,7 +290,7 @@ type backfillKind struct {
 // active, against its own artifact and announced; and every kind whose artifact
 // is deployed locally reconciles away the key its control plane stopped
 // reporting. WebSubApi and WebBrokerApi artifacts cannot exist in this core
-// gateway store, and no GraphQLApi is deployed here, so their keys are stored
+// gateway store, and no GraphQLApi or SoapApi is deployed here, so their keys are stored
 // ahead of a local artifact — as the schema allows — and there is nothing of
 // theirs to reconcile.
 func TestSyncAPIKeysForExistingArtifacts_BackfillsAndReconcilesEveryKind(t *testing.T) {
@@ -304,6 +305,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAndReconcilesEveryKind(t *test
 		brokerID   = "0199a1b2-0000-7000-8000-00000000a005"
 		graphqlID  = "0199a1b2-0000-7000-8000-00000000a006"
 		endpointID = "0199a1b2-0000-7000-8000-00000000a007"
+		soapID     = "0199a1b2-0000-7000-8000-00000000a008"
 	)
 	require.NoError(t, h.db.SaveConfig(agentEvtRestConfig(restID, "backfill-rest")))
 	require.NoError(t, h.db.SaveConfig(backfillLLMProviderConfig(providerID, "backfill-provider")))
@@ -318,6 +320,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAndReconcilesEveryKind(t *test
 		{kind: models.KindAgent, path: "/agents/api-keys", artifactID: agentEvtID, local: true},
 		{kind: models.KindGraphQLApi, path: "/graphql-apis/api-keys", artifactID: graphqlID},
 		{kind: models.KindModelEndpoint, path: "/model-endpoints/api-keys", artifactID: endpointID},
+		{kind: models.KindSoapApi, path: "/soap-apis/api-keys", artifactID: soapID},
 	}
 	bodies := make(map[string]string, len(kinds))
 	for i := range kinds {

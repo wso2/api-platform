@@ -65,7 +65,7 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 		"set-headers|v1.0.0": {Name: "set-headers", Version: "v1.0.0"},
 	})
 	translator.SetTransformers(map[string]models.ConfigTransformer{
-		models.KindRestApi: transform.NewRegistry(restT, nil, nil, nil),
+		models.KindRestApi: transform.NewRegistry(restT, nil, nil, nil, nil),
 	})
 
 	spec := api.APIConfigData{
