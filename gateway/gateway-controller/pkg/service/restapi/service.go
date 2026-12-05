@@ -366,6 +366,15 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	if err := s.validateArtifactConflicts(models.KindRestApi, existing.UUID, renderedConfig.Spec.DisplayName, renderedConfig.Spec.Version, existing.Handle); err != nil {
 		return nil, err
 	}
+	releaseRoutes, err := utils.LockRoutesForKind(s.db, models.KindRestApi)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRoutes()
+	if err := utils.CheckRoutes(s.db, s.routerConfig, s.secretResolver, models.KindRestApi, renderedConfig, existing.UUID,
+		desiredState == models.StateDeployed, log); err != nil {
+		return nil, err
+	}
 
 	// Update stored configuration
 	now := time.Now()
@@ -387,7 +396,9 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	}
 
 	// Dual-write: database first, then in-memory
-	if err := s.db.UpdateConfig(existing); err != nil {
+	err = s.db.UpdateConfig(existing)
+	releaseRoutes()
+	if err != nil {
 		log.Error("Failed to update config in database", slog.Any("error", err))
 		return nil, fmt.Errorf("failed to persist configuration update: %w", err)
 	}

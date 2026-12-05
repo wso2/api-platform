@@ -548,6 +548,30 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: "/\\1",
 		}
+	} else if isWildcardPath && rdc.Metadata.Kind == string(models.KindSoapApi) && strings.HasSuffix(upstreamPath, "/") {
+		// A SoapApi whose upstream path ends in "/": the slash after the context is
+		// consumed, as for a root upstream, so a sub-path does not reach the backend
+		// as "<base>//<sub>". The SOAP system policy maps WSDL addresses under the base
+		// path onto the context the same way, so those addresses route back to where
+		// they pointed. /context and /context/ still reach the configured "<base>/".
+		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
+			Pattern: &matcher.RegexMatcher{
+				Regex: "^" + escapedContext + "/?(.*)$",
+			},
+			Substitution: upstreamPath + "\\1",
+		}
+	} else if isWildcardPath && rdc.Metadata.Kind == string(models.KindSoapApi) && contextWithVersion == "" {
+		// A SoapApi on the root context, with an upstream path not ending in "/" (that case
+		// is above). The bare root reaches the base path itself — the SOAP system policy
+		// advertises the gateway's root for an address at the base, so that call must arrive
+		// where the address pointed — and a sub-path joins it with one slash.
+		// / → <base>, /soap11 → <base>/soap11, /a/ → <base>/a/
+		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
+			Pattern: &matcher.RegexMatcher{
+				Regex: "^(/.+)?/?$",
+			},
+			Substitution: upstreamPath + "\\1",
+		}
 	} else {
 		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
 			Pattern: &matcher.RegexMatcher{

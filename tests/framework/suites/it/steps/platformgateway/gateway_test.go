@@ -4106,6 +4106,7 @@ func TestCleanupKindForResource(t *testing.T) {
 		"MCP proxy":   cleanup.KindMCPProxy,
 		"LLM proxy":   cleanup.KindLLMProxy,
 		"GraphQL API": cleanup.KindGraphQLAPI,
+		"SOAP API":    cleanup.KindSoapAPI,
 	} {
 		got, err := CleanupKindForResource(kind)
 		require.NoError(t, err, kind)
@@ -4342,4 +4343,181 @@ func TestServiceLogMarkerHelpers(t *testing.T) {
 	require.Len(t, described, 2000)
 	require.True(t, strings.HasSuffix(described, "tail"))
 	require.Equal(t, "short", serviceLog("short").Describe())
+}
+
+// funnelBase sends each request through a real funnel, so the response is published as the
+// suite's base does.
+type funnelBase struct {
+	stubBase
+	funnel *httpx.Funnel
+}
+
+func (b funnelBase) InvokeWith(ctx context.Context, method, url string, headers map[string]string, body []byte) error {
+	_, err := b.funnel.Send(ctx, httpx.Request{Method: method, URL: url, Headers: headers, Body: body})
+	return err
+}
+
+// apiKeyController records the API key requests it receives and answers a POST with postStatus.
+type apiKeyController struct {
+	mu         sync.Mutex
+	postStatus int
+	requests   []string
+	bodies     []string
+}
+
+func (c *apiKeyController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	c.mu.Lock()
+	c.requests = append(c.requests, r.Method+" "+r.URL.EscapedPath())
+	c.bodies = append(c.bodies, string(raw))
+	status := c.postStatus
+	c.mu.Unlock()
+	if r.Method == http.MethodPost {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"status":"success","apiKey":{"name":"key-1","apiKey":"apip_x"}}`)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (c *apiKeyController) seen() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.requests...)
+}
+
+func apiKeyGatewayUnderTest(t *testing.T, controller *apiKeyController) (*Gateway, context.Context) {
+	t.Helper()
+	g, ctx := mtlsGatewayUnderTest(t, controller, nil)
+	g.base = funnelBase{funnel: g.funnel}
+	return g, ctx
+}
+
+func TestCreateSoapAPIKeyRegistersTheKeyForCleanup(t *testing.T) {
+	controller := &apiKeyController{postStatus: http.StatusCreated}
+	g, ctx := apiKeyGatewayUnderTest(t, controller)
+
+	require.NoError(t, g.createAPIKey(ctx, "key-1", "SOAP API", "soap-1"))
+	require.Equal(t, []string{"POST " + ManagementBasePath + "/soap-apis/soap-1/api-keys"}, controller.seen())
+	require.JSONEq(t, `{"name":"key-1"}`, controller.bodies[0])
+
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, published.StatusCode, "the creation response is what the next step asserts")
+
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	pending := registry.Pending()
+	require.Len(t, pending, 1)
+	require.Equal(t, cleanup.KindSoapAPIKey, pending[0].Kind)
+	require.Equal(t, "soap-1/key-1", pending[0].ID)
+	require.Equal(t, "admin", pending[0].Actor)
+	require.Less(t, cleanup.KindSoapAPIKey.Order, cleanup.KindSoapAPI.Order, "a key deletes before its SOAP API")
+}
+
+func TestCreateSoapAPIKeyRegistersNothingWhenRejected(t *testing.T) {
+	controller := &apiKeyController{postStatus: http.StatusNotFound}
+	g, ctx := apiKeyGatewayUnderTest(t, controller)
+
+	require.NoError(t, g.createAPIKey(ctx, "key-1", "SOAP API", "missing"), "a rejection is left for the next step to assert")
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, published.StatusCode)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.Empty(t, registry.Pending())
+}
+
+func TestCreateSoapAPIKeyDeletesTheKeyWhenRegistrationFails(t *testing.T) {
+	controller := &apiKeyController{postStatus: http.StatusCreated}
+	g, _ := apiKeyGatewayUnderTest(t, controller)
+	// A context with no cleanup registry makes registration fail.
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+
+	err := g.createAPIKey(ctx, "key-1", "SOAP API", "soap-1")
+	require.ErrorContains(t, err, "registering SOAP API API key")
+	require.Equal(t, []string{
+		"POST " + ManagementBasePath + "/soap-apis/soap-1/api-keys",
+		"DELETE " + ManagementBasePath + "/soap-apis/soap-1/api-keys/key-1",
+	}, controller.seen())
+}
+
+func TestCreateAPIKeyRejectsInvalidInput(t *testing.T) {
+	controller := &apiKeyController{postStatus: http.StatusCreated}
+	g, ctx := apiKeyGatewayUnderTest(t, controller)
+
+	require.ErrorContains(t, g.createAPIKey(ctx, "key-1", "REST API", "api-1"), "unknown API kind")
+	require.ErrorContains(t, g.createAPIKey(ctx, "", "SOAP API", "soap-1"), "needs a key name")
+	require.ErrorContains(t, g.createAPIKey(ctx, "key-1", "SOAP API", " "), "needs a key name")
+	require.Empty(t, controller.seen())
+}
+
+func TestManagementEndpointDeleteAPIKey(t *testing.T) {
+	var method, path, authorization string
+	status := http.StatusOK
+	rest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path, authorization = r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization")
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(rest.Close)
+	endpoint := managementEndpoint{restURL: rest.URL, version: "1.2.0", authorization: "Basic token"}
+	client := httpx.NewClient(httpx.Options{MaxRetries: 1})
+
+	require.NoError(t, endpoint.deleteAPIKey(t.Context(), client, collSoapAPIs, "soap-1/key 1"))
+	require.Equal(t, http.MethodDelete, method)
+	require.Equal(t, ManagementBasePath+"/soap-apis/soap-1/api-keys/key%201", path)
+	require.Equal(t, "Basic token", authorization)
+
+	status = http.StatusNotFound
+	require.NoError(t, endpoint.deleteAPIKey(t.Context(), client, collSoapAPIs, "soap-1/gone"), "an absent key is deleted")
+
+	status = http.StatusInternalServerError
+	require.Error(t, endpoint.deleteAPIKey(t.Context(), client, collSoapAPIs, "soap-1/stuck"))
+
+	for _, malformed := range []string{"", "soap-1", "/key-1", "soap-1/"} {
+		require.ErrorContains(t, endpoint.deleteAPIKey(t.Context(), client, collSoapAPIs, malformed), "invalid API key cleanup record", malformed)
+	}
+}
+
+func TestRegisterDeletersSweepsSoapAPIKeysBeforeTheirAPI(t *testing.T) {
+	controller := &apiKeyController{}
+	server := httptest.NewServer(controller)
+	t.Cleanup(server.Close)
+	parsed, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(parsed.Port())
+	require.NoError(t, err)
+	definition := &components.Definition{
+		Name: "platform-gateway", Alias: "platform-gateway",
+		Endpoints: []components.Endpoint{
+			{Name: "rest", Port: 9090, Scheme: "http"},
+			{Name: "admin", Port: 9092, Scheme: "http"},
+		},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1", map[int]int{9090: port, 9092: port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	topo := &frameworkruntime.Topology{
+		Instances: instances,
+		Block: &topology.ResolvedBlock{
+			Name:       "soap",
+			Components: []topology.ResolvedComponent{{Def: definition, Version: "1.2.0"}},
+		},
+	}
+
+	registry := cleanup.NewRegistry(nil)
+	RegisterDeleters(registry, topo)
+	require.NoError(t, registry.Register(cleanup.Resource{Kind: cleanup.KindSoapAPI, ID: "soap-1", Actor: "admin"}))
+	require.NoError(t, registry.Register(cleanup.Resource{Kind: cleanup.KindSoapAPIKey, ID: "soap-1/key-1", Actor: "admin"}))
+	require.NoError(t, registry.Sweep(t.Context()))
+
+	require.Equal(t, []string{
+		"DELETE " + ManagementBasePath + "/soap-apis/soap-1/api-keys/key-1",
+		"DELETE " + ManagementBasePath + "/soap-apis/soap-1",
+	}, controller.seen())
+	require.Zero(t, registry.Count())
+	for name, owner := range apiKeyOwners {
+		require.Equal(t, owner.collection, apiKeyCollections[owner.kind], name)
+	}
 }

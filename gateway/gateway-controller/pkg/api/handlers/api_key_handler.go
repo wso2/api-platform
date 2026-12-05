@@ -412,9 +412,11 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// resolveAPIIDByHandle resolves an API identifier (deployment ID or handle) to the internal deployment ID.
-// It first attempts a direct ID lookup; if that fails, it falls back to handle-based resolution.
-// Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
+// resolveAPIIDByHandle resolves an API identifier (deployment ID or handle) to the internal
+// deployment ID, for an API of a kind that takes subscriptions (models.SubscriptionKinds).
+// It first attempts a direct ID lookup; if that fails, it falls back to handle-based
+// resolution across those kinds. Returns (apiID, nil) on success; on failure writes the HTTP
+// response and returns ("", err).
 func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request, handle string, log *slog.Logger) (string, error) {
 	// First, try treating the input as a deployment ID.
 	cfgByID, err := s.db.GetConfig(handle)
@@ -430,46 +432,57 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 			return "", fmt.Errorf("database error")
 		}
 	} else if cfgByID != nil {
-		if cfgByID.Kind != string(api.RestAPIKindRestApi) {
-			log.Warn("Configuration is not a REST API",
+		if !models.SupportsSubscriptions(cfgByID.Kind) {
+			log.Warn("Configuration is not an API that takes subscriptions",
 				slog.String("id", handle),
 				slog.String("kind", cfgByID.Kind))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API", handle),
+				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST or SOAP API", handle),
 			})
 			return "", fmt.Errorf("invalid api kind")
 		}
 		return cfgByID.UUID, nil
 	}
 
-	// Fallback: resolve by handle (metadata.name)
-	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
-	if err != nil {
-		if storage.IsNotFoundError(err) {
-			log.Warn("API configuration not found", slog.String("handle_or_id", handle))
-			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
+	// Fallback: resolve by handle (metadata.name). A handle is unique within a kind only, so
+	// one that names an API of more than one of these kinds is ambiguous.
+	var matches []*models.StoredConfig
+	for _, kind := range models.SubscriptionKinds {
+		cfg, err := s.db.GetConfigByKindAndHandle(kind, handle)
+		if err != nil {
+			if storage.IsNotFoundError(err) {
+				continue
+			}
+			log.Error("Failed to look up API configuration by handle",
+				slog.String("handle", handle),
+				slog.String("kind", kind),
+				slog.Any("error", err))
+			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("RestAPI with identifier '%s' not found", handle),
+				Message: "Failed to resolve API identifier",
 			})
-			return "", fmt.Errorf("api not found")
+			return "", fmt.Errorf("database error")
 		}
-		log.Error("Failed to look up API configuration by handle",
-			slog.String("handle", handle),
-			slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
-			Status:  "error",
-			Message: "Failed to resolve API identifier",
-		})
-		return "", fmt.Errorf("database error")
+		if cfg != nil {
+			matches = append(matches, cfg)
+		}
 	}
-	if cfg == nil {
+	switch len(matches) {
+	case 0:
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("RestAPI with identifier '%s' not found", handle),
+			Message: fmt.Sprintf("API with identifier '%s' not found", handle),
 		})
 		return "", fmt.Errorf("api not found")
+	case 1:
+		return matches[0].UUID, nil
+	default:
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Status:  "error",
+			Message: fmt.Sprintf("Handle '%s' names more than one API; use the API ID", handle),
+		})
+		return "", fmt.Errorf("ambiguous api handle")
 	}
-	return cfg.UUID, nil
 }
