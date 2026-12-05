@@ -14,3 +14,13 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.
+
+-- SOAP API artifacts. initSchema creates this table on a version 6 database
+-- itself; the step is here for parity and the equivalence check.
+CREATE TABLE IF NOT EXISTS soap_apis (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

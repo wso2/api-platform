@@ -551,6 +551,15 @@ func (s *APIUtilsService) ExtractYAMLFromZip(zipData []byte) ([]byte, error) {
 func (s *APIUtilsService) CreateAPIFromYAML(yamlData []byte, apiID string, deploymentID string,
 	deployedAt *time.Time, correlationID string,
 	deploymentService *APIDeploymentService) (*APIDeploymentResult, error) {
+	return s.CreateAPIFromYAMLWithState(yamlData, apiID, deploymentID, deployedAt, correlationID, "", deploymentService)
+}
+
+// CreateAPIFromYAMLWithState is CreateAPIFromYAML with the desired state the control
+// plane holds for the deployment, so a deployment it marked undeployed is stored
+// undeployed and its routes are not published. An empty state means deployed.
+func (s *APIUtilsService) CreateAPIFromYAMLWithState(yamlData []byte, apiID string, deploymentID string,
+	deployedAt *time.Time, correlationID string, desiredState models.DesiredState,
+	deploymentService *APIDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
 		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
 	}
@@ -562,6 +571,7 @@ func (s *APIUtilsService) CreateAPIFromYAML(yamlData []byte, apiID string, deplo
 		DeploymentID:  deploymentID,
 		Origin:        models.OriginControlPlane,
 		DeployedAt:    deployedAt,
+		DesiredState:  desiredState,
 		CorrelationID: correlationID,
 		Logger:        s.logger,
 	})

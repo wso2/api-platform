@@ -135,7 +135,7 @@ func (g *ImmutableGW) LoadArtifacts(log *slog.Logger) error {
 			pass1 = append(pass1, a)
 		case models.KindLlmProvider:
 			pass2 = append(pass2, a)
-		case models.KindRestApi, models.KindWebSubApi, models.KindLlmProxy, models.KindMcp, models.KindAgent:
+		case models.KindRestApi, models.KindWebSubApi, models.KindSoapApi, models.KindLlmProxy, models.KindMcp, models.KindAgent:
 			pass3 = append(pass3, a)
 		default:
 			return fmt.Errorf("artifact %s has unsupported kind %q", path, envelope.Kind)
@@ -173,7 +173,9 @@ func (g *ImmutableGW) applyArtifact(path, kind, contentType string, data []byte,
 		}); err != nil {
 			return fmt.Errorf("failed to apply %s %s: %w", kind, path, err)
 		}
-	case models.KindRestApi, models.KindWebSubApi:
+	case models.KindRestApi, models.KindWebSubApi, models.KindSoapApi:
+		// SoapApi has no service of its own: RestAPIService.Create deploys any kind the
+		// generic deployment path parses, keyed off Kind.
 		if _, err := g.restAPIService.Create(restapi.CreateParams{
 			Body:        data,
 			ContentType: contentType,
