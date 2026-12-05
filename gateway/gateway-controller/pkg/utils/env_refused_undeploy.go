@@ -116,7 +116,7 @@ func NewEnvRefusedUndeployer(db ConfigUpdater, publisher EventPublisher, gateway
 // replicaSyncEventType maps an artifact kind to the event type replicas listen on.
 func replicaSyncEventType(kind string) (eventhub.EventType, bool) {
 	switch kind {
-	case models.KindRestApi, models.KindGraphQLApi:
+	case models.KindRestApi, models.KindGraphQLApi, models.KindSoapApi:
 		return eventhub.EventTypeAPI, true
 	case models.KindLlmProvider:
 		return eventhub.EventTypeLLMProvider, true

@@ -113,7 +113,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 	}
 
 	// Map every identifier a subscription may be keyed by to the local (gateway) API
-	// UUID, for the kinds that take subscriptions (REST APIs and MCP proxies). A
+	// UUID, for the kinds that take subscriptions (REST APIs, SOAP APIs and MCP proxies). A
 	// bottom-up (DP->CP) synced API keeps its
 	// locally generated UUID and records the control-plane UUID as cp_artifact_id
 	localAPIIDs := make(map[string]string)
@@ -256,3 +256,4 @@ func createSubscriptionStateResource(state *policyenginev1.SubscriptionStateReso
 	anyMsg.TypeUrl = SubscriptionStateTypeURL
 	return anyMsg, nil
 }
+
