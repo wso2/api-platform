@@ -43,6 +43,7 @@ var registryKinds = []string{
 	models.KindAgent,
 	models.KindGraphQLApi,
 	models.KindModelEndpoint,
+	models.KindSoapApi,
 }
 
 // envoyTranslatorExcludedKinds are the kinds that must NOT be wired into the
@@ -109,6 +110,11 @@ func (r *Registry) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployCon
 		// models.IsContributingKind.
 		return nil, fmt.Errorf("%w: %s contributes to its model endpoints and has no runtime config of its own",
 			ErrUnsupportedKind, cfg.Kind)
+	case models.KindSoapApi:
+		if r.soapT == nil {
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, cfg.Kind)
+		}
+		return r.soapT.Transform(cfg)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, cfg.Kind)
 	}
@@ -121,11 +127,12 @@ type Registry struct {
 	agentT         *AgentTransformer
 	graphqlT       *GraphQLAPITransformer
 	modelEndpointT *ModelEndpointTransformer
+	soapT          *SoapAPITransformer
 }
 
 // NewRegistry creates a new transformer Registry.
-func NewRegistry(restT *RestAPITransformer, llmT *LLMTransformer, agentT *AgentTransformer, graphqlT *GraphQLAPITransformer) *Registry {
-	return &Registry{restT: restT, llmT: llmT, agentT: agentT, graphqlT: graphqlT}
+func NewRegistry(restT *RestAPITransformer, llmT *LLMTransformer, agentT *AgentTransformer, graphqlT *GraphQLAPITransformer, soapT *SoapAPITransformer) *Registry {
+	return &Registry{restT: restT, llmT: llmT, agentT: agentT, graphqlT: graphqlT, soapT: soapT}
 }
 
 // SetModelEndpointTransformer wires the model endpoint compiler. Unset, a model

@@ -44,6 +44,7 @@ const (
 	KindBudget              ArtifactKind = "Budget"
 	KindModel               ArtifactKind = "Model"
 	KindModelEndpoint       ArtifactKind = "ModelEndpoint"
+	KindSoapApi             ArtifactKind = "SoapApi"
 )
 
 // DesiredState represents the intended deployment state of an API configuration.
@@ -206,6 +207,8 @@ func apiVersionOf(cfg any) string {
 		return string(sc.ApiVersion)
 	case api.ModelEndpointConfiguration:
 		return string(sc.ApiVersion)
+	case api.SoapAPI:
+		return string(sc.ApiVersion)
 	}
 	return ""
 }
@@ -246,6 +249,8 @@ func (c *StoredConfig) GetContext() (string, error) {
 			return strings.TrimSpace(*sc.Spec.Context), nil
 		}
 		return "", nil
+	case api.SoapAPI:
+		return strings.ReplaceAll(sc.Spec.Context, "$version", c.Version), nil
 	}
 	return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
 }
@@ -289,6 +294,8 @@ func (c *StoredConfig) GetPolicies() *[]api.Policy {
 		return sc.Spec.Policies
 	case api.GraphQLAPI:
 		return sc.Spec.Policies
+	case api.SoapAPI:
+		return sc.Spec.Policies
 	}
 	// Agent is deliberately absent: an Agent has no single spec-level policy
 	// list. Its A2A operation chains and its Agent Card chain are built
@@ -308,6 +315,8 @@ func (c *StoredConfig) GetMetadata() *api.Metadata {
 		return &cfg.Metadata
 	case api.GraphQLAPI:
 		return &cfg.Metadata
+	case api.SoapAPI:
+		return &cfg.Metadata
 	}
 	return nil
 }
@@ -321,6 +330,8 @@ func (c *StoredConfig) GetLabels() *map[string]string {
 		return cfg.Metadata.Labels
 	case api.GraphQLAPI:
 		return cfg.Metadata.Labels
+	case api.SoapAPI:
+		return cfg.Metadata.Labels
 	}
 	return nil
 }
@@ -333,6 +344,8 @@ func (c *StoredConfig) GetAnnotations() *map[string]string {
 	case api.AgentConfiguration:
 		return cfg.Metadata.Annotations
 	case api.GraphQLAPI:
+		return cfg.Metadata.Annotations
+	case api.SoapAPI:
 		return cfg.Metadata.Annotations
 	}
 	return nil
