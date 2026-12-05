@@ -45,13 +45,6 @@ spec:
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
-            - key: controller.server.max_api_body_bytes
-              type: int
-              default: 1048576
-          action: >
-            none - it bounds request bodies of the SOAP API management endpoints, which
-            are new in this release.
-        - keys:
             - key: controller.server.network_security.access_control.mode
               type: string
               default: '"deny"'

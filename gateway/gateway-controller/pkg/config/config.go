@@ -358,12 +358,6 @@ type ServerConfig struct {
 	// MaxCertificateUploadBytes bounds the request body of POST /certificates
 	// and PUT /certificates/{id}. Must be non-zero.
 	MaxCertificateUploadBytes int64 `koanf:"max_certificate_upload_bytes"`
-
-	// migrate:next added/compatible
-	//   New with SOAP APIs, which did not exist before; nothing else reads it.
-	// MaxAPIBodyBytes bounds the request body of POST /soap-apis and
-	// PUT /soap-apis/{id}. Unset means 1 MiB; negative is refused.
-	MaxAPIBodyBytes int64 `koanf:"max_api_body_bytes"`
 }
 
 // ServerTLSConfig holds configuration for the TLS listener of the REST
@@ -1341,7 +1335,6 @@ func defaultConfig() *Config {
 				IdleTimeout:                     120 * time.Second,
 				MaxHeaderBytes:                  1 << 20, // 1 MiB
 				MaxCertificateUploadBytes:       1 << 20, // 1 MiB
-				MaxAPIBodyBytes:                 1 << 20, // 1 MiB
 				TLS: ServerTLSConfig{
 					Enabled:                false,
 					Port:                   9093,
@@ -1974,13 +1967,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Controller.Server.MaxHeaderBytes <= 0 {
 		return fmt.Errorf("server.max_header_bytes must be positive, got: %d", c.Controller.Server.MaxHeaderBytes)
-	}
-	// Unset (a configuration built without the defaults) takes the default; a negative limit
-	// is a mistake.
-	if c.Controller.Server.MaxAPIBodyBytes == 0 {
-		c.Controller.Server.MaxAPIBodyBytes = 1 << 20
-	} else if c.Controller.Server.MaxAPIBodyBytes < 0 {
-		return fmt.Errorf("server.max_api_body_bytes must be positive, got: %d", c.Controller.Server.MaxAPIBodyBytes)
 	}
 	if c.Controller.Server.MaxCertificateUploadBytes <= 0 {
 		return fmt.Errorf("server.max_certificate_upload_bytes must be positive, got: %d", c.Controller.Server.MaxCertificateUploadBytes)
