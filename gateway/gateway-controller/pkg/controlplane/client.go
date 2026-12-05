@@ -959,6 +959,10 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
+	// RestApi only, although models.SubscriptionKinds also lists SoapApi: platform-api
+	// serves /apis/{id}/subscriptions for REST APIs alone and knows no SoapApi, so no
+	// subscription to a SOAP API can come from the control plane. Fetching for one would
+	// 404 on every connect. Read models.SubscriptionKinds here once platform-api serves them.
 	restCfgs, err := c.db.GetAllConfigsByKind(models.KindRestApi)
 	if err != nil {
 		c.logger.Warn("Failed to list REST APIs from DB for subscription bulk sync",

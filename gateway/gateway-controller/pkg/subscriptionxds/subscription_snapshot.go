@@ -113,17 +113,17 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 	}
 
 	// Map every identifier a subscription may be keyed by to the local (gateway) API
-	// UUID, for the kinds that support subscriptions (RestApi, SoapApi). A bottom-up (DP->CP) synced API keeps its
+	// UUID, for the kinds in models.SubscriptionKinds. A bottom-up (DP->CP) synced API keeps its
 	// locally generated UUID and records the control-plane UUID as cp_artifact_id
 	localAPIIDs := make(map[string]string)
 	for _, cfg := range configs {
-		if cfg == nil || !supportsSubscriptions(cfg.Kind) {
+		if cfg == nil || !models.SupportsSubscriptions(cfg.Kind) {
 			continue
 		}
 		localAPIIDs[cfg.UUID] = cfg.UUID
 	}
 	for _, cfg := range configs {
-		if cfg == nil || !supportsSubscriptions(cfg.Kind) || cfg.CPArtifactID == "" {
+		if cfg == nil || !models.SupportsSubscriptions(cfg.Kind) || cfg.CPArtifactID == "" {
 			continue
 		}
 		if _, taken := localAPIIDs[cfg.CPArtifactID]; !taken {
@@ -227,10 +227,4 @@ func createSubscriptionStateResource(state *policyenginev1.SubscriptionStateReso
 	}
 	anyMsg.TypeUrl = SubscriptionStateTypeURL
 	return anyMsg, nil
-}
-
-// supportsSubscriptions reports whether subscriptions to an API of this kind are
-// enforced by the policy engine.
-func supportsSubscriptions(kind string) bool {
-	return kind == models.KindRestApi || kind == models.KindSoapApi
 }

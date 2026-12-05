@@ -44,6 +44,21 @@ const (
 	KindSoapApi             ArtifactKind = "SoapApi"
 )
 
+// SubscriptionKinds are the API kinds whose subscriptions the gateway accepts and the
+// policy engine enforces. The subscription management API, the subscription xDS snapshot
+// and the plan check all read this one list, so they agree on which kinds take part.
+var SubscriptionKinds = []ArtifactKind{KindRestApi, KindSoapApi}
+
+// SupportsSubscriptions reports whether kind is one of SubscriptionKinds.
+func SupportsSubscriptions(kind string) bool {
+	for _, k := range SubscriptionKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // DesiredState represents the intended deployment state of an API configuration.
 // It reflects what the user wants (deployed or undeployed), not the runtime status.
 type DesiredState string

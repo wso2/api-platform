@@ -458,6 +458,10 @@ func main() {
 	// absent from this binary's role map).
 	soapTransformer := transform.NewSoapAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer, soapTransformer)
+	// The SoapApi route check compares a SOAP API's routes with those of every other deployed
+	// artifact, as in the core gateway's main.
+	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
+		policyVersionResolver, secretsService, transformerRegistry, log))
 
 	// Derived from the registry rather than hand-listed, for the same reason the
 	// gateway controller derives it: a hand-written map beside the registry's own
