@@ -219,6 +219,24 @@ func TestFetchAPIInfoFromAPIM_InvalidJSONIsAnError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestFetchAPIInfoFromAPIM_OversizedErrorBodyKeepsTheHTTPStatus(t *testing.T) {
+	huge := strings.Repeat("x", apimMaxResponseBytes+10)
+	for _, status := range []int{503, 400} {
+		f := newFakeAPIMServer(t)
+		f.handle(http.MethodGet, "/api/am/publisher/v4/apis/a1", reply(status, huge))
+		_, err := FetchAPIInfoFromAPIM(f.config(), f.client(), "a1", discardLogger())
+		require.Error(t, err)
+		assert.True(t, IsAPIMStatus(err, status), "the status survives an oversized body")
+		assert.Equal(t, status == 400, IsPermanentAPIMError(err), "a 503 stays retryable, a 400 stays permanent")
+	}
+
+	f := newFakeAPIMServer(t)
+	f.handle(http.MethodGet, "/api/am/publisher/v4/apis/a1", reply(200, huge))
+	_, err := FetchAPIInfoFromAPIM(f.config(), f.client(), "a1", discardLogger())
+	require.Error(t, err)
+	assert.True(t, IsPermanentAPIMError(err), "an oversized document that should be read in full is still rejected")
+}
+
 // --- RetireAPIVersionInAPIM ---
 
 const (

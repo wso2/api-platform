@@ -160,6 +160,12 @@ func apimRequest(apimConfig APIMConfig, httpClient *http.Client, method, url str
 
 	respBody, err := readAPIMResponse(resp.Body)
 	if err != nil {
+		// An oversized error body must not hide the HTTP status: a 503 with a huge body is still a 503
+		// and stays retryable. Only a document that is supposed to be read in full is rejected for its size.
+		var tooLarge *PermanentSyncError
+		if errors.As(err, &tooLarge) && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+			return resp.StatusCode, nil, nil
+		}
 		return 0, nil, fmt.Errorf("failed to read %s response: %w", operation, err)
 	}
 	return resp.StatusCode, respBody, nil

@@ -697,8 +697,15 @@ func (s *sqlStore) UpsertConfig(cfg *models.StoredConfig) (bool, error) {
 
 	// Portable insert-or-update guarded by deployed_at: only overwrite when the
 	// incoming deployed_at is strictly newer (or the stored value is NULL).
-	// cp_artifact_id and created_at are written on INSERT only — preserved on update
-	// cp_sync_status and cp_sync_info ARE reset on update
+	// cp_artifact_id and created_at are written on INSERT only — preserved on update.
+	// cp_sync_status is reset on update. cp_sync_info is reset too, except for an API created on the
+	// gateway: its bottom-up sync state (APIM revision, previous version still to retire) must survive
+	// a re-apply. This is decided inside the UPDATE, so a sync result recorded concurrently is never
+	// overwritten by a stale copy.
+	syncInfoClause := "cp_sync_info = ?"
+	if cfg.Origin == models.OriginGatewayAPI {
+		syncInfoClause = "cp_sync_info = CASE WHEN origin = '" + string(models.OriginGatewayAPI) + "' THEN cp_sync_info ELSE ? END"
+	}
 	didWrite, err := s.upsert(tx, upsertSpec{
 		table: "artifacts",
 		columns: []string{
@@ -717,7 +724,7 @@ func (s *sqlStore) UpsertConfig(cfg *models.StoredConfig) (bool, error) {
 			"display_name = ?", "version = ?", "data_version = ?", "kind = ?", "handle = ?",
 			"desired_state = ?", "deployment_id = ?", "origin = ?",
 			"updated_at = ?", "deployed_at = ?",
-			"cp_sync_status = ?", "cp_sync_info = ?",
+			"cp_sync_status = ?", syncInfoClause,
 		},
 		setValues: []interface{}{
 			cfg.DisplayName, cfg.Version, cfg.DataVersion, cfg.Kind, cfg.Handle,

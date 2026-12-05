@@ -305,12 +305,6 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		DeployedAt:          deployedAt,
 	}
 
-	// An update keeps the bottom-up sync state (APIM revision, previous version to retire), which the
-	// upsert would otherwise reset; cp_artifact_id is already preserved on update.
-	if isUpdate && existingConfig.Origin == models.OriginGatewayAPI && storedCfg.Origin == models.OriginGatewayAPI {
-		storedCfg.CPSyncInfo = existingConfig.CPSyncInfo
-	}
-
 	// Resolve gateway-default vhost sentinels before render so the stored vhosts are
 	// immune to future gateway config changes. Sync SourceConfiguration so the resolved
 	// (but still unrendered) vhosts are what gets persisted — the DB layer marshals

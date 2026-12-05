@@ -65,14 +65,15 @@ type fakeAPIM struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu      sync.Mutex
-	apis    map[string]*fakeAPIMAPI
-	nextID  int
-	nextRev int
-	ops     []string // "import", "info:<id>", "swagger:<id>", "undeploy:<id>", "lifecycle:<id>"
-	imports []fakeAPIMImport
-	queued  map[string][]int // op key -> statuses to answer with before behaving normally
-	always  map[string]int   // op key -> status to answer with every time
+	mu                 sync.Mutex
+	apis               map[string]*fakeAPIMAPI
+	nextID             int
+	nextRev            int
+	ops                []string // "import", "info:<id>", "swagger:<id>", "undeploy:<id>", "lifecycle:<id>"
+	imports            []fakeAPIMImport
+	undeployedRevision map[string]string // api id -> revisionId of the last undeploy request
+	queued             map[string][]int  // op key -> statuses to answer with before behaving normally
+	always             map[string]int    // op key -> status to answer with every time
 
 	// onImport, if set, runs at the start of every import call (outside the lock).
 	onImport func()
@@ -82,7 +83,7 @@ type fakeAPIM struct {
 
 func newFakeAPIM(t *testing.T) *fakeAPIM {
 	t.Helper()
-	f := &fakeAPIM{t: t, apis: map[string]*fakeAPIMAPI{}, queued: map[string][]int{}, always: map[string]int{}}
+	f := &fakeAPIM{t: t, apis: map[string]*fakeAPIMAPI{}, queued: map[string][]int{}, always: map[string]int{}, undeployedRevision: map[string]string{}}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -245,19 +246,28 @@ func (f *fakeAPIM) serve(w http.ResponseWriter, r *http.Request) {
 			f.ops = append(f.ops, "undeploy:"+id)
 			status := f.injected("undeploy:" + id)
 			a := f.apis[id]
-			if status == 0 && (a == nil || r.URL.Query().Get("revisionId") == "") {
+			rev := r.URL.Query().Get("revisionId")
+			f.undeployedRevision[id] = rev
+			if status == 0 && (a == nil || rev == "" || (a.Revision != "" && rev != a.Revision)) {
 				status = http.StatusNotFound
 			}
 			if status != 0 {
+				if status == http.StatusNotFound && a != nil {
+					a.Deployed = false // a 404 stands for a deployment that is already gone
+				}
 				writeStatus(w, status, "undeploy failure")
 				return
 			}
 			a.Deployed = false
 			_, _ = io.WriteString(w, "{}")
 		default:
+			f.ops = append(f.ops, "unhandled:"+r.Method+" "+path)
 			http.NotFound(w, r)
 		}
 	default:
+		f.mu.Lock()
+		f.ops = append(f.ops, "unhandled:"+r.Method+" "+path)
+		f.mu.Unlock()
 		http.NotFound(w, r)
 	}
 }

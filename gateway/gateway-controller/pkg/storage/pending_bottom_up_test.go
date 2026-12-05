@@ -186,3 +186,50 @@ func TestUpdateCPSyncStatusIfUnchanged_UnknownUUID(t *testing.T) {
 	err := s.UpdateCPSyncStatusIfUnchanged("does-not-exist", "", models.CPSyncStatusSuccess, "", time.Now())
 	assert.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestUpsertConfig_KeepsBottomUpSyncInfoOfGatewayAPIs(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+
+	info := models.CPSyncInfoData{ID: "apim-1", Revision: "rev-1", PreviousID: "apim-0"}
+	require.NoError(t, s.UpdateCPSyncStatus(cfg.UUID, info.ID, models.CPSyncStatusSuccess, info.Encode()))
+
+	// Re-applying the API (REST update/apply) goes through UpsertConfig with a newer deployed_at.
+	reapplied := *cfg
+	reapplied.CPSyncStatus = models.CPSyncStatusPending
+	reapplied.CPSyncInfo = ""
+	reapplied.CPArtifactID = ""
+	later := time.Now().Add(time.Minute)
+	reapplied.DeployedAt = &later
+	affected, err := s.UpsertConfig(&reapplied)
+	require.NoError(t, err)
+	require.True(t, affected)
+
+	got, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CPSyncStatusPending, got.CPSyncStatus, "the API is queued for a new sync")
+	assert.Equal(t, "apim-1", got.CPArtifactID)
+	assert.Equal(t, info, models.ParseCPSyncInfo(got.CPSyncInfo), "the sync state survives the re-apply")
+}
+
+func TestUpsertConfig_ResetsSyncInfoOfControlPlaneAPIs(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := createTestStoredConfig()
+	cfg.Origin = models.OriginControlPlane
+	cfg.CPSyncStatus = models.CPSyncStatusFailed
+	cfg.CPSyncInfo = "old error text"
+	require.NoError(t, s.SaveConfig(cfg))
+
+	updated := *cfg
+	updated.CPSyncStatus = models.CPSyncStatusSuccess
+	updated.CPSyncInfo = ""
+	later := time.Now().Add(time.Minute)
+	updated.DeployedAt = &later
+	affected, err := s.UpsertConfig(&updated)
+	require.NoError(t, err)
+	require.True(t, affected)
+
+	got, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Empty(t, got.CPSyncInfo, "control-plane artifacts keep the earlier behaviour: sync info is reset on update")
+}

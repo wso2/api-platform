@@ -257,9 +257,11 @@ func TestSync_VersionRevertImportsOntoTheOldVersionWithoutError(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
+	f.update("apim-1", func(a *fakeAPIMAPI) { a.Status = "PUBLISHED" })
 	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
 	runSync(t, c, f)
 	require.Equal(t, "apim-2", readSyncRow(t, db, uuid).ArtifactID)
+	require.Equal(t, "DEPRECATED", f.get("apim-1").Status, "the version the gateway left was published, so it is deprecated")
 
 	// Version set back to v2: the (deprecated) v2 API already exists in APIM.
 	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
@@ -590,6 +592,10 @@ func TestSync_UndeployKeepsIDAndClearsRevision(t *testing.T) {
 	runSync(t, c, f)
 
 	assert.Equal(t, []string{"undeploy:apim-1"}, f.opLog(), "the stored id and revision are used")
+	f.mu.Lock()
+	sentRevision := f.undeployedRevision["apim-1"]
+	f.mu.Unlock()
+	assert.Equal(t, rev, sentRevision, "the stored revision is the one undeployed")
 	assert.False(t, f.get("apim-1").Deployed)
 	row := readSyncRow(t, db, uuid)
 	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
@@ -730,6 +736,9 @@ func TestSync_OneRunAtATimeAndTriggerIsNotLost(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun) // a failing assertion must not leave the blocked import hanging the fake server
 	var once sync.Once
 	f.onImport = func() {
 		once.Do(func() {
@@ -758,7 +767,7 @@ func TestSync_OneRunAtATimeAndTriggerIsNotLost(t *testing.T) {
 	}
 	assert.Equal(t, models.CPSyncStatusPending, readSyncRow(t, db, second).Status, "the second API is not synced while run 1 is busy")
 
-	close(release)
+	releaseRun()
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -781,6 +790,9 @@ func TestSync_BlockingCallerWaitsForTheRunAndItsRerun(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun) // a failing assertion must not leave the blocked import hanging the fake server
 	var once sync.Once
 	f.onImport = func() {
 		once.Do(func() {
@@ -809,7 +821,7 @@ func TestSync_BlockingCallerWaitsForTheRunAndItsRerun(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	close(release)
+	releaseRun()
 	select {
 	case <-returned:
 	case <-time.After(10 * time.Second):
