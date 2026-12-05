@@ -1,0 +1,10 @@
+# Trace every request and export the spans, tagged with the block, to the testbench OTLP
+# receiver. The policy engine copies the listed API annotations onto its request span.
+[tracing]
+enabled = true
+endpoint = "testbench:3030"
+insecure = true
+batch_timeout = "200ms"
+sampling_rate = 1.0
+span_annotations = ["agent-manager/project-uid", "agent-manager/agent-uid", "trace-tag"]
+resource_attributes = { "testbench.block" = "${BLOCK}" }

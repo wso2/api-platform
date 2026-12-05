@@ -468,6 +468,22 @@ blocks:
         features:
           - features/gateway/observability/metrics.feature
 
+  # Tracing is turned on and exported to the testbench (gateway-tracing.toml), which adds trace
+  # headers to every upstream request, a setting gateway-core's runners must not see. Storage
+  # plays no part in what a span carries, so SQLite alone.
+  - name: gateway-tracing
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: tests/framework/core/catalog/overlays/gateway-tracing.toml
+        db: sqlite
+      - name: testbench
+    runners:
+      - name: span-annotations
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/span_annotations.feature
+
   # The gateway returns no request ID in responses and serves no JWKS endpoint
   # (request-id-response.toml), settings gateway-core's runners must not see.
   - name: gateway-request-id-disabled
