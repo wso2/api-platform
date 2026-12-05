@@ -6,12 +6,12 @@ This Helm chart deploys the API Platform Gateway Operator, a Kubernetes operator
 
 The Gateway Operator is responsible for:
 - Managing `APIGateway` custom resources (gateway instances)
-- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Subscription, SubscriptionPlan)
+- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Budget, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Subscription, SubscriptionPlan)
 - Automatically deploying and configuring gateway instances (via the gateway Helm chart)
 - Reconciling gateway state with desired configuration
 - Optionally reconciling Kubernetes Gateway API resources (Gateway, HTTPRoute) for managed gateway classes
 
-All operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`). `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
+All operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`), except `Agent` and `Budget`, which are served at `v1` only. `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
 
 ## Prerequisites
 
