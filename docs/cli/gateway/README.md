@@ -63,7 +63,7 @@ Resolution semantics:
 
 ### `ap gateway apply`
 
-Creates or updates a gateway resource (REST API, GraphQL API, SOAP API, MCP proxy, LLM provider, LLM proxy) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
+Creates or updates a gateway resource (REST API, GraphQL API, SOAP API, MCP proxy, LLM provider, LLM proxy) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it. Before creating a SOAP API it checks that the gateway serves SOAP APIs at all, and reports a release without them rather than a failed create.
 
 ```shell
 ap gateway apply --file <path> [--platform <platform>] [--gateway <display-name>]
