@@ -21,6 +21,7 @@ package soap
 import (
 	"context"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -187,6 +188,39 @@ func TestRewriteAdvertisesVhostAndDropsStandardPort(t *testing.T) {
 	}
 }
 
+// A vhost that names a port is a whole authority; an IPv6 vhost gets exactly one pair of
+// brackets, written bracketed or not.
+func TestRewriteVhostForms(t *testing.T) {
+	cases := []struct{ name, vhost, scheme, authority, want string }{
+		{"port-qualified vhost", "soap.example.com:8443", "https", "gw.internal:9443", "https://soap.example.com:8443"},
+		{"port-qualified vhost, standard request port", "soap.example.com:8443", "https", "gw.internal:443", "https://soap.example.com:8443"},
+		{"bracketed ipv6 vhost", "[2001:db8::1]", "https", "gw.internal:8443", "https://[2001:db8::1]:8443"},
+		{"bare ipv6 vhost", "2001:db8::1", "https", "gw.internal:8443", "https://[2001:db8::1]:8443"},
+		{"bracketed ipv6 vhost, standard port", "[2001:db8::1]", "https", "gw.internal:443", "https://[2001:db8::1]"},
+		{"bare ipv6 vhost, standard port", "2001:db8::1", "https", "gw.internal:443", "https://[2001:db8::1]"},
+		{"port-qualified ipv6 vhost", "[2001:db8::1]:8443", "https", "gw.internal:9443", "https://[2001:db8::1]:8443"},
+		{"bare hostname keeps the request port", "soap.example.com", "https", "gw.internal:8443", "https://soap.example.com:8443"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := rewrittenBody(t, respond(t, rewriteParams("http://backend:3002/calculator/v1", tc.vhost),
+				200, calculatorWSDL, tc.scheme, tc.authority))
+			if want := `location="` + tc.want + `/calc/v1.0/soap11"`; !strings.Contains(out, want) {
+				t.Fatalf("expected %s in:\n%s", want, out)
+			}
+		})
+	}
+}
+
+// An xml-stylesheet instruction is not the XML declaration, whatever its text says.
+func TestStylesheetInstructionDeclaresNoEncoding(t *testing.T) {
+	doc := `<?xml-stylesheet type="text/xsl" href="view.xsl?encoding='Shift_JIS'"?>` + wsdlWithAddress("http://backend:3002/calculator/v1/soap11")
+	out := rewrittenBody(t, respond(t, rewriteParams("http://backend:3002/calculator/v1", ""), 200, doc, "http", "gw:8080"))
+	if !strings.Contains(out, `location="http://gw:8080/calc/v1.0/soap11"`) {
+		t.Fatalf("not rewritten:\n%s", out)
+	}
+}
+
 // A wildcard vhost names no dialable host, so the request's own authority is used.
 func TestRewriteWithWildcardVhostUsesTheRequestAuthority(t *testing.T) {
 	out := rewrittenBody(t, respond(t, rewriteParams("http://backend:3002/calculator/v1", "*.example.com"),
@@ -213,6 +247,9 @@ func TestEveryEndpointAddressPointsAtTheGateway(t *testing.T) {
 		{"root upstream keeps the whole path", "http://backend:3002", "http://localhost:9000/svc", "http://gw:8080/calc/v1.0/svc"},
 		{"escaped upstream base path", "http://backend:3002/my%20svc", "http://localhost:3002/my%20svc/soap11", "http://gw:8080/calc/v1.0/soap11"},
 		{"escaped suffix stays escaped", "http://backend:3002/svc", "http://localhost:3002/svc/a%20b", "http://gw:8080/calc/v1.0/a%20b"},
+		// An escaped delimiter stays escaped data, never the delimiter it stands for.
+		{"escaped semicolon stays escaped", "http://backend:3002/svc", "http://localhost:3002/svc/a%3Bb", "http://gw:8080/calc/v1.0/a%3Bb"},
+		{"escaped slash stays escaped", "http://backend:3002/svc", "http://localhost:3002/svc/a%2Fb", "http://gw:8080/calc/v1.0/a%2Fb"},
 		// The route consumes the slash after the context for such an upstream, so these
 		// reach /calculator/v1/soap11 and /calculator/v1/ (see the controller's routing test).
 		{"trailing-slash upstream, below it", "http://backend:3002/calculator/v1/", "http://localhost:3002/calculator/v1/soap11", "http://gw:8080/calc/v1.0/soap11"},
@@ -351,6 +388,21 @@ func TestRefusesWhatItCannotRewriteSafely(t *testing.T) {
 		// The ceiling is for service descriptions; a larger document of another kind passes.
 		requireUnchanged(t, respond(t, small, 200, `<data>`+strings.Repeat("x", 2048)+`</data>`, "http", "gw:8080"))
 	})
+	// A complete comment that fills the ceiling ends the capped prefix before any element,
+	// so the document element is unknown and may be a service description.
+	t.Run("too large, no element within the ceiling", func(t *testing.T) {
+		small := map[string]any{ParamWSDLRewrite: map[string]any{
+			ParamGatewayPath: "/calc/v1.0", ParamUpstreamURL: "http://backend:3002/calculator/v1", ParamMaxResponseBytes: float64(1024),
+		}}
+		comment := "<!--" + strings.Repeat("x", 1024-len("<!---->")) + "-->"
+		if len(comment) != 1024 {
+			t.Fatalf("comment is %d bytes", len(comment))
+		}
+		requireRefused(t, respond(t, small, 200, comment+calculatorWSDL[strings.Index(calculatorWSDL, "<wsdl:definitions"):], "http", "gw:8080"))
+	})
+	t.Run("partial content", func(t *testing.T) {
+		requireRefused(t, respond(t, params, 206, `<soap:address location="http://backend:3002/calculator/v1/soap11"/>`, "http", "gw:8080"))
+	})
 	t.Run("too deep", func(t *testing.T) {
 		doc := `<definitions xmlns="http://schemas.xmlsoap.org/wsdl/">` + strings.Repeat("<a>", maxDepth+1)
 		requireRefused(t, respond(t, params, 200, doc, "http", "gw:8080"))
@@ -364,7 +416,14 @@ func TestRefusesWhatItCannotRewriteSafely(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				requireRefused(t, respond(t, params, 200, encodeUTF16(bom, wsdlWithAddress("http://backend:3002/calculator/v1/soap11")), "http", "gw:8080"))
 			})
+			t.Run(name+", whitespace before the root", func(t *testing.T) {
+				requireRefused(t, respond(t, params, 200, encodeUTF16(bom, "\r\n  "+wsdlWithAddress("http://backend:3002/calculator/v1/soap11")), "http", "gw:8080"))
+			})
 		}
+		t.Run("no byte order mark, whitespace before the root", func(t *testing.T) {
+			withBOM := encodeUTF16([]byte{0xff, 0xfe}, "\n"+wsdlWithAddress("http://backend:3002/calculator/v1/soap11"))
+			requireRefused(t, respond(t, params, 200, withBOM[2:], "http", "gw:8080"))
+		})
 	})
 	t.Run("malformed after the root", func(t *testing.T) {
 		requireRefused(t, respond(t, params, 200, calculatorWSDL[:len(calculatorWSDL)-30]+"<<", "http", "gw:8080"))
@@ -388,10 +447,9 @@ func TestRewrittenResponseHeaders(t *testing.T) {
 	if mods.HeadersToSet["cache-control"] != "no-store" {
 		t.Errorf("cache-control = %q", mods.HeadersToSet["cache-control"])
 	}
-	removed := strings.Join(mods.HeadersToRemove, ",")
 	for _, h := range []string{"etag", "last-modified"} {
-		if !strings.Contains(removed, h) {
-			t.Errorf("%s not removed", h)
+		if !slices.Contains(mods.HeadersToRemove, h) {
+			t.Errorf("%s not removed (removed: %v)", h, mods.HeadersToRemove)
 		}
 	}
 }

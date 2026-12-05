@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,11 @@ func TestValidateSoapAPIConfig_Rejects(t *testing.T) {
 		// SoapApi has no upstreamDefinitions list for a ref to resolve against.
 		{"upstream ref", func(c *api.SoapAPI) { c.Spec.Upstream.Main.Ref = api.Ptr("some-def") }, "spec.upstream.main.ref"},
 		{"sandbox ref", func(c *api.SoapAPI) { c.Spec.Upstream.Sandbox = &api.Upstream{Ref: api.Ptr("some-def")} }, "spec.upstream.sandbox.ref"},
+		// Nothing on the SOAP path reads an upstream tls block, so it is refused rather than ignored.
+		{"main tls", func(c *api.SoapAPI) { c.Spec.Upstream.Main.Tls = &map[string]interface{}{"insecureSkipVerify": true} }, "spec.upstream.main.tls"},
+		{"sandbox tls", func(c *api.SoapAPI) {
+			c.Spec.Upstream.Sandbox = &api.Upstream{Url: api.Ptr("http://sandbox:8080/svc"), Tls: &map[string]interface{}{}}
+		}, "spec.upstream.sandbox.tls"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,4 +159,44 @@ spec:
 	redeployed := deploy(created.StoredConfig.UUID, "")
 	assert.True(t, redeployed.IsUpdate)
 	assert.Equal(t, models.StateDeployed, redeployed.StoredConfig.DesiredState)
+}
+
+// A control-plane deployment fetched on reconnect keeps the state the control plane
+// holds for it: an undeployed one is stored undeployed (so its routes are withdrawn), and
+// an empty state means deployed.
+func TestCreateAPIFromYAMLWithState_StoresTheControlPlaneState(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	body := []byte(`apiVersion: gateway.api-platform.wso2.com/v1
+kind: SoapApi
+metadata:
+  name: stockquote
+spec:
+  displayName: StockQuote API
+  version: v1.0
+  context: /stockquote/$version
+  upstream:
+    main:
+      url: http://backend:8080/ws
+`)
+	for _, tc := range []struct {
+		state models.DesiredState
+		want  models.DesiredState
+	}{
+		{models.StateUndeployed, models.StateUndeployed},
+		{models.StateDeployed, models.StateDeployed},
+		{"", models.StateDeployed},
+	} {
+		t.Run(string(tc.want)+"/"+string(tc.state), func(t *testing.T) {
+			db := newTestMockDB()
+			service := newTestAPIDeploymentService(storage.NewConfigStore(), db, nil, config.NewAPIValidator(), nil)
+			utilsService := NewAPIUtilsService(PlatformAPIConfig{}, testHTTPClient(), logger)
+			deployedAt := time.Now()
+			result, err := utilsService.CreateAPIFromYAMLWithState(body, "0199a1b2-0000-7000-8000-00000000c0de",
+				"deployment-1", &deployedAt, "corr-1", tc.state, service)
+			require.NoError(t, err)
+			stored, err := db.GetConfig(result.StoredConfig.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.DesiredState)
+		})
+	}
 }
