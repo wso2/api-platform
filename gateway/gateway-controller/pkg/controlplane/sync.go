@@ -20,9 +20,9 @@ package controlplane
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
@@ -657,19 +657,6 @@ func syncCorrelationID(dep models.ControlPlaneDeployment) string {
 	return utils.GenerateDeterministicUUIDv7(dep.ArtifactID, dep.DeployedAt)
 }
 
-// parseCPSyncInfo extracts the APIM API ID and revision ID from a CPSyncInfo JSON string.
-// Returns empty strings if the reason is empty, not valid JSON, or missing fields.
-func parseCPSyncInfo(cpSyncInfo string) (apiID, revisionID string) {
-	if cpSyncInfo == "" {
-		return "", ""
-	}
-	var data map[string]string
-	if err := json.Unmarshal([]byte(cpSyncInfo), &data); err != nil {
-		return "", ""
-	}
-	return data["id"], data["revision"]
-}
-
 // PushGatewayArtifactsToControlPlane pushes every gateway-originated artifact to the
 // platform-API control plane via the generic import endpoint. It runs on first connect
 // and on every reconnect so artifacts created while disconnected (or before the CP was
@@ -753,14 +740,32 @@ func (c *Client) pushGatewayArtifacts() {
 		slog.Int("total", resp.Total), slog.Int("success", resp.Success), slog.Int("failed", resp.Failed))
 }
 
-// SyncArtifactsToOnPremAPIM SyncBottomUpAPIs pushes all pending gateway-created APIs to the on-prem control plane.
-// It is called on connect/reconnect (when IsOnPrem() is true) and immediately after a
-// gateway-initiated create/update/undeploy when the gateway is already connected.
+// maxBottomUpSyncAttempts is how many times one APIM call is tried in a sync run.
+var maxBottomUpSyncAttempts = 3
+
+// syncRetryBackoff is the wait before attempt+1 after attempt failed. A variable so
+// tests can make it tiny.
+var syncRetryBackoff = func(attempt int) time.Duration {
+	return time.Duration(attempt) * 2 * time.Second
+}
+
+// SyncArtifactsToOnPremAPIM pushes all pending gateway-created APIs to the on-prem
+// control plane (APIM). It is called on connect/reconnect (when IsOnPrem() is true) and
+// right after a gateway-initiated create/update/undeploy when the gateway is connected.
 //
-// For each API with cp_sync_status IN ('pending', 'failed'):
-//   - Calls PushAPIDeployment (with initiatedFromGateway=true) up to maxRetries times.
-//   - On success: records cp_sync_status=success and stores any returned deploymentId.
-//   - On all retries exhausted: records cp_sync_status=failed with the error reason.
+// Only one run executes at a time. A trigger that arrives during a run returns at once
+// and makes the running goroutine do one more pass when it finishes, so the change that
+// caused the trigger is not lost and two runs never work on the same API together.
+//
+// For each API with cp_sync_status IN ('pending', 'failed') (failed rows with a
+// permanent error excluded, see GetPendingBottomUpAPIs):
+//   - the export is validated locally before any APIM call;
+//   - a changed version is imported as a new APIM version and the previous version is
+//     retired afterwards (undeployed from this gateway, deprecated if PUBLISHED);
+//   - the swagger APIM holds is merged with the manifest operations;
+//   - transient errors are retried with backoff, permanent ones (400/409/422 and local
+//     errors) are recorded and not retried until the API is updated;
+//   - the APIM id is kept on every outcome.
 func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 	if !c.isOnPrem() {
 		return fmt.Errorf("bottom-up API sync skipped: on-prem control plane mode is not enabled")
@@ -774,6 +779,39 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
 	}
 
+	c.bottomUpMu.Lock()
+	if c.bottomUpRunning {
+		c.bottomUpRerun = true
+		c.bottomUpMu.Unlock()
+		c.logger.Info("Bottom-up sync: a run is already in progress, it will run again when it finishes")
+		return nil
+	}
+	c.bottomUpRunning = true
+	c.bottomUpMu.Unlock()
+
+	defer func() {
+		// Also runs on panic so a crashed run cannot leave the guard stuck.
+		c.bottomUpMu.Lock()
+		c.bottomUpRunning = false
+		c.bottomUpRerun = false
+		c.bottomUpMu.Unlock()
+	}()
+
+	for {
+		err := c.runBottomUpSync(apimConfig)
+
+		c.bottomUpMu.Lock()
+		again := c.bottomUpRerun
+		c.bottomUpRerun = false
+		c.bottomUpMu.Unlock()
+		if !again {
+			return err
+		}
+	}
+}
+
+// runBottomUpSync does one pass over the pending APIs.
+func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 	apis, err := c.db.GetPendingBottomUpAPIs()
 	if err != nil {
 		c.logger.Error("Bottom-up sync: failed to query pending APIs", slog.Any("error", err))
@@ -787,69 +825,47 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 
 	c.logger.Info("Bottom-up sync: starting", slog.Int("pending", len(apis)))
 
-	const maxRetries = 3
-
 	for _, api := range apis {
-		var lastErr error
+		info := models.ParseCPSyncInfo(api.CPSyncInfo)
+		if info.ID == "" {
+			// Rows written before cp_sync_info carried the id on failure still have it here.
+			info.ID = api.CPArtifactID
+		}
 
 		// --- Undeploy flow ---
+		// The APIM id stays stored (only the revision is cleared) so a later redeploy can
+		// still detect a version change.
 		if api.DesiredState == models.StateUndeployed {
-			apimAPIID, revisionID := parseCPSyncInfo(api.CPSyncInfo)
-
-			if apimAPIID == "" {
-				// Never synced to APIM — nothing to undeploy
+			if info.ID == "" {
+				// Never synced to APIM: nothing to undeploy.
 				c.logger.Info("Bottom-up sync: API was never synced to APIM, skipping undeploy",
 					slog.String("uuid", api.UUID),
 					slog.String("display_name", api.DisplayName),
 				)
-				if dbErr := c.db.UpdateCPSyncStatus(api.UUID, "", models.CPSyncStatusSuccess, ""); dbErr != nil {
+				if dbErr := c.writeSyncStatus(api, "", models.CPSyncStatusSuccess, ""); dbErr != nil {
 					c.logger.Error("Bottom-up sync: failed to record success status",
 						slog.String("uuid", api.UUID),
-						slog.String("display_name", api.DisplayName),
 						slog.Any("error", dbErr),
 					)
 				}
 				continue
 			}
 
-			for attempt := 1; attempt <= maxRetries; attempt++ {
-				lastErr = utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, apimAPIID, revisionID, c.logger)
-				if lastErr == nil {
-					break
+			// An empty revision means nothing is deployed (already undeployed); calling APIM with
+			// an empty revisionId would only fail.
+			if info.Revision != "" {
+				err := c.callWithRetry(api, "undeploy", []int{http.StatusNotFound}, func() error {
+					return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, info.ID, info.Revision, c.logger)
+				})
+				// 404: the revision is already gone, which is what was asked for.
+				if err != nil && !utils.IsAPIMStatus(err, http.StatusNotFound) {
+					c.recordSyncFailure(api, info, err)
+					continue
 				}
-				c.logger.Warn("Bottom-up sync: undeploy attempt failed",
-					slog.String("uuid", api.UUID),
-					slog.String("display_name", api.DisplayName),
-					slog.String("apim_api_id", apimAPIID),
-					slog.Int("attempt", attempt),
-					slog.Any("error", lastErr),
-				)
 			}
 
-			if lastErr != nil {
-				c.logger.Error("Bottom-up sync: undeploy all retries exhausted",
-					slog.String("uuid", api.UUID),
-					slog.String("display_name", api.DisplayName),
-					slog.Any("error", lastErr),
-				)
-				if dbErr := c.db.UpdateCPSyncStatus(api.UUID, "", models.CPSyncStatusFailed, lastErr.Error()); dbErr != nil {
-					c.logger.Error("Bottom-up sync: failed to record failed status",
-						slog.String("uuid", api.UUID),
-						slog.String("display_name", api.DisplayName),
-						slog.Any("error", dbErr),
-					)
-				}
-				continue
-			}
-
-			// Success — clear cp_sync_reason
-			if dbErr := c.db.UpdateCPSyncStatus(api.UUID, "", models.CPSyncStatusSuccess, ""); dbErr != nil {
-				c.logger.Error("Bottom-up sync: failed to record success status",
-					slog.String("uuid", api.UUID),
-					slog.String("display_name", api.DisplayName),
-					slog.Any("error", dbErr),
-				)
-			}
+			info.Revision = ""
+			c.recordSyncSuccess(api, info)
 			c.logger.Info("Bottom-up sync: API undeployed successfully",
 				slog.String("uuid", api.UUID),
 				slog.String("display_name", api.DisplayName),
@@ -858,113 +874,227 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		}
 
 		// --- Deploy / update flow ---
-
-		// For updates (previously synced APIs), fetch swagger from APIM instead of generating locally.
-		// CPSyncInfo contains {"id": "<apim-api-id>", "revision": "..."} from the last successful sync.
-		swaggerOverride := ""
-		if apimAPIID, _ := parseCPSyncInfo(api.CPSyncInfo); apimAPIID != "" {
-			swagger, err := utils.FetchSwaggerFromAPIM(*apimConfig, c.httpClient, apimAPIID, c.logger)
-			if err != nil {
-				c.logger.Warn("Bottom-up sync: failed to fetch swagger from APIM, falling back to local generation",
-					slog.String("uuid", api.UUID),
-					slog.String("apim_api_id", apimAPIID),
-					slog.Any("error", err),
-				)
-			} else {
-				swaggerOverride = swagger
-			}
+		// When the manifest version differs from the version of the stored APIM API, the
+		// import creates the new version and the previous one is retired afterwards.
+		// Local validation first: nothing may be sent to APIM for an API that cannot be exported.
+		if err := utils.ValidateExportable(api); err != nil {
+			c.recordSyncFailure(api, info, err)
+			continue
 		}
-
-		// Export the API as a zip
-		zipBuffer, err := utils.ExportAPIAsZip(api, apimConfig.GatewayName, swaggerOverride)
+		_, manifestVersion, err := utils.ExportedNameAndVersion(api)
 		if err != nil {
-			c.logger.Error("Bottom-up sync: failed to export API as zip",
-				slog.String("uuid", api.UUID),
-				slog.Any("error", err),
-			)
-			if dbErr := c.db.UpdateCPSyncStatus(api.UUID, "", models.CPSyncStatusFailed, err.Error()); dbErr != nil {
-				c.logger.Error("Bottom-up sync: failed to record failed status",
-					slog.String("uuid", api.UUID),
-					slog.Any("error", dbErr),
-				)
-			}
+			c.recordSyncFailure(api, info, &utils.LocalExportError{Err: err})
 			continue
 		}
 
-		// Store the exported bytes to reuse in retries
+		// Compare the manifest version with the version of the API we synced before.
+		versionChanged := false
+		storedKnown := false // the stored APIM API exists and can be read
+		if info.ID != "" {
+			var apimInfo *utils.APIMAPIInfo
+			err := c.callWithRetry(api, "fetch API info", []int{http.StatusNotFound}, func() error {
+				var e error
+				apimInfo, e = utils.FetchAPIInfoFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
+				return e
+			})
+			switch {
+			case err == nil:
+				storedKnown = true
+				versionChanged = apimInfo.Version != manifestVersion
+			case utils.IsAPIMStatus(err, http.StatusNotFound):
+				// The stored API no longer exists in APIM: there is nothing to compare or to
+				// merge with. The import matches by name+version and stores the id it returns.
+				c.logger.Warn("Bottom-up sync: stored APIM API not found, importing without it",
+					slog.String("uuid", api.UUID),
+					slog.String("apim_api_id", info.ID),
+				)
+			default:
+				// Never skip the version check on a failed read: the import would create a duplicate API.
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to read the stored APIM API: %w", err))
+				continue
+			}
+		}
+
+		if versionChanged && info.PreviousID != "" {
+			c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
+				"the version changed to %q while the previous version change is unresolved (previous APIM API %s is not retired yet); "+
+					"set the version back or wait for the retire step to finish", manifestVersion, info.PreviousID)})
+			continue
+		}
+
+		// Keep APIM's swagger and rebuild only its paths. A new version has no APIM swagger
+		// yet, so it is generated locally. Only 404 falls back to local generation; any other
+		// read error fails the run rather than silently replacing APIM's swagger.
+		swaggerOverride := ""
+		if storedKnown && !versionChanged {
+			var swagger string
+			err := c.callWithRetry(api, "fetch swagger", []int{http.StatusNotFound}, func() error {
+				var e error
+				swagger, e = utils.FetchSwaggerFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
+				return e
+			})
+			switch {
+			case err == nil:
+				swaggerOverride = swagger
+			case utils.IsAPIMStatus(err, http.StatusNotFound):
+				c.logger.Warn("Bottom-up sync: swagger not found in APIM, generating it locally",
+					slog.String("uuid", api.UUID),
+					slog.String("apim_api_id", info.ID),
+				)
+			default:
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to read the APIM swagger: %w", err))
+				continue
+			}
+		}
+
+		zipBuffer, err := utils.ExportAPIAsZip(api, apimConfig.GatewayName, swaggerOverride)
+		if err != nil {
+			c.recordSyncFailure(api, info, err)
+			continue
+		}
 		zipBytes := zipBuffer.Bytes()
 
 		var importResp *utils.OnPremAPIMImportResponse
-
-		for attempt := 1; attempt <= maxRetries; attempt++ {
-			currentBuffer := bytes.NewBuffer(zipBytes)
-
-			importResp, lastErr = utils.ImportAPIToAPIMWithConfig(
-				*apimConfig, c.httpClient, c.logger, api.UUID+".zip", currentBuffer,
-			)
-			if lastErr == nil {
-				break
-			}
-			c.logger.Warn("Bottom-up sync: attempt failed",
-				slog.String("uuid", api.UUID),
-				slog.String("desired_state", string(api.DesiredState)),
-				slog.Int("attempt", attempt),
-				slog.Any("error", lastErr),
-			)
+		err = c.callWithRetry(api, "import", nil, func() error {
+			var e error
+			importResp, e = utils.ImportAPIToAPIMWithConfig(*apimConfig, c.httpClient, c.logger, api.UUID+".zip", bytes.NewBuffer(zipBytes))
+			return e
+		})
+		if err == nil && (importResp == nil || importResp.ID == "") {
+			err = fmt.Errorf("APIM import response did not contain an API id")
 		}
-
-		if lastErr != nil {
-			c.logger.Error("Bottom-up sync: all retries exhausted",
-				slog.String("uuid", api.UUID),
-				slog.String("display_name", api.DisplayName),
-				slog.String("desired_state", string(api.DesiredState)),
-				slog.Any("error", lastErr),
-			)
-			if dbErr := c.db.UpdateCPSyncStatus(api.UUID, "", models.CPSyncStatusFailed, lastErr.Error()); dbErr != nil {
-				c.logger.Error("Bottom-up sync: failed to record failed status",
-					slog.String("uuid", api.UUID),
-					slog.String("display_name", api.DisplayName),
-					slog.Any("error", dbErr),
-				)
-			}
+		if err != nil {
+			c.recordSyncFailure(api, info, err)
 			continue
 		}
 
-		// Success — persist sync outcome with import response data
-		importReasonJSON := "{}"
-		if importResp != nil {
-			reasonData := map[string]string{
-				"id":       importResp.ID,
-				"revision": importResp.Revision,
+		oldID, oldRevision := info.ID, info.Revision
+		info.ID = importResp.ID
+		info.Revision = importResp.Revision
+		if versionChanged && oldID != "" && oldID != importResp.ID {
+			info.PreviousID = oldID
+			info.PreviousRevision = oldRevision
+		}
+		if info.PreviousID == info.ID {
+			// The import landed on the API that was meant to be retired (a version set back).
+			info.PreviousID, info.PreviousRevision = "", ""
+		}
+
+		if info.PreviousID != "" {
+			// Store the new id and the previous id before retiring, so a crash or a failed
+			// retire resumes from here instead of repeating the version change.
+			info.Error, info.Permanent = "", false
+			if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info.Encode()); dbErr != nil {
+				c.logger.Error("Bottom-up sync: failed to store the new APIM id; the next run repeats the import",
+					slog.String("uuid", api.UUID),
+					slog.Any("error", dbErr),
+				)
+				continue
 			}
-			if reasonBytes, err := json.Marshal(reasonData); err == nil {
-				importReasonJSON = string(reasonBytes)
+
+			retireErr := c.callWithRetry(api, "retire previous version", nil, func() error {
+				return utils.RetireAPIVersionInAPIM(*apimConfig, c.httpClient, info.PreviousID, info.PreviousRevision, c.logger)
+			})
+			switch {
+			case retireErr == nil:
+				info.PreviousID, info.PreviousRevision, info.RetireError = "", "", ""
+			case utils.IsPermanentAPIMError(retireErr):
+				// Retrying cannot help and the new version is in place: record it and carry on.
+				c.logger.Error("Bottom-up sync: previous version could not be retired",
+					slog.String("uuid", api.UUID),
+					slog.String("previous_apim_api_id", info.PreviousID),
+					slog.Any("error", retireErr),
+				)
+				info.RetireError = retireErr.Error()
+				info.PreviousID, info.PreviousRevision = "", ""
+			default:
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to retire the previous version: %w", retireErr))
+				continue
 			}
 		}
 
-		var cpArtifactID string
-		if importResp != nil {
-			cpArtifactID = importResp.ID
-		}
-		if dbErr := c.db.UpdateCPSyncStatus(api.UUID, cpArtifactID, models.CPSyncStatusSuccess, importReasonJSON); dbErr != nil {
-			c.logger.Error("Bottom-up sync: failed to record success status",
-				slog.String("uuid", api.UUID),
-				slog.String("display_name", api.DisplayName),
-				slog.Any("error", dbErr),
-			)
-		}
-
+		c.recordSyncSuccess(api, info)
 		c.logger.Info("Bottom-up sync: API synced successfully",
 			slog.String("uuid", api.UUID),
 			slog.String("display_name", api.DisplayName),
 			slog.String("desired_state", string(api.DesiredState)),
-			slog.String("api_id", importResp.ID),
-			slog.String("revision", importResp.Revision),
+			slog.String("api_id", info.ID),
+			slog.String("revision", info.Revision),
+			slog.Bool("version_changed", versionChanged),
 		)
 	}
 
 	c.logger.Info("Bottom-up API sync completed successfully", slog.Int("processed", len(apis)))
 	return nil
+}
+
+// callWithRetry runs fn up to maxBottomUpSyncAttempts times with backoff. Permanent
+// errors, and APIM responses with one of finalStatuses (a status the caller handles
+// itself), are returned without retrying.
+func (c *Client) callWithRetry(api *models.StoredConfig, operation string, finalStatuses []int, fn func() error) error {
+	var err error
+	for attempt := 1; attempt <= maxBottomUpSyncAttempts; attempt++ {
+		err = fn()
+		if err == nil || utils.IsPermanentAPIMError(err) {
+			return err
+		}
+		for _, status := range finalStatuses {
+			if utils.IsAPIMStatus(err, status) {
+				return err
+			}
+		}
+		c.logger.Warn("Bottom-up sync: attempt failed",
+			slog.String("uuid", api.UUID),
+			slog.String("operation", operation),
+			slog.Int("attempt", attempt),
+			slog.Any("error", err),
+		)
+		if attempt < maxBottomUpSyncAttempts {
+			time.Sleep(syncRetryBackoff(attempt))
+		}
+	}
+	return err
+}
+
+// writeSyncStatus records the outcome of a sync. The sync works on a snapshot of the API: if
+// the API was edited after the snapshot was read, the edit has already marked it pending and
+// the outcome must not overwrite that (the edit would be shown as synced, or as permanently
+// failed because the older content failed). The id and info are always stored; the status is
+// only changed when the API is unchanged since the snapshot. The edit triggered its own sync,
+// so the pending row is picked up again by the run that is already queued.
+func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, status models.CPSyncStatus, info string) error {
+	return c.db.UpdateCPSyncStatusIfUnchanged(api.UUID, artifactID, status, info, api.UpdatedAt)
+}
+
+// recordSyncFailure stores the failure and keeps the APIM id, revision and any pending
+// previous version. A permanent failure is not retried until the API is updated.
+func (c *Client) recordSyncFailure(api *models.StoredConfig, info models.CPSyncInfoData, err error) {
+	info.Error = err.Error()
+	info.Permanent = utils.IsPermanentAPIMError(err)
+	c.logger.Error("Bottom-up sync: API sync failed",
+		slog.String("uuid", api.UUID),
+		slog.String("display_name", api.DisplayName),
+		slog.Bool("permanent", info.Permanent),
+		slog.Any("error", err),
+	)
+	if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusFailed, info.Encode()); dbErr != nil {
+		c.logger.Error("Bottom-up sync: failed to record failed status",
+			slog.String("uuid", api.UUID),
+			slog.Any("error", dbErr),
+		)
+	}
+}
+
+func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncInfoData) {
+	info.Error = ""
+	info.Permanent = false
+	if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusSuccess, info.Encode()); dbErr != nil {
+		c.logger.Error("Bottom-up sync: failed to record success status",
+			slog.String("uuid", api.UUID),
+			slog.String("display_name", api.DisplayName),
+			slog.Any("error", dbErr),
+		)
+	}
 }
 
 // syncEventType maps an artifact kind to the corresponding eventhub.EventType.
