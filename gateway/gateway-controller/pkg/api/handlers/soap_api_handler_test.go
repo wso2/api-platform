@@ -30,17 +30,16 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
-// A SOAP API create or update body larger than controller.server.max_api_body_bytes is refused
-// with 413 before it is read, and the message does not state the limit.
+// A SOAP API create or update body larger than maxSoapAPIRequestBodyBytes is refused with 413
+// before it is read, and the message does not state the limit.
 func TestSoapAPIHandlers_RefuseOversizedBodies(t *testing.T) {
 	server := createTestAPIServer()
-	server.systemConfig.Controller.Server.MaxAPIBodyBytes = 64
-	big := bytes.Repeat([]byte("a"), 1024)
+	big := bytes.Repeat([]byte("a"), maxSoapAPIRequestBodyBytes+1)
 
 	w, r := createTestContextWithHeader("POST", "/soap-apis", big, map[string]string{"Content-Type": "application/yaml"})
 	server.CreateSoapAPI(w, r)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
-	assert.NotContains(t, w.Body.String(), "64")
+	assert.NotContains(t, w.Body.String(), "1048576")
 
 	w, r = createTestContextWithHeader("PUT", "/soap-apis/calc", big, map[string]string{"Content-Type": "application/yaml"})
 	server.UpdateSoapAPI(w, r, "calc")

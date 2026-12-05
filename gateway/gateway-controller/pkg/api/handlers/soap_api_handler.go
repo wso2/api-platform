@@ -564,14 +564,16 @@ func (s *APIServer) ListSoapAPIKeys(w http.ResponseWriter, r *http.Request, id s
 // shared DeployAPIConfiguration path that CreateSoapAPI's other error mappers don't
 // recognize. SoapApi goes through the same registered-kind path as GraphQLApi, so the
 // failure classes (and their messages) are identical.
-// readSoapAPIBody reads a SOAP API create or update body, at most
-// controller.server.max_api_body_bytes of it. A larger body is refused with 413 before it is
-// held in memory; the message never states the limit.
+// maxSoapAPIRequestBodyBytes caps SOAP API create and update request bodies, as
+// maxSubscriptionRequestBodyBytes does for subscriptions. A SoapApi definition is a short YAML or
+// JSON document — the WSDL stays on the backend — so 1 MiB is far above any real one.
+const maxSoapAPIRequestBodyBytes = 1 << 20
+
+// readSoapAPIBody reads a SOAP API create or update body, at most maxSoapAPIRequestBodyBytes of
+// it. A larger body is refused with 413 before it is held in memory; the message never states
+// the limit.
 func (s *APIServer) readSoapAPIBody(w http.ResponseWriter, r *http.Request, log *slog.Logger) ([]byte, bool) {
-	limit := int64(1 << 20)
-	if s.systemConfig != nil && s.systemConfig.Controller.Server.MaxAPIBodyBytes > 0 {
-		limit = s.systemConfig.Controller.Server.MaxAPIBodyBytes
-	}
+	limit := int64(maxSoapAPIRequestBodyBytes)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
