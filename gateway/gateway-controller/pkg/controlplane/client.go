@@ -181,6 +181,9 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// workload is set in workload auth mode only.
+	workload *workloadSession
 }
 
 // NewClient creates a new control plane client
@@ -316,6 +319,10 @@ func NewClient(
 		gatewayID,
 	)
 
+	if cfg.WorkloadMode() {
+		client.workload = newWorkloadSession(cfg)
+	}
+
 	// Initialize API utils service with the proper base URL using the method
 	client.apiUtilsService = utils.NewAPIUtilsService(utils.PlatformAPIConfig{
 		BaseURL:            client.getRestAPIBaseURL(),
@@ -323,6 +330,11 @@ func NewClient(
 		InsecureSkipVerify: cfg.InsecureSkipVerify,
 		Timeout:            30 * time.Second,
 	}, httpClient, logger)
+	if client.workload != nil {
+		client.apiUtilsService.SetWorkloadAuth(client.workloadToken, func() {
+			client.standBy("control plane refused the workload token")
+		})
+	}
 
 	// Set OAuth2 credentials for on-prem APIM (for API import operations)
 	// Construct TokenURL from the controlplane host
@@ -365,6 +377,17 @@ func (c *Client) GetAPIMConfig() *utils.APIMConfig {
 
 // Start initiates the connection to the control plane
 func (c *Client) Start() error {
+	if c.workload != nil {
+		c.logger.Info("Starting control plane client in workload mode",
+			slog.String("heartbeat_url", c.config.HeartbeatURL),
+			slog.String("instance", c.workload.instance),
+		)
+		c.wg.Add(2)
+		go c.runHeartbeats()
+		go c.connectionLoop()
+		return nil
+	}
+
 	// Check if token is configured
 	if c.config.Token == "" {
 		c.logger.Info("Control plane token not configured, skipping connection")
@@ -425,7 +448,14 @@ func (c *Client) Stop() {
 func (c *Client) Connect() error {
 	c.setState(Connecting)
 
-	wsURL := c.resolveWebSocketConnectURL()
+	var wsURL string
+	var dialed workloadEndpoints
+	if c.workload != nil {
+		dialed = c.workload.current()
+		wsURL = dialed.websocket
+	} else {
+		wsURL = c.resolveWebSocketConnectURL()
+	}
 	c.logger.Info("Connecting to control plane",
 		slog.String("url", wsURL),
 		slog.Int("retry_count", c.state.RetryCount),
@@ -444,9 +474,10 @@ func (c *Client) Connect() error {
 		c.logger.Warn("TLS certificate verification disabled (insecure_skip_verify=true)")
 	}
 
-	// Add api-key header for authentication
-	headers := http.Header{}
-	headers.Add("api-key", c.config.Token)
+	headers, err := c.authHeaders()
+	if err != nil {
+		return err
+	}
 
 	// Dial WebSocket: URL from well-known discovery with fallback to default path.
 	conn, resp, err := dialer.Dial(wsURL, headers)
@@ -456,6 +487,14 @@ func (c *Client) Connect() error {
 				slog.Any("error", err),
 				slog.Int("status_code", resp.StatusCode),
 			)
+
+			// Workload mode retries every refusal; a 401 stands by until the next accepted heartbeat.
+			if c.workload != nil {
+				if resp.StatusCode == http.StatusUnauthorized {
+					c.standBy("control plane refused the workload token on connect")
+				}
+				return fmt.Errorf("websocket dial returned %d: %w", resp.StatusCode, err)
+			}
 
 			// Handle authentication failures with extra troubleshooting hint.
 			if resp.StatusCode == http.StatusUnauthorized {
@@ -509,6 +548,11 @@ func (c *Client) Connect() error {
 	// Transition to connected state
 	c.setState(Connected)
 	c.state.RetryCount = 0 // Reset retry count on successful connection
+	if c.workload != nil {
+		c.workload.mu.Lock()
+		c.workload.dialed = dialed
+		c.workload.mu.Unlock()
+	}
 
 	c.logger.Info("Control plane connection established",
 		slog.String("gateway_id", c.state.GatewayID),
@@ -770,7 +814,7 @@ func (c *Client) sendMessage(message []byte) error {
 // sendDeploymentAck sends a deployment acknowledgement message back to the control plane
 func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, action, status string, performedAt time.Time, errorCode string) {
 	// Skip ack if control plane is not configured — no connection will be active.
-	if c.config.Host == "" {
+	if c.config.Host == "" && c.workload == nil {
 		return
 	}
 	ack := DeploymentAckMessage{
@@ -1317,6 +1361,11 @@ func (c *Client) connectionLoop() {
 		default:
 		}
 
+		// In workload mode, connect only after an accepted heartbeat.
+		if c.workload != nil && !c.waitForWorkload() {
+			return
+		}
+
 		// Attempt connection
 		err := c.Connect()
 		if err != nil {
@@ -1376,6 +1425,9 @@ func (c *Client) waitForDisconnection() {
 			c.logger.Warn("Connection lost",
 				slog.Any("error", err),
 			)
+			if c.workload != nil && websocket.IsCloseError(err, closeTokenRefused) {
+				c.standBy("control plane closed the connection: workload token refused")
+			}
 
 			c.state.mu.Lock()
 			if c.state.Conn != nil {
@@ -4773,6 +4825,9 @@ func (c *Client) getWebSocketConnectURL() string {
 // getRestAPIBaseURL constructs the base REST API URL from configuration.
 // Uses the discovered gateway path if available, otherwise falls back to default.
 func (c *Client) getRestAPIBaseURL() string {
+	if c.workload != nil {
+		return c.workload.current().rest
+	}
 	c.state.mu.RLock()
 	path := c.gatewayPath
 	c.state.mu.RUnlock()
@@ -4805,8 +4860,10 @@ func (c *Client) pushGatewayManifest(gatewayID string, policies []models.PolicyD
 	if err != nil {
 		return fmt.Errorf("failed to create manifest request: %w", err)
 	}
+	if req.Header, err = c.authHeaders(); err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("api-key", c.config.Token)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -4816,7 +4873,11 @@ func (c *Client) pushGatewayManifest(gatewayID string, policies []models.PolicyD
 
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		if isPermanentControlPlaneStatus(resp.StatusCode) {
+		if c.workload != nil {
+			if resp.StatusCode == http.StatusUnauthorized {
+				c.standBy("control plane refused the workload token")
+			}
+		} else if isPermanentControlPlaneStatus(resp.StatusCode) {
 			return fmt.Errorf("%w: gateway manifest push returned %d: %s",
 				errPermanentControlPlaneFailure, resp.StatusCode, string(bodyBytes))
 		}

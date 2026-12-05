@@ -152,6 +152,7 @@ func main() {
 		slog.Bool("access_logs_enabled", cfg.Router.AccessLogs.Enabled),
 		slog.String("control_plane_host", cfg.Controller.ControlPlane.Host),
 		slog.Bool("control_plane_token_configured", cfg.Controller.ControlPlane.Token != ""),
+		slog.String("control_plane_auth_mode", cfg.Controller.ControlPlane.AuthMode),
 		slog.Bool("skip_invalid_deployments_on_startup", cfg.Controller.Server.SkipInvalidDeploymentsOnStartup),
 	)
 
