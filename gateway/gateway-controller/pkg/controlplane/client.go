@@ -1070,6 +1070,8 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
+	// SoapApi takes subscriptions too, but platform-api serves no SOAP API, so no subscription
+	// to one can come from the control plane; fetching for one would 404 on every connect.
 	// A kind that can't be listed is skipped, so the other kind still syncs.
 	var subscribableCfgs []*models.StoredConfig
 	for _, kind := range []string{models.KindRestApi, models.KindMcp} {

@@ -1,0 +1,65 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package transform
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+)
+
+// NewArtifactRouteKeys returns the keys the kind's own transformer publishes, from the
+// rendered spec, and leaves the stored artifact as it was.
+func TestNewArtifactRouteKeys(t *testing.T) {
+	routerCfg := testRouterCfg()
+	sysCfg := &config.Config{}
+	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
+		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, nil)
+
+	t.Run("SoapApi", func(t *testing.T) {
+		keys, err := keysOf(makeSoapAPIStoredConfig(nil, nil))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{
+			"POST|/stockquote/v1.0/*|main.local": true,
+			"GET|/stockquote/v1.0/*|main.local":  true,
+		}, keys)
+	})
+
+	t.Run("RestApi with a templated context", func(t *testing.T) {
+		rest := api.RestAPI{Kind: api.RestAPIKindRestApi, Metadata: api.Metadata{Name: "calc"}}
+		rest.Spec.DisplayName = "calc"
+		rest.Spec.Version = "v1.0"
+		rest.Spec.Context = `{{ lower "/CALC" }}`
+		rest.Spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:8080")}
+		rest.Spec.Operations = []api.Operation{{Method: api.Ptr(api.OperationMethod("POST")), Path: api.Ptr("/*")}}
+		stored := &models.StoredConfig{UUID: "rest-1", Kind: models.KindRestApi, Handle: "calc",
+			Configuration: rest, SourceConfiguration: rest, DesiredState: models.StateDeployed}
+
+		keys, err := keysOf(stored)
+		require.NoError(t, err)
+		assert.True(t, keys["POST|/calc/*|main.local"], "keys: %v", keys)
+		assert.Equal(t, `{{ lower "/CALC" }}`, stored.Configuration.(api.RestAPI).Spec.Context, "the stored artifact is unchanged")
+	})
+}

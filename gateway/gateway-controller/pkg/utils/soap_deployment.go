@@ -25,6 +25,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
 // SoapApi is wired into DeployAPIConfiguration through the same extension points as
@@ -35,6 +36,20 @@ func init() {
 	RegisterKindDeployParser(soapApiKind, parseSoapAPIDeployment)
 	RegisterKindConfigValidator(soapApiKind, validateSoapAPIConfig)
 	RegisterKindVhostSentinelResolver(fmt.Sprintf("%T", api.SoapAPI{}), resolveSoapAPIVhostSentinels)
+	RegisterKindSpecDesiredState(soapApiKind, soapSpecDesiredState)
+}
+
+// soapSpecDesiredState maps a SoapApi's spec.deploymentState onto the stored desired state.
+// "undeployed" keeps the configuration but withdraws its routes; absent means deployed.
+func soapSpecDesiredState(cfg any) models.DesiredState {
+	c, ok := cfg.(api.SoapAPI)
+	if !ok || c.Spec.DeploymentState == nil {
+		return ""
+	}
+	if *c.Spec.DeploymentState == api.SoapAPIDataDeploymentStateUndeployed {
+		return models.StateUndeployed
+	}
+	return models.StateDeployed
 }
 
 const soapApiKind = string(api.SoapAPIKindSoapApi)

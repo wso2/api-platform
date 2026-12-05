@@ -522,6 +522,10 @@ func main() {
 	modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
 		llmTransformer.ProviderTransformer(), secretsService)
 	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
+	// The SoapApi route check compares a SOAP API's routes with those of every other deployed
+	// artifact, which only the transformers can work out for every kind.
+	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
+		policyVersionResolver, secretsService, transformerRegistry, log))
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain

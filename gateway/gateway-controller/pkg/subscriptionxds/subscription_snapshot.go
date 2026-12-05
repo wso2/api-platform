@@ -256,4 +256,3 @@ func createSubscriptionStateResource(state *policyenginev1.SubscriptionStateReso
 	anyMsg.TypeUrl = SubscriptionStateTypeURL
 	return anyMsg, nil
 }
-
