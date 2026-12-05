@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-viper/mapstructure/v2"
 	toml "github.com/knadh/koanf/parsers/toml/v2"
@@ -319,6 +320,11 @@ type TracingConfig struct {
 	// block covers both components. Attributes discovered from the environment
 	// (OTEL_RESOURCE_ATTRIBUTES) are still honoured, but these take precedence.
 	ResourceAttributes map[string]string `koanf:"resource_attributes"`
+
+	// SpanAnnotations lists the API annotation keys the controller sends to the
+	// policy engine with each route, which sets their values as attributes of the
+	// same name on its request span. Empty sends none.
+	SpanAnnotations []string `koanf:"span_annotations"`
 }
 
 // ServerConfig holds server-related configuration
@@ -2126,6 +2132,10 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if err := validateSpanAnnotations(c.TracingConfig.SpanAnnotations); err != nil {
+		return err
+	}
+
 	// Validate authentication configuration
 	if err := c.validateAuthConfig(); err != nil {
 		return err
@@ -2823,6 +2833,24 @@ func normalizeIgnorePathPrefixes(prefixes []string) []string {
 		return nil
 	}
 	return out
+}
+
+// validateSpanAnnotations refuses an empty key, a key containing whitespace, or a repeated key.
+func validateSpanAnnotations(keys []string) error {
+	seen := make(map[string]bool, len(keys))
+	for i, key := range keys {
+		if key == "" {
+			return fmt.Errorf("tracing.span_annotations[%d] must not be empty", i)
+		}
+		if strings.IndexFunc(key, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("tracing.span_annotations[%d] %q must not contain whitespace", i, key)
+		}
+		if seen[key] {
+			return fmt.Errorf("tracing.span_annotations lists %q more than once", key)
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 // IsCollectorEnabled reports whether the collector should run. The collector is

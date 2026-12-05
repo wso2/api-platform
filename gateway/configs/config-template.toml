@@ -1531,3 +1531,7 @@ max_export_batch_size = 512
 # the router's decision for a request, so its spans are kept or dropped together with
 # the router's.
 sampling_rate = 1.0
+# API annotation keys to copy onto the policy engine's request span. For each listed
+# key an API carries, the span gets an attribute of the same name with the annotation's
+# value, taken only from the deployed API. Empty copies none.
+span_annotations = []

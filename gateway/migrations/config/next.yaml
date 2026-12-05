@@ -102,6 +102,15 @@ spec:
           action: |
             none - both false, as before: upstream certificates are verified. Turning
             either on disables that for every outbound call the policy engine makes.
+        - keys:
+            - key: tracing.span_annotations
+              type: list
+              default: '[]'
+          action: |
+            none - empty copies no annotation, which is the existing behaviour. List
+            annotation keys to have the policy engine set them as attributes on its
+            request span. Helm: the chart's [tracing] table has no field for it, so
+            set it through gateway.config_toml only when gateway.config.tracing is unset.
 
     # Keys that moved to a new name.
     renamed:
