@@ -73,7 +73,8 @@ parameters:
             sets it to the router's per-connection buffer limit, which is the most
             the router buffers for this policy to read: a response above that limit
             is refused by the router itself (500, response_payload_too_large) before
-            the policy sees it.
+            the policy sees it. A router limit below the minimum here is raised to
+            the minimum; the router's own limit still bounds the response.
 
 systemParameters:
   type: object
