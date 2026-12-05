@@ -143,6 +143,11 @@ func (c *Client) syncBudgets() {
 	// saved, and would delete it.
 	c.budgetReconcileMu.Lock()
 	defer c.budgetReconcileMu.Unlock()
+	select {
+	case <-c.ctx.Done():
+		return // stopped while waiting: Stop waits for every sync, and a fetch can take its whole timeout
+	default:
+	}
 	// From here until the end, live events that touch a budget win over the list fetched next.
 	c.beginBudgetSync()
 	defer c.endBudgetSync()
