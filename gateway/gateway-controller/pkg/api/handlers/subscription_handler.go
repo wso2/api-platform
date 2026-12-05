@@ -376,27 +376,39 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	if cfg.Kind == string(api.RestAPIKindRestApi) {
-		if restAPI, ok := cfg.Configuration.(api.RestAPI); ok {
-			if restAPI.Spec.SubscriptionPlans != nil && len(*restAPI.Spec.SubscriptionPlans) > 0 {
-				enabled := false
-				for _, name := range *restAPI.Spec.SubscriptionPlans {
-					if strings.EqualFold(name, plan.PlanName) {
-						enabled = true
-						break
-					}
-				}
-				if !enabled {
-					httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-						Status:  "error",
-						Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
-					})
-					return false
-				}
+	if plans := apiSubscriptionPlans(cfg); len(plans) > 0 {
+		enabled := false
+		for _, name := range plans {
+			if strings.EqualFold(name, plan.PlanName) {
+				enabled = true
+				break
 			}
+		}
+		if !enabled {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+				Status:  "error",
+				Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
+			})
+			return false
 		}
 	}
 	return true
+}
+
+// apiSubscriptionPlans returns the subscription plans an API restricts its subscriptions to,
+// for the kinds that declare spec.subscriptionPlans. Empty means any active plan.
+func apiSubscriptionPlans(cfg *models.StoredConfig) []string {
+	var plans *[]string
+	switch c := cfg.Configuration.(type) {
+	case api.RestAPI:
+		plans = c.Spec.SubscriptionPlans
+	case api.SoapAPI:
+		plans = c.Spec.SubscriptionPlans
+	}
+	if plans == nil {
+		return nil
+	}
+	return *plans
 }
 
 // bindSubscriptionUpdateBody binds the update body into req and reports whether subscriptionPlanId

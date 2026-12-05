@@ -134,6 +134,10 @@ func (pv *PolicyValidator) ValidateSoapAPIPolicies(apiConfig *api.SoapAPI) []Val
 	if apiConfig.Spec.Policies != nil {
 		for i, policy := range *apiConfig.Spec.Policies {
 			fieldPath := fmt.Sprintf("spec.policies[%d]", i)
+			if err, refused := refuseSystemPolicy(policy.Name, fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
 			if err, refused := refuseMtlsAuthOutsideRestAPI(policy.Name, fieldPath); refused {
 				errors = append(errors, err)
 				continue
@@ -148,6 +152,10 @@ func (pv *PolicyValidator) ValidateSoapAPIPolicies(apiConfig *api.SoapAPI) []Val
 	if apiConfig.Spec.FaultPolicies != nil {
 		for i, policy := range *apiConfig.Spec.FaultPolicies {
 			fieldPath := fmt.Sprintf("spec.faultPolicies[%d]", i)
+			if err, refused := refuseSystemPolicy(policy.Name, fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
 			if err, refused := refuseMtlsAuthOutsideRestAPI(policy.Name, fieldPath); refused {
 				errors = append(errors, err)
 				continue
@@ -158,6 +166,24 @@ func (pv *PolicyValidator) ValidateSoapAPIPolicies(apiConfig *api.SoapAPI) []Val
 	}
 
 	return errors
+}
+
+// systemPolicyPrefix names the gateway's own system policies (wso2_apip_sys_soap,
+// wso2_apip_sys_analytics, ...), which the gateway attaches itself.
+const systemPolicyPrefix = "wso2_apip_sys_"
+
+// refuseSystemPolicy reports the validation error for a system policy an API author
+// attached. The SOAP system policy, for one, takes the gateway path and upstream it
+// advertises as parameters; an author-chosen instance could publish a WSDL that sends
+// clients to another host.
+func refuseSystemPolicy(policyName, fieldPath string) (ValidationError, bool) {
+	if !strings.HasPrefix(policyName, systemPolicyPrefix) {
+		return ValidationError{}, false
+	}
+	return ValidationError{
+		Field:   fieldPath,
+		Message: "system policies are attached by the gateway and cannot be declared on an API",
+	}, true
 }
 
 // ValidateRestAPIPolicies validates all policies in a REST API configuration

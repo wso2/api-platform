@@ -335,3 +335,25 @@ func TestSoapSystemPolicyLiterals(t *testing.T) {
 	assert.Equal(t, "vhost", constants.SOAP_POLICY_PARAM_VHOST)
 	assert.Equal(t, "maxResponseBytes", constants.SOAP_POLICY_PARAM_MAX_BYTES)
 }
+
+// The analytics system policy skips body processing only for kinds it knows don't need the
+// body, and buffers it when api_kind is missing. Every SOAP route must carry the kind.
+func TestSoapAPITransformer_AnalyticsPolicyGetsAPIKind(t *testing.T) {
+	sysCfg := &config.Config{Analytics: config.AnalyticsConfig{Enabled: true}}
+	transformer := NewSoapAPITransformer(testRouterCfg(), sysCfg, soapDefs(nil))
+	rdc, err := transformer.Transform(makeSoapAPIStoredConfig(ptrStr("http://sandbox-service:8080/sb/StockQuote"), nil))
+	require.NoError(t, err)
+	require.Len(t, rdc.PolicyChains, 4)
+
+	for routeKey, chain := range rdc.PolicyChains {
+		var found bool
+		for _, p := range chain.Policies {
+			if p.Name != constants.ANALYTICS_SYSTEM_POLICY_NAME {
+				continue
+			}
+			found = true
+			assert.Equal(t, "SoapApi", p.Params["api_kind"], "route %s", routeKey)
+		}
+		assert.True(t, found, "route %s has no analytics system policy", routeKey)
+	}
+}
