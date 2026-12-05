@@ -14,3 +14,13 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: IF COL_LENGTH(...) IS NULL, IF OBJECT_ID(...) IS NULL.
+
+-- Budgets (artifacts row of kind 'Budget').
+IF OBJECT_ID(N'dbo.budgets', N'U') IS NULL
+CREATE TABLE dbo.budgets (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

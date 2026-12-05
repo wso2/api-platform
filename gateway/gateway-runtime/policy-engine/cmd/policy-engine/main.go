@@ -33,15 +33,19 @@ import (
 	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/admin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/counters"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/health"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
@@ -53,6 +57,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/tracing"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/utils"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/xdsclient"
+	sdkcounters "github.com/wso2/api-platform/sdk/core/counters"
 	"github.com/wso2/api-platform/sdk/core/signing"
 	sdkutils "github.com/wso2/api-platform/sdk/core/utils"
 )
@@ -255,6 +260,11 @@ func main() {
 			slog.ErrorContext(ctx, "Error: -xds-server flag is required when config mode is 'xds'")
 			os.Exit(1)
 		}
+		// The shared counter service policies use through sdk/core/counters, synced once
+		// a policy uses a counter (with Redis when set up, otherwise with the
+		// gateway-controller on the policy server connection); until then the engine does
+		// not connect.
+		startCounterSync(ctx, cfg, *xdsServerAddr)
 		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to initialize xDS client", "error", err)
@@ -540,7 +550,58 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 	slog.InfoContext(ctx, "Initializing xDS client",
 		"server", serverAddr)
 
-	xdsConfig := &xdsclient.Config{
+	xdsConfig := xdsClientConfig(cfg, serverAddr)
+
+	client, err := xdsclient.NewClient(xdsConfig, k, reg, resolvers)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create xDS client: %w", err)
+	}
+
+	if err := client.Start(); err != nil {
+		return nil, fmt.Errorf("failed to start xDS client: %w", err)
+	}
+
+	return client, nil
+}
+
+// startCounterSync installs the shared counter service and syncs it in the background
+// until ctx is done.
+func startCounterSync(ctx context.Context, cfg *config.Config, serverAddr string) {
+	service := counters.NewService(uuid.NewString(), cfg.Counters.IdleTimeout)
+	sdkcounters.Install(service)
+	go newCounterSyncer(cfg, service, serverAddr).Run(ctx)
+}
+
+// newCounterSyncer builds what syncs service: with Redis when [counters.redis] is enabled,
+// otherwise over a stream to the gateway-controller. The stream goes to the xDS server,
+// with its timeouts, reconnect delays and TLS identity.
+func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr string) *counters.Syncer {
+	xdsConfig := xdsClientConfig(cfg, serverAddr)
+	syncer := &counters.Syncer{
+		Service:       service,
+		ServerAddress: serverAddr,
+		Credentials: func() (credentials.TransportCredentials, error) {
+			return xdsclient.TransportCredentials(xdsConfig)
+		},
+		Interval:       cfg.Counters.Sync.Interval,
+		ConnectTimeout: xdsConfig.ConnectTimeout,
+		Timeout:        xdsConfig.RequestTimeout,
+		InitialBackoff: xdsConfig.InitialReconnectDelay,
+		MaxBackoff:     min(xdsConfig.MaxReconnectDelay, config.MaxCountersSyncReconnectDelay),
+		Logger:         slog.Default(),
+	}
+	if redis := cfg.Counters.Redis; redis.Enabled {
+		syncer.RedisRetry = redis.Retry
+		syncer.Redis = func(context.Context) (counters.RedisStore, error) {
+			return counterstore.NewRedis(redis, cfg.Counters.Retention)
+		}
+	}
+	return syncer
+}
+
+// xdsClientConfig is the connection to the gateway-controller's policy server.
+func xdsClientConfig(cfg *config.Config, serverAddr string) *xdsclient.Config {
+	return &xdsclient.Config{
 		ServerAddress:         serverAddr,
 		ConnectTimeout:        cfg.PolicyEngine.XDS.ConnectTimeout,
 		RequestTimeout:        cfg.PolicyEngine.XDS.RequestTimeout,
@@ -555,17 +616,6 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 		TLSCiphers:            cfg.PolicyEngine.XDS.TLS.Ciphers,
 		TLSEcdhCurves:         cfg.PolicyEngine.XDS.TLS.EcdhCurves,
 	}
-
-	client, err := xdsclient.NewClient(xdsConfig, k, reg, resolvers)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create xDS client: %w", err)
-	}
-
-	if err := client.Start(); err != nil {
-		return nil, fmt.Errorf("failed to start xDS client: %w", err)
-	}
-
-	return client, nil
 }
 
 // initializeFileConfig loads policy chains from a static YAML file

@@ -430,6 +430,14 @@ func (t *Translator) createRouteConfigResource(
 		"vhost":        route.Vhost,
 		"path":         route.OperationPath,
 	}
+	// Present only when the artifact carries the annotation, so a route without one is
+	// emitted exactly as before.
+	if rdc.Metadata.AgentID != "" {
+		metadataMap["agent_id"] = rdc.Metadata.AgentID
+	}
+	if rdc.Metadata.EnvironmentID != "" {
+		metadataMap["environment_id"] = rdc.Metadata.EnvironmentID
+	}
 	if rdc.Metadata.LLM != nil {
 		metadataMap["template_handle"] = rdc.Metadata.LLM.TemplateHandle
 		metadataMap["provider_name"] = rdc.Metadata.LLM.ProviderName

@@ -14,3 +14,12 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: ADD COLUMN IF NOT EXISTS, CREATE ... IF NOT EXISTS.
+
+-- Budgets (artifacts row of kind 'Budget').
+CREATE TABLE IF NOT EXISTS budgets (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

@@ -42,6 +42,7 @@ import (
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/wso2/api-platform/common/redact"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
@@ -54,6 +55,12 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
+
+// redactedForLog writes a response for the debug log with the sensitive values masked: a
+// header a policy sets can carry one (the budget policy's admitted token).
+func (s *ExternalProcessorServer) redactedForLog(resp *extprocv3.ProcessingResponse) string {
+	return redact.Redact(prototext.Format(resp), s.kernel.GetSensitiveValues())
+}
 
 // ExternalProcessorServer implements the Envoy external processor service
 // T059: ExternalProcessorServer gRPC service struct
@@ -492,7 +499,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(parentSpan, failureOutcome)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
 			}
 			return resp, nil
 		}
@@ -503,7 +510,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			resp := pendingResolutionResponse((*execCtx).pending.prepared.Requirements)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
 			}
 			return resp, nil
 		}
@@ -590,7 +597,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
 		}
 		return resp, err
 
@@ -659,7 +666,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", s.redactedForLog(resp))
 		}
 		return resp, err
 
@@ -717,7 +724,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", s.redactedForLog(resp))
 		}
 		return resp, err
 
@@ -780,7 +787,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", s.redactedForLog(resp))
 		}
 		return resp, err
 
@@ -1139,6 +1146,8 @@ type RouteMetadata struct {
 	TemplateHandle          string
 	ProviderName            string
 	ProjectID               string
+	AgentID                 string
+	EnvironmentID           string
 	DefaultUpstreamCluster  string            // Default cluster for dynamic cluster routing
 	UpstreamBasePath        string            // Base path for the upstream (e.g., /anything)
 	UpstreamDefinitionPaths map[string]string // Maps upstream definition names to their URL base paths

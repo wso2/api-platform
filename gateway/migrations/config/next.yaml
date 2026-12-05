@@ -102,6 +102,94 @@ spec:
           action: |
             none - both false, as before: upstream certificates are verified. Turning
             either on disables that for every outbound call the policy engine makes.
+        - keys:
+            - key: ai_cost_management.tracking.enabled
+              type: boolean
+              default: false
+            - key: ai_cost_management.budgets.enabled
+              type: boolean
+              default: false
+          action: |
+            none - both off: LLM routes stay as configured and nothing is counted. To
+            turn on cost tracking, budgets or both:
+
+              [ai_cost_management.tracking]
+              enabled = true
+
+              [ai_cost_management.budgets]
+              enabled = true
+
+            The gateway-controller then reads the LLM pricing file too, to post it to the
+            control plane: mount it there as well as in the gateway runtime.
+
+            Helm: gateway.config.ai_cost_management. The chart mounts the pricing file
+            into both.
+        - keys:
+            - key: counters.retention
+              type: duration
+              default: '"960h"'
+            - key: counters.idle_timeout
+              type: duration
+              default: '"10m"'
+            - key: counters.sync.interval
+              type: duration
+              default: '"1s"'
+          action: >
+            none - used only once budgets or cost tracking is on. retention is how long a
+            counter is kept after its last add, idle_timeout how long a policy engine
+            keeps syncing a counter it no longer uses, and sync.interval how often it
+            syncs.
+        - keys:
+            - key: counters.redis.enabled
+              type: boolean
+              default: false
+            - key: counters.redis.address
+              type: string
+              default: '"localhost:6379"'
+            - key: counters.redis.username
+              type: string
+              default: '""'
+            - key: counters.redis.password
+              type: string
+              default: '""'
+            - key: counters.redis.db
+              type: int
+              default: 0
+            - key: counters.redis.key_prefix
+              type: string
+              default: '"{apip}:"'
+            - key: counters.redis.tls
+              type: boolean
+              default: false
+            - key: counters.redis.dial_timeout
+              type: duration
+              default: '"5s"'
+            - key: counters.redis.changed_retention
+              type: duration
+              default: '"1h"'
+            - key: counters.redis.retry_config.initial_duration
+              type: duration
+              default: '"1s"'
+            - key: counters.redis.retry_config.progression_factor
+              type: float
+              default: 2
+            - key: counters.redis.retry_config.max_duration
+              type: duration
+              default: '"30s"'
+          action: |
+            none - Redis is off: counters live in the gateway-controller's memory, shared
+            by its own policy engines and lost when it restarts. To keep them and share
+            them between gateways:
+
+              [counters.redis]
+              enabled = true
+              address = "redis:6379"
+
+            Keep Redis persistence on and eviction off, and give the gateways of each
+            organization their own Redis or key_prefix.
+
+            Helm: gateway.config.counters.redis, with the password from
+            gateway.controller.redis.passwordSecretRef.
 
     # Keys that moved to a new name.
     renamed:

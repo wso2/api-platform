@@ -1011,6 +1011,80 @@ max_payload_bytes = 262144
 max_body_bytes = 16777216
 
 # =============================================================================
+# AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
+# =============================================================================
+# Budget spend and AI cost are counted in the shared counters ([counters]). Their totals
+# go to the control plane about every second, and in full on every (re)connect; it keeps
+# the highest total of each source and adds the sources up. With Redis the totals are kept
+# there; without it only in the gateway-controller's memory, so a crash loses what was not
+# sent. Without a control plane token, nothing is sent.
+[ai_cost_management.tracking]
+# Collect and report LLM costs to the control plane, independently of budget enforcement:
+# every LLM request's cost is counted per month and per project, agent, API key, user,
+# provider and model. This places the budget system policy (and llm-cost) on every LLM
+# route. Off (the default), nothing is counted.
+enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_TRACKING_ENABLED" "false" }}'
+
+[ai_cost_management.budgets]
+# Enable budget enforcement, gateway budget APIs, and synchronization with the control
+# plane: LLM provider routes and single-provider LLM proxy routes carry the budget system
+# policy. Off (the default), none of this runs and LLM routes stay exactly as configured.
+enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED" "false" }}'
+
+# =============================================================================
+# SHARED COUNTERS CONFIGURATION
+# =============================================================================
+[counters]
+# Counters any policy can use (sdk/core/counters); budgets keep their spend in them and
+# cost tracking its AI cost. A policy engine syncs them once a policy uses one: with Redis
+# when [counters.redis] is enabled, otherwise through the gateway-controller.
+# How long a counter is kept after its last add.
+retention = "960h"
+# How long a counter keeps being synced after a policy engine last used it. Longer keeps
+# totals fresh across pauses in traffic; shorter means fewer reads (policy engine).
+idle_timeout = "10m"
+
+# Without Redis, the sync goes over a stream to the gateway-controller on the xDS server,
+# with the timeouts, reconnect delays (at most 5m) and TLS identity of [policy_engine.xds]
+# above (policy engine).
+[counters.sync]
+# How often spend is reported and totals are read. Shorter means other gateways see spend
+# sooner, so a budget is overspent less, at the cost of more requests to Redis or the
+# controller.
+interval = "1s"
+
+[counters.redis]
+# Without Redis the counters live in the gateway-controller's memory: shared only by its
+# own policy engines and lost on restart. With Redis (or Valkey) every gateway sharing it
+# sees the same totals; keep persistence on and eviction off. Policy engines and
+# gateway-controllers both connect. Give each organization its own key_prefix, or the same
+# budget key adds up across them; the braces keep every key in one Redis Cluster slot.
+enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
+address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
+username = '{{ env "APIP_GW_COUNTERS_REDIS_USERNAME" "" }}'
+password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
+db = 0
+key_prefix = "{apip}:"
+tls = false
+dial_timeout = "5s"
+# How long the list of changed counters is kept when no gateway-controller reads it, so it
+# cannot grow without end; at least 1m. The counters stay, and a gateway-controller sends
+# them all when it connects to the control plane.
+changed_retention = "1h"
+
+# Reconnect while Redis cannot be reached, at start or later. Meanwhile each policy engine
+# keeps what it counts and adds it once Redis is back; a restart loses it, and an engine
+# starting then counts budgets from zero. The wait starts at initial_duration and is
+# multiplied by progression_factor after every attempt, up to max_duration.
+[counters.redis.retry_config]
+# Wait before the first attempt
+initial_duration = "1s"
+# Factor the wait is multiplied by after each attempt (1 = constant wait)
+progression_factor = 2
+# Longest wait between attempts
+max_duration = "30s"
+
+# =============================================================================
 # ANALYTICS CONFIGURATION (consumer — enabling it activates the collector)
 # =============================================================================
 [analytics]
@@ -1435,6 +1509,10 @@ insecure_skip_verify = false
 # POLICY CONFIGURATIONS
 # =============================================================================
 
+# The gateway-controller reads this same file too: when [ai_cost_management.tracking] or
+# [ai_cost_management.budgets] is on, it posts the file, unchanged, to the control plane each
+# time it connects (so after every start), for the console's Pricing page. Mount the file
+# into both the gateway-controller and the gateway-runtime.
 [policy_configurations.llm_cost_v1]
 pricing_file = "/etc/policy-engine/llm-pricing/model_prices.json"
 
