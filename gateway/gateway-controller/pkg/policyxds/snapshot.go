@@ -434,6 +434,10 @@ func (t *Translator) createRouteConfigResource(
 		metadataMap["template_handle"] = rdc.Metadata.LLM.TemplateHandle
 		metadataMap["provider_name"] = rdc.Metadata.LLM.ProviderName
 	}
+	// Omitted when empty, so a gateway with no tracing.span_annotations sends what it did before.
+	if len(rdc.Metadata.Annotations) > 0 {
+		metadataMap["annotations"] = rdc.Metadata.Annotations
+	}
 
 	data := map[string]interface{}{
 		"route_key": routeKey,

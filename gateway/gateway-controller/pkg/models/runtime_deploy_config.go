@@ -54,6 +54,8 @@ type Metadata struct {
 	DisplayName string
 	ProjectID   string
 	LLM         *LLMMetadata // nil for non-LLM kinds
+	// Annotations holds the deployed definition's annotations listed in tracing.span_annotations; nil when none.
+	Annotations map[string]string
 }
 
 // LLMMetadata carries LLM-specific metadata for provider/proxy scenarios.

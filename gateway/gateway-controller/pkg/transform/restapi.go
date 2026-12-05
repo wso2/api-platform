@@ -83,6 +83,38 @@ func extractProjectID(cfg *models.StoredConfig) string {
 	return ""
 }
 
+// extractSpanAnnotations returns the deployed definition's annotations whose keys are
+// listed in tracing.span_annotations, or nil when none are listed or present.
+func extractSpanAnnotations(cfg *models.StoredConfig, systemConfig *config.Config) map[string]string {
+	if systemConfig == nil || len(systemConfig.TracingConfig.SpanAnnotations) == 0 {
+		return nil
+	}
+	// A derived kind reads the definition the user deployed: the derived RestAPI of
+	// an MCP proxy does not keep its annotations.
+	annotations := cfg.GetAnnotations()
+	switch src := cfg.SourceConfiguration.(type) {
+	case api.LLMProviderConfiguration:
+		annotations = src.Metadata.Annotations
+	case api.LLMProxyConfiguration:
+		annotations = src.Metadata.Annotations
+	case api.MCPProxyConfiguration:
+		annotations = src.Metadata.Annotations
+	}
+	if annotations == nil {
+		return nil
+	}
+	var carried map[string]string
+	for _, key := range systemConfig.TracingConfig.SpanAnnotations {
+		if value, ok := (*annotations)[key]; ok {
+			if carried == nil {
+				carried = make(map[string]string)
+			}
+			carried[key] = value
+		}
+	}
+	return carried
+}
+
 func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployConfig, error) {
 	restCfg, ok := cfg.Configuration.(api.RestAPI)
 	if !ok {
@@ -100,6 +132,7 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			Version:     apiData.Version,
 			DisplayName: apiData.DisplayName,
 			ProjectID:   projectID,
+			Annotations: extractSpanAnnotations(cfg, t.systemConfig),
 		},
 		Context:             strings.ReplaceAll(apiData.Context, "$version", apiData.Version),
 		PolicyChainResolver: "route-key",

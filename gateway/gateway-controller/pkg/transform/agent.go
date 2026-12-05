@@ -200,6 +200,7 @@ func (t *AgentTransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeD
 			Version:     spec.Version,
 			DisplayName: spec.DisplayName,
 			ProjectID:   extractProjectID(cfg),
+			Annotations: extractSpanAnnotations(cfg, t.systemConfig),
 		},
 		Context: agentContext,
 		// The RDC-level default covers the routes that are not A2A operations:

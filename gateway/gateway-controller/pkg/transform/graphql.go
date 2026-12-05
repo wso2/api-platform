@@ -78,6 +78,7 @@ func (t *GraphQLAPITransformer) Transform(cfg *models.StoredConfig) (*models.Run
 			Version:     apiData.Version,
 			DisplayName: apiData.DisplayName,
 			ProjectID:   projectID,
+			Annotations: extractSpanAnnotations(cfg, t.systemConfig),
 		},
 		Context:             strings.ReplaceAll(apiData.Context, "$version", apiData.Version),
 		PolicyChainResolver: "route-key",

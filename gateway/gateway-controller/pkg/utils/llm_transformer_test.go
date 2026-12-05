@@ -184,7 +184,10 @@ func TestLLMProviderTransformer_TransformProxy_ReadsProviderAndTemplateFromDB(t 
 	proxy := &api.LLMProxyConfiguration{
 		ApiVersion: api.LLMProxyConfigurationApiVersionGatewayApiPlatformWso2Comv1,
 		Kind:       api.LLMProxyConfigurationKindLlmProxy,
-		Metadata:   api.Metadata{Name: "db-proxy"},
+		Metadata: api.Metadata{
+			Name:        "db-proxy",
+			Annotations: &map[string]string{"agent-manager/agent-uid": "a-1"},
+		},
 		Spec: api.LLMProxyConfigData{
 			DisplayName: "db-proxy",
 			Version:     "v1.0",
@@ -198,6 +201,8 @@ func TestLLMProviderTransformer_TransformProxy_ReadsProviderAndTemplateFromDB(t 
 	require.NoError(t, err)
 	require.NotNil(t, result.Spec.Upstream.Main.Url)
 	assert.Equal(t, "http://127.0.0.1:8080/db-provider", *result.Spec.Upstream.Main.Url)
+	// The derived RestAPI keeps the proxy's annotations, which the policy engine's route metadata is built from.
+	assert.Equal(t, proxy.Metadata.Annotations, result.Metadata.Annotations)
 
 	// Every generated proxy operation must carry the internal loopback marker (unconditional),
 	// so the provider hop's analytics event can be dropped from Moesif.
