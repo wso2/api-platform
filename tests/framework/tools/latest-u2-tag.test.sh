@@ -50,6 +50,14 @@ case "$url" in
 	*) exit 22 ;;
 esac
 : >"$header_file"
+if [ -n "${FAKE_BAD_SECOND_PAGE:-}" ]; then
+	# Page one carries only the first tag and links to page two, which is truncated JSON.
+	case "$url" in
+		*last=*) printf '{"name":"fake","tags":['; exit 0 ;;
+	esac
+	printf 'link: <%s&last=a>; rel="next"\r\n' "/${url#https://*/}" >"$header_file"
+	tags="${tags%% *}"
+fi
 printf '{"name":"fake","tags":['
 sep=""
 for t in $tags; do
@@ -132,6 +140,10 @@ check "probing finds nothing when only GA exists" none 1.2.0 \
 # A registry that blocks the tag listing falls back to probing.
 check "a blocked tag listing falls back to probing" 1.2.0.7 1.2.0 \
 	"1.2.0.3 1.2.0.7" "1.2.0.3 1.2.0.7" "1.2.0.3 1.2.0.7" FAKE_LISTING_BLOCKED=1
+
+# A tag page that cannot be read must not leave a partial list behind: page one holds only 1.2.0.3.
+check "an unreadable later tag page falls back to probing" 1.2.0.7 1.2.0 \
+	"1.2.0.3 1.2.0.7" "1.2.0.3 1.2.0.7" "1.2.0.3 1.2.0.7" FAKE_BAD_SECOND_PAGE=1
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures check(s) failed" >&2

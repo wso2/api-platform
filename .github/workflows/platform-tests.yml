@@ -148,17 +148,19 @@ jobs:
           echo "gateway_migrations=$gateway_migrations" >> "$GITHUB_OUTPUT"
           echo "backend=$backend ui=$ui ui_unit=$ui_unit cloud=$cloud gateway_migrations=$gateway_migrations"
 
-      # Legs: the source-built Gateway, plus the latest U2 of the 1.2.0 release. Fork PRs get no
-      # secrets, so they run the source-built leg only.
+      # Legs: the source-built Gateway, plus the latest U2 of the 1.2.0 release. Fork PRs and
+      # Dependabot runs get no Actions secrets, so they run the source-built leg only.
       - name: Select the integration legs
         id: legs
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           THIS_REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
         run: |
           legs='{"leg":"gateway-latest","suite_flags":"-coverage"}'
-          if [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
+          if [ "$ACTOR" != "dependabot[bot]" ] &&
+            { [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; }; then
             u2_flags='-host=registry.wso2.com/wso2-api-platform -require-components=platform-gateway'
             legs="$legs,{\"leg\":\"gateway-1.2.0-u2\",\"release\":\"1.2.0\",\"suite_flags\":\"$u2_flags\"}"
           fi

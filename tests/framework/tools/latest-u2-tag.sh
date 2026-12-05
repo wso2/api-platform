@@ -66,7 +66,9 @@ list_tags() {
 			rm -f "$headers"
 			die "could not list the tags of ${repository}"
 		}
-		jq -r '.tags[]?' <<<"$body"
+		# This function runs under `||`, so set -e does not apply: a page that is not valid JSON
+		# must fail the listing explicitly, or the caller would take a partial list as complete.
+		jq -r '.tags[]?' <<<"$body" || { rm -f "$headers"; die "could not read the tags of ${repository}"; }
 		next="$(tr -d '\r' <"$headers" | sed -n 's/^[Ll]ink: *<\([^>]*\)>; *rel="next".*/\1/p')"
 		case "$next" in
 			"") url="" ;;
