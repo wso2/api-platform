@@ -135,15 +135,29 @@ same auth. `mtls-auth` is rejected (REST-only).
 
 ### 3.7 Deployment state and rendered policy params
 
-`spec.deploymentState` reaches the generic deploy path through
-`APIDeploymentParams.DesiredState`, set by the SOAP handlers on create and update; an
+`spec.deploymentState` is read by the generic deploy path itself (a registered
+`KindSpecDesiredState`) whenever the caller passes no `DesiredState`, so the management API and
+immutable mode treat it alike; an explicit state, the control plane's on reconnect, wins. An
 undeployed SoapApi keeps its row and its routes are withdrawn by the translator. Like a
 RestApi's, a SoapApi's policy params are stored as written and rendered on consumption, which
 leaves templated numbers and booleans as strings; `CoerceSoapAPIPolicies` restores their
 schema types in `policies` and `faultPolicies`, in the event listener and in the startup
 load.
 
-### 3.8 Storage
+### 3.8 Route ownership
+
+Two artifacts publishing the same route key (`METHOD|PATH|VHOST`) collapse to one policy chain
+while Envoy keeps both routes, so traffic could reach one API's backend under the other's
+policies. Before a SoapApi is stored, `pkg/utils/soap_routes.go` compares its keys with those of
+every other deployed artifact. Each kind's keys come from its own transformer, run on the
+rendered (and, for LLM and MCP kinds, hydrated) spec through the function main registers with
+`utils.SetArtifactRouteKeys`. A RestApi is checked against SoapApis too. The check and the write
+run under `storage.LockRoutes`: a session-level advisory lock (`pg_advisory_lock`,
+`sp_getapplock`) on PostgreSQL and SQL Server, so every replica on the database waits for it, and
+a process lock on SQLite. A sandbox on the main vhost is refused in either state, since startup
+transforms undeployed artifacts too.
+
+### 3.9 Storage
 
 `soap_apis` is a new table, a column-for-column copy of `rest_apis`. The schema files reach a
 fresh install only. A PostgreSQL or SQL Server database from an earlier release gets the table from

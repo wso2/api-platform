@@ -77,10 +77,15 @@ spec:
 A runnable sample lives at [`gateway/examples/soap-api.yaml`](../../gateway/examples/soap-api.yaml).
 
 A SOAP API's routes follow from its context and vhosts alone, so a deployment is refused
-(`409`) when another deployed SOAP API — or a REST API with a wildcard `/*` `GET` or `POST`
-operation — already serves the same context on the same vhost. An undeployed API serves no
-routes and does not count. SOAP APIs can also be loaded from files in immutable mode, like
-REST APIs.
+(`409`) when any other deployed artifact already serves a route under the same context on the
+same vhost: another SOAP API, a REST API with a wildcard `/*` `GET` or `POST` operation, or the
+catch-all routes of an LLM provider in allow-all mode, for example. Routes are compared as
+published, with templates rendered. An undeployed API serves no routes and does not count, but
+its sandbox vhost must still differ from its main one. SOAP APIs can also be loaded from files
+in immutable mode, like REST APIs, where `deploymentState: undeployed` is honoured too.
+
+Subscriptions to a SOAP API are managed through `/subscriptions` like a REST API's, naming the
+SOAP API by its ID or handle.
 
 ## How routing works
 
