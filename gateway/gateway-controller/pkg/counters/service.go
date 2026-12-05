@@ -103,7 +103,7 @@ func (s *service) count(ctx context.Context, req *counterproto.SyncRequest) *cou
 	adds, keys, unreadable := req.Parts(readBack)
 	for _, text := range unreadable {
 		// Sending it again would not help, so the rest is counted without it.
-		s.logger.Error("Counter ignored: its key cannot be read", slog.String("key", text))
+		s.logger.Error("Counter ignored: its key cannot be read", slog.Int("key_length", len(text)))
 	}
 	source, number := counterproto.SplitID(req.ID)
 	totals, err := s.store.Sync(ctx, source, number, adds, keys)
