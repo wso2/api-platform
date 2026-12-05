@@ -134,8 +134,8 @@ CREATE TABLE dbo.graphql_apis (
 );
 
 -- soap_apis, like graphql_apis, is a core kind defined directly here as a
--- one-column-identical clone of rest_apis (the guarded create also brings an
--- already-provisioned database up to date).
+-- one-column-identical clone of rest_apis. An existing database gets it from
+-- gateway/migrations/storage/next/.
 IF OBJECT_ID(N'dbo.soap_apis', N'U') IS NULL
 CREATE TABLE dbo.soap_apis (
     uuid NVARCHAR(64) NOT NULL,
