@@ -38,6 +38,7 @@ func TestTracingSendWorkloadToken_OnlyInWorkloadMode(t *testing.T) {
 	assert.Contains(t, err.Error(), "tracing.send_workload_token")
 
 	workloadMode := validConfig()
+	workloadMode.TracingConfig.Enabled = false
 	workloadMode.TracingConfig.SendWorkloadToken = true
 	cp := &workloadMode.Controller.ControlPlane
 	cp.AuthMode = ControlPlaneAuthWorkload
@@ -49,5 +50,5 @@ func TestTracingSendWorkloadToken_OnlyInWorkloadMode(t *testing.T) {
 	cp.ReconnectMax = 5 * time.Minute
 	cp.PollingInterval = 15 * time.Minute
 	cp.SyncBatchSize = 50
-	assert.NoError(t, workloadMode.Validate())
+	assert.NoError(t, workloadMode.Validate(), "the controller's own tracing may stay off")
 }

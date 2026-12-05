@@ -92,9 +92,10 @@ spec:
           action: |
             none - empty and false keep span exports as they are: system roots for TLS, and
             no authorization header. Set send_workload_token only with
-            controller.controlplane.auth_mode = "workload". Helm: the chart's [tracing] table
-            has no field for either, so set them through gateway.config_toml only when
-            gateway.config.tracing is unset.
+            controller.controlplane.auth_mode = "workload": the controller then hands its token
+            over even with its own tracing off, and the policy engine sends it when its tracing
+            is on. Helm: the chart's [tracing] table has no field for either, so set them
+            through gateway.config_toml only when gateway.config.tracing is unset.
         - keys:
             - key: policy_engine.xds.keepalive_time
               type: duration

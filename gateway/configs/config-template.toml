@@ -1536,8 +1536,9 @@ insecure = true
 # PEM CA bundle the collector's certificate must chain to, in place of the system roots.
 # Needs insecure = false.
 root_ca_file = ""
-# Send the controller's workload token as an "authorization: Bearer" header on the policy
-# engine's span exports. The controller hands it over the policy xDS link, in memory only.
+# In workload mode the controller hands its workload token to the policy engine over the
+# policy xDS link, in memory only, even with its own tracing off. With tracing on, the policy
+# engine sends it as an "authorization: Bearer" header on its span exports.
 # Needs controller.controlplane.auth_mode = "workload".
 send_workload_token = false
 service_version = "1.0.0"

@@ -44,6 +44,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/workload"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	gohttpkit "github.com/wso2/api-platform/httpkit/middleware"
@@ -714,11 +715,8 @@ func main() {
 		// Don't fail startup - gateway can run in degraded mode without control plane
 	}
 
-	// Config validation allows send_workload_token only in workload mode, so the provider is set.
 	workloadTokenCtx, workloadTokenCancel := context.WithCancel(context.Background())
-	if tokens := cpClient.WorkloadTokens(); cfg.TracingConfig.Enabled && cfg.TracingConfig.SendWorkloadToken && tokens != nil {
-		go policyXDSServer.WorkloadTokens().Run(workloadTokenCtx, tokens)
-	}
+	startWorkloadTokenPublisher(workloadTokenCtx, cfg, policyXDSServer.WorkloadTokens(), cpClient.WorkloadTokens())
 
 	// Wire the DP->CP push into the LLM/MCP deployment services so artifacts created through
 	// the service layer (notably the immutable-gateway loader, which bypasses the REST
@@ -1045,6 +1043,16 @@ func main() {
 	}
 
 	log.Info("Gateway-Controller stopped")
+}
+
+// startWorkloadTokenPublisher runs the publisher when send_workload_token is on, whatever this
+// controller's own tracing.enabled; tokens is nil outside workload mode. It reports whether it started.
+func startWorkloadTokenPublisher(ctx context.Context, cfg *config.Config, publisher *policyxds.WorkloadTokenPublisher, tokens *workload.TokenProvider) bool {
+	if !cfg.TracingConfig.SendWorkloadToken || tokens == nil {
+		return false
+	}
+	go publisher.Run(ctx, tokens)
+	return true
 }
 
 // newAuthentication builds the authentication configuration and middleware shared by the
