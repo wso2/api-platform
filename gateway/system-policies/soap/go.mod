@@ -8,7 +8,6 @@ go 1.26.11
 // side effect of adding a policy.
 require github.com/wso2/api-platform/sdk/core v0.5.0
 
-// Latest release. It sits above the v0.40.0 the policy engine resolves today, which
-// carries GO-2026-6629 (x/text/secure/precis, fixed in v0.41.0), so building this policy
-// into the engine also lifts the engine onto the fixed version.
+// Direct dependency for golang.org/x/text/encoding/charmap, which decodes WSDLs declared
+// in a single-byte code page. The engine resolves its own (higher) version.
 require golang.org/x/text v0.43.0

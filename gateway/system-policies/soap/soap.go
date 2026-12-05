@@ -127,6 +127,15 @@ func (p *SOAPSystemPolicy) OnResponseBody(
 		apiID = respCtx.APIId
 	}
 
+	// A 206 carries part of a representation (the client sent a Range header). A fragment
+	// cannot be classified as a service description or not, so an instance configured to
+	// rewrite refuses it rather than forward addresses it could not rewrite.
+	if respCtx.ResponseStatus == 206 && (p.configErr != nil || p.wsdl != nil) {
+		slog.Error("SOAP system policy: partial service description; refusing to serve it",
+			"api_id", apiID, "path", respCtx.RequestPath)
+		return unavailableResponse()
+	}
+
 	if p.configErr != nil {
 		slog.Error("SOAP system policy: invalid wsdlRewrite configuration; refusing to serve the service description",
 			"api_id", apiID, "path", respCtx.RequestPath, "error", p.configErr)
