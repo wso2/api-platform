@@ -4344,3 +4344,7 @@ func TestOpenAPI_WarningCodeEnum_CoversEveryEmittedCode(t *testing.T) {
 		}
 	}
 }
+
+func (m *MockStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error {
+	return m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}

@@ -25,6 +25,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -274,6 +275,9 @@ func (m *minimalStorage) GetGatewayOriginArtifactsForSync() ([]*models.StoredCon
 	return nil, nil
 }
 func (m *minimalStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
+	return nil
+}
+func (m *minimalStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error {
 	return nil
 }
 func (m *minimalStorage) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {

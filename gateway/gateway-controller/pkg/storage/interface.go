@@ -20,6 +20,7 @@ package storage
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
@@ -74,6 +75,9 @@ type Storage interface {
 	//
 	// Returns an error if the configuration does not exist.
 	// Implementations should ensure this operation is atomic and thread-safe.
+	//
+	// cp_sync_info and cp_artifact_id are not written by UpdateConfig; they belong to
+	// UpdateCPSyncStatus. cp_sync_status is written so an edit can mark the artifact pending.
 	UpdateConfig(cfg *models.StoredConfig) error
 
 	// UpsertConfig performs a timestamp-guarded insert-or-update of an API configuration.
@@ -136,16 +140,29 @@ type Storage interface {
 	//
 	// Used by the bottom-up sync to record sync outcomes (pending/success/failed) without
 	// reloading the full configuration. The cpArtifactID is the APIM/control-plane UUID
-	// returned by a successful import; pass an empty string when no CP UUID is known.
+	// returned by a successful import. Callers pass the known id and the full cp_sync_info JSON
+	// on failure paths too, so a failure never erases a stored id; an empty string is
+	// meant only for an artifact that was never synced.
 	// Returns ErrNotFound if the UUID does not exist.
 	UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error
+
+	// UpdateCPSyncStatusIfUnchanged is UpdateCPSyncStatus for the bottom-up sync, which works
+	// on a snapshot of the artifact. The cp_artifact_id and cp_sync_info are always written, so
+	// the APIM id is never lost, but cp_sync_status is written only when the artifact has not
+	// been edited since the snapshot (updated_at still equals expectedUpdatedAt). When it was
+	// edited, the status the edit set (pending) is kept, so the edit is synced by the next pass
+	// instead of being marked as done or as permanently failed. updated_at is not changed, so
+	// the same snapshot time stays valid for every write of one sync.
+	// Returns ErrNotFound if the UUID does not exist.
+	UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error
 
 	// GetConfigByCPArtifactID looks up a config by the APIM/Control Plane UUID
 	// assigned during bottom-up sync. Returns ErrNotFound if no match.
 	GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error)
 
 	// GetPendingBottomUpAPIs returns all RestApi artifacts with origin=gateway_api
-	// and cp_sync_status IN ('pending', 'failed').
+	// and cp_sync_status IN ('pending', 'failed'), except rows that failed with a
+	// permanent error (they are returned again after an update sets them to 'pending').
 	//
 	// Used by the bottom-up sync to determine which APIs need to be pushed to
 	// the on-prem control plane. Returns an empty slice if none are pending.

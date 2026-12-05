@@ -519,7 +519,11 @@ func (s *sqlStore) SaveConfig(cfg *models.StoredConfig) error {
 	return nil
 }
 
-// UpdateConfig updates an existing deployment configuration
+// UpdateConfig updates an existing deployment configuration.
+// cp_sync_info and cp_artifact_id are not written here: they are owned by
+// UpdateCPSyncStatus (the bottom-up sync), and writing them from a struct loaded
+// earlier could put an old APIM id back after a sync finished. cp_sync_status is
+// still written so a gateway edit can mark the artifact pending.
 func (s *sqlStore) UpdateConfig(cfg *models.StoredConfig) error {
 	startTime := time.Now()
 	table := "artifacts"
@@ -548,7 +552,7 @@ func (s *sqlStore) UpdateConfig(cfg *models.StoredConfig) error {
 		UPDATE artifacts
 		SET display_name = ?, version = ?, data_version = ?, kind = ?, handle = ?,
 			desired_state = ?, deployment_id = ?, origin = ?, updated_at = ?, deployed_at = ?,
-			cp_sync_status = ?, cp_sync_info = ?, cp_artifact_id = ?
+			cp_sync_status = ?
 		WHERE uuid = ? AND gateway_id = ?
 	`
 
@@ -585,14 +589,6 @@ func (s *sqlStore) UpdateConfig(cfg *models.StoredConfig) error {
 	if cfg.CPSyncStatus != "" {
 		updateCPSyncStatus = cfg.CPSyncStatus
 	}
-	var updateCPSyncInfo interface{}
-	if cfg.CPSyncInfo != "" {
-		updateCPSyncInfo = cfg.CPSyncInfo
-	}
-	var updateCPArtifactID interface{}
-	if cfg.CPArtifactID != "" {
-		updateCPArtifactID = cfg.CPArtifactID
-	}
 	result, err := stmt.ExecContext(
 		s.ctx,
 		cfg.DisplayName,
@@ -606,8 +602,6 @@ func (s *sqlStore) UpdateConfig(cfg *models.StoredConfig) error {
 		time.Now(),
 		updateDeployedAt,
 		updateCPSyncStatus,
-		updateCPSyncInfo,
-		updateCPArtifactID,
 		cfg.UUID,
 		s.gatewayId,
 	)
@@ -1331,8 +1325,9 @@ func scanArtifactMetadataRows(rows *sql.Rows) ([]*models.StoredConfig, error) {
 
 // UpdateCPSyncStatus updates the cp_sync_status, cp_sync_info, cp_artifact_id, and updated_at
 // fields for an artifact. Used by the bottom-up sync engine to record sync outcomes without
-// reloading the full config. Pass an empty cpArtifactID when no CP UUID is known (e.g. on
-// failure paths or pre-sync).
+// reloading the full config. Callers pass the known cpArtifactID and the full cp_sync_info
+// JSON on every outcome, failures included, so a failure never erases the stored APIM id.
+// An empty cpArtifactID is written as NULL and is meant only for an artifact never synced.
 func (s *sqlStore) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
 	query := `
 		UPDATE artifacts
@@ -1348,6 +1343,39 @@ func (s *sqlStore) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.C
 		cpArtifactIDVal = cpArtifactID
 	}
 	result, err := s.exec(query, string(status), reasonVal, cpArtifactIDVal, time.Now(), uuid, s.gatewayId)
+	if err != nil {
+		return fmt.Errorf("failed to update cp_sync_status: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: uuid=%s", ErrNotFound, uuid)
+	}
+	return nil
+}
+
+// UpdateCPSyncStatusIfUnchanged writes cp_artifact_id and cp_sync_info, and writes
+// cp_sync_status only when updated_at still equals expectedUpdatedAt (the artifact was not
+// edited since the sync took its snapshot). It is one statement, so an edit cannot slip in
+// between the check and the write. updated_at is left alone on purpose.
+func (s *sqlStore) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error {
+	query := `
+		UPDATE artifacts
+		SET cp_sync_info = ?, cp_artifact_id = ?,
+			cp_sync_status = CASE WHEN updated_at = ? THEN ? ELSE cp_sync_status END
+		WHERE uuid = ? AND gateway_id = ?
+	`
+	var reasonVal interface{}
+	if reason != "" {
+		reasonVal = reason
+	}
+	var cpArtifactIDVal interface{}
+	if cpArtifactID != "" {
+		cpArtifactIDVal = cpArtifactID
+	}
+	result, err := s.exec(query, reasonVal, cpArtifactIDVal, expectedUpdatedAt, string(status), uuid, s.gatewayId)
 	if err != nil {
 		return fmt.Errorf("failed to update cp_sync_status: %w", err)
 	}
@@ -1426,7 +1454,8 @@ func (s *sqlStore) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredC
 }
 
 // GetPendingBottomUpAPIs returns all RestApi artifacts that originated from the gateway REST API
-// and have a cp_sync_status of 'pending' or 'failed'.
+// and have a cp_sync_status of 'pending' or 'failed', except rows that failed with a
+// permanent error (those are returned again once an update sets them back to 'pending').
 // Used by the bottom-up sync to determine which APIs need to be pushed to the control plane.
 func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	query := fmt.Sprintf(`
@@ -1445,7 +1474,22 @@ func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	}
 	defer rows.Close()
 
-	return s.scanConfigRows(rows)
+	configs, err := s.scanConfigRows(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	// Rows that failed with a permanent error stay out of the pending set until the
+	// artifact is updated (an update sets the status back to 'pending'). Filtered here
+	// rather than in SQL so the query stays identical for SQLite and PostgreSQL.
+	pending := configs[:0]
+	for _, cfg := range configs {
+		if cfg.CPSyncStatus == models.CPSyncStatusFailed && models.ParseCPSyncInfo(cfg.CPSyncInfo).Permanent {
+			continue
+		}
+		pending = append(pending, cfg)
+	}
+	return pending, nil
 }
 
 // loadResourceConfig loads the configuration from the correct type table into the StoredConfig.
