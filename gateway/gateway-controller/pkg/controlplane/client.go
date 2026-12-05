@@ -166,6 +166,8 @@ type Client struct {
 	// budgetApplier stores the budgets the control plane sends; nil until SetBudgetApplier.
 	budgetApplierMu sync.RWMutex
 	budgetApplier   utils.ControlPlaneBudgetApplier
+	// budgetReconcileMu lets one budget sync run at a time (every connect starts one).
+	budgetReconcileMu sync.Mutex
 	// budgetTouched holds the IDs of the budgets live events touched while a budget sync
 	// runs (budgetSyncs counts the syncs running), so the sync leaves them as the events made them.
 	budgetSyncMu  sync.Mutex

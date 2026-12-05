@@ -139,6 +139,10 @@ func (c *Client) syncBudgets() {
 	if applier == nil {
 		return
 	}
+	// A sync that starts while another runs waits: its list may be older than what the other
+	// saved, and would delete it.
+	c.budgetReconcileMu.Lock()
+	defer c.budgetReconcileMu.Unlock()
 	// From here until the end, live events that touch a budget win over the list fetched next.
 	c.beginBudgetSync()
 	defer c.endBudgetSync()

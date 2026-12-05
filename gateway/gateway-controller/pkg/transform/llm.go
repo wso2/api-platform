@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
@@ -110,6 +111,13 @@ func (t *LLMTransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeDep
 		rdc.Metadata.LLM = llmMeta
 	}
 	rdc.SensitiveValues = cfg.SensitiveValues
+	// The admitted token in the budget policy's parameters is a secret too: the policy
+	// engine's config dump masks it.
+	if systemConfig := t.restTransformer.systemConfig; systemConfig != nil && systemConfig.AICostManagement.AnyEnabled() {
+		if _, placed := budgetPlacement(cfg); placed {
+			rdc.SensitiveValues = append(slices.Clone(cfg.SensitiveValues), budgetAdmittedToken)
+		}
+	}
 
 	return rdc, nil
 }
