@@ -83,6 +83,19 @@ spec:
           action: >
             none - false is the existing behaviour: paths match case-sensitively.
         - keys:
+            - key: tracing.root_ca_file
+              type: string
+              default: '""'
+            - key: tracing.send_workload_token
+              type: boolean
+              default: false
+          action: |
+            none - empty and false keep span exports as they are: system roots for TLS, and
+            no authorization header. Set send_workload_token only with
+            controller.controlplane.auth_mode = "workload". Helm: the chart's [tracing] table
+            has no field for either, so set them through gateway.config_toml only when
+            gateway.config.tracing is unset.
+        - keys:
             - key: policy_engine.xds.keepalive_time
               type: duration
               default: '"30s"'

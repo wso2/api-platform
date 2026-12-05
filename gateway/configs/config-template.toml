@@ -1533,6 +1533,13 @@ append_resource_path_to_backend = false
 enabled = false
 endpoint = "otel-collector:4317"
 insecure = true
+# PEM CA bundle the collector's certificate must chain to, in place of the system roots.
+# Needs insecure = false.
+root_ca_file = ""
+# Send the controller's workload token as an "authorization: Bearer" header on the policy
+# engine's span exports. The controller hands it over the policy xDS link, in memory only.
+# Needs controller.controlplane.auth_mode = "workload".
+send_workload_token = false
 service_version = "1.0.0"
 batch_timeout = "1s"
 max_export_batch_size = 512
