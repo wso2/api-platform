@@ -374,6 +374,7 @@ func (h *ResourceHandler) HandleRouteConfigUpdate(ctx context.Context, resources
 				ProjectID:      getStringFromMap(metaMap, "project_id"),
 				OperationPath:  getStringFromMap(metaMap, "path"),
 				APIId:          getStringFromMap(metaMap, "uuid"),
+				Annotations:    getStringMapFromMap(metaMap, "annotations"),
 			}
 		}
 
@@ -486,6 +487,24 @@ func getStringFromMap(m map[string]interface{}, key string) string {
 		}
 	}
 	return ""
+}
+
+// getStringMapFromMap returns the string entries of a nested map, or nil when it is absent or has none.
+func getStringMapFromMap(m map[string]interface{}, key string) map[string]string {
+	raw, ok := m[key].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			if out == nil {
+				out = make(map[string]string, len(raw))
+			}
+			out[k] = s
+		}
+	}
+	return out
 }
 
 // getInt64FromMap safely extracts an integer value from a map. protojson renders

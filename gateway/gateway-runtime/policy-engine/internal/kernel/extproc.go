@@ -457,6 +457,10 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		// Initialize execution context for this request
 		rm, outcome, denial := s.initializeExecutionContext(ctx, req, execCtx)
 		if parentSpan.IsRecording() {
+			// Set first, so an annotation sharing a key with a built-in attribute cannot replace it.
+			for key, value := range rm.Annotations {
+				parentSpan.SetAttributes(attribute.String(key, value))
+			}
 			parentSpan.SetAttributes(
 				attribute.String(constants.AttrRouteName, rm.RouteName),
 				attribute.String(constants.AttrAPIName, rm.APIName),
@@ -1139,6 +1143,7 @@ type RouteMetadata struct {
 	TemplateHandle          string
 	ProviderName            string
 	ProjectID               string
+	Annotations             map[string]string // Deployed API annotations the controller sends for the request span
 	DefaultUpstreamCluster  string            // Default cluster for dynamic cluster routing
 	UpstreamBasePath        string            // Base path for the upstream (e.g., /anything)
 	UpstreamDefinitionPaths map[string]string // Maps upstream definition names to their URL base paths
