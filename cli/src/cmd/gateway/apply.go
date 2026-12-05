@@ -145,6 +145,9 @@ func applyResource(client *gateway.Client, handler gateway.ResourceHandler, reso
 		// Create new resource
 		operation = "create"
 		endpoint := handler.CreateEndpoint()
+		if err := ensureCollectionServed(client, resource.Kind, endpoint); err != nil {
+			return err
+		}
 		resp, err = client.PostYAML(endpoint, bytes.NewReader(resource.RawYAML))
 	}
 
@@ -221,6 +224,30 @@ func applyResource(client *gateway.Client, handler gateway.ResourceHandler, reso
 		}
 	}
 
+	return nil
+}
+
+// probedCollectionKinds are the kinds a gateway release may predate. Before one is created,
+// its collection is fetched: a gateway that serves the kind answers 200 (an empty list when
+// there are none), and one that predates it answers 404, which the create would otherwise
+// report as an unexplained failure.
+var probedCollectionKinds = map[string]bool{
+	gateway.ResourceKindSoapAPI: true,
+}
+
+// ensureCollectionServed returns a clear error when the gateway predates kind.
+func ensureCollectionServed(client *gateway.Client, kind, collection string) error {
+	if !probedCollectionKinds[kind] {
+		return nil
+	}
+	resp, err := client.Get(collection)
+	if err != nil {
+		return fmt.Errorf("failed to check that the gateway supports %s: %w", kind, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("the gateway does not support %s resources (GET %s returned 404); upgrade it to a release that includes them", kind, collection)
+	}
 	return nil
 }
 
