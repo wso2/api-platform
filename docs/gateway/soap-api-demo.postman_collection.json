@@ -1,0 +1,1827 @@
+{
+  "info": {
+    "name": "WSO2 API Platform — SOAP API Demo",
+    "description": "A guided demo of SOAP API support in the WSO2 API Platform gateway, folder by folder: deploy a SOAP service as a `SoapApi`, call it with SOAP 1.1 and 1.2, see the WSDL rewritten to point at the gateway, secure it with API keys and subscriptions (rejections come back as SOAP Faults), rate-limit it, see the guardrails that refuse unsafe configurations, and undeploy and redeploy it.\n\nEvery request has a description and assertions, so the demo can be stepped through by hand or run start to finish in the Collection Runner (or `newman run`).\n\n**Prerequisites**\n- A gateway from this repository, started with `gateway/scripts/setup.sh` and `docker compose up` in `gateway/`. `mgmtUrl`, `gwUrl` and `adminUrl` default to its published ports; set `adminUser`/`adminPass` to the credentials setup printed.\n- The gateway can reach the SOAP backend. `soapBackendUrl` defaults to the public calculator service at `http://www.dneonline.com/calculator.asmx`; any SOAP 1.1/1.2 service with the same `Add`/`Multiply`/`Divide` operations works.\n\n**Folders**\n0. Setup — readiness check and reset.\n1. Deploy a SOAP API — create, get and list.\n2. Call it through the gateway — SOAP 1.1, SOAP 1.2, and a backend fault passed through.\n3. WSDL rewriting — endpoint addresses point at the gateway, following the host the client used.\n4. Secure it with API keys — SOAP 1.1 and 1.2 Faults on rejection, on the WSDL route too.\n5. Subscriptions and plans — a plan the API does not enable is refused; an unsubscribed call gets a SOAP Fault.\n6. Rate limiting — the over-limit request gets a SOAP Fault.\n7. Guardrails — a route another API already serves, a sandbox on the main vhost, and a declared system policy are refused.\n8. Undeploy and redeploy.\n9. Clean up.\n\nEach folder that changes the API replaces its policies, so the folders also run on their own after 1.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "basic",
+    "basic": [
+      {
+        "key": "username",
+        "value": "{{adminUser}}",
+        "type": "string"
+      },
+      {
+        "key": "password",
+        "value": "{{adminPass}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Setup",
+      "description": "Checks the gateway is up and clears anything an earlier run left behind.",
+      "item": [
+        {
+          "name": "Gateway is ready",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "auth": {
+              "type": "noauth"
+            },
+            "url": {
+              "raw": "{{adminUrl}}/ready",
+              "host": [
+                "{{adminUrl}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": "The controller's readiness endpoint answers 200 once it has loaded its configuration and pushed the first snapshot to the router."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('the gateway controller is ready', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reset the demo (delete the demo API if present)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Deletes the demo SOAP API, and, in the pre-request script, its subscriptions and the Gold and Silver plans, so the demo starts from scratch. A 404 means there was nothing to clean up."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Removes what an earlier run of this demo left behind: subscriptions to the demo API,",
+                  "// the Gold and Silver plans, and the demo API itself. Safe to run on a clean gateway.",
+                  "const auth = 'Basic ' + btoa(pm.variables.get('adminUser') + ':' + pm.variables.get('adminPass'));",
+                  "const mgmt = pm.variables.get('mgmtUrl');",
+                  "const call = (method, url) => new Promise((resolve) =>",
+                  "    pm.sendRequest({ url, method, header: { Authorization: auth } }, (err, res) => resolve(res)));",
+                  "",
+                  "(async () => {",
+                  "    const subs = await call('GET', mgmt + '/subscriptions?apiId=' + pm.variables.get('apiHandle'));",
+                  "    for (const s of ((subs && subs.code === 200 && subs.json().subscriptions) || [])) {",
+                  "        await call('DELETE', mgmt + '/subscriptions/' + s.id);",
+                  "    }",
+                  "    const plans = await call('GET', mgmt + '/subscription-plans');",
+                  "    for (const p of ((plans && plans.code === 200 && plans.json().subscriptionPlans) || [])) {",
+                  "        if (p.planName === 'Gold' || p.planName === 'Silver') {",
+                  "            await call('DELETE', mgmt + '/subscription-plans/' + p.id);",
+                  "        }",
+                  "    }",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('the demo API is gone', () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 2000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Deploy a SOAP API",
+      "description": "A `SoapApi` fronts a SOAP-over-HTTP service as one resource at its context: a `POST` route for SOAP calls and a `GET` route for `?wsdl`. Nothing about the SOAP operations has to be described.",
+      "item": [
+        {
+          "name": "Create the Calculator SOAP API",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis"
+              ]
+            },
+            "description": "Deploys a passthrough SOAP API in front of the calculator service. `$version` in the context resolves to `v1.0`, so clients call `{{gwUrl}}/calculator/v1.0`.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.test('the API is deployed', () => pm.expect(pm.response.json().status.state).to.eql('deployed'));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get the SOAP API",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Reads the API back. The upstream and context are as deployed; the vhosts were filled in from the gateway defaults."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the context is the one deployed', () => pm.expect(pm.response.json().spec.context).to.eql('/calculator/$version'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List SOAP APIs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis"
+              ]
+            },
+            "description": "Lists every SOAP API on the gateway; `?displayName=` and other filters narrow it."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the Calculator is listed', () => pm.expect(pm.response.json().soapApis.map(a => a.metadata.name)).to.include(pm.variables.get('apiHandle')));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Call it through the gateway",
+      "description": "SOAP 1.1 and SOAP 1.2 requests reach the backend unchanged, and its responses, faults included, come back unchanged.",
+      "item": [
+        {
+          "name": "SOAP 1.1 — Add",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "A SOAP 1.1 request: `text/xml` with a `SOAPAction` header. 7 + 5 = 12.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('7 + 5 = 12', () => pm.expect(pm.response.text()).to.include('<AddResult>12</AddResult>'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SOAP 1.2 — Multiply",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/soap+xml; charset=utf-8; action=\"http://tempuri.org/Multiply\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "A SOAP 1.2 request: `application/soap+xml`, with the action as a media-type parameter. 6 × 7 = 42.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap12:Envelope xmlns:soap12=\"http://www.w3.org/2003/05/soap-envelope\">\n  <soap12:Body>\n    <Multiply xmlns=\"http://tempuri.org/\">\n      <intA>6</intA>\n      <intB>7</intB>\n    </Multiply>\n  </soap12:Body>\n</soap12:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('6 x 7 = 42', () => pm.expect(pm.response.text()).to.include('<MultiplyResult>42</MultiplyResult>'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A backend SOAP Fault passes through",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Divide\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Dividing by zero makes the backend answer with its own SOAP Fault. The gateway forwards it as it is: status 500, `text/xml`, the backend's fault.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Divide xmlns=\"http://tempuri.org/\">\n      <intA>1</intA>\n      <intB>0</intB>\n    </Divide>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('the backend status is kept', () => pm.response.to.have.status(500));",
+                  "pm.test('the backend fault is forwarded', () => pm.expect(pm.response.text()).to.include('<soap:Fault>'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. WSDL rewriting",
+      "description": "The service description the backend serves names the backend's own address. Served through the gateway, every endpoint address points at the gateway instead, so a client generated from it (SoapUI, wsimport, svcutil) calls the gateway.",
+      "item": [
+        {
+          "name": "WSDL through the gateway",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}?wsdl",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ],
+              "query": [
+                {
+                  "key": "wsdl",
+                  "value": null
+                }
+              ]
+            },
+            "description": "`soap:address` and `soap12:address` now point at the gateway, at the URL this request used.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const wsdl = pm.response.text();",
+                  "pm.test('the endpoint addresses point at the gateway', () => pm.expect(wsdl).to.include('location=\"' + pm.variables.get('gwUrl') + pm.variables.get('apiPath') + '\"'));",
+                  "pm.test('the backend address is not exposed', () => pm.expect(wsdl).to.not.include('location=\"' + pm.variables.get('soapBackendUrl') + '\"'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "WSDL through another host name",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Host",
+                "value": "soap.example.com:8080"
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}?wsdl",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ],
+              "query": [
+                {
+                  "key": "wsdl",
+                  "value": null
+                }
+              ]
+            },
+            "description": "The addresses follow the authority the client used — here `soap.example.com:8080` — because the API is published on the wildcard vhost. With a named vhost, that name is advertised instead.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the addresses use the requested host', () => pm.expect(pm.response.text()).to.include('location=\"http://soap.example.com:8080' + pm.variables.get('apiPath') + '\"'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "The backend's own WSDL (for comparison)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "auth": {
+              "type": "noauth"
+            },
+            "url": {
+              "raw": "{{soapBackendUrl}}?wsdl",
+              "host": [
+                "{{soapBackendUrl}}"
+              ],
+              "query": [
+                {
+                  "key": "wsdl",
+                  "value": null
+                }
+              ]
+            },
+            "description": "Fetched straight from the backend: its endpoint addresses name the backend itself."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('the backend advertises itself', () => pm.expect(pm.response.text()).to.include('location=\"' + pm.variables.get('soapBackendUrl') + '\"'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Secure it with API keys",
+      "description": "Gateway policies apply to SOAP APIs unchanged. When one rejects a request, the client gets a SOAP Fault in the SOAP version it used, not JSON.",
+      "item": [
+        {
+          "name": "Require an API key",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Adds `api-key-auth`. Policies cover both routes, so the WSDL is protected too.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n  policies:\n    - name: api-key-auth\n      version: v1\n      params:\n        key: X-API-Key\n        in: header\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No key, SOAP 1.1 → SOAP 1.1 Fault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Rejected with 401 and a SOAP 1.1 Fault (`soapenv:Client`), as `text/xml`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('a SOAP 1.1 Fault', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('text/xml');",
+                  "    pm.expect(pm.response.text()).to.include('<faultcode>soapenv:Client</faultcode>');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No key, SOAP 1.2 → SOAP 1.2 Fault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/soap+xml; charset=utf-8; action=\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "The same rejection for a SOAP 1.2 request comes back as a SOAP 1.2 Fault (`env:Sender`), as `application/soap+xml`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap12:Envelope xmlns:soap12=\"http://www.w3.org/2003/05/soap-envelope\">\n  <soap12:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap12:Body>\n</soap12:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('a SOAP 1.2 Fault', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/soap+xml');",
+                  "    pm.expect(pm.response.text()).to.include('env:Sender');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No key, ?wsdl → SOAP Fault",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}?wsdl",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ],
+              "query": [
+                {
+                  "key": "wsdl",
+                  "value": null
+                }
+              ]
+            },
+            "description": "The WSDL route has the same policies.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create an API key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}/api-keys",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}",
+                "api-keys"
+              ]
+            },
+            "description": "Generates a key for the API and stores it in `{{apiKey}}`. The plaintext key is returned only here.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"demo-key\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('apiKey', pm.response.json().apiKey.apiKey);",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "With the key → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              },
+              {
+                "key": "X-API-Key",
+                "value": "{{apiKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "The same request with `X-API-Key` reaches the backend.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('7 + 5 = 12', () => pm.expect(pm.response.text()).to.include('<AddResult>12</AddResult>'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Subscriptions and plans",
+      "description": "A SOAP API can require a subscription and restrict which plans subscribers may use, like a REST API.",
+      "item": [
+        {
+          "name": "Create the Gold plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscription-plans",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscription-plans"
+              ]
+            },
+            "description": "A plan subscribers can choose. Saved as `{{goldPlanId}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"planName\": \"Gold\",\n  \"throttleLimitCount\": 1000,\n  \"throttleLimitUnit\": \"Min\",\n  \"status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('goldPlanId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create the Silver plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscription-plans",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscription-plans"
+              ]
+            },
+            "description": "A second plan, which the API will not enable. Saved as `{{silverPlanId}}`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"planName\": \"Silver\",\n  \"throttleLimitCount\": 10,\n  \"throttleLimitUnit\": \"Min\",\n  \"status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('silverPlanId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Require a Gold subscription",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Enables only the Gold plan (`subscriptionPlans`) and adds `subscription-validation`, which reads the subscription token from `Subscription-Key`.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n  subscriptionPlans:\n    - Gold\n  policies:\n    - name: subscription-validation\n      version: v1\n      params:\n        subscriptionKeyHeader: Subscription-Key\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Subscribe on Silver → refused",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscriptions",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscriptions"
+              ]
+            },
+            "description": "Silver is not one of the API's plans, so the subscription is refused. The API is named by its handle.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"apiId\": \"{{apiHandle}}\",\n  \"subscriptionToken\": \"demo-silver-token\",\n  \"subscriptionPlanId\": \"{{silverPlanId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('the plan is not enabled', () => pm.expect(pm.response.json().message).to.include('not enabled'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Subscribe on Gold",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscriptions",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscriptions"
+              ]
+            },
+            "description": "Subscribes with the token `{{subscriptionToken}}` on the Gold plan.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"apiId\": \"{{apiHandle}}\",\n  \"subscriptionToken\": \"{{subscriptionToken}}\",\n  \"subscriptionPlanId\": \"{{goldPlanId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('subscriptionId', pm.response.json().id);",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No subscription → SOAP Fault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Without a subscription token the request is rejected with 403, as a SOAP Fault.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));",
+                  "pm.test('a SOAP Fault', () => pm.expect(pm.response.text()).to.include('Subscription required'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "With the subscription token → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              },
+              {
+                "key": "Subscription-Key",
+                "value": "{{subscriptionToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "The subscribed client's token admits the request.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Rate limiting",
+      "description": "Throttling applies to SOAP traffic, and an over-limit request gets a SOAP Fault.",
+      "item": [
+        {
+          "name": "Allow 3 requests a minute",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Replaces the policies with `basic-ratelimit` at 3 requests per minute.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n  policies:\n    - name: basic-ratelimit\n      version: v1\n      params:\n        limits:\n          - requests: 3\n            duration: 1m\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request 1 of 3 → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Within the limit.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>1</intA>\n      <intB>1</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request 2 of 3 → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Within the limit.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>2</intA>\n      <intB>2</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request 3 of 3 → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Within the limit.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>3</intA>\n      <intB>3</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request 4 → throttled SOAP Fault",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Over the limit: 429 with a SOAP Fault, `Message throttled out`.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>4</intA>\n      <intB>4</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('429 Too Many Requests', () => pm.response.to.have.status(429));",
+                  "pm.test('a SOAP Fault', () => pm.expect(pm.response.text()).to.include('Message throttled out'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. Guardrails",
+      "description": "Configurations the gateway cannot serve safely are refused before they are stored.",
+      "item": [
+        {
+          "name": "Another API on the same context → 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis"
+              ]
+            },
+            "description": "A second SOAP API would publish the same routes as the Calculator, and one API's traffic would run under the other's policies. Refused with 409, naming the API that owns the route.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: calculator-copy-v1.0\nspec:\n  displayName: Calculator Copy\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', () => pm.response.to.have.status(409));",
+                  "pm.test('it names the API that owns the route', () => pm.expect(pm.response.json().message).to.include(pm.variables.get('apiHandle')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sandbox on the main vhost → 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis"
+              ]
+            },
+            "description": "With a sandbox upstream, the sandbox vhost must differ from the main one, or the sandbox routes would replace the main ones.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: calculator-sandbox-v1.0\nspec:\n  displayName: Calculator Sandbox\n  version: v1.0\n  context: /calculator-sandbox/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n    sandbox:\n      url: {{soapBackendUrl}}\n  vhosts:\n    main: soap.example.com\n    sandbox: soap.example.com\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('the sandbox vhost is the problem', () => pm.expect(pm.response.json().errors[0].field).to.eql('spec.vhosts.sandbox'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Declaring a system policy → 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis"
+              ]
+            },
+            "description": "`wso2_apip_sys_*` policies are attached by the gateway itself. One declared by an API author — here the WSDL rewrite, pointed at another host — is refused.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: calculator-sys-v1.0\nspec:\n  displayName: Calculator Sys\n  version: v1.0\n  context: /calculator-sys/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n  policies:\n    - name: wso2_apip_sys_soap\n      version: v1\n      params:\n        wsdlRewrite:\n          gatewayPath: /elsewhere\n          upstreamUrl: http://other.example.com\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('system policies are refused', () => pm.expect(pm.response.json().errors[0].message).to.include('system policies'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "8. Undeploy and redeploy",
+      "description": "`deploymentState: undeployed` keeps the configuration but withdraws the routes.",
+      "item": [
+        {
+          "name": "Undeploy",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Keeps the stored API and withdraws its routes.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n  deploymentState: undeployed\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the API is undeployed', () => pm.expect(pm.response.json().status.state).to.eql('undeployed'));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Call while undeployed → 404",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "No route serves the context any more.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Redeploy",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/yaml"
+              }
+            ],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Deploys the same configuration again.",
+            "body": {
+              "mode": "raw",
+              "raw": "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SoapApi\nmetadata:\n  name: {{apiHandle}}\nspec:\n  displayName: Calculator\n  version: v1.0\n  context: /calculator/$version\n  upstream:\n    main:\n      url: {{soapBackendUrl}}\n",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the API is deployed', () => pm.expect(pm.response.json().status.state).to.eql('deployed'));",
+                  "// Give the gateway a moment to push the change to the router and policy engine.",
+                  "setTimeout(function () {}, 3000);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Call after redeploying → 200",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/xml; charset=utf-8"
+              },
+              {
+                "key": "SOAPAction",
+                "value": "\"http://tempuri.org/Add\""
+              }
+            ],
+            "url": {
+              "raw": "{{gwUrl}}{{apiPath}}",
+              "host": [
+                "{{gwUrl}}{{apiPath}}"
+              ]
+            },
+            "description": "Served again.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Add xmlns=\"http://tempuri.org/\">\n      <intA>7</intA>\n      <intB>5</intB>\n    </Add>\n  </soap:Body>\n</soap:Envelope>",
+              "options": {
+                "raw": {
+                  "language": "xml"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "9. Clean up",
+      "description": "Removes everything the demo created.",
+      "item": [
+        {
+          "name": "Delete the subscription",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscriptions/{{subscriptionId}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscriptions",
+                "{{subscriptionId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('deleted', () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete the Gold plan",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscription-plans/{{goldPlanId}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscription-plans",
+                "{{goldPlanId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('deleted', () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete the Silver plan",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/subscription-plans/{{silverPlanId}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "subscription-plans",
+                "{{silverPlanId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('deleted', () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete the SOAP API",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{mgmtUrl}}/soap-apis/{{apiHandle}}",
+              "host": [
+                "{{mgmtUrl}}"
+              ],
+              "path": [
+                "soap-apis",
+                "{{apiHandle}}"
+              ]
+            },
+            "description": "Deleting the API also revokes its API keys."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('deleted', () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "mgmtUrl",
+      "value": "http://localhost:9090/api/management/v1"
+    },
+    {
+      "key": "adminUrl",
+      "value": "http://localhost:9094/api/admin/v1"
+    },
+    {
+      "key": "gwUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "adminUser",
+      "value": "admin"
+    },
+    {
+      "key": "adminPass",
+      "value": "admin"
+    },
+    {
+      "key": "soapBackendUrl",
+      "value": "http://www.dneonline.com/calculator.asmx"
+    },
+    {
+      "key": "apiHandle",
+      "value": "calculator-v1.0"
+    },
+    {
+      "key": "apiPath",
+      "value": "/calculator/v1.0"
+    },
+    {
+      "key": "subscriptionToken",
+      "value": "demo-gold-token"
+    },
+    {
+      "key": "apiKey",
+      "value": ""
+    },
+    {
+      "key": "goldPlanId",
+      "value": ""
+    },
+    {
+      "key": "silverPlanId",
+      "value": ""
+    },
+    {
+      "key": "subscriptionId",
+      "value": ""
+    }
+  ]
+}
