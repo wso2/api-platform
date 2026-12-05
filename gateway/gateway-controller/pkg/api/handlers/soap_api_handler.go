@@ -60,17 +60,14 @@ func (s *APIServer) CreateSoapAPI(w http.ResponseWriter, r *http.Request) {
 
 	correlationID := middleware.GetCorrelationID(r)
 
-	// An unparsable body falls through to DeployAPIConfiguration, which reports it.
-	var soapConfig api.SoapAPI
-	_ = s.parser.Parse(body, r.Header.Get("Content-Type"), &soapConfig)
-
+	// spec.deploymentState is read by DeployAPIConfiguration (soapSpecDesiredState), as it
+	// is for every other path that deploys a SoapApi.
 	result, err := s.deploymentService.DeployAPIConfiguration(utils.APIDeploymentParams{
 		Data:          body,
 		ContentType:   r.Header.Get("Content-Type"),
 		Kind:          string(api.SoapAPIKindSoapApi),
 		APIID:         "", // empty to generate a new UUID
 		Origin:        models.OriginGatewayAPI,
-		DesiredState:  soapDesiredState(soapConfig),
 		CorrelationID: correlationID,
 		Logger:        log,
 	})
@@ -230,7 +227,6 @@ func (s *APIServer) UpdateSoapAPI(w http.ResponseWriter, r *http.Request, id str
 		Kind:          string(api.SoapAPIKindSoapApi),
 		APIID:         existing.UUID,
 		Origin:        existing.Origin,
-		DesiredState:  soapDesiredState(soapConfig),
 		CorrelationID: correlationID,
 		Logger:        log,
 	})
@@ -324,15 +320,6 @@ func (s *APIServer) pushDeployableSoapArtifact(result *utils.APIDeploymentResult
 	s.controlPlaneClient.SubmitArtifactPush(func() {
 		s.waitForDeploymentAndPush(cfgID, correlationID, deployedAt, log)
 	})
-}
-
-// soapDesiredState maps spec.deploymentState onto the stored desired state.
-// "undeployed" keeps the configuration but withdraws its routes.
-func soapDesiredState(cfg api.SoapAPI) models.DesiredState {
-	if cfg.Spec.DeploymentState != nil && *cfg.Spec.DeploymentState == api.SoapAPIDataDeploymentStateUndeployed {
-		return models.StateUndeployed
-	}
-	return models.StateDeployed
 }
 
 // publishSoapAPIEvent publishes a delete event to the event hub so all replicas

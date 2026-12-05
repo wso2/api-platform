@@ -418,19 +418,65 @@ func TestPolicyValidator_ValidateLLMProviderPolicies_TemplateExtractionParamsNot
 	assert.NotEmpty(t, validator.validatePolicyParams(merged, *def.Parameters, "p", nil))
 }
 
-// A system policy is attached by the gateway, never by an API author: on a SoapApi it is
-// refused in both lists, whichever one it names.
-func TestPolicyValidator_SoapAPIRefusesSystemPolicies(t *testing.T) {
+// A system policy is attached by the gateway, never by an API author: it is refused on every
+// kind, at every level a policy can be declared, whichever system policy it names.
+func TestPolicyValidator_RefusesSystemPoliciesOnEveryKind(t *testing.T) {
+	const msg = "system policies are attached by the gateway and cannot be declared on an API"
 	validator := NewPolicyValidator(ratelimitDefs(), nil)
 	soapSys := []api.Policy{{Name: "wso2_apip_sys_soap", Version: "v1"}}
 	analyticsSys := []api.Policy{{Name: "wso2_apip_sys_analytics", Version: "v1"}}
-
-	soap := &api.SoapAPI{Spec: api.SoapAPIData{Policies: &soapSys, FaultPolicies: &analyticsSys}}
-	errs := validator.ValidateSoapAPIPolicies(soap)
-	require.Len(t, errs, 2)
-	assert.Equal(t, "spec.policies[0]", errs[0].Field)
-	assert.Equal(t, "spec.faultPolicies[0]", errs[1].Field)
-	for _, err := range errs {
-		assert.Equal(t, "system policies are attached by the gateway and cannot be declared on an API", err.Message)
+	requireRefused := func(t *testing.T, errs []ValidationError, fields ...string) {
+		t.Helper()
+		require.Len(t, errs, len(fields))
+		for i, field := range fields {
+			assert.Equal(t, field, errs[i].Field)
+			assert.Equal(t, msg, errs[i].Message)
+		}
 	}
+
+	t.Run("SoapApi", func(t *testing.T) {
+		soap := &api.SoapAPI{Spec: api.SoapAPIData{Policies: &soapSys, FaultPolicies: &analyticsSys}}
+		requireRefused(t, validator.ValidateSoapAPIPolicies(soap), "spec.policies[0]", "spec.faultPolicies[0]")
+	})
+	t.Run("RestApi", func(t *testing.T) {
+		rest := &api.RestAPI{Kind: api.RestAPIKindRestApi, Spec: api.APIConfigData{
+			Policies:      &soapSys,
+			FaultPolicies: &analyticsSys,
+			Operations: []api.Operation{{
+				Method:   api.Ptr(api.OperationMethod("GET")),
+				Path:     api.Ptr("/wsdl"),
+				Policies: &soapSys,
+			}},
+		}}
+		errs := validator.ValidateRestAPIPolicies(rest)
+		require.Len(t, errs, 3)
+		for _, err := range errs {
+			assert.Equal(t, msg, err.Message, "field %s", err.Field)
+		}
+	})
+	t.Run("GraphQLApi", func(t *testing.T) {
+		gql := &api.GraphQLAPI{Spec: api.GraphQLAPIConfigData{Policies: &soapSys}}
+		requireRefused(t, validator.ValidateGraphQLAPIPolicies(gql), "spec.policies[0]")
+	})
+	t.Run("Mcp", func(t *testing.T) {
+		mcp := &api.MCPProxyConfiguration{Spec: api.MCPProxyConfigData{Policies: &soapSys}}
+		requireRefused(t, validator.ValidateMCPProxyPolicies(mcp), "spec.policies[0]")
+	})
+	t.Run("LlmProvider", func(t *testing.T) {
+		ops := []api.OperationPolicy{{Name: "wso2_apip_sys_soap", Version: "v1", Paths: []api.OperationPolicyPath{}}}
+		llm := &api.LLMProviderConfiguration{Spec: api.LLMProviderConfigData{GlobalPolicies: &soapSys, OperationPolicies: &ops}}
+		errs := validator.ValidateLLMProviderPolicies(llm)
+		require.Len(t, errs, 2)
+		for _, err := range errs {
+			assert.Equal(t, msg, err.Message, "field %s", err.Field)
+		}
+	})
+	t.Run("an ordinary policy is still validated", func(t *testing.T) {
+		rest := &api.RestAPI{Kind: api.RestAPIKindRestApi, Spec: api.APIConfigData{
+			Policies: &[]api.Policy{{Name: "not-a-policy", Version: "v1"}},
+		}}
+		errs := validator.ValidateRestAPIPolicies(rest)
+		require.NotEmpty(t, errs)
+		assert.NotEqual(t, msg, errs[0].Message)
+	})
 }

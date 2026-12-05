@@ -60,3 +60,18 @@ func TestLoadArtifacts_AppliesSoapAPI(t *testing.T) {
 	_, ok := stored.Configuration.(api.SoapAPI)
 	assert.True(t, ok, "Configuration is %T", stored.Configuration)
 }
+
+// A SoapApi file that declares spec.deploymentState: undeployed is stored undeployed, as
+// the management API stores it, rather than being deployed.
+func TestLoadArtifacts_SoapAPIKeepsItsDeploymentState(t *testing.T) {
+	dir := t.TempDir()
+	writeArtifact(t, dir, "stockquote.yaml", soapArtifact+"  deploymentState: undeployed\n")
+
+	gw, db := newAgentOnlyGW(t, dir)
+
+	require.NoError(t, gw.LoadArtifacts(slog.New(slog.NewTextHandler(io.Discard, nil))))
+
+	stored, err := db.GetConfigByKindAndHandle(models.KindSoapApi, "stockquote-v1.0")
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+}

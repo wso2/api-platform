@@ -23,12 +23,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 )
@@ -71,13 +74,20 @@ type routeCheckHarness struct {
 	service *APIDeploymentService
 }
 
-func newRouteCheckHarness(t *testing.T) *routeCheckHarness {
-	routerCfg := &config.RouterConfig{VHosts: config.VHostsConfig{
+func routeCheckRouterConfig() *config.RouterConfig {
+	return &config.RouterConfig{VHosts: config.VHostsConfig{
 		Main:    config.VHostEntry{Default: "gw.example.com"},
 		Sandbox: config.VHostEntry{Default: "sandbox.example.com"},
 	}}
+}
+
+func newRouteCheckHarness(t *testing.T) *routeCheckHarness {
+	return newRouteCheckHarnessWithDB(t, newTestMockDB())
+}
+
+func newRouteCheckHarnessWithDB(t *testing.T, db storage.Storage) *routeCheckHarness {
 	return &routeCheckHarness{t: t, service: newTestAPIDeploymentService(
-		storage.NewConfigStore(), newTestMockDB(), nil, config.NewAPIValidator(), routerCfg)}
+		storage.NewConfigStore(), db, nil, config.NewAPIValidator(), routeCheckRouterConfig())}
 }
 
 func (h *routeCheckHarness) deploy(kind string, body []byte, apiID string, state models.DesiredState) (*APIDeploymentResult, error) {
@@ -166,4 +176,102 @@ func TestCheckSoapAPIRoutes_RefusesCollisionsWithRestAPIs(t *testing.T) {
 		_, err = h.deploy(models.KindRestApi, restRouteYAML("rest-calc-2", "/calc", "POST", "/add"), "", "")
 		require.NoError(t, err)
 	})
+}
+
+// An undeployed SoapApi publishes no routes, but it is still transformed at startup, which
+// refuses a sandbox on the main vhost; so that is refused in either state.
+func TestCheckSoapAPIRoutes_RefusesASandboxOnTheMainVhostWhenUndeployed(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	body := append(soapRouteYAML("calc-sb", "/calc", ""),
+		[]byte("    sandbox:\n      url: http://sandbox:8080/ws\n  vhosts:\n    main: soap.example.com\n    sandbox: soap.example.com\n")...)
+
+	_, err := h.deploy(models.KindSoapApi, body, "", models.StateUndeployed)
+	var listErr *ValidationErrorListError
+	require.True(t, errors.As(err, &listErr), "expected a validation error, got %v", err)
+	assert.Equal(t, "spec.vhosts.sandbox", listErr.Errors[0].Field)
+}
+
+// Routes are compared as they are published, rendered: a stored SoapApi whose context is a
+// template that renders to /calc collides with a new one whose context is /calc.
+// Real storage, which keeps only the source configuration: that is where the template stays.
+func TestCheckSoapAPIRoutes_ComparesRenderedRoutes(t *testing.T) {
+	h := newRouteCheckHarnessWithDB(t, newSQLiteRouteDB(t))
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-tpl", `'{{ lower "/CALC" }}'`, ""), "", "")
+	require.NoError(t, err)
+
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-lit", "/calc", ""), "", "")
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
+}
+
+// Routes another kind publishes are worked out by the registered ArtifactRouteKeysFunc: an
+// LLM provider in allow-all mode publishes catch-all routes a SoapApi on its context shares.
+func TestCheckSoapAPIRoutes_UsesTheArtifactRouteKeysOfOtherKinds(t *testing.T) {
+	db := newTestMockDB()
+	provider := &models.StoredConfig{
+		UUID: "0199a1b2-0000-7000-8000-00000000e001", Kind: models.KindLlmProvider, Handle: "openai",
+		DisplayName: "openai", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+	}
+	require.NoError(t, db.SaveConfig(provider))
+	SetArtifactRouteKeys(func(cfg *models.StoredConfig) (map[string]bool, error) {
+		if cfg.Kind == models.KindLlmProvider {
+			return map[string]bool{"POST|/calc/*|gw.example.com": true, "GET|/calc/*|gw.example.com": true}, nil
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { SetArtifactRouteKeys(nil) })
+	h := newRouteCheckHarnessWithDB(t, db)
+
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
+	assert.Contains(t, err.Error(), "openai")
+
+	// Positive control: another context does not collide with the provider.
+	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-b", "/other", ""), "", "")
+	require.NoError(t, err)
+}
+
+// The check and the write it guards happen under the route lock, so of two colliding
+// deployments made at the same moment exactly one is stored.
+func TestCheckSoapAPIRoutes_ConcurrentDeploymentsClaimARouteOnce(t *testing.T) {
+	db := newSQLiteRouteDB(t)
+	h := newRouteCheckHarnessWithDB(t, db)
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = h.deploy(models.KindSoapApi, soapRouteYAML(fmt.Sprintf("calc-%d", i), "/calc", ""), "", "")
+		}(i)
+	}
+	wg.Wait()
+
+	stored := 0
+	for _, err := range errs {
+		if err == nil {
+			stored++
+			continue
+		}
+		assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
+	}
+	assert.Equal(t, 1, stored)
+	all, err := db.GetAllConfigsByKind(models.KindSoapApi)
+	require.NoError(t, err)
+	assert.Len(t, all, 1)
+}
+
+// newSQLiteRouteDB is a real SQLite store, for checks that depend on what storage keeps.
+func newSQLiteRouteDB(t *testing.T) storage.Storage {
+	t.Helper()
+	metrics.Init()
+	db, err := storage.NewStorage(storage.BackendConfig{
+		Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "routes.db"), GatewayID: "test-gateway",
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
