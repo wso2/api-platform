@@ -279,7 +279,16 @@ func (s *MCPDeploymentService) DeployMCPConfiguration(params MCPDeploymentParams
 	// Save or update using timestamp-guarded upsert.
 	// affected=true means the DB row was actually inserted or updated.
 	// affected=false means a newer version already exists (stale event — no-op).
+	// The route lock and check keep an MCP proxy off routes a deployed SoapApi publishes.
+	// MCP proxies take their vhosts from the spec, not the router defaults, so no router
+	// configuration is passed.
+	releaseRoutes, err := GuardRoutes(s.db, nil, s.secretResolver, storedCfg.Kind, storedCfg, storedCfg.UUID,
+		storedCfg.DesiredState == models.StateDeployed, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		return nil, err
 	}

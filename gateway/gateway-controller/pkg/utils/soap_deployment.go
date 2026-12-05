@@ -19,13 +19,17 @@
 package utils
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"gopkg.in/yaml.v3"
 )
 
 // SoapApi is wired into DeployAPIConfiguration through the same extension points as
@@ -76,10 +80,36 @@ func parseSoapAPIDeployment(parser *config.Parser, data []byte, contentType stri
 	if err := parser.Parse(data, contentType, &soapConfig); err != nil {
 		return nil, "", "", "", fmt.Errorf("failed to unmarshal SOAP API configuration: %w", err)
 	}
+	if err := rejectUnknownSoapAPIFields(data); err != nil {
+		return nil, "", "", "", err
+	}
 	handle := soapConfig.Metadata.Name
 	kind := string(soapConfig.Kind)
 	annotationArtifactID := annotationValue(soapConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
 	return soapConfig, handle, kind, annotationArtifactID, nil
+}
+
+// rejectUnknownSoapAPIFields refuses a SoapApi body carrying a field the kind does not define.
+// A misspelt key would otherwise be dropped without a word — "deploymentSate: undeployed"
+// would publish the routes it was meant to withdraw. The body is YAML or JSON (JSON is YAML),
+// so it is read as YAML and decoded strictly through JSON. Free-form maps, such as policy
+// params, stay open, and so does anything inside a type with its own decoder (an upstream).
+func rejectUnknownSoapAPIFields(data []byte) error {
+	var generic any
+	if err := yaml.Unmarshal(data, &generic); err != nil {
+		return fmt.Errorf("failed to unmarshal SOAP API configuration: %w", err)
+	}
+	jsonBytes, err := json.Marshal(generic)
+	if err != nil {
+		return fmt.Errorf("failed to unmarshal SOAP API configuration: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(jsonBytes))
+	dec.DisallowUnknownFields()
+	var strict api.SoapAPI
+	if err := dec.Decode(&strict); err != nil {
+		return fmt.Errorf("invalid SOAP API configuration: %w", err)
+	}
+	return nil
 }
 
 // validateSoapAPIConfig is the KindConfigValidator for SoapApi.
@@ -155,10 +185,12 @@ func resolveSoapAPIVhostSentinels(cfg any, routerCfg *config.RouterConfig) (any,
 		}
 		return c, nil
 	}
-	if c.Spec.Vhosts.Main == constants.VHostGatewayDefault {
+	// An omitted or blank vhost is frozen to the default as well, so a stored SoapApi keeps
+	// its hostnames, and the routes it owns, when the router defaults later change.
+	if c.Spec.Vhosts.Main == constants.VHostGatewayDefault || strings.TrimSpace(c.Spec.Vhosts.Main) == "" {
 		c.Spec.Vhosts.Main = routerCfg.VHosts.Main.Default
 	}
-	if c.Spec.Vhosts.Sandbox != nil && *c.Spec.Vhosts.Sandbox == constants.VHostGatewayDefault {
+	if c.Spec.Vhosts.Sandbox == nil || strings.TrimSpace(*c.Spec.Vhosts.Sandbox) == "" || *c.Spec.Vhosts.Sandbox == constants.VHostGatewayDefault {
 		resolved := routerCfg.VHosts.Sandbox.Default
 		if resolved != "" {
 			c.Spec.Vhosts.Sandbox = &resolved

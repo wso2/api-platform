@@ -46,6 +46,11 @@ func hashSubscriptionToken(token string) string {
 type sqlStore struct {
 	db *sql.DB
 
+	// lockDB, when set, is the pool the route lock takes its connection from (route_lock.go):
+	// a separate one, so holding the lock never starves the work it protects of a connection
+	// from db, as it would with max_open_conns = 1.
+	lockDB *sql.DB
+
 	logger *slog.Logger
 
 	gatewayId string
@@ -3002,6 +3007,9 @@ func (s *sqlStore) Close() error {
 	// interrupted instead of blocking the underlying db.Close().
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.lockDB != nil {
+		_ = s.lockDB.Close()
 	}
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("failed to close database: %w", err)

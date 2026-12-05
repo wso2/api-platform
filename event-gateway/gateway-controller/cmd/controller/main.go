@@ -458,10 +458,6 @@ func main() {
 	// absent from this binary's role map).
 	soapTransformer := transform.NewSoapAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer, soapTransformer)
-	// The SoapApi route check compares a SOAP API's routes with those of every other deployed
-	// artifact, as in the core gateway's main.
-	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
-		policyVersionResolver, secretsService, transformerRegistry, log))
 
 	// Derived from the registry rather than hand-listed, for the same reason the
 	// gateway controller derives it: a hand-written map beside the registry's own
@@ -502,6 +498,10 @@ func main() {
 
 	policySnapshotManager := policyxds.NewSnapshotManager(log)
 	runtimeStore := storage.NewRuntimeConfigStore()
+	// The route checks compare an artifact's routes with those other deployed artifacts publish:
+	// what the runtime store serves for them, and a fresh rendering through the transformers.
+	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
+		policyVersionResolver, secretsService, transformerRegistry, runtimeStore, log))
 	policySnapshotManager.SetRuntimeStore(runtimeStore)
 	policySnapshotManager.SetConfigStore(configStore)
 
@@ -524,7 +524,10 @@ func main() {
 		envRefusedUndeployed++
 		return persistEnvRefusedUndeploy(c)
 	}
-	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
+	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry,
+		// Coercion needs only the policy definitions; the full validator is built later.
+		coreconfig.NewPolicyValidator(policyDefinitions, nil),
+		log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
 	}

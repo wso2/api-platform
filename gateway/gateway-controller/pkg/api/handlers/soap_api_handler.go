@@ -48,13 +48,8 @@ import (
 func (s *APIServer) CreateSoapAPI(w http.ResponseWriter, r *http.Request) {
 	log := middleware.GetLogger(r, s.logger)
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Error("Failed to read request body", slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-			Status:  "error",
-			Message: "Failed to read request body",
-		})
+	body, ok := s.readSoapAPIBody(w, r, log)
+	if !ok {
 		return
 	}
 
@@ -63,11 +58,14 @@ func (s *APIServer) CreateSoapAPI(w http.ResponseWriter, r *http.Request) {
 	// spec.deploymentState is read by DeployAPIConfiguration (soapSpecDesiredState), as it
 	// is for every other path that deploys a SoapApi.
 	result, err := s.deploymentService.DeployAPIConfiguration(utils.APIDeploymentParams{
-		Data:          body,
-		ContentType:   r.Header.Get("Content-Type"),
-		Kind:          string(api.SoapAPIKindSoapApi),
-		APIID:         "", // empty to generate a new UUID
-		Origin:        models.OriginGatewayAPI,
+		Data:        body,
+		ContentType: r.Header.Get("Content-Type"),
+		Kind:        string(api.SoapAPIKindSoapApi),
+		APIID:       "", // empty to generate a new UUID
+		Origin:      models.OriginGatewayAPI,
+		// A create never overwrites: an artifact-id annotation naming a stored artifact
+		// is refused rather than upserted over it.
+		CreateOnly:    true,
 		CorrelationID: correlationID,
 		Logger:        log,
 	})
@@ -165,13 +163,8 @@ func (s *APIServer) GetSoapAPIById(w http.ResponseWriter, r *http.Request, id st
 func (s *APIServer) UpdateSoapAPI(w http.ResponseWriter, r *http.Request, id string) {
 	log := middleware.GetLogger(r, s.logger)
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Error("Failed to read request body", slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-			Status:  "error",
-			Message: "Failed to read request body",
-		})
+	body, ok := s.readSoapAPIBody(w, r, log)
+	if !ok {
 		return
 	}
 
@@ -240,6 +233,13 @@ func (s *APIServer) UpdateSoapAPI(w http.ResponseWriter, r *http.Request, id str
 		}
 		if storage.IsConflictError(err) {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+				Status:  "error",
+				Message: err.Error(),
+			})
+			return
+		}
+		if isSoapAPICreateBadRequest(err) {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 				Status:  "error",
 				Message: err.Error(),
 			})
@@ -564,6 +564,34 @@ func (s *APIServer) ListSoapAPIKeys(w http.ResponseWriter, r *http.Request, id s
 // shared DeployAPIConfiguration path that CreateSoapAPI's other error mappers don't
 // recognize. SoapApi goes through the same registered-kind path as GraphQLApi, so the
 // failure classes (and their messages) are identical.
+// readSoapAPIBody reads a SOAP API create or update body, at most
+// controller.server.max_api_body_bytes of it. A larger body is refused with 413 before it is
+// held in memory; the message never states the limit.
+func (s *APIServer) readSoapAPIBody(w http.ResponseWriter, r *http.Request, log *slog.Logger) ([]byte, bool) {
+	limit := int64(1 << 20)
+	if s.systemConfig != nil && s.systemConfig.Controller.Server.MaxAPIBodyBytes > 0 {
+		limit = s.systemConfig.Controller.Server.MaxAPIBodyBytes
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			httputil.WriteJSON(w, http.StatusRequestEntityTooLarge, api.ErrorResponse{
+				Status:  "error",
+				Message: "the request body is too large",
+			})
+			return nil, false
+		}
+		log.Error("Failed to read request body", slog.Any("error", err))
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Status:  "error",
+			Message: "Failed to read request body",
+		})
+		return nil, false
+	}
+	return body, true
+}
+
 func isSoapAPICreateBadRequest(err error) bool {
 	return isGraphQLAPICreateBadRequest(err)
 }

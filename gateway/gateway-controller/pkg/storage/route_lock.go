@@ -22,7 +22,6 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
-	"sync"
 	"time"
 )
 
@@ -38,8 +37,22 @@ type RouteLocker interface {
 const routeLockTimeout = 30 * time.Second
 
 // localRouteLock is the lock for a backend with no cross-process lock (SQLite, which one
-// controller process owns), and for storage that does not implement RouteLocker.
-var localRouteLock sync.Mutex
+// controller process owns), and for storage that does not implement RouteLocker. It holds
+// one token while locked, so a wait for it can give up like the database locks do.
+var localRouteLock = make(chan struct{}, 1)
+
+// acquireLocalRouteLock waits for localRouteLock until ctx ends or routeLockTimeout elapses.
+// The release it returns must run exactly once.
+func acquireLocalRouteLock(ctx context.Context) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, routeLockTimeout)
+	defer cancel()
+	select {
+	case localRouteLock <- struct{}{}:
+		return func() { <-localRouteLock }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("failed to acquire the route lock: %w", ctx.Err())
+	}
+}
 
 // LockRoutes acquires the route lock of db: db's own when it implements RouteLocker,
 // otherwise a process-wide one. Callers hold it from the route check to the write.
@@ -47,8 +60,7 @@ func LockRoutes(ctx context.Context, db Storage) (func(), error) {
 	if locker, ok := db.(RouteLocker); ok {
 		return locker.LockRoutes(ctx)
 	}
-	localRouteLock.Lock()
-	return localRouteLock.Unlock, nil
+	return acquireLocalRouteLock(ctx)
 }
 
 // routeLockName names the lock for one gateway, so gateways that share a database do not
@@ -59,19 +71,23 @@ func (s *sqlStore) routeLockName() string {
 
 // LockRoutes implements RouteLocker. PostgreSQL and SQL Server take a session-level lock on a
 // connection held for the duration, so every replica on the database waits for it, and a
-// replica that dies releases it with its session. SQLite is owned by one process, where a
-// process-wide mutex is enough.
+// replica that dies releases it with its session. The connection comes from lockDB, a pool
+// of its own, so the queries the lock protects still get one from db. SQLite is owned by
+// one process, where a process-wide lock is enough.
 func (s *sqlStore) LockRoutes(ctx context.Context) (func(), error) {
 	switch s.backendName {
 	case "postgres", "sqlserver":
 	default:
-		localRouteLock.Lock()
-		return localRouteLock.Unlock, nil
+		return acquireLocalRouteLock(ctx)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, routeLockTimeout)
 	defer cancel()
-	conn, err := s.db.Conn(ctx)
+	pool := s.lockDB
+	if pool == nil {
+		pool = s.db
+	}
+	conn, err := pool.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get a connection for the route lock: %w", err)
 	}

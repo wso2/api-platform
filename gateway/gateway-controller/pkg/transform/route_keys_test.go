@@ -27,6 +27,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 )
 
 // NewArtifactRouteKeys returns the keys the kind's own transformer publishes, from the
@@ -36,10 +37,10 @@ func TestNewArtifactRouteKeys(t *testing.T) {
 	sysCfg := &config.Config{}
 	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
 		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
-	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, nil)
+	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, nil, nil)
 
 	t.Run("SoapApi", func(t *testing.T) {
-		keys, err := keysOf(makeSoapAPIStoredConfig(nil, nil))
+		keys, err := keysOf(makeSoapAPIStoredConfig(nil, nil), false)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]bool{
 			"POST|/stockquote/v1.0/*|main.local": true,
@@ -57,9 +58,46 @@ func TestNewArtifactRouteKeys(t *testing.T) {
 		stored := &models.StoredConfig{UUID: "rest-1", Kind: models.KindRestApi, Handle: "calc",
 			Configuration: rest, SourceConfiguration: rest, DesiredState: models.StateDeployed}
 
-		keys, err := keysOf(stored)
+		keys, err := keysOf(stored, false)
 		require.NoError(t, err)
 		assert.True(t, keys["POST|/calc/*|main.local"], "keys: %v", keys)
 		assert.Equal(t, `{{ lower "/CALC" }}`, stored.Configuration.(api.RestAPI).Spec.Context, "the stored artifact is unchanged")
 	})
+}
+
+// With live set, the routes the runtime store serves for an artifact count as well: they are
+// the committed routes, which a fresh rendering can miss or fail to produce.
+func TestNewArtifactRouteKeys_IncludesLiveRoutes(t *testing.T) {
+	routerCfg := testRouterCfg()
+	sysCfg := &config.Config{}
+	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
+		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	live := storage.NewRuntimeConfigStore()
+	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, live, nil)
+
+	stored := makeSoapAPIStoredConfig(nil, nil)
+	live.Set(storage.Key(stored.Kind, stored.Handle), &models.RuntimeDeployConfig{
+		Routes: map[string]*models.Route{"POST|/stockquote-old/*|main.local": {}},
+	})
+
+	keys, err := keysOf(stored, true)
+	require.NoError(t, err)
+	assert.True(t, keys["POST|/stockquote-old/*|main.local"], "the live route counts")
+	assert.True(t, keys["POST|/stockquote/v1.0/*|main.local"], "and so does the fresh one")
+
+	fresh, err := keysOf(stored, false)
+	require.NoError(t, err)
+	assert.False(t, fresh["POST|/stockquote-old/*|main.local"], "the candidate is worked out without live routes")
+
+	// A rendering that fails is no error while something is live.
+	broken := *stored
+	broken.Configuration = api.SoapAPI{Kind: api.SoapAPIKindSoapApi, Spec: api.SoapAPIData{Context: `{{ nosuchfunc }}`}}
+	keys, err = keysOf(&broken, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"POST|/stockquote-old/*|main.local": true}, keys)
+
+	// With nothing live, it is.
+	broken.Handle = "not-live"
+	_, err = keysOf(&broken, true)
+	require.Error(t, err)
 }
