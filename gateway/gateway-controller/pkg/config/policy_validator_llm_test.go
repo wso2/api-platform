@@ -417,3 +417,20 @@ func TestPolicyValidator_ValidateLLMProviderPolicies_TemplateExtractionParamsNot
 	def := paramDefs()["token-based-ratelimit|v1.0.0"]
 	assert.NotEmpty(t, validator.validatePolicyParams(merged, *def.Parameters, "p", nil))
 }
+
+// A system policy is attached by the gateway, never by an API author: on a SoapApi it is
+// refused in both lists, whichever one it names.
+func TestPolicyValidator_SoapAPIRefusesSystemPolicies(t *testing.T) {
+	validator := NewPolicyValidator(ratelimitDefs(), nil)
+	soapSys := []api.Policy{{Name: "wso2_apip_sys_soap", Version: "v1"}}
+	analyticsSys := []api.Policy{{Name: "wso2_apip_sys_analytics", Version: "v1"}}
+
+	soap := &api.SoapAPI{Spec: api.SoapAPIData{Policies: &soapSys, FaultPolicies: &analyticsSys}}
+	errs := validator.ValidateSoapAPIPolicies(soap)
+	require.Len(t, errs, 2)
+	assert.Equal(t, "spec.policies[0]", errs[0].Field)
+	assert.Equal(t, "spec.faultPolicies[0]", errs[1].Field)
+	for _, err := range errs {
+		assert.Equal(t, "system policies are attached by the gateway and cannot be declared on an API", err.Message)
+	}
+}

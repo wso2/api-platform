@@ -1061,6 +1061,9 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 // so the two cannot drift: a kind fetched but not filtered would have its keys reconciled
 // against an empty artifact set, and a kind filtered but not fetched would never be synced.
 // Each entry must have a path arm in utils.APIUtilsService.FetchAPIKeysByKind.
+//
+// SoapApi is not listed: platform-api serves no /soap-apis/api-keys route yet, so a fetch
+// would 404 on every connect. Add it, with its path arm, once that route exists.
 var apiKeyBulkSyncKinds = []string{
 	models.KindRestApi,
 	models.KindWebSubApi,
@@ -1069,7 +1072,6 @@ var apiKeyBulkSyncKinds = []string{
 	models.KindLlmProxy,
 	models.KindAgent,
 	models.KindGraphQLApi,
-	models.KindSoapApi,
 }
 
 // isAPIKeyBulkSyncKind reports whether kind is in apiKeyBulkSyncKinds.

@@ -576,6 +576,11 @@ func main() {
 	validator := coreconfig.NewAPIValidator()
 	policyValidator := coreconfig.NewPolicyValidator(policyDefinitions, nil)
 	validator.SetPolicyValidator(policyValidator)
+	// GraphQLApi and SoapApi self-register their config validators (see the core
+	// gateway's pkg/utils graphql_deployment.go and soap_deployment.go), which check
+	// policy references only once given a validator, as the core gateway's main does.
+	utils.SetGraphQLPolicyValidator(policyValidator)
+	utils.SetSoapPolicyValidator(policyValidator)
 
 	// Build the single shared outbound *http.Client used by every control-plane /
 	// platform-API call this process makes, built once here and injected into every

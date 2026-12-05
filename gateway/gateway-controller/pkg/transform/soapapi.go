@@ -33,14 +33,11 @@ import (
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
 
-// SoapWildcardPath is the operation path of every SOAP route. "/*" makes a SOAP API a
-// single wildcard resource under its context: all SOAP traffic for the service is
-// proxied to the backend without per-operation (SOAPAction) awareness.
-const SoapWildcardPath = "/*"
+// SoapWildcardPath is the operation path of every SOAP route (see config.SoapWildcardPath).
+const SoapWildcardPath = config.SoapWildcardPath
 
-// soapRouteMethods are the methods a SOAP API serves: POST carries SOAP envelopes and
-// GET serves ?wsdl / ?xsd retrieval from the backend.
-var soapRouteMethods = []string{"POST", "GET"}
+// soapRouteMethods are the methods a SOAP API serves (see config.SoapRouteMethods).
+var soapRouteMethods = config.SoapRouteMethods
 
 // soapDescriptionMethod is the method of the route that serves the service description,
 // and so the one the WSDL rewrite is attached to.
@@ -103,16 +100,7 @@ func (t *SoapAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	}
 
 	// Effective vhosts (fall back to the gateway defaults when not specified).
-	mainVhost := t.routerConfig.VHosts.Main.Default
-	sandboxVhost := t.routerConfig.VHosts.Sandbox.Default
-	if apiData.Vhosts != nil {
-		if strings.TrimSpace(apiData.Vhosts.Main) != "" {
-			mainVhost = apiData.Vhosts.Main
-		}
-		if apiData.Vhosts.Sandbox != nil && strings.TrimSpace(*apiData.Vhosts.Sandbox) != "" {
-			sandboxVhost = *apiData.Vhosts.Sandbox
-		}
-	}
+	mainVhost, sandboxVhost, hasSandbox := config.SoapAPIVhosts(apiData, t.routerConfig.VHosts)
 
 	// The API-level chain is the whole chain of every SOAP route: there are no
 	// operations to carry operation-level policies.
@@ -120,7 +108,13 @@ func (t *SoapAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	if err != nil {
 		return nil, err
 	}
-	injected := utils.InjectSystemPolicies(apiPolicies, t.systemConfig, nil)
+	// api_kind lets the analytics system policy skip body processing when request/response
+	// body capture is off, as for a RestApi (see transform/restapi.go). Without it the policy
+	// fails safe and buffers every SOAP request. SOAP analytics read nothing from the bodies.
+	systemPolicyProps := map[string]any{
+		utils.SharedParamsKey: map[string]interface{}{"api_kind": cfg.Kind},
+	}
+	injected := utils.InjectSystemPolicies(apiPolicies, t.systemConfig, systemPolicyProps)
 	// The fault chain is the API's fault policies followed by the fault-path system
 	// policies, built the same way as a RestApi operation's (see RestAPITransformer.Transform).
 	// As with the API-level chain, an unresolvable fault policy fails the transform
@@ -145,8 +139,6 @@ func (t *SoapAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 
 	// Sandbox is active when a sandbox upstream is configured (SoapApi only supports a
 	// direct url — see validateSoapAPIConfig — never a ref).
-	hasSandbox := apiData.Upstream.Sandbox != nil &&
-		apiData.Upstream.Sandbox.Url != nil && strings.TrimSpace(*apiData.Upstream.Sandbox.Url) != ""
 	if hasSandbox {
 		// The sandbox route keys would collide with the main ones (same METHOD|PATH|VHOST).
 		if sandboxVhost == mainVhost {
