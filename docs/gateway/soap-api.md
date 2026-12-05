@@ -79,10 +79,24 @@ A runnable sample lives at [`gateway/examples/soap-api.yaml`](../../gateway/exam
 A SOAP API's routes follow from its context and vhosts alone, so a deployment is refused
 (`409`) when any other deployed artifact already serves a route under the same context on the
 same vhost: another SOAP API, a REST API with a wildcard `/*` `GET` or `POST` operation, or the
-catch-all routes of an LLM provider in allow-all mode, for example. Routes are compared as
-published, with templates rendered. An undeployed API serves no routes and does not count, but
-its sandbox vhost must still differ from its main one. SOAP APIs can also be loaded from files
-in immutable mode, like REST APIs, where `deploymentState: undeployed` is honoured too.
+catch-all routes of an LLM provider in allow-all mode, for example. The reverse holds too: a
+REST API, LLM provider or proxy, MCP proxy or Agent is refused when it would take a route a
+deployed SOAP API serves. Routes are compared as published, with templates rendered, and vhosts
+are compared case-insensitively, as Envoy matches them. An undeployed API serves no routes and
+does not count, but its sandbox vhost must still differ from its main one, in more than case.
+SOAP APIs can also be loaded from files in immutable mode, like REST APIs, where
+`deploymentState: undeployed` is honoured too.
+
+The management API is strict about what it accepts for a SOAP API:
+
+- A field the `SoapApi` kind does not define is refused with `400`, rather than dropped. A
+  misspelt `deploymentState` would otherwise deploy an API meant to stay undeployed. Policy
+  `params` stay free-form.
+- `POST /soap-apis` only creates. A body whose
+  `gateway.api-platform.wso2.com/artifact-id` annotation names an existing artifact is refused
+  with `409`; update an API with `PUT`.
+- A create or update body larger than `[controller.server] max_api_body_bytes` (1 MiB by
+  default) is refused with `413`.
 
 Subscriptions to a SOAP API are managed through `/subscriptions` like a REST API's, naming the
 SOAP API by its ID or handle.

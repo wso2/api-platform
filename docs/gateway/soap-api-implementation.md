@@ -149,13 +149,24 @@ load.
 Two artifacts publishing the same route key (`METHOD|PATH|VHOST`) collapse to one policy chain
 while Envoy keeps both routes, so traffic could reach one API's backend under the other's
 policies. Before a SoapApi is stored, `pkg/utils/soap_routes.go` compares its keys with those of
-every other deployed artifact. Each kind's keys come from its own transformer, run on the
-rendered (and, for LLM and MCP kinds, hydrated) spec through the function main registers with
-`utils.SetArtifactRouteKeys`. A RestApi is checked against SoapApis too. The check and the write
-run under `storage.LockRoutes`: a session-level advisory lock (`pg_advisory_lock`,
-`sp_getapplock`) on PostgreSQL and SQL Server, so every replica on the database waits for it, and
-a process lock on SQLite. A sandbox on the main vhost is refused in either state, since startup
-transforms undeployed artifacts too.
+every other deployed artifact; every other route-publishing kind (RestApi, LLM provider and
+proxy, MCP proxy, Agent) is compared with the deployed SoapApis, on create, update and a sync
+activation by status. When no SoapApi is deployed, the other kinds skip the check entirely.
+
+Another artifact's keys are both its live routes, from the runtime store, and a fresh rendering
+through its own transformer (hydrated first for LLM and MCP kinds), via the function main
+registers with `utils.SetArtifactRouteKeys`. The live routes are what is committed: a fresh
+rendering can differ, after a secret changed, or fail, after a secret was deleted. When neither
+can be worked out, the check is refused rather than the artifact being treated as publishing
+nothing. Vhosts are compared case-insensitively, as Envoy matches domains.
+
+The check and the write run under `storage.LockRoutes`. On PostgreSQL and SQL Server that is a
+session-level advisory lock (`pg_advisory_lock`, `sp_getapplock`), so every replica on the
+database waits for it. Its connection comes from a one-connection pool of its own, so the lock
+never takes the connection the protected queries need. On SQLite it is a process lock with the
+same timeout. Under the same lock, a deployment whose ID belongs to another kind is refused, and
+so is a `POST /soap-apis` whose ID already exists. A sandbox on the main vhost is refused in
+either state, since startup transforms undeployed artifacts too.
 
 ### 3.9 Storage
 
