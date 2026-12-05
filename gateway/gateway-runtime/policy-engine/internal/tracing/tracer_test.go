@@ -125,7 +125,7 @@ func TestInitTracer_Disabled(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, shutdown)
 
@@ -134,7 +134,7 @@ func TestInitTracer_Disabled(t *testing.T) {
 }
 
 func TestInitTracer_NilConfig(t *testing.T) {
-	shutdown, err := InitTracer(nil)
+	shutdown, err := InitTracer(nil, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, shutdown)
 
@@ -150,7 +150,7 @@ func TestInitTracer_DisabledWithEndpoint(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, shutdown)
 
@@ -301,7 +301,7 @@ func TestInitTracerConfig_DefaultValues(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	defer shutdown()
 }
@@ -314,7 +314,7 @@ func TestInitTracerConfig_CustomTimeout(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	defer shutdown()
 }
@@ -327,7 +327,7 @@ func TestInitTracerConfig_CustomBatchSize(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	defer shutdown()
 }
@@ -353,7 +353,7 @@ func TestInitTracerConfig_SamplingRates(t *testing.T) {
 				},
 			}
 
-			shutdown, err := InitTracer(cfg)
+			shutdown, err := InitTracer(cfg, nil)
 			require.NoError(t, err)
 			shutdown()
 		})
@@ -370,7 +370,7 @@ func TestInitTracerConfig_CustomServiceName(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	defer shutdown()
 }
@@ -383,7 +383,7 @@ func TestInitTracerConfig_CustomServiceVersion(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	defer shutdown()
 }
@@ -411,7 +411,7 @@ func TestInitTracer_EnabledWithTestServer(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 
@@ -448,7 +448,7 @@ func TestInitTracer_ResourceAttributes(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 
@@ -480,7 +480,7 @@ func TestInitTracer_EnabledInsecureConnection(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -503,7 +503,7 @@ func TestInitTracer_DefaultEndpointFallback(t *testing.T) {
 
 	// This will attempt to connect to the default endpoint which won't exist
 	// but the exporter creation should still succeed (lazy connection)
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -528,7 +528,7 @@ func TestInitTracer_EmptyServiceNameFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -550,7 +550,7 @@ func TestInitTracer_EmptyServiceVersionFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -572,7 +572,7 @@ func TestInitTracer_DefaultBatchTimeoutFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -594,7 +594,7 @@ func TestInitTracer_NegativeBatchTimeoutFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -616,7 +616,7 @@ func TestInitTracer_DefaultMaxBatchFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -638,7 +638,7 @@ func TestInitTracer_NegativeMaxBatchFallback(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -660,7 +660,7 @@ func TestInitTracer_SamplingRateAlwaysSample(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -682,7 +682,7 @@ func TestInitTracer_SamplingRateAboveOne(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -704,7 +704,7 @@ func TestInitTracer_SamplingRateRatioBased(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -726,7 +726,7 @@ func TestInitTracer_SamplingRateZeroDefaultsToOne(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -748,7 +748,7 @@ func TestInitTracer_SamplingRateNegativeDefaultsToOne(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -770,7 +770,7 @@ func TestInitTracer_SamplingRateSmallFraction(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -792,7 +792,7 @@ func TestInitTracer_ShutdownMultipleTimes(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 
@@ -821,7 +821,7 @@ func TestInitTracer_AllDefaultFallbacks(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -845,7 +845,7 @@ func TestInitTracer_SecureConnectionWithoutCerts(t *testing.T) {
 		},
 	}
 
-	shutdown, err := InitTracer(cfg)
+	shutdown, err := InitTracer(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
@@ -941,7 +941,7 @@ func TestInitTracer_UsesParentBasedSampler(t *testing.T) {
 			MaxExportBatchSize: 512,
 			SamplingRate:       1.0,
 		},
-	})
+	}, nil)
 	require.NoError(t, err)
 	defer shutdown()
 

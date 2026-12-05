@@ -69,6 +69,9 @@ type Config struct {
 	// this client offers, most preferred first (e.g. "X25519MLKEM768,X25519,P-256").
 	// Required whenever TLSEnabled -- see config.ParseAdminEcdhCurves.
 	TLSEcdhCurves string
+
+	// WorkloadToken receives gateway-controller's workload token. Nil does not ask for it.
+	WorkloadToken WorkloadTokenSink
 }
 
 // Validate validates the xDS client configuration

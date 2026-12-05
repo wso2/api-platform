@@ -38,6 +38,9 @@ const (
 	// RouteConfigTypeURL is the custom type URL for route config (metadata + resolver)
 	RouteConfigTypeURL = "api-platform.wso2.org/v1.RouteConfig"
 
+	// WorkloadTokenTypeURL is the custom type URL for gateway-controller's workload token
+	WorkloadTokenTypeURL = "api-platform.wso2.org/v1.WorkloadToken"
+
 	// Default configuration values
 	DefaultConnectTimeout        = 10 * time.Second
 	DefaultRequestTimeout        = 5 * time.Second

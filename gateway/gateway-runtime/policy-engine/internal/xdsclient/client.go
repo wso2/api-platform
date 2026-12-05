@@ -81,6 +81,7 @@ type Client struct {
 	lazyResourceVersion      string
 	subscriptionStateVersion string
 	routeConfigVersion       string
+	workloadTokenVersion     string
 	currentNonce             string
 	// disconnectedSince is when the connection to the controller was last lost; zero
 	// while connected. It is kept across failed reconnect attempts, so it marks the
@@ -570,6 +571,17 @@ func (c *Client) sendDiscoveryRequest(versionInfo, responseNonce string) error {
 		return fmt.Errorf("failed to send route config request: %w", err)
 	}
 
+	// Ask for the workload token with no version, so the controller sends it on every connect
+	if c.config.WorkloadToken != nil {
+		if err := stream.Send(&discoveryv3.DiscoveryRequest{
+			TypeUrl:       WorkloadTokenTypeURL,
+			ResponseNonce: responseNonce,
+			Node:          c.discoveryNode(),
+		}); err != nil {
+			return fmt.Errorf("failed to send workload token request: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -614,6 +626,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 				currentVersion = c.subscriptionStateVersion
 			case RouteConfigTypeURL:
 				currentVersion = c.routeConfigVersion
+			case WorkloadTokenTypeURL:
+				currentVersion = c.workloadTokenVersion
 			}
 			c.mu.RUnlock()
 
@@ -639,6 +653,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			c.subscriptionStateVersion = resp.VersionInfo
 		case RouteConfigTypeURL:
 			c.routeConfigVersion = resp.VersionInfo
+		case WorkloadTokenTypeURL:
+			c.workloadTokenVersion = resp.VersionInfo
 		}
 		c.currentNonce = resp.Nonce
 		c.configReceived = true
@@ -663,6 +679,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			resourceType = "lazy_resource"
 		case SubscriptionStateTypeURL:
 			resourceType = "subscription_state"
+		case WorkloadTokenTypeURL:
+			resourceType = "workload_token"
 		default:
 			resourceType = "unknown"
 		}
@@ -753,6 +771,9 @@ func (c *Client) handleDiscoveryResponse(resp *discoveryv3.DiscoveryResponse) er
 	case RouteConfigTypeURL:
 		// Handle route config updates (metadata + resolver)
 		return c.handler.HandleRouteConfigUpdate(c.ctx, resp.Resources, resp.VersionInfo)
+
+	case WorkloadTokenTypeURL:
+		return c.handleWorkloadToken(resp.Resources)
 
 	default:
 		return fmt.Errorf("unexpected type URL: %s", resp.TypeUrl)

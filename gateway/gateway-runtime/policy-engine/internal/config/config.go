@@ -833,6 +833,14 @@ type TracingConfig struct {
 	// Insecure indicates whether to use an insecure connection (no TLS)
 	Insecure bool `koanf:"insecure"`
 
+	// RootCAFile is a PEM CA bundle the collector's certificate must chain to. Empty
+	// uses the system roots.
+	RootCAFile string `koanf:"root_ca_file"`
+
+	// SendWorkloadToken sends gateway-controller's workload token, received over the
+	// policy xDS link, as a bearer header on every span export.
+	SendWorkloadToken bool `koanf:"send_workload_token"`
+
 	// ServiceVersion is the service version reported to the tracing backend
 	ServiceVersion string `koanf:"service_version"`
 
@@ -1765,6 +1773,9 @@ func (c *Config) Validate() error {
 		}
 		if c.TracingConfig.SamplingRate <= 0.0 || c.TracingConfig.SamplingRate > 1.0 {
 			return fmt.Errorf("tracing.sampling_rate must be > 0.0 and <= 1.0, got %f", c.TracingConfig.SamplingRate)
+		}
+		if c.TracingConfig.Insecure && c.TracingConfig.RootCAFile != "" {
+			return fmt.Errorf("tracing.root_ca_file needs tracing.insecure = false")
 		}
 	}
 

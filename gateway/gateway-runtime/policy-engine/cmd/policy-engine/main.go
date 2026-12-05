@@ -153,8 +153,14 @@ func main() {
 			"extproc_port", cfg.PolicyEngine.Server.ExtProcPort)
 	}
 
+	// The workload token reaches the exporter only from gateway-controller over xDS.
+	var workloadToken *tracing.WorkloadToken
+	if cfg.TracingConfig.Enabled && cfg.TracingConfig.SendWorkloadToken {
+		workloadToken = tracing.NewWorkloadToken()
+	}
+
 	// Initialize tracing (if enabled in config)
-	tracingShutdown, err := tracing.InitTracer(cfg)
+	tracingShutdown, err := tracing.InitTracer(cfg, workloadToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to initialize tracer", "error", err)
 		os.Exit(1)
@@ -255,7 +261,7 @@ func main() {
 			slog.ErrorContext(ctx, "Error: -xds-server flag is required when config mode is 'xds'")
 			os.Exit(1)
 		}
-		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers)
+		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers, workloadToken)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to initialize xDS client", "error", err)
 			os.Exit(1)
@@ -536,7 +542,7 @@ func (c *componentPrefixWriter) Write(p []byte) (int, error) {
 }
 
 // initializeXDSClient initializes and starts the xDS client
-func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr string, k *kernel.Kernel, reg *registry.PolicyRegistry, resolvers resolver.ResolverRegistry) (*xdsclient.Client, error) {
+func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr string, k *kernel.Kernel, reg *registry.PolicyRegistry, resolvers resolver.ResolverRegistry, workloadToken *tracing.WorkloadToken) (*xdsclient.Client, error) {
 	slog.InfoContext(ctx, "Initializing xDS client",
 		"server", serverAddr)
 
@@ -554,6 +560,9 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 		TLSCAPath:             cfg.PolicyEngine.XDS.TLS.CAPath,
 		TLSCiphers:            cfg.PolicyEngine.XDS.TLS.Ciphers,
 		TLSEcdhCurves:         cfg.PolicyEngine.XDS.TLS.EcdhCurves,
+	}
+	if workloadToken != nil {
+		xdsConfig.WorkloadToken = workloadToken
 	}
 
 	client, err := xdsclient.NewClient(xdsConfig, k, reg, resolvers)

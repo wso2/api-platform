@@ -20,7 +20,11 @@ package tracing
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -35,14 +39,16 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
 // InitTracer initializes the OpenTelemetry tracer and returns a shutdown function
 // InitTracer initializes the OpenTelemetry tracer using values from cfg.
 // If tracing is disabled in the configuration, this is a no-op and a
-// no-op shutdown function is returned.
-func InitTracer(cfg *config.Config) (func(), error) {
+// no-op shutdown function is returned. A non-nil token is sent with every export.
+func InitTracer(cfg *config.Config, token *WorkloadToken) (func(), error) {
 	// If tracing not enabled, return no-op
 	ctx := context.Background()
 	if cfg == nil || !cfg.TracingConfig.Enabled {
@@ -57,10 +63,9 @@ func InitTracer(cfg *config.Config) (func(), error) {
 
 	slog.InfoContext(ctx, "Initializing OTLP exporter", "endpoint", endpoint)
 
-	// Create OTLP exporter with configured options
-	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
-	if cfg.TracingConfig.Insecure {
-		opts = append(opts, otlptracegrpc.WithInsecure())
+	opts, err := exporterOptions(cfg.TracingConfig, endpoint, token)
+	if err != nil {
+		return nil, err
 	}
 
 	exporter, err := otlptracegrpc.New(ctx, opts...)
@@ -162,6 +167,35 @@ func InitTracer(cfg *config.Config) (func(), error) {
 			slog.ErrorContext(ctx, "Error shutting down tracer provider", "error", err)
 		}
 	}, nil
+}
+
+// exporterOptions builds the OTLP exporter's connection options: plaintext, TLS against root_ca_file or the
+// system roots, and the workload token as per-RPC credentials when token is not nil.
+func exporterOptions(tc config.TracingConfig, endpoint string, token *WorkloadToken) ([]otlptracegrpc.Option, error) {
+	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
+	switch {
+	case tc.Insecure:
+		opts = append(opts, otlptracegrpc.WithInsecure())
+	case tc.RootCAFile != "":
+		pem, err := os.ReadFile(tc.RootCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read tracing.root_ca_file: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("tracing.root_ca_file holds no PEM certificate")
+		}
+		// CurvePreferences is left nil: Go then offers X25519MLKEM768 first and
+		// falls back to classical curves for a collector without it.
+		opts = append(opts, otlptracegrpc.WithTLSCredentials(credentials.NewTLS(&tls.Config{
+			RootCAs:    roots,
+			MinVersion: tls.VersionTLS12,
+		})))
+	}
+	if token != nil {
+		opts = append(opts, otlptracegrpc.WithDialOption(grpc.WithPerRPCCredentials(token)))
+	}
+	return opts, nil
 }
 
 // NewSampler returns the policy-engine sampler for the given rate (> 0).

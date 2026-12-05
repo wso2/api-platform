@@ -1482,6 +1482,34 @@ func TestValidate_TracingConfig(t *testing.T) {
 			},
 			expectErr: false,
 		},
+		{
+			name: "tracing enabled - root CA with insecure",
+			setup: func(cfg *Config) {
+				cfg.TracingConfig.Enabled = true
+				cfg.TracingConfig.Endpoint = "otel-collector:4317"
+				cfg.TracingConfig.BatchTimeout = 1 * time.Second
+				cfg.TracingConfig.MaxExportBatchSize = 512
+				cfg.TracingConfig.SamplingRate = 1.0
+				cfg.TracingConfig.Insecure = true
+				cfg.TracingConfig.RootCAFile = "/certs/collector-ca.pem"
+			},
+			expectErr: true,
+			errMsg:    "tracing.root_ca_file needs tracing.insecure = false",
+		},
+		{
+			name: "tracing enabled - root CA over TLS with workload token",
+			setup: func(cfg *Config) {
+				cfg.TracingConfig.Enabled = true
+				cfg.TracingConfig.Endpoint = "otel-collector:4317"
+				cfg.TracingConfig.BatchTimeout = 1 * time.Second
+				cfg.TracingConfig.MaxExportBatchSize = 512
+				cfg.TracingConfig.SamplingRate = 1.0
+				cfg.TracingConfig.Insecure = false
+				cfg.TracingConfig.RootCAFile = "/certs/collector-ca.pem"
+				cfg.TracingConfig.SendWorkloadToken = true
+			},
+			expectErr: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1498,6 +1526,12 @@ func TestValidate_TracingConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTracingConfig_WorkloadTokenAndRootCAOffByDefault(t *testing.T) {
+	tc := defaultConfig().TracingConfig
+	assert.False(t, tc.SendWorkloadToken)
+	assert.Empty(t, tc.RootCAFile)
 }
 
 // TestValidate_AnalyticsConfig tests analytics configuration validation

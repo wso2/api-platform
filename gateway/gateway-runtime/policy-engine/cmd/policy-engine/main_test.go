@@ -305,7 +305,7 @@ func TestInitializeXDSClient_InvalidConfig(t *testing.T) {
 		},
 	}
 
-	_, err := initializeXDSClient(context.Background(), cfg, "", k, reg, resolver.DefaultRegistry())
+	_, err := initializeXDSClient(context.Background(), cfg, "", k, reg, resolver.DefaultRegistry(), nil)
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create xDS client")
@@ -337,7 +337,7 @@ func TestInitializeXDSClient_ValidConfig(t *testing.T) {
 
 	// Note: This will fail to actually connect since there's no server,
 	// but the client creation and start attempt should work
-	client, err := initializeXDSClient(context.Background(), cfg, "localhost:18000", k, reg, resolver.DefaultRegistry())
+	client, err := initializeXDSClient(context.Background(), cfg, "localhost:18000", k, reg, resolver.DefaultRegistry(), nil)
 
 	// Client should be created successfully even if it can't connect
 	require.NoError(t, err)
