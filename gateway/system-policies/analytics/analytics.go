@@ -154,6 +154,11 @@ const (
 // above; the JSON-RPC value is never compared against, so it is not spelled at all.
 const a2aTransportHTTPJSON = "HTTP+JSON"
 
+// apiKindSoapApi is the SharedContext.APIKind of a SoapApi route. Spelled here because
+// the SDK this module requires (v0.4.2) predates the kind, and no released SDK exports
+// policy.APIKindSoapApi yet; the value matches the SDK constant.
+const apiKindSoapApi policy.APIKind = "SoapApi"
+
 // A2A response payload types.
 //
 // Closed set, and deliberately so: this is a dimension a dashboard groups by, and it
@@ -809,7 +814,7 @@ func (a *AnalyticsPolicy) OnRequestBody(_ context.Context, ctx *policy.RequestCo
 	switch apiKind {
 	case policy.APIKindRestApi:
 		// Collect analytics data for REST API scenario
-	case policy.APIKindSoapApi:
+	case apiKindSoapApi:
 		// No body analytics for SOAP API
 	case policy.APIKindGraphQL:
 		// Collect analytics data for GraphQL API scenario. A GraphQL API has a
@@ -979,7 +984,7 @@ func (a *AnalyticsPolicy) OnResponseBody(_ context.Context, ctx *policy.Response
 	switch apiKind {
 	case policy.APIKindRestApi:
 		// Collect analytics data for REST API specific scenario
-	case policy.APIKindSoapApi:
+	case apiKindSoapApi:
 		// No body analytics for SOAP API
 	case policy.APIKindGraphQL:
 		// A response that arrives whole (Content-Length) comes here; a chunked one goes

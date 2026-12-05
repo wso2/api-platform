@@ -5026,7 +5026,7 @@ components:
         context:
           type: string
           description: Base path for the SOAP service endpoint on the gateway (must start with /, no trailing slash). Use $version to embed the version in the path (e.g., /stockquote/$version resolves to /stockquote/v1.0).
-          pattern: '^\/([a-zA-Z0-9_\-\/]*[^\/])?$'
+          pattern: '^\/([a-zA-Z0-9_\-\/\.$]*[^\/])?$'
           minLength: 1
           maxLength: 200
           example: /stockquote/$version

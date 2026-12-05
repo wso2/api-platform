@@ -123,8 +123,15 @@ func (t *SoapAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	injected := utils.InjectSystemPolicies(apiPolicies, t.systemConfig, nil)
 	// The fault chain is the API's fault policies followed by the fault-path system
 	// policies, built the same way as a RestApi operation's (see RestAPITransformer.Transform).
+	// As with the API-level chain, an unresolvable fault policy fails the transform
+	// rather than being dropped: restore runs no policy validation, and a dropped entry
+	// (one that redacts error details, say) would publish both routes without it.
+	apiFaultPolicies, err := resolveFaultPolicies(t.policyDefinitions, t.latestVersions, apiData.FaultPolicies, policyv1alpha.LevelAPI, true)
+	if err != nil {
+		return nil, err
+	}
 	faultChain := appendFaultSystemPolicies(
-		collectFaultPolicies(t.policyDefinitions, t.latestVersions, apiData.FaultPolicies, policyv1alpha.LevelAPI),
+		apiFaultPolicies,
 		sdkChainToModel(utils.FaultSystemPolicies(t.systemConfig, nil)).Policies,
 	)
 
@@ -224,9 +231,11 @@ func (t *SoapAPITransformer) wsdlRewritePolicy(gatewayPath, vhost string, up *ap
 	}
 	// The router buffers at most this much for the policy to read, so the policy's own
 	// ceiling follows it rather than a second, disagreeing limit. Unset, the policy's
-	// default (the router's default) applies.
+	// default (the router's default) applies. A listener limit below the policy schema's
+	// minimum is raised to it: the router still refuses any response above its own
+	// limit before the policy sees it, so the effective ceiling stays the router's.
 	if limit := t.routerConfig.HTTPListener.PerConnectionBufferLimitBytes; limit > 0 {
-		wsdlRewrite[constants.SOAP_POLICY_PARAM_MAX_BYTES] = int(limit)
+		wsdlRewrite[constants.SOAP_POLICY_PARAM_MAX_BYTES] = int(max(limit, constants.SOAP_POLICY_MIN_MAX_BYTES))
 	}
 	return models.Policy{
 		Name:    constants.SOAP_SYSTEM_POLICY_NAME,

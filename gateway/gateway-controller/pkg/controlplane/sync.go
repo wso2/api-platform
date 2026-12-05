@@ -221,6 +221,17 @@ func computeSyncDiff(remote []models.ControlPlaneDeployment, local []*models.Sto
 	return result
 }
 
+// remoteDesiredState is the state the control plane holds for a deployment being
+// fetched. A new deployment ID is fetched whatever its state, so one the control plane
+// marked undeployed must be stored undeployed rather than have its routes published.
+// An unrecognised state falls back to deployed, as before.
+func remoteDesiredState(dep models.ControlPlaneDeployment) models.DesiredState {
+	if state, valid := models.ParseDesiredState(dep.State); valid {
+		return state
+	}
+	return models.StateDeployed
+}
+
 // processSyncFetches fetches deployment artifacts in chunked batches, ordered by
 // dependency: LLM Providers first, then LLM Proxies, then REST APIs.
 func (c *Client) processSyncFetches(deployments []models.ControlPlaneDeployment, gatewayID string) {
@@ -344,8 +355,8 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
 		case models.KindRestApi:
-			_, err = c.apiUtilsService.CreateAPIFromYAML(yamlData, dep.ArtifactID,
-				dep.DeploymentID, &deployedAt, correlationID, c.deploymentService)
+			_, err = c.apiUtilsService.CreateAPIFromYAMLWithState(yamlData, dep.ArtifactID,
+				dep.DeploymentID, &deployedAt, correlationID, remoteDesiredState(dep), c.deploymentService)
 
 		case models.KindMcp:
 			if c.mcpDeploymentService == nil {
@@ -376,8 +387,8 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 			// soap_deployment.go), so they are deployed through the same generic
 			// deploymentService RestApi uses, keyed off the YAML's own "kind" field
 			// rather than a per-kind service reference.
-			_, err = c.apiUtilsService.CreateAPIFromYAML(yamlData, dep.ArtifactID,
-				dep.DeploymentID, &deployedAt, correlationID, c.deploymentService)
+			_, err = c.apiUtilsService.CreateAPIFromYAMLWithState(yamlData, dep.ArtifactID,
+				dep.DeploymentID, &deployedAt, correlationID, remoteDesiredState(dep), c.deploymentService)
 		}
 
 		if err != nil {

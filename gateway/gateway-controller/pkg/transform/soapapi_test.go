@@ -208,6 +208,21 @@ func TestSoapAPITransformer_FaultPolicies(t *testing.T) {
 	}
 }
 
+// A fault policy that no longer resolves (a restore after its definition was removed,
+// which runs no policy validation) fails the transform rather than publishing both routes
+// without it.
+func TestSoapAPITransformer_UnresolvableFaultPolicyFails(t *testing.T) {
+	transformer := NewSoapAPITransformer(testRouterCfg(), &config.Config{}, soapDefs(nil))
+	cfg := makeSoapAPIStoredConfig(nil, nil)
+	soapAPI := cfg.Configuration.(api.SoapAPI)
+	soapAPI.Spec.FaultPolicies = &[]api.Policy{{Name: "redact-error-details", Version: "v1"}}
+	cfg.Configuration = soapAPI
+
+	_, err := transformer.Transform(cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redact-error-details")
+}
+
 // Without fault policies of its own, a SOAP route still records its failures when
 // analytics is on, and has an empty fault chain when it is off.
 func TestSoapAPITransformer_NoFaultPolicies(t *testing.T) {
@@ -259,6 +274,31 @@ func TestSoapAPITransformer_WSDLRewriteOnGetRoutes(t *testing.T) {
 		for _, p := range post.Policies {
 			assert.NotEqual(t, constants.SOAP_SYSTEM_POLICY_NAME, p.Name, "the POST route must not buffer its response for the rewrite")
 		}
+	}
+}
+
+// A router buffer limit below the policy schema's minimum is raised to that minimum, so
+// the injected parameter always satisfies the schema; the router's limit still bounds the
+// response.
+func TestSoapAPITransformer_MaxResponseBytesHonoursTheSchemaMinimum(t *testing.T) {
+	for _, tc := range []struct {
+		limit uint32
+		want  int
+	}{
+		{512, 1024},
+		{1024, 1024},
+		{4096, 4096},
+	} {
+		routerCfg := testRouterCfg()
+		routerCfg.HTTPListener.PerConnectionBufferLimitBytes = tc.limit
+		transformer := NewSoapAPITransformer(routerCfg, &config.Config{}, soapDefs(nil))
+		rdc, err := transformer.Transform(makeSoapAPIStoredConfig(nil, nil))
+		require.NoError(t, err)
+		get := rdc.PolicyChains[soapRouteKey("GET", "main.local")]
+		require.NotNil(t, get)
+		last := get.Policies[len(get.Policies)-1]
+		params := last.Params["wsdlRewrite"].(map[string]interface{})
+		assert.Equal(t, tc.want, params["maxResponseBytes"], "listener limit %d", tc.limit)
 	}
 }
 

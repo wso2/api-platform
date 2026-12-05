@@ -297,6 +297,9 @@ const (
 	SOAP_POLICY_PARAM_UPSTREAM_URL = "upstreamUrl"
 	SOAP_POLICY_PARAM_VHOST        = "vhost"
 	SOAP_POLICY_PARAM_MAX_BYTES    = "maxResponseBytes"
+	// SOAP_POLICY_MIN_MAX_BYTES is the minimum the policy definition declares for
+	// maxResponseBytes.
+	SOAP_POLICY_MIN_MAX_BYTES uint32 = 1024
 
 	// A2A_POLICY_PARAM_* are the parameter names the policy above reads. Each
 	// gateway-answered A2A concern takes a nested block of its own rather than

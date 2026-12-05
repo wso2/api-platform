@@ -94,8 +94,10 @@ func validateSoapAPIConfig(cfg any) (apiName, apiVersion string, validationError
 	errors = append(errors, soapSpecRules.ValidateContext(spec.Context)...)
 
 	errors = append(errors, validateDirectUpstream(soapApiKind, "main", &spec.Upstream.Main)...)
+	errors = append(errors, rejectSoapUpstreamTLS("main", &spec.Upstream.Main)...)
 	if spec.Upstream.Sandbox != nil {
 		errors = append(errors, validateDirectUpstream(soapApiKind, "sandbox", spec.Upstream.Sandbox)...)
+		errors = append(errors, rejectSoapUpstreamTLS("sandbox", spec.Upstream.Sandbox)...)
 	}
 
 	if soapPolicyValidator != nil {
@@ -103,6 +105,19 @@ func validateSoapAPIConfig(cfg any) (apiName, apiVersion string, validationError
 	}
 
 	return spec.DisplayName, spec.Version, errors
+}
+
+// rejectSoapUpstreamTLS rejects a tls block on a SoapApi upstream. Nothing on the SOAP
+// path reads it, so accepting it would deploy an API whose upstream TLS settings were
+// silently ignored. Unlike RestApi, a SoapApi has no upstreamDefinitions to move it to.
+func rejectSoapUpstreamTLS(label string, up *api.Upstream) []config.ValidationError {
+	if up == nil || up.Tls == nil {
+		return nil
+	}
+	return []config.ValidationError{{
+		Field:   "spec.upstream." + label + ".tls",
+		Message: "tls is not supported on a SoapApi upstream",
+	}}
 }
 
 // resolveSoapAPIVhostSentinels freezes a SoapApi's vhosts to concrete hostnames, the

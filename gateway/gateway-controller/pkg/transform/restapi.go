@@ -500,13 +500,31 @@ func collectFaultPolicies(
 	faultPolicies *[]api.Policy,
 	level policyv1alpha.Level,
 ) []models.Policy {
+	result, _ := resolveFaultPolicies(policyDefinitions, latestVersions, faultPolicies, level, false)
+	return result
+}
+
+// resolveFaultPolicies is collectFaultPolicies with a choice of what an unresolvable entry
+// does. Lenient, it is logged and dropped (the REST API and Agent behaviour). Strict, it
+// fails the whole list, for a kind whose transformer refuses to publish routes with a
+// weaker chain than configured.
+func resolveFaultPolicies(
+	policyDefinitions map[string]models.PolicyDefinition,
+	latestVersions map[string]string,
+	faultPolicies *[]api.Policy,
+	level policyv1alpha.Level,
+	strict bool,
+) ([]models.Policy, error) {
 	if faultPolicies == nil || len(*faultPolicies) == 0 {
-		return nil
+		return nil, nil
 	}
 	result := make([]models.Policy, 0, len(*faultPolicies))
 	for _, p := range *faultPolicies {
 		resolved, err := config.ResolvePolicyVersion(policyDefinitions, latestVersions, p.Name, p.Version)
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("failed to resolve policy version for fault-policies policy %q: %w", p.Name, err)
+			}
 			slog.Error("Failed to resolve policy version for fault-policies policy",
 				"policy_name", p.Name, "level", string(level), "error", err)
 			continue
@@ -519,7 +537,7 @@ func collectFaultPolicies(
 			ExecutionCondition: inst.ExecutionCondition,
 		})
 	}
-	return result
+	return result, nil
 }
 
 // mergeFaultPolicies combines an operation's fault entries with the API's, in the order

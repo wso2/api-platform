@@ -322,3 +322,11 @@ func TestProcessSyncDeletions_RemovesOrphanedSoapAPI(t *testing.T) {
 	assert.Equal(t, "DELETE", hub.publishedEvents[0].event.Action)
 	assert.Equal(t, soapID, hub.publishedEvents[0].event.EntityID)
 }
+
+// The state passed to a fetched deployment is the control plane's; an unrecognised one
+// falls back to deployed.
+func TestRemoteDesiredState(t *testing.T) {
+	assert.Equal(t, models.StateUndeployed, remoteDesiredState(models.ControlPlaneDeployment{State: "undeployed"}))
+	assert.Equal(t, models.StateDeployed, remoteDesiredState(models.ControlPlaneDeployment{State: "deployed"}))
+	assert.Equal(t, models.StateDeployed, remoteDesiredState(models.ControlPlaneDeployment{State: "bogus"}))
+}

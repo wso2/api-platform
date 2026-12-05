@@ -208,6 +208,11 @@ func (c *wsdlRewriteConfig) rewrite(ctx context.Context, body []byte, scheme, au
 		start := int(d.InputOffset())
 		tok, err := d.Token()
 		if err == io.EOF {
+			if !rootSeen && len(body) > c.maxResponseBytes {
+				// The capped prefix ended before the document element (a long comment,
+				// say), so what follows it may be a service description.
+				return nil, fmt.Errorf("%w: no document element within the %d-byte ceiling", errRewriteFailed, c.maxResponseBytes)
+			}
 			break
 		}
 		if err != nil {
@@ -310,15 +315,53 @@ func (c *wsdlRewriteConfig) endpointURL(value, gatewayBase string) string {
 	if err == nil && (u.Scheme == schemeHTTP || u.Scheme == schemeHTTPS) && u.Host != "" {
 		// Compared unescaped on both sides, so an upstream path such as "/my svc" matches
 		// the "/my%20svc" a description advertises.
-		if suffix, under := pathUnder(u.Path, c.upstreamBasePath); under {
-			result := gatewayBase + escapedPath(c.gatewayPath+suffix)
-			if u.RawQuery != "" {
-				result += "?" + u.RawQuery
+		if _, under := pathUnder(u.Path, c.upstreamBasePath); under {
+			if suffix, ok := escapedSuffix(u.EscapedPath(), c.upstreamBasePath); ok {
+				result := gatewayBase + joinEscapedPath(c.gatewayPath, suffix)
+				if u.RawQuery != "" {
+					result += "?" + u.RawQuery
+				}
+				return result
 			}
-			return result
 		}
 	}
 	return gatewayBase + escapedPath(c.gatewayPath)
+}
+
+// escapedSuffix returns the part of an escaped path below basePath (an unescaped path),
+// still in its escaped form, so an escape the backend advertised — "%3B" for a ";" inside a
+// segment, say — is not turned into the delimiter it stands for. The base ends at a segment
+// boundary: the end of the path or a "/".
+func escapedSuffix(escaped, basePath string) (string, bool) {
+	for i := 0; i <= len(escaped); i++ {
+		if i < len(escaped) && escaped[i] != '/' {
+			continue
+		}
+		head, err := url.PathUnescape(escaped[:i])
+		if err != nil {
+			return "", false
+		}
+		if head != basePath {
+			continue
+		}
+		suffix := escaped[i:]
+		if basePath == "" && suffix == "/" {
+			suffix = ""
+		}
+		return suffix, true
+	}
+	return "", false
+}
+
+// joinEscapedPath appends an already-escaped suffix to the escaped gateway path.
+func joinEscapedPath(gatewayPath, escapedSuffix string) string {
+	if gatewayPath == "" {
+		if escapedSuffix == "" {
+			return "/"
+		}
+		return escapedSuffix
+	}
+	return escapedPath(gatewayPath) + escapedSuffix
 }
 
 // escapedPath is p percent-encoded for a URL, and "/" for the empty path.
@@ -364,18 +407,32 @@ func (c *wsdlRewriteConfig) gatewayOrigin(scheme, requestAuthority string) (stri
 // gatewayAuthority composes the advertised authority from the API's virtual host and the
 // request. The vhost decides the host — the name the operator published the API under,
 // rather than whatever internal name a client happened to dial — and the request supplies
-// the port, which the vhost does not name. A standard port is left off. A wildcard vhost
-// names no dialable host, so the request's own authority is used whole. (The same rule the
-// A2A system policy applies to a rewritten Agent Card.)
+// the port, unless the vhost names one itself. A standard port is left off. A wildcard
+// vhost names no dialable host, so the request's own authority is used whole. (The same
+// rule the A2A system policy applies to a rewritten Agent Card.)
+//
+// An IPv6 vhost is accepted bracketed or bare, and comes out with exactly one pair of
+// brackets.
 func gatewayAuthority(vhost, requestAuthority, scheme string) string {
 	if vhost == "" || strings.Contains(vhost, "*") {
 		return requestAuthority
 	}
-	_, port, err := net.SplitHostPort(requestAuthority)
-	if err != nil || port == "" || isStandardPort(scheme, port) {
+	if _, vhostPort, err := net.SplitHostPort(vhost); err == nil && vhostPort != "" {
+		// A port-qualified vhost ("soap.example.com:8443") is a whole authority.
 		return vhost
 	}
-	return net.JoinHostPort(vhost, port)
+	host := vhost
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	_, port, err := net.SplitHostPort(requestAuthority)
+	if err != nil || port == "" || isStandardPort(scheme, port) {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func isStandardPort(scheme, port string) bool {
@@ -389,6 +446,9 @@ func validAuthority(authority string) bool {
 		return false
 	}
 	if strings.ContainsAny(authority, "/?#@*\\ \t\r\n") {
+		return false
+	}
+	if strings.Count(authority, "[") > 1 || strings.Count(authority, "]") > 1 {
 		return false
 	}
 	for _, r := range authority {
@@ -498,14 +558,34 @@ func looksLikeXML(body []byte) bool {
 }
 
 // looksLikeUTF16XML reports whether a body is markup encoded in UTF-16: its first
-// character, after an optional byte order mark, is '<' in either byte order.
+// character, after an optional byte order mark and any XML whitespace, is '<' in either
+// byte order.
 func looksLikeUTF16XML(body []byte) bool {
 	b := body
-	switch {
-	case bytes.HasPrefix(b, []byte{0xfe, 0xff}), bytes.HasPrefix(b, []byte{0xff, 0xfe}):
+	if bytes.HasPrefix(b, []byte{0xfe, 0xff}) || bytes.HasPrefix(b, []byte{0xff, 0xfe}) {
 		b = b[2:]
 	}
-	return len(b) >= 2 && ((b[0] == '<' && b[1] == 0) || (b[0] == 0 && b[1] == '<'))
+	for len(b) >= 2 {
+		// An ASCII code unit is one byte beside a zero byte, in either byte order.
+		var c byte
+		switch {
+		case b[1] == 0:
+			c = b[0]
+		case b[0] == 0:
+			c = b[1]
+		default:
+			return false
+		}
+		switch {
+		case c == '<':
+			return true
+		case isXMLSpace(c):
+			b = b[2:]
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // declaredEncoding reads the encoding named by the XML declaration. It returns the label
@@ -514,7 +594,9 @@ func looksLikeUTF16XML(body []byte) bool {
 // other encoding: its markup cannot be read reliably byte-wise.
 func declaredEncoding(doc []byte) (label string, cm *charmap.Charmap, supported bool) {
 	b := bytes.TrimPrefix(doc, []byte("\xef\xbb\xbf"))
-	if !bytes.HasPrefix(b, []byte("<?xml")) {
+	// The declaration's target is exactly "xml", followed by whitespace; "<?xml-stylesheet"
+	// is a processing instruction of its own, whose text declares nothing.
+	if !bytes.HasPrefix(b, []byte("<?xml")) || len(b) <= len("<?xml") || !isXMLSpace(b[len("<?xml")]) {
 		return "", nil, true
 	}
 	end := bytes.Index(b, []byte("?>"))
