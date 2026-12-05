@@ -68,6 +68,9 @@ type APIUtilsService struct {
 	client      *http.Client
 	cachedToken string    // Cached OAuth2 access token
 	tokenExpiry time.Time // Token expiry time
+	// Workload mode only: the bearer token source and the 401 hook.
+	workloadToken  func() string
+	onUnauthorized func()
 	// OAuth2 credentials for dynamic token generation
 	ClientID     string // OAuth2 client ID
 	ClientSecret string // OAuth2 client secret
@@ -116,6 +119,38 @@ func (s *APIUtilsService) getBaseURL() string {
 	return s.config.BaseURL
 }
 
+// ErrNoWorkloadToken is returned instead of sending a request while no workload token is held.
+var ErrNoWorkloadToken = errors.New("no workload token: standing by until the next accepted heartbeat")
+
+// SetWorkloadAuth sends token() as a bearer token instead of the api-key, and calls
+// onUnauthorized when the control plane answers 401.
+func (s *APIUtilsService) SetWorkloadAuth(token func() string, onUnauthorized func()) {
+	s.mu.Lock()
+	s.workloadToken, s.onUnauthorized = token, onUnauthorized
+	s.mu.Unlock()
+}
+
+// do sends req to the control plane with the configured credential.
+func (s *APIUtilsService) do(req *http.Request) (*http.Response, error) {
+	s.mu.RLock()
+	token, onUnauthorized := s.workloadToken, s.onUnauthorized
+	s.mu.RUnlock()
+	if token == nil {
+		req.Header.Add("api-key", s.config.Token)
+		return s.client.Do(req)
+	}
+	bearer := token()
+	if bearer == "" {
+		return nil, ErrNoWorkloadToken
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := s.client.Do(req)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && onUnauthorized != nil {
+		onUnauthorized()
+	}
+	return resp, err
+}
+
 // FetchAPIDefinition downloads the API definition as a zip file from the control plane
 func (s *APIUtilsService) FetchAPIDefinition(apiID string) ([]byte, error) {
 	// Construct the API URL by appending the resource path
@@ -134,12 +169,10 @@ func (s *APIUtilsService) FetchAPIDefinition(apiID string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add authentication header
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/zip")
 
 	// Make request
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch API definition: %w", err)
 	}
@@ -183,12 +216,10 @@ func (s *APIUtilsService) FetchLLMProviderDefinition(providerID string) ([]byte,
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add authentication header
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/zip")
 
 	// Make request
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch LLM provider definition: %w", err)
 	}
@@ -232,12 +263,10 @@ func (s *APIUtilsService) FetchLLMProxyDefinition(proxyID string) ([]byte, error
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add authentication header
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/zip")
 
 	// Make request
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch LLM proxy definition: %w", err)
 	}
@@ -278,10 +307,9 @@ func (s *APIUtilsService) FetchSubscriptionsForAPI(apiID string) ([]models.Subsc
 	if err != nil {
 		return nil, fmt.Errorf("failed to create subscriptions request: %w", err)
 	}
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch subscriptions: %w", err)
 	}
@@ -371,10 +399,9 @@ func (s *APIUtilsService) FetchAPIKeysByKind(artifactKind, issuer string) ([]mod
 	if err != nil {
 		return nil, fmt.Errorf("failed to create API keys request: %w", err)
 	}
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch API keys: %w", err)
 	}
@@ -451,10 +478,9 @@ func (s *APIUtilsService) FetchSubscriptionPlans() ([]models.SubscriptionPlan, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to create subscription plans request: %w", err)
 	}
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch subscription plans: %w", err)
 	}
@@ -643,12 +669,10 @@ func (s *APIUtilsService) FetchMCPProxyDefinition(proxyID string) ([]byte, error
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add authentication header
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/zip")
 
 	// Make request
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch MCP proxy definition: %w", err)
 	}
@@ -714,10 +738,9 @@ func (s *APIUtilsService) fetchZip(resourcePath, resourceLabel string) ([]byte, 
 		return nil, "", fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/zip")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to fetch %s: %w", resourceLabel, err)
 	}
@@ -826,10 +849,9 @@ func (s *APIUtilsService) FetchResourceJSON(resourcePath, resourceLabel string, 
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch %s: %w", resourceLabel, err)
 	}
@@ -893,10 +915,9 @@ func (s *APIUtilsService) FetchControlPlaneDeployments(since *time.Time) ([]mode
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch control plane deployments: %w", err)
 	}
@@ -946,10 +967,9 @@ func (s *APIUtilsService) BatchFetchDeployments(deploymentIDs []string) ([]byte,
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/x-tar+gzip")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to batch fetch deployments: %w", err)
 	}
@@ -1285,12 +1305,11 @@ func (s *APIUtilsService) PushArtifacts(artifacts []*models.StoredConfig) (*Impo
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Content-Type", mp.FormDataContentType())
-	req.Header.Add("api-key", s.config.Token)
 
 	s.logger.Info("Pushing artifacts to control plane",
 		slog.String("url", importURL), slog.Int("count", len(requests)))
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send artifact import request: %w", err)
 	}
@@ -1416,11 +1435,10 @@ func (s *APIUtilsService) CheckArtifactsExist(artifactIDs []string) ([]string, e
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check artifact existence: %w", err)
 	}
@@ -1506,10 +1524,9 @@ func (s *APIUtilsService) FetchPlatformSecrets(updatedAfter *time.Time, includeV
 	if err != nil {
 		return nil, fmt.Errorf("failed to create secrets request: %w", err)
 	}
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch platform secrets: %w", err)
 	}
@@ -1545,10 +1562,9 @@ func (s *APIUtilsService) FetchPlatformSecretValue(secretHandle string) (string,
 	if err != nil {
 		return "", fmt.Errorf("failed to create secret value request: %w", err)
 	}
-	req.Header.Add("api-key", s.config.Token)
 	req.Header.Add("Accept", "application/json")
 
-	resp, err := s.client.Do(req)
+	resp, err := s.do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to fetch platform secret value: %w", err)
 	}
