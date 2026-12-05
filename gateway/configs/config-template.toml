@@ -221,6 +221,18 @@ apim_oauth2_client_secret = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_APIM_OAUTH2
 # apim_oauth2_password = "your-password"
 # Gateway name
 gateway_name = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_GATEWAY_NAME" "default" }}'
+# "api-key" connects to host with token. "workload" heartbeats to Agent Manager at
+# heartbeat_url with the credential in credential_file, and takes its short-lived token
+# and every endpoint from the answer; host and token must then be empty.
+auth_mode = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_AUTH_MODE" "api-key" }}'
+# Agent Manager's workload heartbeat URL (https only). Workload mode only.
+heartbeat_url = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_HEARTBEAT_URL" "" }}'
+# File holding the workload credential, re-read on every heartbeat. Workload mode only.
+credential_file = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_CREDENTIAL_FILE" "" }}'
+# Time between heartbeats, plus jitter. Workload mode only.
+heartbeat_interval = "10s"
+# Instance name sent with each heartbeat. Empty uses the hostname. Workload mode only.
+instance_name = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_INSTANCE_NAME" "" }}'
 
 [controller.storage]
 # Storage type: "sqlite", "postgres", "sqlserver", or "memory"

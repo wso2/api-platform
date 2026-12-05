@@ -22,12 +22,14 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-viper/mapstructure/v2"
 	toml "github.com/knadh/koanf/parsers/toml/v2"
@@ -957,6 +959,24 @@ type ControlPlaneConfig struct {
 	ApimOAuth2Username     string `koanf:"apim_oauth2_username"`      // APIM resource owner username
 	ApimOAuth2Password     string `koanf:"apim_oauth2_password"`      // APIM resource owner password
 	GatewayName            string `koanf:"gateway_name"`              // Name of the gateway for deployment configuration
+	// Workload mode: the controller heartbeats to Agent Manager with a workload credential
+	// and uses the short-lived token and endpoints each heartbeat returns.
+	AuthMode          string        `koanf:"auth_mode"`          // "api-key" (default) or "workload"
+	HeartbeatURL      string        `koanf:"heartbeat_url"`      // Agent Manager's workload heartbeat URL
+	CredentialFile    string        `koanf:"credential_file"`    // File holding the workload credential, re-read on every heartbeat
+	HeartbeatInterval time.Duration `koanf:"heartbeat_interval"` // Time between heartbeats
+	InstanceName      string        `koanf:"instance_name"`      // Instance name sent with each heartbeat; empty uses the hostname
+}
+
+// Control plane authentication modes.
+const (
+	ControlPlaneAuthAPIKey   = "api-key"
+	ControlPlaneAuthWorkload = "workload"
+)
+
+// WorkloadMode reports whether the controller authenticates as an Agent Manager workload.
+func (c ControlPlaneConfig) WorkloadMode() bool {
+	return c.AuthMode == ControlPlaneAuthWorkload
 }
 
 // HTTPClientConfig configures the single shared outbound *http.Client used by every
@@ -1451,6 +1471,8 @@ func defaultConfig() *Config {
 				APIMSyncQueueSize:        0,
 				AIWorkspaceSyncPoolSize:  0,
 				AIWorkspaceSyncQueueSize: 0,
+				AuthMode:                 ControlPlaneAuthAPIKey,
+				HeartbeatInterval:        10 * time.Second,
 			},
 			HTTPClient: HTTPClientConfig{
 				Pooling: HTTPClientPoolingConfig{
@@ -2157,8 +2179,19 @@ func (c *Config) Validate() error {
 func (c *Config) validateControlPlaneConfig() error {
 	cp := &c.Controller.ControlPlane
 
+	switch cp.AuthMode {
+	case "", ControlPlaneAuthAPIKey:
+	case ControlPlaneAuthWorkload:
+		if err := cp.validateWorkloadMode(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("controlplane.auth_mode must be %q or %q, got: %q",
+			ControlPlaneAuthAPIKey, ControlPlaneAuthWorkload, cp.AuthMode)
+	}
+
 	// If no host is set, the gateway runs in standalone mode — skip all CP validation.
-	if cp.Host == "" {
+	if cp.Host == "" && !cp.WorkloadMode() {
 		// A token without a host is a misconfiguration.
 		if cp.Token != "" {
 			return fmt.Errorf("controlplane.host is required when controlplane.token is set")
@@ -2190,6 +2223,31 @@ func (c *Config) validateControlPlaneConfig() error {
 		return fmt.Errorf("controlplane.sync_batch_size must be positive, got: %d", cp.SyncBatchSize)
 	}
 
+	return nil
+}
+
+// validateWorkloadMode refuses a workload-mode configuration the controller could not heartbeat with.
+func (cp *ControlPlaneConfig) validateWorkloadMode() error {
+	if cp.Host != "" || cp.Token != "" {
+		return fmt.Errorf("controlplane.host and controlplane.token must be empty when controlplane.auth_mode is %q; "+
+			"the heartbeat answer gives the endpoints and token", ControlPlaneAuthWorkload)
+	}
+	u, err := url.Parse(cp.HeartbeatURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return fmt.Errorf("controlplane.heartbeat_url must be an https URL without credentials when controlplane.auth_mode is %q",
+			ControlPlaneAuthWorkload)
+	}
+	if strings.TrimSpace(cp.CredentialFile) == "" {
+		return fmt.Errorf("controlplane.credential_file is required when controlplane.auth_mode is %q", ControlPlaneAuthWorkload)
+	}
+	if cp.HeartbeatInterval < time.Second {
+		return fmt.Errorf("controlplane.heartbeat_interval must be at least 1s, got: %s", cp.HeartbeatInterval)
+	}
+	if len(cp.InstanceName) > 255 || strings.ContainsFunc(cp.InstanceName, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return fmt.Errorf("controlplane.instance_name must be at most 255 characters with no spaces")
+	}
 	return nil
 }
 

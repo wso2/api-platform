@@ -102,6 +102,26 @@ spec:
           action: |
             none - both false, as before: upstream certificates are verified. Turning
             either on disables that for every outbound call the policy engine makes.
+        - keys:
+            - key: controller.controlplane.auth_mode
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_AUTH_MODE\" \"api-key\" }}'"
+            - key: controller.controlplane.heartbeat_url
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_HEARTBEAT_URL\" \"\" }}'"
+            - key: controller.controlplane.credential_file
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_CREDENTIAL_FILE\" \"\" }}'"
+            - key: controller.controlplane.heartbeat_interval
+              type: duration
+              default: '"10s"'
+            - key: controller.controlplane.instance_name
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_INSTANCE_NAME\" \"\" }}'"
+          action: |
+            none - "api-key" is the existing behaviour: the controller connects to host
+            with token. Set auth_mode = "workload" only to connect to Agent Manager as a
+            workload; host and token must then be empty.
 
     # Keys that moved to a new name.
     renamed:
