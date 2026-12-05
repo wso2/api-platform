@@ -95,8 +95,7 @@ The management API is strict about what it accepts for a SOAP API:
 - `POST /soap-apis` only creates. A body whose
   `gateway.api-platform.wso2.com/artifact-id` annotation names an existing artifact is refused
   with `409`; update an API with `PUT`.
-- A create or update body larger than `[controller.server] max_api_body_bytes` (1 MiB by
-  default) is refused with `413`.
+- A create or update body larger than 1 MiB is refused with `413`.
 
 Subscriptions to a SOAP API are managed through `/subscriptions` like a REST API's, naming the
 SOAP API by its ID or handle.
