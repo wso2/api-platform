@@ -285,6 +285,17 @@ postman collection run docs/gateway/soap-api.postman_collection.json
 Its prerequisites (gateway policies, `handle_upstream_faults`, where the backend runs) are in
 the collection description.
 
+For a walkthrough, [`soap-api-demo.postman_collection.json`](soap-api-demo.postman_collection.json)
+tells the story folder by folder against the public calculator service at
+`http://www.dneonline.com/calculator.asmx`, so it needs nothing but a gateway started with
+`gateway/scripts/setup.sh` and `docker compose up`: deploy a SOAP API, call it with SOAP 1.1
+and 1.2, see the WSDL rewritten, secure it with API keys and subscriptions, rate-limit it, the
+guardrails that refuse unsafe configurations, and undeploy and redeploy. It also runs headless:
+
+```bash
+newman run docs/gateway/soap-api-demo.postman_collection.json --env-var adminPass=<password>
+```
+
 ## Non-goals
 
 The following are intentionally **not** part of the current passthrough support. They are
