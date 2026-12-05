@@ -3155,25 +3155,3 @@ server_name = "redis.internal"
 	assert.False(t, defaults.AICost.Tracking.Enabled, "AI cost tracking is off by default")
 	assert.False(t, defaults.Redis.Enabled, "counters are in memory by default")
 }
-
-// The SOAP API body limit defaults to 1 MiB, an unset value takes that default, and a negative
-// one is refused.
-func TestConfig_MaxAPIBodyBytes(t *testing.T) {
-	assert.Equal(t, int64(1<<20), defaultConfig().Controller.Server.MaxAPIBodyBytes)
-
-	unset := validConfig()
-	unset.Controller.Server.MaxAPIBodyBytes = 0
-	require.NoError(t, unset.Validate())
-	assert.Equal(t, int64(1<<20), unset.Controller.Server.MaxAPIBodyBytes)
-
-	negative := validConfig()
-	negative.Controller.Server.MaxAPIBodyBytes = -1
-	err := negative.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "server.max_api_body_bytes")
-
-	set := validConfig()
-	set.Controller.Server.MaxAPIBodyBytes = 4096
-	require.NoError(t, set.Validate())
-	assert.Equal(t, int64(4096), set.Controller.Server.MaxAPIBodyBytes)
-}

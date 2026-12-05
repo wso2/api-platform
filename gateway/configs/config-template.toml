@@ -12,9 +12,6 @@ shutdown_timeout = "15s"
 # Unique identifier for the gateway instance (used in persistent storage)
 # It is recommended to use a uuid_v7 for this to improve db efficiency.
 gateway_id = '{{ env "APIP_GW_CONTROLLER_SERVER_GATEWAY_ID" "platform-gateway-id" }}'
-# Largest request body, in bytes, the management API reads for a SOAP API create
-# or update. A larger one is refused with 413 before it is read.
-max_api_body_bytes = 1048576
 
 [controller.server.tls]
 # Starts a second, TLS-only REST API listener on `port` below, serving the
