@@ -104,9 +104,8 @@ CREATE TABLE IF NOT EXISTS graphql_apis (
 );
 
 -- soap_apis, like graphql_apis, is a core kind defined directly here as a
--- one-column-identical clone of rest_apis. initSchema also runs this whole script
--- against an existing version 6 database, which creates it there without a
--- version bump.
+-- one-column-identical clone of rest_apis. An existing database gets it from
+-- gateway/migrations/storage/next/.
 CREATE TABLE IF NOT EXISTS soap_apis (
     uuid TEXT NOT NULL,
     gateway_id TEXT NOT NULL,
