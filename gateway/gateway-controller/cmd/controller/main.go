@@ -714,6 +714,12 @@ func main() {
 		// Don't fail startup - gateway can run in degraded mode without control plane
 	}
 
+	// Config validation allows send_workload_token only in workload mode, so the provider is set.
+	workloadTokenCtx, workloadTokenCancel := context.WithCancel(context.Background())
+	if tokens := cpClient.WorkloadTokens(); cfg.TracingConfig.Enabled && cfg.TracingConfig.SendWorkloadToken && tokens != nil {
+		go policyXDSServer.WorkloadTokens().Run(workloadTokenCtx, tokens)
+	}
+
 	// Wire the DP->CP push into the LLM/MCP deployment services so artifacts created through
 	// the service layer (notably the immutable-gateway loader, which bypasses the REST
 	// handlers) are pushed to the control plane, matching the REST API service behavior. The
@@ -980,6 +986,7 @@ func main() {
 	log.Info("Shutting down Gateway-Controller")
 
 	certSweepCancel()
+	workloadTokenCancel()
 
 	// Graceful shutdown with timeout
 	ctx, cancel = context.WithTimeout(context.Background(), cfg.Controller.Server.ShutdownTimeout)

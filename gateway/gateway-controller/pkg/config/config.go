@@ -300,6 +300,10 @@ type TracingConfig struct {
 	// Insecure indicates whether to use an insecure connection (no TLS)
 	Insecure bool `koanf:"insecure"`
 
+	// SendWorkloadToken hands the workload token to the policy engine over the policy
+	// xDS link, in memory only, for its span exports. Valid only in workload mode.
+	SendWorkloadToken bool `koanf:"send_workload_token"`
+
 	// ServiceVersion is the service version reported to the tracing backend
 	ServiceVersion string `koanf:"service_version"`
 
@@ -2188,6 +2192,10 @@ func (c *Config) validateControlPlaneConfig() error {
 	default:
 		return fmt.Errorf("controlplane.auth_mode must be %q or %q, got: %q",
 			ControlPlaneAuthAPIKey, ControlPlaneAuthWorkload, cp.AuthMode)
+	}
+
+	if c.TracingConfig.SendWorkloadToken && !cp.WorkloadMode() {
+		return fmt.Errorf("tracing.send_workload_token needs controlplane.auth_mode %q", ControlPlaneAuthWorkload)
 	}
 
 	// If no host is set, the gateway runs in standalone mode — skip all CP validation.

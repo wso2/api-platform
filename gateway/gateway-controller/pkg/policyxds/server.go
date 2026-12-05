@@ -74,6 +74,7 @@ type Server struct {
 	lazyResourceSnapshotMgr  *lazyresourcexds.LazyResourceSnapshotManager
 	subscriptionSnapshotMgr  *subscriptionxds.SnapshotManager
 	webhookSecretSnapshotMgr WebhookSecretCacheProvider
+	workloadTokens           *WorkloadTokenPublisher
 	port                     int
 	mtls                     *serverMTLS
 	onFirstConnect           chan struct{}
@@ -169,6 +170,11 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 	}
 	combinedCache := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, routeConfigCache, eventChannelCache, webhookSecretCache, logger)
 
+	// The token type is always served, empty unless a publisher runs, so a policy engine
+	// that asks for it never has its whole stream refused.
+	s.workloadTokens = NewWorkloadTokenPublisher(logger)
+	servedCache := workloadTokenRouter{rest: combinedCache, tokens: s.workloadTokens.GetCache()}
+
 	callbacks := &serverCallbacks{
 		logger:            logger,
 		activeStreams:     make(map[int64]bool),
@@ -176,7 +182,7 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 		pendingNonces:     make(map[int64]string),
 		allowedIdentities: allowedIdentities,
 	}
-	xdsServer := server.NewServer(context.Background(), combinedCache, callbacks)
+	xdsServer := server.NewServer(context.Background(), servedCache, callbacks)
 
 	// Register ADS (Aggregated Discovery Service) for policy distribution
 	discoverygrpc.RegisterAggregatedDiscoveryServiceServer(grpcServer, xdsServer)
@@ -207,6 +213,11 @@ func (s *Server) Start() error {
 	}
 
 	return nil
+}
+
+// WorkloadTokens returns the publisher that serves the workload token to the policy engine.
+func (s *Server) WorkloadTokens() *WorkloadTokenPublisher {
+	return s.workloadTokens
 }
 
 // Stop gracefully stops the policy xDS server
