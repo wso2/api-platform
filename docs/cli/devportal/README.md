@@ -299,10 +299,10 @@ These commands manage DevPortal platform subscriptions using the `/api/v0.9/subs
 
 ### `ap devportal subscription create`
 
-Creates a platform subscription. Only the API ID is required; the subscription plan is optional.
+Creates a platform subscription. Only the API ID is required; the subscription plan and the subscription's name are optional. Every call creates a new subscription with its own token: you may hold several subscriptions to the same API and plan, and the name tells them apart. Names need not be unique. `--display-name` selects the DevPortal; it is not the subscription's name.
 
 ```shell
-ap devportal subscription create --api-id <api-id> [--subscription-plan <plan-name>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal subscription create --api-id <api-id> [--subscription-plan <plan-name>] [--subscription-name <name>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
@@ -310,38 +310,43 @@ Examples:
 ```shell
 ap devportal subscription create --api-id api_1
 ap devportal subscription create --api-id api_1 --subscription-plan gold
+ap devportal subscription create --api-id api_1 --subscription-plan gold --subscription-name "Mobile app"
 ap devportal subscription create --api-id api_1 --subscription-plan gold --display-name my-portal --platform eu
 ```
 
-Expected payload shape (`subscriptionPlanName` is omitted when `--subscription-plan` is not provided):
+Expected payload shape (`subscriptionPlanId` is omitted when `--subscription-plan` is not provided, and `name` when `--subscription-name` is not):
 
 ```json
 {
-  "apiId": "api_1",
-  "subscriptionPlanName": "gold"
+  "artifactId": "api_1",
+  "subscriptionPlanId": "gold",
+  "name": "Mobile app"
 }
 ```
 
 ### `ap devportal subscription edit`
 
-Updates a platform subscription status with flags.
+Updates a platform subscription's status, its name, or both. Give at least one of `--status`, `--subscription-name` or `--clear-subscription-name`; the last two cannot be used together. A paid subscription's status cannot be changed, but it can be renamed.
 
 ```shell
-ap devportal subscription edit --sub-id <subscription-id> --status <status> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal subscription edit --sub-id <subscription-id> [--status <status>] [--subscription-name <name> | --clear-subscription-name] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
 ap devportal subscription edit --sub-id sub_1 --status ACTIVE
+ap devportal subscription edit --sub-id sub_1 --subscription-name "Mobile app (production)"
+ap devportal subscription edit --sub-id sub_1 --clear-subscription-name
 ap devportal subscription edit --sub-id sub_1 --status ACTIVE --display-name my-portal --platform eu
 ```
 
-Expected payload shape:
+Expected payload shape (each field only when its flag is given; `--clear-subscription-name` sends `"name": null`):
 
 ```json
 {
-  "status": "ACTIVE"
+  "status": "ACTIVE",
+  "name": "Mobile app (production)"
 }
 ```
 
