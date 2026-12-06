@@ -441,7 +441,9 @@ func (s *RestAPIService) Delete(params DeleteParams) (*DeleteResult, error) {
 
 	// For gateway-originated APIs that were successfully synced to on-prem APIM,
 	// undeploy the revision from APIM before removing the local record.
-	s.undeployFromAPIMBeforeDelete(cfg, log)
+	if err := s.undeployFromAPIMBeforeDelete(cfg, log); err != nil {
+		return nil, err
+	}
 
 	// Delete from database
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
@@ -480,31 +482,35 @@ func (s *RestAPIService) Delete(params DeleteParams) (*DeleteResult, error) {
 //   - the API was never successfully synced to APIM (CPSyncInfo is empty)
 //   - the control plane client is not available or not in on-prem mode
 //
-// Failures are logged as warnings — the local delete proceeds regardless.
-func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, log *slog.Logger) {
+// A failure to undeploy the current revision is logged and the local delete proceeds, as before.
+// A pending retire of the previous version (PreviousID in the stored sync info) is different: the
+// row is the only record of that version, so when it is still pending after the undeploy attempt
+// (or the attempt could not be made) ErrPreviousVersionRetirePending is returned and the row is kept.
+func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, log *slog.Logger) error {
 	if cfg.Origin != models.OriginGatewayAPI || cfg.CPSyncInfo == "" {
-		return
+		return nil
 	}
 	if s.controlPlaneClient == nil || !s.controlPlaneClient.IsOnPrem() {
-		return
+		return nil
 	}
 	apimCfg := s.controlPlaneClient.GetAPIMConfig()
 	if apimCfg == nil {
-		return
+		return nil
 	}
+	retirePending := models.ParseCPSyncInfo(cfg.CPSyncInfo).PreviousID != ""
 
 	// Mark the record as pending undeploy. SyncArtifactsToOnPremAPIM will handle the undeployment.
 	cfg.DesiredState = models.StateUndeployed
 	if err := s.db.UpdateConfig(cfg); err != nil {
 		log.Warn("Failed to set desired_state=undeployed before APIM undeploy",
 			slog.String("uuid", cfg.UUID), slog.Any("error", err))
-		return
+		return s.retirePendingError(retirePending, cfg, log)
 	}
 	// Preserve CPSyncInfo so the undeploy sync can extract the APIM API ID and revision.
 	if err := s.db.UpdateCPSyncStatus(cfg.UUID, cfg.CPArtifactID, models.CPSyncStatusPending, cfg.CPSyncInfo); err != nil {
 		log.Warn("Failed to set cp_sync_status=pending before APIM undeploy",
 			slog.String("uuid", cfg.UUID), slog.Any("error", err))
-		return
+		return s.retirePendingError(retirePending, cfg, log)
 	}
 
 	// Run on the APIM-sync pool but block until done: this serializes the undeploy with other pooled APIM syncs
@@ -516,6 +522,27 @@ func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, 
 				slog.Any("error", err))
 		}
 	})
+
+	if !retirePending {
+		return nil
+	}
+	// The undeploy sync clears PreviousID once the previous version is retired. Read the row again:
+	// if it is still set (or cannot be read) the retire is not done and the row must stay.
+	latest, err := s.db.GetConfig(cfg.UUID)
+	if err != nil || latest == nil || models.ParseCPSyncInfo(latest.CPSyncInfo).PreviousID != "" {
+		return s.retirePendingError(true, cfg, log)
+	}
+	return nil
+}
+
+// retirePendingError logs and returns ErrPreviousVersionRetirePending when a retire is pending.
+func (s *RestAPIService) retirePendingError(retirePending bool, cfg *models.StoredConfig, log *slog.Logger) error {
+	if !retirePending {
+		return nil
+	}
+	log.Error("Delete stopped: the previous APIM version has not been retired yet, keeping the record",
+		slog.String("uuid", cfg.UUID), slog.String("handle", cfg.Handle))
+	return ErrPreviousVersionRetirePending
 }
 
 // updatePolicyForConfig upserts the runtime config for an API into the policy engine.

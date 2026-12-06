@@ -28,6 +28,11 @@ import (
 var (
 	// ErrNotFound is returned when a REST API is not found.
 	ErrNotFound = errors.New("rest api not found")
+
+	// ErrPreviousVersionRetirePending is returned by Delete when the previous APIM version left
+	// behind by a version change could not be retired. The stored row is kept, because it is the
+	// only record of that version; the delete can be retried.
+	ErrPreviousVersionRetirePending = errors.New("previous APIM version has not been retired yet")
 )
 
 // ValidationError wraps configuration validation errors.
