@@ -325,6 +325,10 @@ type SubscriptionRepository interface {
 	UpdateToken(subscriptionID, orgUUID, newToken string) error
 	Delete(subscriptionID, orgUUID string) error
 	ExistsByAPIAndSubscriber(apiUUID, subscriberID, orgUUID string) (bool, error)
+	// ListSyncedByAPISubscriberAndApplication returns up to limit of the subscriber's subscriptions to
+	// the API that the API Portal webhook created with an empty created_by, newest first, bound to
+	// applicationID, or to no application when it is nil or empty.
+	ListSyncedByAPISubscriberAndApplication(apiUUID, subscriberID string, applicationID *string, orgUUID string, limit int) ([]*model.Subscription, error)
 }
 
 // LLMProviderTemplateRepository defines the interface for LLM provider template persistence

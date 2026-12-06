@@ -54,13 +54,13 @@ type apiKeyService interface {
 
 // subscriptionService is the subset of *service.SubscriptionService the receiver depends on.
 type subscriptionService interface {
-	CreateSubscriptionWithBilling(apiID, kind, orgUUID, subscriberID string, applicationID, subscriptionPlanID *string, subscriptionToken, status, actor string, billing *model.SubscriptionBilling) (*model.Subscription, error)
-	ApplyBillingFromWebhook(orgUUID, apiHandle, kind, subscriberID string, billing *model.SubscriptionBilling) error
+	CreateSyncedSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID string, applicationID, planHandle *string, subscriptionToken, status string, billing *model.SubscriptionBilling) (*model.Subscription, error)
+	ApplyBillingFromWebhook(orgUUID, subscriptionID, apiHandle, kind, subscriberID string, applicationID *string, billing *model.SubscriptionBilling) error
 	UpdateSubscription(subscriptionID, orgUUID, subscriberID, status, actor string) (*model.Subscription, error)
 	ChangePlan(subscriptionID, orgUUID, subscriberID, planUUID string) (*model.Subscription, error)
 	RegenerateToken(subscriptionID, orgUUID, subscriberID, newToken string) (*model.Subscription, error)
 	DeleteSubscription(subscriptionID, orgUUID, subscriberID, actor string) error
-	FindByArtifactKindAndSubscriber(orgUUID, apiHandle, kind, subscriberID string) (*model.Subscription, error)
+	FindSyncedSubscription(orgUUID, subscriptionID, apiHandle, kind, subscriberID string, applicationID *string) (*model.Subscription, error)
 }
 
 // organizationResolver resolves the API Portal organization handle (delivered as org.ref_id)

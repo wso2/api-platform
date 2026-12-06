@@ -118,7 +118,7 @@ func (r *SubscriptionRepo) Create(sub *model.Subscription) error {
 		sub.CreatedAt, sub.UpdatedAt,
 	)
 	if err != nil {
-		if isSubscriptionUniqueViolation(err) {
+		if isSubscriptionUniqueViolation(err) || IsUniqueViolation(err) {
 			return apperror.SubscriptionExists.New()
 		}
 		return fmt.Errorf("failed to insert subscription: %w", err)
@@ -363,6 +363,59 @@ func (r *SubscriptionRepo) Delete(subscriptionID, orgUUID string) error {
 		return apperror.SubscriptionNotFound.New()
 	}
 	return nil
+}
+
+// ListSyncedByAPISubscriberAndApplication returns up to limit of the subscriber's subscriptions to
+// the API that the API Portal webhook created before it reused the portal's subscription ID: those
+// with an empty created_by. The REST API always records its caller, and the webhook now records
+// model.SubscriptionCreatedByAPIPortal, so neither is returned. It matches the subscriptions bound
+// to applicationID, or those without an application when applicationID is nil or empty. Newest
+// first. Decrypts subscription_token for the caller.
+func (r *SubscriptionRepo) ListSyncedByAPISubscriberAndApplication(apiUUID, subscriberID string, applicationID *string, orgUUID string, limit int) ([]*model.Subscription, error) {
+	query := `
+		SELECT uuid, artifact_uuid, subscriber_id, application_id, subscription_token, subscription_plan_uuid,
+			organization_uuid, status, created_by, updated_by, created_at, updated_at
+		FROM subscriptions
+		WHERE artifact_uuid = ? AND organization_uuid = ? AND subscriber_id = ?
+			AND (created_by IS NULL OR created_by = '')
+	`
+	args := []interface{}{apiUUID, orgUUID, subscriberID}
+	if applicationID != nil && *applicationID != "" {
+		query += ` AND application_id = ?`
+		args = append(args, *applicationID)
+	} else {
+		query += ` AND application_id IS NULL`
+	}
+	query += ` ORDER BY created_at DESC ` + r.db.FetchFirstClause(limit)
+
+	rows, err := r.db.Query(r.db.Rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list subscriptions: %w", err)
+	}
+	defer rows.Close()
+
+	var subs []*model.Subscription
+	for rows.Next() {
+		sub := &model.Subscription{}
+		var storedToken string
+		var createdBy, updatedBy sql.NullString
+		if err := rows.Scan(
+			&sub.UUID, &sub.ArtifactUUID, &sub.SubscriberID, &sub.ApplicationID, &storedToken,
+			&sub.SubscriptionPlanID, &sub.OrganizationUUID, &sub.Status,
+			&createdBy, &updatedBy,
+			&sub.CreatedAt, &sub.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan subscription: %w", err)
+		}
+		sub.CreatedBy = createdBy.String
+		sub.UpdatedBy = updatedBy.String
+		sub.SubscriptionToken = r.decryptSubscriptionToken(storedToken)
+		subs = append(subs, sub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list subscriptions: %w", err)
+	}
+	return subs, nil
 }
 
 // ExistsByAPIAndSubscriber returns true if a subscription exists for the given API and subscriber.
