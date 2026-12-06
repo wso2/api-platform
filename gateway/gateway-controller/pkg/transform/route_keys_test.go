@@ -101,3 +101,29 @@ func TestNewArtifactRouteKeys_IncludesLiveRoutes(t *testing.T) {
 	_, err = keysOf(&broken, true)
 	require.Error(t, err)
 }
+
+// A kind the translator does not build from these transformers — the event gateway's
+// WebBrokerApi, or WebSubApi on its legacy path — is counted by what the runtime store serves
+// for it alone, and is no error when nothing is live: it must not block unrelated deployments.
+func TestNewArtifactRouteKeys_KindsOutsideTheTransformers(t *testing.T) {
+	routerCfg := testRouterCfg()
+	sysCfg := &config.Config{}
+	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
+		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	live := storage.NewRuntimeConfigStore()
+	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, live, nil)
+
+	for _, kind := range []string{models.KindWebBrokerApi, models.KindWebSubApi} {
+		stored := &models.StoredConfig{UUID: kind + "-1", Kind: kind, Handle: kind + "-handle"}
+		keys, err := keysOf(stored, true)
+		require.NoError(t, err, kind)
+		assert.Empty(t, keys, kind)
+
+		live.Set(storage.Key(kind, stored.Handle), &models.RuntimeDeployConfig{
+			Routes: map[string]*models.Route{"POST|/events/*|main.local": {}},
+		})
+		keys, err = keysOf(stored, true)
+		require.NoError(t, err, kind)
+		assert.Equal(t, map[string]bool{"POST|/events/*|main.local": true}, keys, kind)
+	}
+}
