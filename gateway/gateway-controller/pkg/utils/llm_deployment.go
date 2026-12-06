@@ -436,8 +436,8 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	if isUpdate {
 		action = "UPDATE"
 	}
-	releaseRoutes, err := GuardRoutes(s.deploymentService.db, s.deploymentService.routerConfig, s.deploymentService.secretResolver,
-		storedCfg.Kind, storedCfg, storedCfg.UUID, storedCfg.DesiredState == models.StateDeployed, params.Logger)
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -634,8 +634,8 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	if isUpdate {
 		action = "UPDATE"
 	}
-	releaseRoutes, err := GuardRoutes(s.deploymentService.db, s.deploymentService.routerConfig, s.deploymentService.secretResolver,
-		storedCfg.Kind, storedCfg, storedCfg.UUID, storedCfg.DesiredState == models.StateDeployed, params.Logger)
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
 	if err != nil {
 		return nil, err
 	}

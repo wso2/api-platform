@@ -378,23 +378,29 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	// The stored configuration keeps templates as written; the plan names are compared as they
-	// render, which is what the API was deployed with.
-	rendered := *cfg
+	// The stored configuration keeps templates as written. Only the plan names are rendered —
+	// a broken template elsewhere in the spec, say a policy param naming a deleted secret, must
+	// not fail a subscription — and an empty list, which allows any active plan, renders nothing.
 	var resolver funcs.SecretResolver
 	if s.secretService != nil {
 		resolver = s.secretService
 	}
-	if err := templateengine.RenderSpec(&rendered, resolver, log); err != nil {
-		log.Error("Failed to render API configuration for subscription plan validation",
-			slog.String("api_id", apiID), slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
-			Status:  "error",
-			Message: "Failed to validate subscription plan",
-		})
-		return false
+	rawPlans := apiSubscriptionPlans(cfg)
+	plans := make([]string, 0, len(rawPlans))
+	for _, raw := range rawPlans {
+		name, err := templateengine.RenderString(raw, resolver, log)
+		if err != nil {
+			log.Error("Failed to render a subscription plan name for subscription plan validation",
+				slog.String("api_id", apiID), slog.Any("error", err))
+			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+				Status:  "error",
+				Message: "Failed to validate subscription plan",
+			})
+			return false
+		}
+		plans = append(plans, name)
 	}
-	if plans := apiSubscriptionPlans(&rendered); len(plans) > 0 {
+	if len(plans) > 0 {
 		enabled := false
 		for _, name := range plans {
 			if strings.EqualFold(name, plan.PlanName) {
