@@ -81,3 +81,22 @@ test('APIP_AP_CONFIG_PATH alone is used as the config file', () => {
     assert.match(stderr, /\/nonexistent\/api-portal-config\.toml/);
     assert.doesNotMatch(stderr, /no configuration file provided/);
 });
+
+test('a --config overlay does not replace a missing APIP_AP_CONFIG_PATH base file', (t) => {
+    // The image ships no base config: a container started with only an overlay
+    // must fail on the missing base, not run on the overlay alone.
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'api-portal-config-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const overlay = path.join(dir, 'overlay.toml');
+    fs.writeFileSync(overlay, '[server]\nport = 9543\n');
+
+    const { exitCode, stderr } = loadConfigLoader({
+        argv: ['--config', overlay],
+        configPathEnv: '/nonexistent/api-portal-base.toml',
+    });
+    assert.equal(exitCode, 1);
+    assert.match(stderr, /\/nonexistent\/api-portal-base\.toml/);
+});

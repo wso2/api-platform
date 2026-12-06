@@ -50,7 +50,13 @@ If you have already extracted the ZIP, set `BINARY_PATH` to the extracted
 folder path instead. That folder must be inside the build context directory.
 
 To use a different base image, pass `--build-arg BASE_IMAGE=<image>`. The binary
-uses cgo, so the base image must be glibc-based (not Alpine). The Dockerfile's
+uses cgo, so the base image must be glibc-based (not Alpine), with glibc 2.34 or
+later: for example Debian 12, Ubuntu 22.04 or later, or Red Hat UBI 9. On an
+older base, such as Debian 11, the image builds but the container stops at
+startup with a `GLIBC_2.xx not found` error. To check the glibc version a
+binary needs, run `strings bin/linux-amd64/platform-api | grep '^GLIBC_'` in
+the extracted ZIP's `platform-api/` folder; the highest version listed is the
+minimum. The Dockerfile's
 setup steps use `apt-get`, `groupadd` and `useradd`, so as it is, the base must
 be Debian or Ubuntu based. For another glibc-based image, such as Red Hat UBI,
 replace those package and account commands with the base image's own.

@@ -39,7 +39,8 @@
 #
 # The image's runtime contract, which the pack's docker-compose.yaml and the Helm
 # chart rely on: working directory /app, UID 10001, writable /app/data and /app/logs,
-# port 9543, base config at $APIP_AP_CONFIG_PATH, started with `node src/server.js`.
+# port 9543, base config mounted at $APIP_AP_CONFIG_PATH (not in the image), started
+# with `node src/server.js`.
 # Keep it unchanged when editing this file.
 #
 # The integration tests' coverage image is built on top of this one by
@@ -83,8 +84,10 @@ RUN mkdir -p /app/data /app/logs \
  && chown -R 10001:0 /app/data /app/logs \
  && chmod -R g=u /app/data /app/logs
 
-# The base config file. Extra `--config <path>` arguments passed to the container
-# are layered on top of it, last wins.
+# The base config file. The image ships none: docker-compose bind-mounts it and the
+# Helm chart mounts a ConfigMap at this path, and the container stops at startup
+# without it. Extra `--config <path>` arguments passed to the container are layered
+# on top of it, last wins; they never replace it.
 ENV APIP_AP_CONFIG_PATH=/app/configs/config.toml
 
 EXPOSE 9543

@@ -50,3 +50,12 @@ folder path instead. That folder must be inside the build context directory.
 
 To use a different base image, pass `--build-arg BASE_IMAGE=<image>`. It must
 provide Node.js 24 and npm.
+
+## Run the image
+
+The image does not include a config file. Mount your `config.toml` at
+`/app/configs/config.toml`, or set `APIP_AP_CONFIG_PATH` to the path where you
+mount it. The container stops at startup if that file is missing. To layer more
+config files on top of it, pass `--config <path>` arguments to the container;
+the last file wins. A `--config` file is an overlay only and does not replace
+the base file.

@@ -74,7 +74,9 @@ RUN mkdir -p /app/data /app/logs \
  && chown -R 10001:0 /app/data /app/logs \
  && chmod -R g=u /app/data /app/logs
 
-# Base config file; `--config <path>` arguments are layered on top of it.
+# Base config file. The image ships none: mount it at this path (or point the
+# variable at the mounted file), or the container stops at startup.
+# `--config <path>` arguments are layered on top of it and never replace it.
 ENV APIP_AP_CONFIG_PATH=/app/configs/config.toml
 
 EXPOSE 9543
