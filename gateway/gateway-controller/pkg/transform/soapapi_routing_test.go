@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"strings"
 	"testing"
 
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
@@ -166,4 +167,58 @@ func routeNames(m map[string]*route.Route) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// Two SOAP APIs on vhosts that differ only in case, with different contexts, own different
+// routes, so both deploy. Envoy matches domains case-insensitively and refuses duplicate
+// domains across virtual hosts, so the translator serves both from one virtual host.
+func TestSoapAPI_CaseOnlyVhostsShareOneVirtualHost(t *testing.T) {
+	routerCfg := routingTestRouterConfig()
+	systemCfg := &config.Config{Router: *routerCfg}
+	translator, err := xds.NewTranslator(slog.New(slog.NewTextHandler(io.Discard, nil)), routerCfg, nil, systemCfg)
+	require.NoError(t, err)
+	soapT := transform.NewSoapAPITransformer(routerCfg, systemCfg, map[string]models.PolicyDefinition{
+		constants.SOAP_SYSTEM_POLICY_NAME + "|v1.0.0": {Name: constants.SOAP_SYSTEM_POLICY_NAME, Version: "v1.0.0"},
+	})
+	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: transform.NewRegistry(nil, nil, nil, nil, soapT)})
+
+	soapOn := func(handle, context, vhost string) *models.StoredConfig {
+		spec := api.SoapAPIData{DisplayName: handle, Context: context, Version: "v1.0"}
+		spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:3002/ws")}
+		spec.Vhosts = &struct {
+			Main    string  `json:"main" yaml:"main"`
+			Sandbox *string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+		}{Main: vhost}
+		return &models.StoredConfig{
+			UUID: handle, Kind: models.KindSoapApi, Handle: handle, DesiredState: models.StateDeployed,
+			Configuration: api.SoapAPI{Kind: api.SoapAPIKindSoapApi, Metadata: api.Metadata{Name: handle}, Spec: spec},
+		}
+	}
+	resources, err := translator.TranslateConfigs([]*models.StoredConfig{
+		soapOn("calc-lower", "/calc", "soap.example.com"),
+		soapOn("quote-upper", "/quote", "SOAP.example.com"),
+	}, "")
+	require.NoError(t, err)
+
+	seen := map[string]string{}
+	routeHost := map[string]string{}
+	for _, res := range resources[resource.RouteType] {
+		for _, vh := range res.(*route.RouteConfiguration).GetVirtualHosts() {
+			for _, d := range vh.GetDomains() {
+				key := strings.ToLower(d)
+				prev, dup := seen[key]
+				assert.False(t, dup, "domain %q is listed by virtual hosts %q and %q", d, prev, vh.GetName())
+				seen[key] = vh.GetName()
+			}
+			for _, r := range vh.GetRoutes() {
+				routeHost[r.GetName()] = vh.GetName()
+			}
+		}
+	}
+	for _, api := range []struct{ context, vhost string }{{"/calc", "soap.example.com"}, {"/quote", "SOAP.example.com"}} {
+		for _, method := range []string{"POST", "GET"} {
+			name := xds.GenerateRouteName(method, api.context, "v1.0", transform.SoapWildcardPath, api.vhost)
+			assert.Equal(t, "soap.example.com", routeHost[name], "route %s", name)
+		}
+	}
 }
