@@ -84,15 +84,18 @@ test: ## Run tests with coverage report
 	@echo "Running tests..."
 	@go test -v ./... -cover -coverprofile=unit-test-coverage.txt
 
-# `build` builds the zip for the Docker server's own platform only, so it works on any
-# builder; override with BINARY_PLATFORMS=linux/amd64,linux/arm64 for both.
-build: BINARY_PLATFORMS = linux/$(shell docker version -f '{{.Server.Arch}}')
+# `build` builds the image for BUILD_PLATFORM: DOCKER_DEFAULT_PLATFORM if set, else
+# the Docker server's own platform. Its zip holds only that platform, so it works on
+# any builder; override with BINARY_PLATFORMS=linux/amd64,linux/arm64 to package both.
+BUILD_PLATFORM ?= $(or $(DOCKER_DEFAULT_PLATFORM),linux/$(shell docker version -f '{{.Server.Arch}}'))
+build: BINARY_PLATFORMS = $(BUILD_PLATFORM)
 build: binary ## Build Docker image for this machine's platform (from a binary zip of that platform only)
 	@echo "Building Docker image ($(IMAGE_NAME):$(VERSION))..."
 	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
 	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
 	docker buildx build -f Dockerfile \
 		--pull \
+		--platform $(BUILD_PLATFORM) \
 		--build-arg PORT=$(PORT) \
 		-t $(IMAGE_NAME):$(VERSION) \
 		-t $(IMAGE_NAME):latest \
@@ -135,7 +138,7 @@ binary: ## Build target/$(BINARY_NAME).zip (needs a multi-platform builder, unle
 		echo "Or build a zip for one platform only: make binary BINARY_PLATFORMS=linux/<amd64|arm64>" >&2; \
 		exit 1; \
 	fi
-	@rm -rf target/.binary-out target/.binary-stage target/platform-api-[0-9]*.zip
+	@rm -rf target/.binary-out target/.binary-stage target/$(BINARY_NAME).zip target/platform-api-[0-9]*.zip
 	docker buildx build -f Dockerfile.build \
 		--pull \
 		--platform $(BINARY_PLATFORMS) \
