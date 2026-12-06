@@ -409,6 +409,8 @@ CREATE TABLE dbo.subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name NVARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,

@@ -103,6 +103,65 @@ async function attachApiAndPlan(subs) {
     return subs;
 }
 
+/*
+ * Columns added to `subscriptions` after it first shipped:
+ * - `display_name` is the name the subscriber gives the subscription.
+ * checkSubscriptionColumns() looks for them once at startup. SQLite always has them, because the
+ * portal adds them itself (src/db/sqliteAddedColumns.js). On PostgreSQL and SQL Server the
+ * operator applies the release's migration step, so a column can be missing. Without it the
+ * portal starts with that feature disabled: subscriptions are stored and listed without the
+ * column, and a request that needs it is refused. Applying the step and restarting the portal
+ * enables it.
+ */
+const ADDED_COLUMNS = ['display_name'];
+const ADDED_COLUMN_LIST = ADDED_COLUMNS.map((c) => `'${c}'`).join(', ');
+const ADDED_COLUMN_QUERIES = {
+    postgres: `SELECT column_name FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = '${SUBSCRIPTIONS_TABLE}' AND column_name IN (${ADDED_COLUMN_LIST})`,
+    mssql: `SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('dbo.${SUBSCRIPTIONS_TABLE}') AND name IN (${ADDED_COLUMN_LIST})`,
+};
+
+/** The startup warning for each added column the subscriptions table lacks. */
+const COLUMN_DISABLED_MESSAGES = {
+    display_name: 'naming subscriptions is disabled: the subscriptions table is missing the display_name column. '
+        + 'Apply the database migration step of this release and restart the API Portal',
+};
+
+let subscriptionNamesUnavailable = false;
+
+/**
+ * Looks for the added subscriptions columns on PostgreSQL and SQL Server, and disables the
+ * feature of each one that is missing. Called once at startup; a failed check fails startup.
+ */
+async function checkSubscriptionColumns() {
+    const sql = ADDED_COLUMN_QUERIES[db.getDialect()];
+    if (!sql) return;
+    let rows;
+    try {
+        rows = await db.query(sql);
+    } catch (err) {
+        throw new Error(`failed to read the subscriptions table columns: ${err.message}`, { cause: err });
+    }
+    const present = new Set(rows.map((r) => String(r.column_name || r.name || '').toLowerCase()));
+    subscriptionNamesUnavailable = !present.has('display_name');
+    for (const column of ADDED_COLUMNS) {
+        if (!present.has(column)) logger.warn(COLUMN_DISABLED_MESSAGES[column]);
+    }
+}
+
+/** Whether subscriptions can be named: false when the display_name column is missing. */
+function supportsSubscriptionNames() {
+    return !subscriptionNamesUnavailable;
+}
+
+/** The error create() and updateName() throw for a name they cannot store. */
+class SubscriptionNameUnsupportedError extends Error {
+    constructor() {
+        super('subscriptions.display_name is missing, so the subscription cannot be named');
+        this.name = 'SubscriptionNameUnsupportedError';
+    }
+}
+
 async function create(orgId, apiId, planId, createdBy, transaction, opts = {}) {
     const exec = transaction || db;
     const now = new Date();
@@ -320,6 +379,9 @@ const findByKey = async (orgId, apiId, planId, t) => {
 };
 
 module.exports = {
+    checkSubscriptionColumns,
+    supportsSubscriptionNames,
+    SubscriptionNameUnsupportedError,
     create,
     list,
     findForUser,
