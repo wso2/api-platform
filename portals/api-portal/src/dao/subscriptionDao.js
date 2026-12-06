@@ -20,7 +20,6 @@
 const crypto = require('crypto');
 const db = require('../db/driver');
 const { indexBy } = require('../db/rows');
-const { NotFoundError } = require('../utils/errors/customErrors');
 const { createCryptoUtil } = require('../utils/cryptoUtil');
 const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
@@ -162,57 +161,55 @@ class SubscriptionNameUnsupportedError extends Error {
     }
 }
 
+/**
+ * Creates a subscription. `opts.subToken` supplies the token instead of generating one, and
+ * `opts.name` names it (null when absent). A user may hold any number of subscriptions to the same
+ * API and plan.
+ */
 async function create(orgId, apiId, planId, createdBy, transaction, opts = {}) {
     const exec = transaction || db;
     const now = new Date();
+    const name = opts.name || null;
+    const withName = supportsSubscriptionNames();
+    if (name && !withName) throw new SubscriptionNameUnsupportedError();
+
+    const columns = ['uuid', 'created_by', 'updated_by', 'org_uuid', 'portal_id', 'api_uuid', 'plan_uuid', 'token',
+        ...(withName ? ['display_name'] : []), 'status', 'created_at', 'updated_at'];
+    const insert = (uuid, token) => exec.execute(
+        `INSERT INTO ${SUBSCRIPTIONS_TABLE}
+            (${columns.join(', ')})
+         VALUES (${columns.map(() => '?').join(', ')})`,
+        [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(token),
+            ...(withName ? [name] : []), 'ACTIVE', now, now]
+    );
+    // Expose the plaintext token to callers (never the encrypted form).
+    const created = (uuid, token) => ({
+        uuid,
+        created_by: createdBy,
+        updated_by: createdBy,
+        org_uuid: orgId,
+        api_uuid: apiId,
+        plan_uuid: planId || null,
+        token,
+        display_name: name,
+        status: 'ACTIVE',
+        created_at: now,
+        updated_at: now,
+    });
 
     // If a token is provided externally (e.g. from Platform API), use it directly.
     if (opts.subToken) {
         const uuid = crypto.randomUUID();
-        await exec.execute(
-            `INSERT INTO ${SUBSCRIPTIONS_TABLE}
-                (uuid, created_by, updated_by, org_uuid, portal_id, api_uuid, plan_uuid, token, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(opts.subToken), 'ACTIVE', now, now]
-        );
-        return {
-            uuid,
-            created_by: createdBy,
-            updated_by: createdBy,
-            org_uuid: orgId,
-            api_uuid: apiId,
-            plan_uuid: planId || null,
-            // Expose the plaintext token to callers (never the encrypted form).
-            token: opts.subToken,
-            status: 'ACTIVE',
-            created_at: now,
-            updated_at: now,
-        };
+        await insert(uuid, opts.subToken);
+        return created(uuid, opts.subToken);
     }
 
     for (let attempt = 0; attempt < 3; attempt++) {
         const subToken = generateSubToken();
         const uuid = crypto.randomUUID();
         try {
-            await exec.execute(
-                `INSERT INTO ${SUBSCRIPTIONS_TABLE}
-                    (uuid, created_by, updated_by, org_uuid, portal_id, api_uuid, plan_uuid, token, status, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(subToken), 'ACTIVE', now, now]
-            );
-            // Expose the plaintext token to callers (never the encrypted form).
-            return {
-                uuid,
-                created_by: createdBy,
-                updated_by: createdBy,
-                org_uuid: orgId,
-                api_uuid: apiId,
-                plan_uuid: planId || null,
-                token: subToken,
-                status: 'ACTIVE',
-                created_at: now,
-                updated_at: now,
-            };
+            await insert(uuid, subToken);
+            return created(uuid, subToken);
         } catch (err) {
             const isTokenCollision = db.isDuplicateKeyError(err);
             if (isTokenCollision && attempt < 2) continue;
@@ -233,21 +230,11 @@ async function list(orgId, { apiId, createdBy } = {}) {
         params.push(createdBy);
     }
     const rows = await db.query(
-        `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE ${where.join(' AND ')} ORDER BY uuid ASC`,
+        `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE ${where.join(' AND ')} ORDER BY created_at ASC, uuid ASC`,
         params
     );
     await attachApiAndPlan(rows);
     return rows.map(decryptSubRecord);
-}
-
-/** The uuid of the user's subscription to the API, or null. One user has at most one per API. */
-async function findForUser(orgId, apiId, createdBy, t) {
-    const exec = t || db;
-    const row = await exec.queryOne(
-        `SELECT uuid FROM ${SUBSCRIPTIONS_TABLE} WHERE org_uuid = ? AND portal_id = ? AND api_uuid = ? AND created_by = ?`,
-        [orgId, getPortalId(), apiId, createdBy]
-    );
-    return row ? row.uuid : null;
 }
 
 async function get(orgId, subId, createdBy) {
@@ -274,6 +261,23 @@ async function updateStatus(orgId, subId, status, createdBy, transaction) {
     const { rowCount } = await exec.execute(
         `UPDATE ${SUBSCRIPTIONS_TABLE} SET status = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
         [status, createdBy, new Date(), ...params]
+    );
+    return rowCount > 0;
+}
+
+/** Sets or clears (null) a subscription's name. The token, plan and status are unchanged. */
+async function updateName(orgId, subId, name, updatedBy, transaction) {
+    if (!supportsSubscriptionNames()) throw new SubscriptionNameUnsupportedError();
+    const exec = transaction || db;
+    const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
+    const params = [subId, orgId, getPortalId()];
+    if (updatedBy) {
+        where.push('created_by = ?');
+        params.push(updatedBy);
+    }
+    const { rowCount } = await exec.execute(
+        `UPDATE ${SUBSCRIPTIONS_TABLE} SET display_name = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
+        [name || null, updatedBy, new Date(), ...params]
     );
     return rowCount > 0;
 }
@@ -365,34 +369,20 @@ const listByUser = async (orgId, userId) => {
     }
 };
 
-const findByKey = async (orgId, apiId, planId, t) => {
-    const exec = t || db;
-    try {
-        return await exec.queryOne(
-            `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE org_uuid = ? AND portal_id = ? AND api_uuid = ? AND plan_uuid = ?`,
-            [orgId, getPortalId(), apiId, planId]
-        );
-    } catch (error) {
-        if (error instanceof NotFoundError) return null;
-        throw error;
-    }
-};
-
 module.exports = {
     checkSubscriptionColumns,
     supportsSubscriptionNames,
     SubscriptionNameUnsupportedError,
     create,
     list,
-    findForUser,
     get,
     getById,
     updateStatus,
+    updateName,
     updatePlan,
     regenerateToken,
     delete: deleteSubscription,
     listByApi,
     listByOrg,
     listByUser,
-    findByKey,
 };

@@ -156,14 +156,14 @@ const SAMPLES = [
     ['createSubscription', 201, {
         subscriptionId: 'sub-12345', subscriptionToken: 'tok-abc123',
         status: 'ACTIVE',
-        apiId: 'api-7f4c2a6b', subscriptionPlanName: 'Gold',
+        artifactId: 'weather-api-v1', name: 'Mobile app', subscriptionPlanName: 'Gold',
         createdBy: 'alice@example.com',
         createdAt: '2026-05-07T08:30:00.000Z',
     }],
     ['updateSubscription', 200, {
         subscriptionId: 'sub-12345', subscriptionToken: 'tok-abc123',
         status: 'INACTIVE',
-        apiId: 'api-7f4c2a6b', subscriptionPlanName: 'Gold',
+        artifactId: 'weather-api-v1', name: null, subscriptionPlanName: 'Gold',
         createdBy: 'alice@example.com',
         createdAt: '2026-05-07T08:30:00.000Z',
     }],

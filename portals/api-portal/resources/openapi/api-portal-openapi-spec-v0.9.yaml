@@ -733,9 +733,9 @@ paths:
 
         A user has at most one open checkout per API. An open checkout for the same plan is returned again (`201`
         with the same `id`). An open checkout for another plan of the API is ended, and a new one is started. When
-        the earlier checkout turns out to be completed, its subscription is created and the request is refused with
-        `409` ("You already have a subscription to this API."). Also returns `409` when the user already has a
-        subscription to the API.
+        the earlier checkout turns out to be completed, its subscription is created and the new checkout still
+        starts. A user may hold several subscriptions to an API, paid or free: every paid checkout creates a
+        subscription of its own, without a name, which can be named afterwards with `PUT /subscriptions/{subId}`.
       operationId: createCheckoutSession
       requestBody:
         required: true
@@ -1589,12 +1589,12 @@ paths:
       summary: Create a subscription
       description: >-
         Creates a subscription for an API. The API must exist in the API Portal and have subscription plans
-        enabled. The subscription is owned by the authenticated user. A user has at most one subscription per API:
-        returns `409` ("A subscription for this API already exists") when the user already has one, or, for a paid
-        subscription that is ending, "Your subscription to this API ends on <date>. You can subscribe again after
-        that." A paid plan is subscribed to through `POST /checkout-sessions`; here it gets `409` ("This is a paid
-        plan. Subscribe to it through checkout."). An open checkout the user has for the API is ended first, which
-        returns `502` when the payment provider cannot be reached.
+        enabled. The subscription is owned by the authenticated user. Every request creates a new subscription with
+        its own token: a user may hold several subscriptions to the same API and plan, told apart by their optional
+        `name`. Names need not be unique. A paid plan is subscribed to through `POST /checkout-sessions`; here it
+        gets `409` ("This is a paid plan. Subscribe to it through checkout."). A `name` is refused with `400` when
+        the API Portal's database has not been upgraded for subscription names; a subscription without a name can
+        still be created then.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionCreateBody"
       responses:
@@ -1614,6 +1614,7 @@ paths:
                 subscriptionId: sub-12345
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+                name: Mobile app
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -1626,8 +1627,6 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
-        "502":
-          $ref: "#/components/responses/BadGateway"
       security:
         - OAuth2Security:
             - dp:subscription:create
@@ -1689,8 +1688,10 @@ paths:
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE`. The status
+        of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name`
+        null removes the name. A status change publishes a `subscription.updated` webhook event; a name change alone
+        publishes none, since the Platform API and the gateways do not use the name.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -4136,15 +4137,23 @@ components:
           example:
             artifactId: weather-api-v1
             subscriptionPlanId: Gold
+            name: Mobile app
     SubscriptionUpdateBody:
       required: true
-      description: Subscription status update payload.
+      description: Subscription status and name update payload. Give `status`, `name`, or both.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/SubscriptionUpdateRequest"
-          example:
-            status: ACTIVE
+          examples:
+            suspend:
+              summary: Suspend the subscription
+              value:
+                status: INACTIVE
+            rename:
+              summary: Rename the subscription
+              value:
+                name: Mobile app (production)
     SubscriptionChangePlanBody:
       required: true
       description: Subscription plan change payload. `planId` is the API Portal subscription plan ID.
@@ -5388,6 +5397,7 @@ components:
             subscriptionId: sub-12345
             artifactId: weather-api-v1
             subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+            name: Mobile app
             subscriptionPlanName: Gold
             status: ACTIVE
             createdBy: alice@example.com
@@ -5416,6 +5426,7 @@ components:
               - subscriptionId: sub-12345
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+                name: Mobile app
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -6592,11 +6603,21 @@ components:
           type: string
           description: API Portal subscription plan ID.
           example: Gold
+        name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 255
+          description: >-
+            Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. Need
+            not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or
+            null, the subscription has no name.
+          example: Mobile app
       additionalProperties: false
     SubscriptionUpdateRequest:
       type: object
-      required:
-        - status
+      minProperties: 1
+      description: Give `status`, `name`, or both.
       properties:
         status:
           type: string
@@ -6604,6 +6625,15 @@ components:
             - ACTIVE
             - INACTIVE
           example: ACTIVE
+        name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The subscription's new name. Need not be unique. Surrounding spaces are removed; a name of only spaces is
+            refused with `400`. Null removes the name.
+          example: Mobile app (production)
       additionalProperties: false
     SubscriptionChangePlanRequest:
       type: object
@@ -6641,6 +6671,11 @@ components:
             Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails
             (e.g. the encryption key changed since the token was stored).
           example: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+        name:
+          type: string
+          nullable: true
+          description: The subscriber's name for the subscription, or null when it has none.
+          example: Mobile app
         subscriptionPlanName:
           type: string
           example: Gold

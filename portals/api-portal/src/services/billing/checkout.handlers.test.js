@@ -73,7 +73,6 @@ const subscriptions = require(src + '/services/subscriptionService.js');
 const billingConfigurationDao = require(src + '/dao/billingConfigurationDao.js');
 const billingApiPlanDao = require(src + '/dao/billingApiPlanDao.js');
 const billingCheckoutDao = require(src + '/dao/billingCheckoutDao.js');
-const subDao = require(src + '/dao/subscriptionDao.js');
 const planPricingDao = require(src + '/dao/planPricingDao.js');
 const meterDao = require(src + '/dao/meterDao.js');
 const { BillingProviderError } = require(src + '/billing/http.js');
@@ -195,6 +194,7 @@ async function receive(type, objectId) {
     out.completedEvent = await receive('checkout.session.completed', session.id);
     out.subscriptionRows = sql('SELECT uuid, created_by FROM subscriptions');
     out.billingRow = sql('SELECT status, subscription_ref FROM subscription_billing')[0];
+    // A user may hold several subscriptions to the API: buying the plan again starts another checkout.
     out.subscribeAgain = await call(checkout.createCheckoutSession, as('alice', { body: { artifactId: 'weather', subscriptionPlanId: 'gold' } }));
 
     // Stripe's retries for a payment: past due (still served), then unpaid; a repeat changes nothing.
@@ -256,7 +256,7 @@ async function receive(type, objectId) {
     out.firstAfterSwitch = checkoutRow(out.reuseFirst.body.id);
     out.danOpen = sql("SELECT COUNT(*) AS n FROM billing_checkouts WHERE user_uuid = 'dan' AND subscription_uuid IS NULL")[0].n;
 
-    // The open checkout was paid meanwhile: it is activated, and no new one starts.
+    // The open checkout was paid meanwhile: it is activated, and the new one starts as well.
     Object.assign(sessionOf(out.switched.body.id), { status: 'complete', payment_status: 'paid', subscription: 'sub_dan' });
     before = sessionCount();
     out.paidMeanwhile = await start('dan', 'gold');
@@ -264,7 +264,8 @@ async function receive(type, objectId) {
     out.switchedAfterPaid = checkoutRow(out.switched.body.id);
     out.danSubscriptions = subscriptionsOf('dan');
 
-    // Paid just as it was being ended for another plan: Stripe will not expire it, so it is activated.
+    // Paid just as it was being ended for another plan: Stripe will not expire it, so it is
+    // activated, and the checkout for the other plan starts.
     out.erinFirst = await start('erin', 'gold');
     sessionOf(out.erinFirst.body.id).paysOnExpire = 'sub_erin';
     before = sessionCount();
@@ -314,49 +315,33 @@ async function receive(type, objectId) {
     out.halPendingAfter = checkoutRow(halPending.uuid) || null;
     out.halRows = sql("SELECT uuid, checkout_ref FROM billing_checkouts WHERE user_uuid = 'hal'");
 
-    // Subscribing to a free plan while a checkout for a paid one is open ends the checkout in Stripe
-    // first, so it can no longer be paid.
+    // Subscribing to a free plan while a checkout for a paid one is open leaves the checkout open:
+    // the user may hold both.
     const subscribeFree = (user) => call(subscriptions.createSubscription, as(user, { body: { artifactId: 'weather', subscriptionPlanId: 'free' } }));
     out.kimCheckout = await start('kim', 'gold');
+    stripeCalls.length = 0;
     out.kimFree = await subscribeFree('kim');
-    out.kimExpireCalls = stripeCalls.filter((c) => c[0] === 'expire' && c[1] === sessionOf(out.kimCheckout.body.id).id).length;
+    out.kimStripeCalls = stripeCalls.length;
     out.kimSession = sessionOf(out.kimCheckout.body.id).status;
     out.kimCheckoutAfter = checkoutRow(out.kimCheckout.body.id);
     out.kimSubscriptions = subscriptionsOf('kim');
 
-    // The open checkout was paid meanwhile: the paid subscription is activated, and the free one refused.
-    out.leeCheckout = await start('lee', 'gold');
-    Object.assign(sessionOf(out.leeCheckout.body.id), { status: 'complete', payment_status: 'paid', subscription: 'sub_lee' });
-    out.leeFree = await subscribeFree('lee');
-    out.leeCheckoutAfter = checkoutRow(out.leeCheckout.body.id);
-    out.leeSubscriptions = subscriptionsOf('lee');
-
-    // Stripe will not end the open checkout: the free subscription is refused, and the checkout left open.
-    out.maxCheckout = await start('max', 'gold');
-    sessionOf(out.maxCheckout.body.id).refusesExpire = true;
-    out.maxFree = await subscribeFree('max');
-    out.maxCheckoutAfter = checkoutRow(out.maxCheckout.body.id);
-    out.maxSubscriptions = subscriptionsOf('max');
-
-    // A free subscription made at the same moment as a checkout start, so it did not see the
-    // checkout: paying the checkout creates no second subscription; Stripe's subscription is
-    // cancelled immediately and its payment refunded.
+    // Paying a checkout of a user who already holds a subscription to the API creates a second
+    // subscription, with its billing state; nothing is cancelled or refunded.
     out.gusCheckout = await start('gus', 'gold');
-    const findOpen = billingCheckoutDao.findOpenCheckout;
-    billingCheckoutDao.findOpenCheckout = async () => null;
     out.gusFree = await subscribeFree('gus');
-    billingCheckoutDao.findOpenCheckout = findOpen;
-    stripeState.invoices.sub_gus = [{ id: 'in_g2', amount_paid: 1900, payment_intent: 'pi_g2' },
-        { id: 'in_g1', amount_paid: 0, payment_intent: 'pi_g1' }];
+    stripeState.invoices.sub_gus = [{ id: 'in_g2', amount_paid: 1900, payment_intent: 'pi_g2' }];
     const gusSession = sessionOf(out.gusCheckout.body.id);
     Object.assign(gusSession, { status: 'complete', payment_status: 'paid', subscription: 'sub_gus' });
     const createdBefore = outbox().filter((e) => e.type === 'subscription.created').length;
+    stripeCalls.length = 0;
     out.gusReturned = await call(checkout.getCheckoutSession, as('gus', { params: { checkoutId: out.gusCheckout.body.id } }));
     out.gusCompletedEvent = await receive('checkout.session.completed', gusSession.id);
     out.gusSubscriptions = subscriptionsOf('gus');
-    out.gusBillingRows = sql("SELECT COUNT(*) AS n FROM subscription_billing WHERE subscription_ref = 'sub_gus'")[0].n;
-    out.gusStripeCalls = stripeCalls.filter((c) => (c[0] === 'cancel' && c[1] === 'sub_gus') || c[0] === 'refund');
-    out.gusCreatedEvents = outbox().filter((e) => e.type === 'subscription.created').length - createdBefore;
+    out.gusBillingRows = sql("SELECT subscription_uuid FROM subscription_billing WHERE subscription_ref = 'sub_gus'");
+    out.gusStripeCalls = stripeCalls.filter((c) => c[0] === 'cancel' || c[0] === 'refund');
+    out.gusCreatedEvents = outbox().filter((e) => e.type === 'subscription.created').slice(createdBefore)
+        .map((e) => ({ id: e.payload.subscription_id, name: e.payload.name, billing: Boolean(e.payload.billing) }));
 
     // A checkout paid after its plan was deleted (here: the checkout names a plan that no longer
     // exists): no subscription can be made, so Stripe's is cancelled and the payment refunded.
@@ -370,56 +355,6 @@ async function receive(type, objectId) {
     out.ivySubscriptions = subscriptionsOf('ivy');
     out.ivyStripeCalls = stripeCalls.filter((c) => c[0] === 'cancel' || c[0] === 'refund');
     out.ivyReadAgain = await call(checkout.getCheckoutSession, as('ivy', { params: { checkoutId: out.ivyCheckout.body.id } }));
-
-    // As for gus, but Stripe refuses one refund: the checkout is not completed, so the next attempt
-    // refunds the rest and completes it, without refunding a payment twice.
-    out.rexCheckout = await start('rex', 'gold');
-    billingCheckoutDao.findOpenCheckout = async () => null;
-    out.rexFree = await subscribeFree('rex');
-    billingCheckoutDao.findOpenCheckout = findOpen;
-    stripeState.invoices.sub_rex = [{ id: 'in_r2', amount_paid: 1900, payment_intent: 'pi_r2' },
-        { id: 'in_r1', amount_paid: 500, payment_intent: 'pi_r1' }];
-    const rexSession = sessionOf(out.rexCheckout.body.id);
-    Object.assign(rexSession, { status: 'complete', payment_status: 'paid', subscription: 'sub_rex' });
-    stripeState.failNextRefund = 'pi_r1';
-    stripeCalls.length = 0;
-    out.rexFailedEvent = await receive('checkout.session.completed', rexSession.id);
-    out.rexCheckoutAfterFailure = checkoutRow(out.rexCheckout.body.id);
-    out.rexReturned = await call(checkout.getCheckoutSession, as('rex', { params: { checkoutId: out.rexCheckout.body.id } }));
-    out.rexSubscriptions = subscriptionsOf('rex');
-    out.rexRefundCalls = stripeCalls.filter((c) => c[0] === 'refund').map((c) => c[1]);
-    out.rexRefunded = ['pi_r2', 'pi_r1'].filter((p) => stripeState.refunded.has(p));
-
-    // The user subscribes between the check before the activation and the activation itself: the
-    // activation starts again, so the payment is refunded before the checkout is completed.
-    out.samCheckout = await start('sam', 'gold');
-    billingCheckoutDao.findOpenCheckout = async () => null;
-    out.samFree = await subscribeFree('sam');
-    billingCheckoutDao.findOpenCheckout = findOpen;
-    stripeState.invoices.sub_sam = [{ id: 'in_s1', amount_paid: 1900, payment_intent: 'pi_s1' }];
-    Object.assign(sessionOf(out.samCheckout.body.id), { status: 'complete', payment_status: 'paid', subscription: 'sub_sam' });
-    const findForUser = subDao.findForUser;
-    let samChecked = false;
-    subDao.findForUser = async (...args) => {
-        if (args.length < 4 && !samChecked) { samChecked = true; return null; }
-        return findForUser(...args);
-    };
-    out.samReturned = await call(checkout.getCheckoutSession, as('sam', { params: { checkoutId: out.samCheckout.body.id } }));
-    subDao.findForUser = findForUser;
-    out.samSubscriptions = subscriptionsOf('sam');
-    out.samRefunded = stripeState.refunded.has('pi_s1');
-
-    // The other way round: the user's subscription ends between that check and the activation. The
-    // payment is refunded already, so the checkout ends without a subscription.
-    out.tiaCheckout = await start('tia', 'gold');
-    stripeState.invoices.sub_tia = [{ id: 'in_t1', amount_paid: 1900, payment_intent: 'pi_t1' }];
-    Object.assign(sessionOf(out.tiaCheckout.body.id), { status: 'complete', payment_status: 'paid', subscription: 'sub_tia' });
-    subDao.findForUser = async (...args) => (args.length < 4 ? 'sub-ended' : findForUser(...args));
-    out.tiaReturned = await call(checkout.getCheckoutSession, as('tia', { params: { checkoutId: out.tiaCheckout.body.id } }));
-    subDao.findForUser = findForUser;
-    out.tiaSubscriptions = subscriptionsOf('tia');
-    out.tiaRefunded = stripeState.refunded.has('pi_t1');
-    out.tiaReadAgain = await call(checkout.getCheckoutSession, as('tia', { params: { checkoutId: out.tiaCheckout.body.id } }));
 
     // One paid checkout activated by two calls at the same moment (the page and the event), both
     // holding it as still open, and by a third after the first has finished: the subscription the
@@ -576,10 +511,13 @@ test('a confirmed payment creates the subscription once, with its billing state'
     assert.equal(results().subscriptionRows.length, 1, 'Stripe\'s event after the return creates nothing more');
     assert.equal(results().subscriptionRows[0].created_by, 'alice');
     assert.deepEqual(results().billingRow, { status: 'ACTIVE', subscription_ref: 'sub_paid' });
-    assert.equal(results().subscribeAgain.status, 409);
+    // A user may hold several subscriptions to the API: buying it again starts another checkout.
+    assert.equal(results().subscribeAgain.status, 201, JSON.stringify(results().subscribeAgain.body));
+    assert.notEqual(results().subscribeAgain.body.id, r.body.id);
 
     const created = results().outbox.filter((e) => e.type === 'subscription.created');
     assert.equal(created.length, 1);
+    assert.equal(created[0].payload.name, null, 'a paid subscription starts without a name');
     assert.deepEqual(created[0].payload.billing, { status: 'ACTIVE', customer_id: created[0].payload.billing.customer_id, subscription_id: 'sub_paid' });
     assert.match(created[0].payload.billing.customer_id, /^cus_/);
 });
@@ -635,21 +573,19 @@ test('starting a checkout for another plan of the API ends the open one in Strip
     assert.equal(results().danOpen, 1, 'one open checkout per user and API');
 });
 
-test('a checkout paid meanwhile is activated, and starting another answers 409', () => {
+test('a checkout paid meanwhile is activated, and the new checkout starts as well', () => {
     const r = results().paidMeanwhile;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.message, 'You already have a subscription to this API.');
-    assert.equal(results().paidMeanwhileNewSessions, 0);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(results().paidMeanwhileNewSessions, 1);
     assert.equal(results().switchedAfterPaid.status, 'COMPLETED');
     assert.deepEqual(results().danSubscriptions.map((s) => s.handle), ['silver']);
     assert.equal(results().switchedAfterPaid.subscription_uuid, results().danSubscriptions[0].uuid);
 });
 
-test('a checkout paid as it was being ended for another plan is activated, and starting another answers 409', () => {
+test('a checkout paid as it was being ended for another plan is activated, and the checkout for the other plan starts', () => {
     const r = results().erinSwitch;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.message, 'You already have a subscription to this API.');
-    assert.equal(results().erinNewSessions, 0);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(results().erinNewSessions, 1);
     assert.equal(results().erinFirstAfter.status, 'COMPLETED');
     assert.deepEqual(results().erinSubscriptions.map((s) => s.handle), ['gold']);
 });
@@ -689,45 +625,27 @@ test('a start waits for a checkout not yet started with Stripe, and replaces one
     assert.match(results().halRows[0].checkout_ref, /^cs_/);
 });
 
-test('subscribing to a free plan ends the open checkout in Stripe first, so it can no longer be paid', () => {
+test('subscribing to a free plan leaves an open checkout for a paid one open', () => {
     const r = results().kimFree;
     assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(results().kimExpireCalls, 1);
-    assert.equal(results().kimSession, 'expired');
-    assert.equal(results().kimCheckoutAfter, null, 'the ended checkout is deleted');
+    assert.equal(results().kimStripeCalls, 0, 'Stripe is not asked to end the checkout');
+    assert.equal(results().kimSession, 'open');
+    assert.equal(results().kimCheckoutAfter.status, 'OPEN');
     assert.deepEqual(results().kimSubscriptions.map((s) => s.handle), ['free']);
 });
 
-test('subscribing to a free plan after the open checkout was paid activates the paid plan and answers 409', () => {
-    const r = results().leeFree;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.message, 'You already have a subscription to this API.');
-    assert.equal(results().leeCheckoutAfter.status, 'COMPLETED');
-    assert.deepEqual(results().leeSubscriptions.map((s) => s.handle), ['gold']);
-    assert.equal(results().leeCheckoutAfter.subscription_uuid, results().leeSubscriptions[0].uuid);
-});
-
-test('subscribing to a free plan answers 409 when Stripe will not end the open checkout, and leaves it open', () => {
-    const r = results().maxFree;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.message, 'Your open checkout for this API could not be ended. Try again in a moment.');
-    assert.equal(results().maxCheckoutAfter.status, 'OPEN');
-    assert.deepEqual(results().maxSubscriptions, []);
-});
-
-test('paying a checkout of a user who already subscribed to the API creates no second subscription; Stripe\'s is cancelled and refunded', () => {
+test('paying a checkout of a user who already holds a subscription to the API creates a second one, with its billing; nothing is refunded', () => {
     assert.equal(results().gusCheckout.status, 201, JSON.stringify(results().gusCheckout.body));
     assert.equal(results().gusFree.status, 201, JSON.stringify(results().gusFree.body));
     const r = results().gusReturned;
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.status, 'COMPLETED');
-    assert.equal(r.body.subscriptionId, results().gusFree.body.subscriptionId, 'the checkout points at the subscription the user has');
+    assert.notEqual(r.body.subscriptionId, results().gusFree.body.subscriptionId, 'the checkout has its own subscription');
     assert.equal(results().gusCompletedEvent, 'PROCESSED');
-    assert.deepEqual(results().gusSubscriptions.map((s) => s.handle), ['free']);
-    assert.equal(results().gusBillingRows, 0);
-    assert.equal(results().gusCreatedEvents, 0);
-    // Cancelled without a final invoice, and only the paid invoice refunded; Stripe's later event changes nothing.
-    assert.deepEqual(results().gusStripeCalls, [['cancel', 'sub_gus', null], ['refund', 'pi_g2']]);
+    assert.deepEqual(results().gusSubscriptions.map((s) => s.handle).sort(), ['free', 'gold']);
+    assert.deepEqual(results().gusBillingRows, [{ subscription_uuid: r.body.subscriptionId }]);
+    assert.deepEqual(results().gusCreatedEvents, [{ id: r.body.subscriptionId, name: null, billing: true }]);
+    assert.deepEqual(results().gusStripeCalls, []);
 });
 
 test('a checkout paid after its plan was deleted ends without a subscription, and the payment is refunded', () => {
@@ -737,36 +655,6 @@ test('a checkout paid after its plan was deleted ends without a subscription, an
     assert.deepEqual(results().ivySubscriptions, []);
     assert.deepEqual(results().ivyStripeCalls, [['cancel', 'sub_ivy', null], ['refund', 'pi_i1']]);
     assert.equal(results().ivyReadAgain.status, 404, 'the checkout is deleted');
-});
-
-test('a second paid checkout is completed only once its payment is refunded; a refused refund is tried again, and no payment is refunded twice', () => {
-    assert.deepEqual(results().rexFailedEvent, { error: 'Stripe: Service Unavailable' }, 'the event fails, so Stripe delivers it again');
-    assert.equal(results().rexCheckoutAfterFailure.status, 'OPEN');
-    const r = results().rexReturned;
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.status, 'COMPLETED');
-    assert.equal(r.body.subscriptionId, results().rexFree.body.subscriptionId);
-    assert.deepEqual(results().rexSubscriptions.map((s) => s.handle), ['free']);
-    assert.deepEqual(results().rexRefundCalls, ['pi_r2', 'pi_r1', 'pi_r2', 'pi_r1']);
-    assert.deepEqual(results().rexRefunded, ['pi_r2', 'pi_r1']);
-});
-
-test('a subscription made while a paid checkout is activated is kept, and the checkout\'s payment refunded', () => {
-    const r = results().samReturned;
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.status, 'COMPLETED');
-    assert.equal(r.body.subscriptionId, results().samFree.body.subscriptionId);
-    assert.deepEqual(results().samSubscriptions.map((s) => s.handle), ['free']);
-    assert.equal(results().samRefunded, true);
-});
-
-test('a paid checkout whose payment was refunded for a subscription that has since ended ends without a subscription', () => {
-    const r = results().tiaReturned;
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.status, 'EXPIRED');
-    assert.deepEqual(results().tiaSubscriptions, []);
-    assert.equal(results().tiaRefunded, true);
-    assert.equal(results().tiaReadAgain.status, 404, 'the checkout is deleted');
 });
 
 test('a paid checkout activated by more than one call at once creates one subscription and refunds nothing', () => {
