@@ -19,9 +19,10 @@
 'use strict';
 
 /*
- * The unsubscribe and plan-switch dialogs on the API and MCP pages show a
- * subscription plan's name, which a publisher chooses. These tests run each page
- * script against a small DOM stub and check that the name reaches the dialog
+ * The unsubscribe dialog on the API and MCP pages shows a subscription's name,
+ * which its subscriber chooses, or its plan's name, which a publisher chooses.
+ * These tests run each page script, after the shared subscription.js as the page
+ * loads them, against a small DOM stub and check that the name reaches the dialog
  * title as text, never as HTML: a name such as <img onerror=...> must not become
  * an element.
  *
@@ -102,15 +103,16 @@ class FakeText {
     constructor(text) { this.textContent = String(text); }
 }
 
-// Runs one page script with a subscription whose plan name is `planName`, and
-// returns the DOM stub and the page's window.
-function loadPage(script, prefix, planName) {
+// Runs subscription.js and one page script with the given subscriptions, by
+// default one subscription on a plan named `planName`, and returns the DOM stub
+// and the page's window.
+function loadPage(script, prefix, planName, subs) {
     const byId = new Map();
     const el = (id) => {
         if (!byId.has(id)) byId.set(id, new FakeEl('div', id));
         return byId.get(id);
     };
-    el(prefix === 'mcp' ? 'mcp-existing-subs-data' : 'existing-subs-data').textContent = JSON.stringify([
+    el(prefix === 'mcp' ? 'mcp-existing-subs-data' : 'existing-subs-data').textContent = JSON.stringify(subs || [
         { subscriptionId: 'sub-1', subscriptionPlanName: planName, policyName: planName, status: 'ACTIVE' },
     ]);
     const viewBtn = new FakeEl('button');
@@ -140,8 +142,9 @@ function loadPage(script, prefix, planName) {
         clearTimeout,
         console,
     });
-    const src = fs.readFileSync(path.join(__dirname, script), 'utf8');
-    vm.runInContext(src, context, { filename: script });
+    for (const file of ['subscription.js', script]) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), context, { filename: file });
+    }
     return { el, window, viewBtn, title: el(prefix + 'UnsubTitle') };
 }
 
@@ -166,18 +169,27 @@ for (const [script, prefix] of [['api-subscription-plans.js', 'api'], ['mcp-subs
         assert.strictEqual(page.window.__planNameCanary, undefined);
     });
 
-    test(`${script}: the plan-switch dialog shows the plan name as text`, () => {
-        const page = loadPage(script, prefix, 'Gold');
-        page.window.openWarningModal('SwitchSubscriptionPlan', 'org-1', 'api-1', 'gold', PAYLOAD, 'sub-1', 'Gold');
-        assertNameIsText(page.title, 'Switch to ', PAYLOAD, ' plan?', 'STRONG');
-    });
-
-    test(`${script}: opening one dialog after another replaces the title`, () => {
-        const page = loadPage(script, prefix, PAYLOAD);
+    test(`${script}: the unsubscribe dialog shows a subscription's own name as text`, () => {
+        const page = loadPage(script, prefix, 'Gold', [
+            { subscriptionId: 'sub-1', subscriptionPlanName: 'Gold', policyName: 'Gold', name: PAYLOAD, status: 'ACTIVE' },
+        ]);
         page.viewBtn.click();
         page.el(prefix + 'ManageUnsubBtn').click();
-        page.window.openWarningModal('SwitchSubscriptionPlan', 'org-1', 'api-1', 'gold', 'Gold', 'sub-1', 'Silver');
-        assertNameIsText(page.title, 'Switch to ', 'Gold', ' plan?', 'STRONG');
+        assertNameIsText(page.title, 'Unsubscribe from ', PAYLOAD, '?', 'SPAN');
+        assert.strictEqual(page.window.__planNameCanary, undefined);
+    });
+
+    test(`${script}: opening the dialog for another subscription replaces the title`, () => {
+        const page = loadPage(script, prefix, 'Gold', [
+            { subscriptionId: 'sub-1', subscriptionPlanName: 'Gold', policyName: 'Gold', name: PAYLOAD, status: 'ACTIVE' },
+            { subscriptionId: 'sub-2', subscriptionPlanName: 'Silver', policyName: 'Silver', status: 'ACTIVE' },
+        ]);
+        page.viewBtn.click();
+        page.el(prefix + 'ManageUnsubBtn').click();
+        page.viewBtn.dataset.policyName = 'Silver';
+        page.viewBtn.click();
+        page.el(prefix + 'ManageUnsubBtn').click();
+        assertNameIsText(page.title, 'Unsubscribe from ', 'Silver', ' plan?', 'SPAN');
     });
 
     test(`${script}: no HTML sinks remain`, () => {

@@ -96,6 +96,7 @@ async function prepareSubscriptionModal(modalId) {
                 <thead>
                     <tr>
                         <th>Plan</th>
+                        <th>Name</th>
                         <th>Status</th>
                         <th>Subscription Token</th>
                         <th>Actions</th>
@@ -115,6 +116,11 @@ async function prepareSubscriptionModal(modalId) {
                 const tdPlan = document.createElement('td');
                 tdPlan.textContent = sub.subscriptionPlanName || '';
                 tr.appendChild(tdPlan);
+
+                // Name cell: a user may hold several subscriptions to one plan. User input, so text only.
+                const tdName = document.createElement('td');
+                tdName.textContent = sub.name || '\u2014';
+                tr.appendChild(tdName);
 
                 // Status cell
                 const tdStatus = document.createElement('td');
@@ -232,10 +238,10 @@ async function prepareSubscriptionModal(modalId) {
             if (plansBody) plansBody.style.display = '';
         }
 
-        // Store existing subscriptions for plan-change confirmation flow
+        // Store existing subscriptions; the subscribe dialog uses them to suggest a name.
         if (existing && existing.length > 0) {
             window.existingSubscriptions = existing.map(function(sub) {
-                return { subscriptionId: sub.subscriptionId, subscriptionPlanName: sub.subscriptionPlanName, status: sub.status };
+                return { subscriptionId: sub.subscriptionId, subscriptionPlanName: sub.subscriptionPlanName, name: sub.name || null, status: sub.status };
             });
         } else {
             window.existingSubscriptions = [];

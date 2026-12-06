@@ -19,7 +19,8 @@
 {{#if subscriptionPlans.length}}
 <section id="subscriptionPlans" class="aov-plans-wrap mcp-plans-wrap" data-org-id="{{@root.orgId}}"
   data-api-id="{{@root.apiMetadata.id}}" data-api-name="{{or @root.apiMetadata.title @root.apiMetadata.name}}"
-  data-api-version="{{@root.apiMetadata.version}}">
+  data-api-version="{{@root.apiMetadata.version}}"
+  data-subscription-names="{{#if @root.subscriptionNamesEnabled}}true{{else}}false{{/if}}">
   <h2 class="aov-plans-title" style="margin-bottom:0.875rem;">Subscription plans</h2>
 
   {{#each subscriptionPlans}}
@@ -55,13 +56,9 @@
     </div>
     <div class="position-relative">
       {{#if ../isAuthenticated}}
-        {{#if (isCurrentPlan id @root.subscriptions)}}
-        <button type="button"
-          class="dp-btn dp-btn--outline dp-btn--block mcp-view-sub-btn"
-          data-policy-name="{{id}}">
-          <i class="bi bi-eye"></i> View subscription
-        </button>
-        {{else if paid}}
+        {{!-- Subscribe always creates a new subscription: a plan already held can be subscribed to
+              again. The user's subscriptions are listed in a table by the subscription script. --}}
+        {{#if paid}}
         {{!-- A paid plan is bought through Stripe's checkout, in a dialog (plan-checkout.js);
               the button shows only to a user allowed to start one. --}}
         {{#if @root.access.checkout}}

@@ -1,7 +1,8 @@
 {{#if subscriptionPlans.length}}
 <section id="subscriptionPlans" class="aov-plans-wrap" data-org-id="{{@root.orgId}}"
   data-api-id="{{@root.apiMetadata.id}}" data-api-name="{{or @root.apiMetadata.title @root.apiMetadata.name}}"
-  data-api-version="{{@root.apiMetadata.version}}">
+  data-api-version="{{@root.apiMetadata.version}}"
+  data-subscription-names="{{#if @root.subscriptionNamesEnabled}}true{{else}}false{{/if}}">
 
   <h2 class="aov-plans-title">Subscription plans</h2>
 
@@ -38,16 +39,8 @@
     </div>
     <div class="position-relative">
       {{#if ../isAuthenticated}}
-        {{#if (isCurrentPlan id @root.subscriptions)}}
-        <button type="button"
-          class="dp-btn dp-btn--outline dp-btn--block mcp-view-sub-btn api-view-sub-btn"
-          data-org-id="{{@root.orgId}}"
-          data-api-id="{{../apiMetadata.id}}"
-          data-policy-name="{{id}}"
-          data-display-name="{{displayName}}">
-          <i class="bi bi-eye"></i> View subscription
-        </button>
-        {{else}}
+        {{!-- Subscribe always creates a new subscription: a plan already held can be subscribed to
+              again. The user's subscriptions are listed in a table by the subscription script. --}}
         {{#if paid}}
         {{!-- A paid plan is bought through Stripe's checkout, in a dialog (api-subscription-plans.js);
               the button shows only to a user allowed to start one. --}}
@@ -69,7 +62,6 @@
           data-display-name="{{displayName}}"
           onclick="handlePlanSubscription(this)"
           ><span class="aov-plan-spinner"></span>Subscribe</button>
-        {{/if}}
         {{/if}}
       {{else}}
       {{!-- Unauthenticated Subscribe links to login, which 404s in design mode — disable it there. --}}
