@@ -99,3 +99,29 @@ Feature: API annotations on the policy engine span
       | agent-manager/project-uid |
       | agent-manager/agent-uid   |
       | trace-tag                 |
+
+  @TRACE-004 @type:negative
+  Scenario: A request the API's policies refuse gets none of the listed annotations on its span
+    Given I generate a unique resource name from "span-ann-401" and store it as "apiName"
+    And I generate a unique value from "Span-Ann-401" and store it as "apiDisplayName"
+    And I generate a unique API version from "span-ann-401" and store it as "apiVersion"
+    And I generate a unique API context from "/span-ann-401" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                  |
+      | name                   | ${CTX:apiName}                                                                             |
+      | metadata.annotations   | {"agent-manager/project-uid":"p-${CTX:apiName}","agent-manager/agent-uid":"a-${CTX:apiName}","trace-tag":"deployed"} |
+      | spec.displayName       | ${CTX:apiDisplayName}                                                                      |
+      | spec.version           | ${CTX:apiVersion}                                                                          |
+      | spec.context           | ${CTX:apiContext}/$version                                                                 |
+      | spec.upstream.main.url | http://testbench:3002                                                                      |
+      | spec.policies          | [{"name":"api-key-auth","version":"v1","params":{"key":"X-API-Key","in":"header"}}]        |
+      | spec.operations        | [{"method":"GET","path":"/probe"}]                                                         |
+    Then the response status code should be 201
+    And I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 401
+    And the policy engine span for API "${CTX:apiDisplayName}" should have attributes:
+      | api_name | ${CTX:apiDisplayName} |
+    And the policy engine span for API "${CTX:apiDisplayName}" should not have attributes:
+      | agent-manager/project-uid |
+      | agent-manager/agent-uid   |
+      | trace-tag                 |

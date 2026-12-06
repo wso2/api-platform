@@ -443,6 +443,42 @@ func endsResponse(req *extprocv3.ProcessingRequest, resp *extprocv3.ProcessingRe
 	return false
 }
 
+// requestChainPassed reports whether resp ends the request phases with every request policy
+// run and none refusing the request. body is nil for the request-headers phase. A refusal is
+// remembered, so no later callback on the same request can count as passing.
+func (ec *PolicyExecutionContext) requestChainPassed(resp *extprocv3.ProcessingResponse, body *extprocv3.HttpBody) bool {
+	if resp.GetImmediateResponse() != nil {
+		ec.requestRefused = true
+	}
+	if resp == nil || ec.requestRefused || ec.policyChain == nil || ec.pending != nil {
+		return false
+	}
+	if body == nil {
+		// Body policies run at the body phase, unless the request has no body and they ran inline.
+		return !ec.policyChain.RequiresRequestBody || ec.requestHasNoBody()
+	}
+	if ec.isStreamingRequest {
+		return body.GetEndOfStream()
+	}
+	return ec.policyChain.RequiresRequestBody || ec.boundAtBodyPhase
+}
+
+// recordSpanAnnotations sets the route's carried annotations on the root span, then the
+// built-in attributes again so an annotation sharing their key cannot replace them.
+func (ec *PolicyExecutionContext) recordSpanAnnotations(span trace.Span) {
+	if ec.spanAnnotationsRecorded || len(ec.spanAnnotations) == 0 || !span.IsRecording() {
+		return
+	}
+	ec.spanAnnotationsRecorded = true
+	annotations := make([]attribute.KeyValue, 0, len(ec.spanAnnotations))
+	for key, value := range ec.spanAnnotations {
+		annotations = append(annotations, attribute.String(key, value))
+	}
+	span.SetAttributes(annotations...)
+	span.SetAttributes(ec.routeSpanAttributes...)
+	ec.recordResolutionAttributes(span)
+}
+
 // handleProcessingPhase routes processing to the appropriate phase handler
 func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req *extprocv3.ProcessingRequest, execCtx **PolicyExecutionContext, parentSpan trace.Span) (*extprocv3.ProcessingResponse, error) {
 	switch req.Request.(type) {
@@ -457,17 +493,17 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		// Initialize execution context for this request
 		rm, outcome, denial := s.initializeExecutionContext(ctx, req, execCtx)
 		if parentSpan.IsRecording() {
-			// Set first, so an annotation sharing a key with a built-in attribute cannot replace it.
-			for key, value := range rm.Annotations {
-				parentSpan.SetAttributes(attribute.String(key, value))
-			}
-			parentSpan.SetAttributes(
+			routeAttributes := []attribute.KeyValue{
 				attribute.String(constants.AttrRouteName, rm.RouteName),
 				attribute.String(constants.AttrAPIName, rm.APIName),
 				attribute.String(constants.AttrAPIVersion, rm.APIVersion),
 				attribute.String(constants.AttrAPIContext, rm.Context),
 				attribute.String(constants.AttrOperationPath, rm.OperationPath),
-			)
+			}
+			parentSpan.SetAttributes(routeAttributes...)
+			if *execCtx != nil {
+				(*execCtx).routeSpanAttributes = routeAttributes
+			}
 			// A deferred route has no chain yet, so only the resolver is known here;
 			// the chain key is stamped from the request-body branch once binding
 			// actually happens (recordResolutionAttributes).
@@ -567,6 +603,9 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		resp, err := (*execCtx).processRequestHeaders(ctx)
+		if err == nil && (*execCtx).requestChainPassed(resp, nil) {
+			(*execCtx).recordSpanAnnotations(parentSpan)
+		}
 		metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 		if span.IsRecording() {
 			if err != nil {
@@ -628,6 +667,9 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		resp, err := (*execCtx).processRequestBody(ctx, req.GetRequestBody())
+		if err == nil && (*execCtx).requestChainPassed(resp, req.GetRequestBody()) {
+			(*execCtx).recordSpanAnnotations(parentSpan)
+		}
 
 		// A route whose chain is selected at this callback only learns its chain key
 		// here, and it is the attribute that answers "which chain did this operation
@@ -1002,6 +1044,7 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	ec.apiContext = routeMetadata.Context
 	ec.upstreamDefinitionPaths = routeMetadata.UpstreamDefinitionPaths
 	ec.defaultUpstream = routeMetadata.DefaultUpstream
+	ec.spanAnnotations = routeMetadata.Annotations
 	ec.buildRequestContexts(req.GetRequestHeaders(), routeMetadata)
 
 	// req.Attributes lives on the ProcessingRequest, not the HttpHeaders message

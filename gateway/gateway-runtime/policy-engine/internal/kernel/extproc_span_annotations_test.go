@@ -19,6 +19,7 @@
 package kernel
 
 import (
+	"context"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -29,7 +30,9 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 const (
@@ -124,4 +127,128 @@ func TestProcessSpan_AnnotationCannotReplaceBuiltInAttribute(t *testing.T) {
 	got, ok := attrOf(root, attribute.Key(constants.AttrRouteName))
 	require.True(t, ok)
 	assert.Equal(t, annotatedRoute, got.AsString())
+}
+
+// passHeaderPolicy lets every request through at the request-headers phase.
+type passHeaderPolicy struct{}
+
+func (p *passHeaderPolicy) Mode() policy.ProcessingMode {
+	return policy.ProcessingMode{RequestHeaderMode: policy.HeaderModeProcess}
+}
+
+func (p *passHeaderPolicy) OnRequestHeaders(_ context.Context, _ *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
+	return policy.UpstreamRequestHeaderModifications{}
+}
+
+// bodyDecisionPolicy buffers the request body and refuses it with deny, or lets it through when deny is 0.
+type bodyDecisionPolicy struct {
+	deny int
+}
+
+func (p *bodyDecisionPolicy) Mode() policy.ProcessingMode {
+	return policy.ProcessingMode{RequestBodyMode: policy.BodyModeBuffer}
+}
+
+func (p *bodyDecisionPolicy) OnRequestBody(_ context.Context, _ *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
+	if p.deny != 0 {
+		return policy.ImmediateResponse{StatusCode: p.deny}
+	}
+	return policy.UpstreamRequestModifications{}
+}
+
+// processChain runs messages through annotatedRoute bound to chain, and returns the ended root span.
+func processChain(t *testing.T, chain *registry.PolicyChain, messages ...*extprocv3.ProcessingRequest) sdktrace.ReadOnlySpan {
+	t.Helper()
+	server, k, sr := newSpanStatusServer(t)
+	k.RegisterRoute(annotatedRoute, chain)
+	rc := &RouteConfig{Metadata: RouteMetadata{
+		RouteName:   annotatedRoute,
+		Annotations: map[string]string{agentUIDKey: "a-1", projectUIDKey: "p-1"},
+	}}
+	require.NoError(t, PrepareRoute(resolver.DefaultRegistry(), annotatedRoute, rc))
+	k.ApplyWholeRouteConfigs(map[string]*RouteConfig{annotatedRoute: rc})
+
+	require.NoError(t, server.Process(newMockStream(messages)))
+	root := spanByName(sr.Ended(), constants.SpanExternalProcessingProcess)
+	require.NotNil(t, root)
+	return root
+}
+
+// headersWithBody is a request-headers message whose request has a body to follow.
+func headersWithBody() *extprocv3.ProcessingRequest {
+	req := requestHeadersReq(annotatedRoute, "POST", "/agent/chat")
+	req.GetRequestHeaders().EndOfStream = false
+	return req
+}
+
+// assertAnnotations checks the span carries the route's annotations, or none of them.
+func assertAnnotations(t *testing.T, span sdktrace.ReadOnlySpan, want bool) {
+	t.Helper()
+	for key, value := range map[string]string{agentUIDKey: "a-1", projectUIDKey: "p-1"} {
+		got, ok := attrOf(span, attribute.Key(key))
+		if !want {
+			assert.False(t, ok, "span must not carry %s", key)
+			continue
+		}
+		require.True(t, ok, "span must carry %s", key)
+		assert.Equal(t, value, got.AsString())
+	}
+	routeName, ok := attrOf(span, attribute.Key(constants.AttrRouteName))
+	require.True(t, ok, "built-in attributes are set either way")
+	assert.Equal(t, annotatedRoute, routeName.AsString())
+}
+
+func TestProcessSpan_HeaderPolicyPassesCarriesAnnotations(t *testing.T) {
+	chain := buildChainWithPolicy(t, "pass-headers", &passHeaderPolicy{}, map[string]interface{}{})
+
+	assertAnnotations(t, processChain(t, chain, requestHeadersReq(annotatedRoute, "GET", "/agent/chat")), true)
+}
+
+func TestProcessSpan_HeaderPolicyDeniesCarriesNoAnnotations(t *testing.T) {
+	chain := buildChainWithPolicy(t, "deny-401", &denyHeaderPolicy{statusCode: 401}, map[string]interface{}{})
+
+	root := processChain(t, chain, requestHeadersReq(annotatedRoute, "GET", "/agent/chat"))
+	assertAnnotations(t, root, false)
+	code, ok := statusCodeAttr(t, root)
+	require.True(t, ok)
+	assert.Equal(t, int64(401), code)
+}
+
+func TestProcessSpan_BodyPolicyPassesCarriesAnnotations(t *testing.T) {
+	chain := buildChainWithPolicy(t, "body-pass", &bodyDecisionPolicy{}, map[string]interface{}{})
+
+	assertAnnotations(t, processChain(t, chain, headersWithBody(), requestBodyReq(`{"q":1}`)), true)
+}
+
+func TestProcessSpan_BodyPolicyDeniesCarriesNoAnnotations(t *testing.T) {
+	chain := buildChainWithPolicy(t, "body-deny", &bodyDecisionPolicy{deny: 403}, map[string]interface{}{})
+
+	root := processChain(t, chain, headersWithBody(), requestBodyReq(`{"q":1}`))
+	assertAnnotations(t, root, false)
+	code, ok := statusCodeAttr(t, root)
+	require.True(t, ok)
+	assert.Equal(t, int64(403), code)
+}
+
+// A request whose body policies never ran has not passed its chain, even though its headers did.
+func TestProcessSpan_BodyNotYetCheckedCarriesNoAnnotations(t *testing.T) {
+	chain := buildChainWithPolicy(t, "body-pass", &bodyDecisionPolicy{}, map[string]interface{}{})
+
+	assertAnnotations(t, processChain(t, chain, headersWithBody()), false)
+}
+
+// A request on a route with no policy chain is refused before any policy runs.
+func TestProcessSpan_NoPolicyChainCarriesNoAnnotations(t *testing.T) {
+	server, k, sr := newSpanStatusServer(t)
+	rc := &RouteConfig{Metadata: RouteMetadata{RouteName: annotatedRoute, Annotations: map[string]string{agentUIDKey: "a-1"}}}
+	require.NoError(t, PrepareRoute(resolver.DefaultRegistry(), annotatedRoute, rc))
+	k.ApplyWholeRouteConfigs(map[string]*RouteConfig{annotatedRoute: rc})
+
+	require.NoError(t, server.Process(newMockStream([]*extprocv3.ProcessingRequest{
+		requestHeadersReq(annotatedRoute, "GET", "/agent/chat"),
+	})))
+	root := spanByName(sr.Ended(), constants.SpanExternalProcessingProcess)
+	require.NotNil(t, root)
+	_, ok := attrOf(root, attribute.Key(agentUIDKey))
+	assert.False(t, ok)
 }

@@ -30,6 +30,7 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
@@ -328,6 +329,15 @@ type PolicyExecutionContext struct {
 	// by resolveTerminalOutcome so Process's root-span defer can stamp it after
 	// the final phase. Only non-zero outcomes overwrite it.
 	terminal tracing.HTTPOutcome
+
+	// spanAnnotations are the route's carried annotations, set on the root span only
+	// once the request-phase chain has passed (recordSpanAnnotations). routeSpanAttributes
+	// are the built-in route attributes, re-set after them so the built-ins win a shared key.
+	// requestRefused records that a request phase answered with an immediate response.
+	spanAnnotations         map[string]string
+	routeSpanAttributes     []attribute.KeyValue
+	spanAnnotationsRecorded bool
+	requestRefused          bool
 
 	// generated describes the ImmediateResponse this execution context built
 	// itself (handlePolicyError / handlePayloadTooLarge) rather than one a policy

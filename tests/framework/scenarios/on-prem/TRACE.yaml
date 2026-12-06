@@ -46,3 +46,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/observability/span_annotations.feature
           scenario: "An API without the listed annotations gets none on its span"
+  - id: TRACE-004
+    title: Call an annotated API with no API key so its api-key-auth policy answers 401; its policy engine span carries none of the listed annotations.
+    priority: P0
+    ui:
+      status: exempt
+      reason: Spans go to a trace backend; no portal shows or sets them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/span_annotations.feature
+          scenario: "A request the API's policies refuse gets none of the listed annotations on its span"
