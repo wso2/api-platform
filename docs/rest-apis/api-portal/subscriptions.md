@@ -18,14 +18,15 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/subscriptions \
 
 ```
 
-Creates a subscription for an API. The API must exist in the API Portal and have subscription plans enabled. The subscription is owned by the authenticated user.
+Creates a subscription for an API. The API must exist in the API Portal and have subscription plans enabled. The subscription is owned by the authenticated user. Every request creates a new subscription with its own token: a user may hold several subscriptions to the same API and plan, told apart by their optional `name`. Names need not be unique. A paid plan is subscribed to through `POST /checkout-sessions`; here it gets `409` ("This is a paid plan. Subscribe to it through checkout."). A `name` is refused with `400` when the API Portal's database has not been upgraded for subscription names; a subscription without a name can still be created then.
 
 > Payload
 
 ```json
 {
   "artifactId": "weather-api-v1",
-  "subscriptionPlanId": "Gold"
+  "subscriptionPlanId": "Gold",
+  "name": "Mobile app"
 }
 ```
 
@@ -53,6 +54,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:create`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -176,6 +178,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
       "subscriptionId": "sub-12345",
       "artifactId": "weather-api-v1",
       "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+      "name": "Mobile app",
       "subscriptionPlanName": "Gold",
       "status": "ACTIVE",
       "createdBy": "alice@example.com",
@@ -230,6 +233,7 @@ Status Code **200**
 |»» subscriptionId|string|false|none|none|
 |»» artifactId|string|false|none|API ID.|
 |»» subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
+|»» name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
 |»» subscriptionPlanName|string|false|none|none|
 |»» status|string|false|none|none|
 |»» createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
@@ -291,6 +295,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -346,13 +351,13 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`.
+Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change publishes a `subscription.updated` webhook event; a name change alone publishes none, since the Platform API and the gateways do not use the name.
 
 > Payload
 
 ```json
 {
-  "status": "ACTIVE"
+  "status": "INACTIVE"
 }
 ```
 
@@ -369,7 +374,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|body|body|[SubscriptionUpdateRequest](schemas.md#schemasubscriptionupdaterequest)|true|Subscription status update payload.|
+|body|body|[SubscriptionUpdateRequest](schemas.md#schemasubscriptionupdaterequest)|true|Subscription status and name update payload. Give `status`, `name`, or both.|
 |subId|path|string|true|none|
 
 > Example responses
@@ -381,6 +386,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -416,6 +422,16 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
+> 409 Response
+
+```json
+{
+  "status": "error",
+  "code": "CONFLICT",
+  "message": "Conflict"
+}
+```
+
 > 500 Response
 
 ```json
@@ -433,6 +449,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="update-a-subscription-responseschema">Response Schema</h3>
@@ -459,7 +476,7 @@ curl -X DELETE https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} 
 
 ```
 
-Deletes the subscription and returns a success message.
+Unsubscribes. A free subscription is deleted. A paid subscription is first ended with the billing provider; when the provider cannot be reached, the subscription is kept (`409` or `502`). A plan charged by usage ends now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays active until then and is removed when the provider ends it. Unsubscribing again before then gives the same answer, unless `immediate` is true.
 
 ### Authentication
 
@@ -474,6 +491,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
+|immediate|query|boolean|false|Optional, false by default. Applies only to a paid subscription on a flat rate plan: true ends it immediately instead of at the end of its paid period, the provider ends it at once and the subscription is deleted. The rest of the paid period is not refunded. A free subscription, and a paid one charged by usage, are deleted immediately either way, so the parameter changes nothing for them.|
 |subId|path|string|true|none|
 
 > Example responses
@@ -482,7 +500,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 
 ```json
 {
-  "message": "string"
+  "message": "string",
+  "endsAt": "2019-08-24T14:15:22Z"
 }
 ```
 
@@ -496,6 +515,16 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 }
 ```
 
+> 409 Response
+
+```json
+{
+  "status": "error",
+  "code": "CONFLICT",
+  "message": "Conflict"
+}
+```
+
 > 500 Response
 
 ```json
@@ -506,13 +535,34 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 }
 ```
 
+> 502 Response
+
+```json
+{
+  "status": "error",
+  "code": "BILLING_PROVIDER_UNAVAILABLE",
+  "message": "The billing page could not be opened. Try again later."
+}
+```
+
 <h3 id="delete-a-subscription-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|JSON message response.|[MessageResponse](schemas.md#schemamessageresponse)|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Unsubscribed; `endsAt` is set when a flat rate plan runs to the end of its paid period.|Inline|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|502|[Bad Gateway](https://tools.ietf.org/html/rfc7231#section-6.6.3)|A billing provider (such as Stripe or Moesif) could not be reached or failed the request.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+
+<h3 id="delete-a-subscription-responseschema">Response Schema</h3>
+
+Status Code **200**
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|» message|string|false|none|none|
+|» endsAt|string(date-time)|false|none|none|
 
 ## Change subscription plan
 
@@ -532,7 +582,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId}/ch
 
 ```
 
-Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers.
+Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers. A subscription cannot move to or from a paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to the new plan.").
 
 > Payload
 
@@ -568,6 +618,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -603,6 +654,16 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
+> 409 Response
+
+```json
+{
+  "status": "error",
+  "code": "CONFLICT",
+  "message": "Conflict"
+}
+```
+
 > 500 Response
 
 ```json
@@ -620,6 +681,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="change-subscription-plan-responseschema">Response Schema</h3>
@@ -672,6 +734,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:manage`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",

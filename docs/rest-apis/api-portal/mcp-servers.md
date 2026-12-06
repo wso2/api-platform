@@ -16,6 +16,8 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/mcp-servers \
   -H 'Accept: application/json' \
   -F 'artifact=string' \
   -F 'definition=string' \
+  -F 'docs=string' \
+  -F 'thumbnail=string' \
   -F 'metadata={"name":"Travel Assistant MCP","version":"v1","description":"MCP server for travel planning tools","type":"MCP","agentVisibility":"VISIBLE","status":"PUBLISHED", "tags":["mcp"],"labels":["default"],"endPoints":{"productionURL":"https://mcp.example.com", "sandboxURL":"https://mcp.example.com"},"subscriptionPlans":[{"id":"Gold"}]}'
 
 ```
@@ -39,6 +41,8 @@ Required scopes (the token must carry at least one of): `dp:mcp_server:create`, 
 |» artifact|body|string(binary)|false|Full MCP server ZIP artifact. Its top level holds one metadata file (`metadata.yaml`, `metadata.yml`, `api.yaml` or `mcp.yaml`) and one definition (`definition.yaml`, `definition.yml` or `definition.json`), read only from there. Its optional `web/` and `docs/` content follows the same rules as the content ZIP of `/mcp-servers/{mcpServerId}/assets`; any other entry is rejected with `400`, listing each rejected path.|
 |» definition|body|string(binary)|false|MCP tools schema (YAML or JSON) listing the tools, resources, and prompts the server exposes. Required on create; when supplied on update it replaces the stored schema.|
 |» docs|body|any|false|Markdown (`.md`) document files to add. Repeat the part for several documents. Each is stored as a document of category Other; a file with the name of an existing document replaces it. Any other file is rejected with `400`, naming it, and nothing is saved.|
+|»» *anonymous*|body|string(binary)|false|none|
+|»» *anonymous*|body|[string]|false|none|
 |» thumbnail|body|string(binary)|false|The MCP server's thumbnail, PNG or JPEG. The type is read from the file's content; the file name is not used, and the thumbnail is stored as `api-icon.png` or `api-icon.jpg`. It replaces the current thumbnail. At most one part; a part with no file name (an empty file input) is ignored. Cannot be sent with `removeThumbnail: true`.|
 |» metadata|body|string|false|MCP server metadata, supplied either as a JSON string field or as an uploaded YAML/JSON file (a k8s-style document of kind `MCP`; file names `metadata.yaml`/`.yml`/`.json`, or the legacy `api.yaml`/`mcp.yaml`). As a JSON string it accepts these top-level fields: `name`, `version`, `description`, `type` (must be `MCP`), `agentVisibility`, `status`, `referenceId`, `id`, `tags`, `labels`, `owners`, `endPoints` (productionURL, sandboxURL), and `subscriptionPlans` (array of `{ id }` objects — only `id` is read, and it is the plan's ID, not its display name; the plan must already exist in the organization, otherwise the request is rejected with `400` listing the unknown IDs). `id` becomes the MCP server's stored handle. On update it also accepts `docsToRemove` (array of documents to delete: a file name removes it from every category, `{ "fileName", "type" }` only from that `DOC_<Category>`) and, on create and update, `removeThumbnail` (boolean; `true` deletes the thumbnail on update and has no effect on create). Sending a `thumbnail` part together with `removeThumbnail: true` is a `400`.|
 
@@ -326,6 +330,27 @@ Status Code **200**
 |»»»»» timeAmount|integer|false|none|none|
 |»»»» refId|string¦null|false|none|Platform API subscription plan UUID associated with this plan.|
 |»»»» orgId|string|false|none|none|
+|»»»» paid|boolean|false|none|Whether subscribers pay for this plan. A paid plan has `pricing`.|
+|»»»» pricing|[PlanPricing](schemas.md#schemaplanpricing)|false|none|What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.|
+|»»»»» pricingType|string|true|none|none|
+|»»»»» currency|string|true|none|ISO 4217 currency code (three letters) of a currency with two decimal places. Currencies with no or three decimal places (such as JPY or KWD) are refused.|
+|»»»»» billingPeriod|string|false|none|none|
+|»»»»» flatAmount|string¦null|false|none|FLAT_RATE only, and required for it: the amount charged every billing period, more than 0, with up to 12 digits before the point and up to 12 after it. Null in a response for a usage based plan.|
+|»»»»» prices|[[PlanPrice](schemas.md#schemaplanprice)]|false|none|USAGE_BASED only, and 1 to 20 for it: the usage prices. Always present in a response; empty for a flat rate plan.|
+|»»»»»» meterId|string|true|none|The `id` of the meter that counts the units, one of the organization's meters (`GET /meters`).|
+|»»»»»» filters|[[PriceFilter](schemas.md#schemapricefilter)]|false|none|The requests of the meter this price counts: those that match every filter, each on a property the meter's `filterFields` lists; at most 20 in all. Empty or absent to count everything the meter counts. Always present in a response.|
+|»»»»»»» field|string|true|none|The name of one of the meter's `filterFields`, matched ignoring case and stored with the meter's spelling.|
+|»»»»»»» operator|string|true|none|none|
+|»»»»»»» values|[string]|true|none|One value for `EQUALS`, `NOT_EQUALS`, `STARTS_WITH` and the comparisons; 1 to 20 for `IN` and `NOT_IN`. Each value is 1 to 255 characters; a comparison's value is a whole number from 0 to 1000000000000.|
+|»»»»»» pricingModel|string|true|none|none|
+|»»»»»» unitAmount|string¦null|false|none|PER_UNIT only. The price per `unitQuantity` units: a decimal amount with up to 12 digits before the point and up to 12 after it.|
+|»»»»»» unitQuantity|integer¦null|false|none|PER_UNIT only (default 1). A whole number from 1 to 1000000000.|
+|»»»»»» tiers|[[PriceTier](schemas.md#schemapricetier)]¦null|false|none|VOLUME and GRADUATED only, and 1 to 10 for them. In ascending order; the last tier has no `upTo`.|
+|»»»»»»» upTo|integer¦null|false|none|The last unit of the tier, greater than the tier before it; null on the last tier.|
+|»»»»»»» unitAmount|string¦null|false|none|The price of each unit in the tier: a decimal amount with up to 12 digits before the point and up to 12 after it.|
+|»»»»»»» flatAmount|string¦null|false|none|The flat fee of the tier: a decimal amount with up to 12 digits before the point and up to 12 after it.|
+|»»»»» createdBy|string|false|read-only|Who created the plan, and with it the pricing.|
+|»»»»» createdAt|string(date-time)|false|read-only|none|
 |»»»» createdBy|string|false|none|Identity of the user who created this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
 |»»»» updatedBy|string|false|none|Identity of the user who last updated this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses only, omitted on list items.|
 |»»»» createdAt|string(date-time)|false|none|none|
@@ -363,6 +388,22 @@ Status Code **200**
 |timeUnit|DAY|
 |timeUnit|MONTH|
 |timeUnit|null|
+|pricingType|FLAT_RATE|
+|pricingType|USAGE_BASED|
+|billingPeriod|MONTH|
+|billingPeriod|YEAR|
+|operator|EQUALS|
+|operator|NOT_EQUALS|
+|operator|IN|
+|operator|NOT_IN|
+|operator|STARTS_WITH|
+|operator|GREATER_THAN|
+|operator|GREATER_THAN_OR_EQUAL|
+|operator|LESS_THAN|
+|operator|LESS_THAN_OR_EQUAL|
+|pricingModel|PER_UNIT|
+|pricingModel|VOLUME|
+|pricingModel|GRADUATED|
 
 #### Enumerated Values
 
@@ -499,6 +540,8 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/mcp-servers/{mcpServerId}
   -H 'Accept: application/json' \
   -F 'artifact=string' \
   -F 'definition=string' \
+  -F 'docs=string' \
+  -F 'thumbnail=string' \
   -F 'metadata={"name":"Travel Assistant MCP","version":"v1","description":"MCP server for travel planning tools","type":"MCP","agentVisibility":"VISIBLE","status":"PUBLISHED", "tags":["mcp"],"labels":["default"],"endPoints":{"productionURL":"https://mcp.example.com", "sandboxURL":"https://mcp.example.com"},"subscriptionPlans":[{"id":"Gold"}]}'
 
 ```
@@ -522,6 +565,8 @@ Required scopes (the token must carry at least one of): `dp:mcp_server:update`, 
 |» artifact|body|string(binary)|false|Full MCP server ZIP artifact. Its top level holds one metadata file (`metadata.yaml`, `metadata.yml`, `api.yaml` or `mcp.yaml`) and one definition (`definition.yaml`, `definition.yml` or `definition.json`), read only from there. Its optional `web/` and `docs/` content follows the same rules as the content ZIP of `/mcp-servers/{mcpServerId}/assets`; any other entry is rejected with `400`, listing each rejected path.|
 |» definition|body|string(binary)|false|MCP tools schema (YAML or JSON) listing the tools, resources, and prompts the server exposes. Required on create; when supplied on update it replaces the stored schema.|
 |» docs|body|any|false|Markdown (`.md`) document files to add. Repeat the part for several documents. Each is stored as a document of category Other; a file with the name of an existing document replaces it. Any other file is rejected with `400`, naming it, and nothing is saved.|
+|»» *anonymous*|body|string(binary)|false|none|
+|»» *anonymous*|body|[string]|false|none|
 |» thumbnail|body|string(binary)|false|The MCP server's thumbnail, PNG or JPEG. The type is read from the file's content; the file name is not used, and the thumbnail is stored as `api-icon.png` or `api-icon.jpg`. It replaces the current thumbnail. At most one part; a part with no file name (an empty file input) is ignored. Cannot be sent with `removeThumbnail: true`.|
 |» metadata|body|string|false|MCP server metadata, supplied either as a JSON string field or as an uploaded YAML/JSON file (a k8s-style document of kind `MCP`; file names `metadata.yaml`/`.yml`/`.json`, or the legacy `api.yaml`/`mcp.yaml`). As a JSON string it accepts these top-level fields: `name`, `version`, `description`, `type` (must be `MCP`), `agentVisibility`, `status`, `referenceId`, `id`, `tags`, `labels`, `owners`, `endPoints` (productionURL, sandboxURL), and `subscriptionPlans` (array of `{ id }` objects — only `id` is read, and it is the plan's ID, not its display name; the plan must already exist in the organization, otherwise the request is rejected with `400` listing the unknown IDs). `id` becomes the MCP server's stored handle. On update it also accepts `docsToRemove` (array of documents to delete: a file name removes it from every category, `{ "fileName", "type" }` only from that `DOC_<Category>`) and, on create and update, `removeThumbnail` (boolean; `true` deletes the thumbnail on update and has no effect on create). Sending a `thumbnail` part together with `removeThumbnail: true` is a `400`.|
 |mcpServerId|path|string|true|The MCP server's handle (unique per org).|
