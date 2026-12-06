@@ -1037,6 +1037,9 @@ func (t *Translator) TranslateConfigs(
 	vhostMap := map[string][]*route.Route{
 		"*": {},
 	}
+	// vhostSpelling is the spelling a virtual host is named and given its domains by: the first
+	// one seen for its case-insensitive key below, so a vhost keeps the case it was written in.
+	vhostSpelling := map[string]string{"*": "*"}
 
 	for _, r := range allRoutes {
 		// Extract vhost from route name: "METHOD|PATH|VHOST" with an optional
@@ -1047,7 +1050,13 @@ func (t *Translator) TranslateConfigs(
 			// Routes without proper naming (e.g., catch-all 404) should be added to all vhosts later
 			continue // or handle error
 		}
-		vhost := parts[2]
+		// Grouped case-insensitively: Envoy matches domains that way and refuses a route
+		// configuration where two virtual hosts list the same domain in different case, which
+		// would stall route updates for every API on the listener. Route names keep their case.
+		vhost := strings.ToLower(parts[2])
+		if _, seen := vhostSpelling[vhost]; !seen {
+			vhostSpelling[vhost] = parts[2]
+		}
 
 		vhostMap[vhost] = append(vhostMap[vhost], r)
 	}
@@ -1102,8 +1111,8 @@ func (t *Translator) TranslateConfigs(
 		}
 		routes = append(routes, notFound)
 		virtualHost := &route.VirtualHost{
-			Name:    vhost,
-			Domains: t.getVHostDomains(vhost),
+			Name:    vhostSpelling[vhost],
+			Domains: t.getVHostDomains(vhostSpelling[vhost]),
 			Routes:  routes,
 			// Strip any client-supplied x-envoy-original-path so it cannot survive to
 			// the collector.ignore_path_prefixes access-log filter (buildIgnorePathsAccessLogFilter):

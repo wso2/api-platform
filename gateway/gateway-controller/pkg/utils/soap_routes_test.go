@@ -455,3 +455,29 @@ func TestGuardRoutesForUpsert_StaleWritesClaimNoRoutes(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err), "a newer write is checked: %v", err)
 }
+
+// Unknown fields are refused inside both upstream entries too, in YAML and JSON bodies; a
+// misspelt hostRewrite would otherwise be dropped and the default host rewrite applied.
+func TestDeployAPIConfiguration_RefusesUnknownUpstreamFields(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	yamlBody := []byte(strings.Replace(string(soapRouteYAML("calc-up", "/calc-up", "")),
+		"      url: http://backend:8080/ws\n", "      url: http://backend:8080/ws\n      hostRewite: manual\n", 1))
+	_, err := h.deploy(models.KindSoapApi, yamlBody, "", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hostRewite")
+
+	jsonBody := []byte(`{"apiVersion":"gateway.api-platform.wso2.com/v1","kind":"SoapApi","metadata":{"name":"calc-up-json"},` +
+		`"spec":{"displayName":"calc-up-json","version":"v1.0","context":"/calc-up-json","upstream":{` +
+		`"main":{"url":"http://backend:8080/ws"},"sandbox":{"url":"http://sandbox:8080/ws","hostRewite":"manual"}}}}`)
+	_, err = h.service.DeployAPIConfiguration(APIDeploymentParams{
+		Data: jsonBody, ContentType: "application/json", Kind: models.KindSoapApi, Origin: models.OriginGatewayAPI,
+		CorrelationID: "test-corr", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hostRewite")
+
+	// Positive control: the correctly spelt field deploys.
+	ok := []byte(strings.Replace(string(soapRouteYAML("calc-up-ok", "/calc-up-ok", "")),
+		"      url: http://backend:8080/ws\n", "      url: http://backend:8080/ws\n      hostRewrite: manual\n", 1))
+	_, err = h.deploy(models.KindSoapApi, ok, "", "")
+	require.NoError(t, err)
+}
