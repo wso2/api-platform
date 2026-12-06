@@ -1270,7 +1270,7 @@ type BudgetSpec struct {
 	// Exemptions Matching traffic is left out of this budget.
 	Exemptions *[]BudgetExemption `json:"exemptions,omitempty" yaml:"exemptions,omitempty"`
 
-	// Filters Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR). Empty means all LLM usage.
+	// Filters Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.
 	Filters *[]BudgetFilter `json:"filters,omitempty" yaml:"filters,omitempty"`
 	Limit   BudgetLimit     `json:"limit" yaml:"limit"`
 

@@ -6686,7 +6686,7 @@ components:
           $ref: '#/components/schemas/BudgetLimit'
         filters:
           type: array
-          description: Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR). Empty means all LLM usage.
+          description: Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.
           maxItems: 20
           items:
             $ref: '#/components/schemas/BudgetFilter'
