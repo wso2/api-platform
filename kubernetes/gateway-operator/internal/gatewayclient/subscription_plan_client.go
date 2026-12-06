@@ -74,6 +74,8 @@ type SubscriptionPlanResponse struct {
 	// ConditionCount is how many conditions the gateway reports for the plan. A gateway that
 	// predates subscription plan conditions ignores them and reports none.
 	ConditionCount int `json:"-"`
+	// Conditions are the reported conditions that decode as conditions.
+	Conditions []SubscriptionPlanCondition `json:"-"`
 }
 
 func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanResponse, error) {
@@ -82,7 +84,7 @@ func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanRespon
 		PlanId    string `json:"planId"`
 		PlanName  string `json:"planName"`
 		GatewayId string `json:"gatewayId"`
-		// Conditions is decoded loosely: only how many there are matters here.
+		// Conditions is decoded loosely, so one the operator can't read is still counted.
 		Conditions []json.RawMessage `json:"conditions"`
 	}
 	if err := json.Unmarshal(respBody, &aux); err != nil {
@@ -92,11 +94,19 @@ func decodeSubscriptionPlanResponseBody(respBody []byte) (SubscriptionPlanRespon
 	if id == "" {
 		id = strings.TrimSpace(aux.PlanId)
 	}
+	conditions := make([]SubscriptionPlanCondition, 0, len(aux.Conditions))
+	for _, raw := range aux.Conditions {
+		var c SubscriptionPlanCondition
+		if json.Unmarshal(raw, &c) == nil {
+			conditions = append(conditions, c)
+		}
+	}
 	return SubscriptionPlanResponse{
 		Id:             id,
 		PlanName:       aux.PlanName,
 		GatewayId:      aux.GatewayId,
 		ConditionCount: len(aux.Conditions),
+		Conditions:     conditions,
 	}, nil
 }
 

@@ -171,9 +171,48 @@ func (a *subscriptionPlanAdapter) Deploy(ctx context.Context, _ client.Client, g
 		if err := checkConditionsStored(*updatePayload.Conditions, resp); err != nil {
 			return DeployResult{}, err
 		}
+		return DeployResult{Id: planID}, nil
+	}
+	if err := clearUndefinedConditions(ctx, gatewayEndpoint, planID, resp, authFn); err != nil {
+		return DeployResult{}, err
 	}
 	return DeployResult{Id: planID}, nil
 }
+
+// clearUndefinedConditions removes the conditions a legacy throttle update left on the gateway.
+// Such an update replaces only the plan's request-count condition and keeps the others, but a
+// resource with the throttle fields defines no other conditions: its conditions were removed in an
+// edit the operator did not reconcile on its own, such as one followed by setting the throttle
+// fields before the next reconcile. The plan is sent again with only its request-count conditions,
+// which replaces the stored list, so it is not reported as deployed with conditions it no longer
+// has. A gateway that predates conditions reports none, and nothing is sent.
+func clearUndefinedConditions(ctx context.Context, gatewayEndpoint, planID string,
+	resp *gatewayclient.SubscriptionPlanResponse, authFn gatewayclient.AuthHeaderFunc) error {
+	if resp == nil || resp.ConditionCount == 0 {
+		return nil
+	}
+	kept := []gatewayclient.SubscriptionPlanCondition{}
+	for _, c := range resp.Conditions {
+		if c.Type == requestCountConditionType {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == resp.ConditionCount {
+		return nil
+	}
+	cleared, err := gatewayclient.UpdateSubscriptionPlan(ctx, gatewayEndpoint, planID,
+		gatewayclient.SubscriptionPlanUpdatePayload{Conditions: &kept}, authFn)
+	if err != nil {
+		return fmt.Errorf("removing conditions the resource no longer defines: %w", err)
+	}
+	if cleared == nil || cleared.ConditionCount != len(kept) {
+		return fmt.Errorf("the gateway still holds conditions the resource no longer defines")
+	}
+	return nil
+}
+
+// requestCountConditionType is the condition the legacy throttle fields map to.
+const requestCountConditionType = "request-count"
 
 func (a *subscriptionPlanAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {
 	cr := obj.(*apiv1.SubscriptionPlan)

@@ -275,3 +275,57 @@ func TestSubscriptionPlanDeploy_RecoveredPlanIsUpdated(t *testing.T) {
 	require.Equal(t, 1, g.puts)
 	require.Equal(t, wantConditions, g.plans["plan-7"]["conditions"])
 }
+
+// legacyKeepingGateway answers PUTs as a gateway with plan conditions does: a list of conditions
+// replaces the stored ones, and the legacy throttle fields replace only the request-count
+// condition, keeping the others.
+func legacyKeepingGateway(t *testing.T, stored *[]any, puts *[]map[string]any) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPut, r.Method)
+		body := map[string]any{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		*puts = append(*puts, body)
+		if conditions, ok := body["conditions"].([]any); ok {
+			*stored = conditions
+		} else {
+			kept := []any{map[string]any{"id": "requests", "type": "request-count", "params": map[string]any{
+				"limits": []any{map[string]any{"count": body["throttleLimitCount"], "timeUnit": "MINUTE"}}}}}
+			for _, c := range *stored {
+				if c.(map[string]any)["type"] != "request-count" {
+					kept = append(kept, c)
+				}
+			}
+			*stored = kept
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "plan-1", "planName": body["planName"], "conditions": *stored})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A resource whose conditions were removed and whose throttle fields were set before the operator
+// reconciled the removal must not leave the removed conditions on the gateway.
+func TestSubscriptionPlanDeploy_LegacyUpdateClearsConditionsTheResourceNoLongerDefines(t *testing.T) {
+	stored := wantConditions
+	var puts []map[string]any
+	srv := legacyKeepingGateway(t, &stored, &puts)
+	cr := legacyPlan()
+	cr.Status.Id = "plan-1"
+
+	res, err := (&subscriptionPlanAdapter{}).Deploy(context.Background(), nil, srv.URL, cr, nil)
+	require.NoError(t, err)
+	require.Equal(t, "plan-1", res.Id)
+	require.Len(t, puts, 2)
+	require.NotContains(t, puts[0], "conditions")
+	require.Equal(t, float64(10), puts[0]["throttleLimitCount"])
+	require.NotContains(t, puts[1], "throttleLimitCount")
+	require.Len(t, stored, 1)
+	require.Equal(t, "request-count", stored[0].(map[string]any)["type"])
+
+	// The next reconcile finds nothing to remove.
+	puts = nil
+	_, err = (&subscriptionPlanAdapter{}).Deploy(context.Background(), nil, srv.URL, cr, nil)
+	require.NoError(t, err)
+	require.Len(t, puts, 1)
+}
