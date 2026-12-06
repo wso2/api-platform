@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocconfigv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -40,9 +41,10 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/wso2/api-platform/common/redact"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
@@ -56,10 +58,50 @@ import (
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
 
-// redactedForLog writes a response for the debug log with the sensitive values masked: a
-// header a policy sets can carry one (the budget policy's admitted token).
-func (s *ExternalProcessorServer) redactedForLog(resp *extprocv3.ProcessingResponse) string {
-	return redact.Redact(prototext.Format(resp), s.kernel.GetSensitiveValues())
+// responseForLog writes a response for the debug log by names and sizes only. A header's value can be
+// a secret a caller sent or one the gateway holds, a body is the caller's own content, and dynamic
+// metadata holds what policies worked out from both, so none of them is written: a header shows its
+// name, a body its size, and metadata is left out.
+func responseForLog(resp *extprocv3.ProcessingResponse) string {
+	masked := proto.Clone(resp).(*extprocv3.ProcessingResponse)
+	maskForLog(masked.ProtoReflect())
+	return prototext.Format(masked)
+}
+
+// maskForLog walks a message and its sub-messages, whichever phase's response it is.
+func maskForLog(m protoreflect.Message) {
+	if h, ok := m.Interface().(*corev3.HeaderValue); ok {
+		h.Value, h.RawValue = "***", nil
+		return
+	}
+	var bodies, left []protoreflect.FieldDescriptor
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.Name() == "dynamic_metadata":
+			left = append(left, fd)
+		case fd.Name() == "body" && (fd.Kind() == protoreflect.BytesKind || fd.Kind() == protoreflect.StringKind):
+			bodies = append(bodies, fd)
+		case fd.IsList() && fd.Message() != nil:
+			for i := 0; i < v.List().Len(); i++ {
+				maskForLog(v.List().Get(i).Message())
+			}
+		case fd.Message() != nil && !fd.IsMap():
+			maskForLog(v.Message())
+		}
+		return true
+	})
+	for _, fd := range left {
+		m.Clear(fd)
+	}
+	for _, fd := range bodies {
+		size := fmt.Sprintf("<%d bytes>", len(m.Get(fd).String()))
+		if fd.Kind() == protoreflect.BytesKind {
+			size = fmt.Sprintf("<%d bytes>", len(m.Get(fd).Bytes()))
+			m.Set(fd, protoreflect.ValueOfBytes([]byte(size)))
+		} else {
+			m.Set(fd, protoreflect.ValueOfString(size))
+		}
+	}
 }
 
 // ExternalProcessorServer implements the Envoy external processor service
@@ -499,7 +541,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(parentSpan, failureOutcome)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
 			return resp, nil
 		}
@@ -510,7 +552,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			resp := pendingResolutionResponse((*execCtx).pending.prepared.Requirements)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
 			return resp, nil
 		}
@@ -597,7 +639,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", s.redactedForLog(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -666,7 +708,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", s.redactedForLog(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -724,7 +766,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", s.redactedForLog(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -787,7 +829,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", s.redactedForLog(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", responseForLog(resp))
 		}
 		return resp, err
 

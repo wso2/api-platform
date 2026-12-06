@@ -167,7 +167,7 @@ func writeBudgetError(w http.ResponseWriter, log *slog.Logger, action string, er
 				Errors: []config.ValidationError{{Field: "metadata.name", Message: budget.MsgName}}}))
 			break
 		}
-		log.Warn("Budget request could not be read", slog.Any("error", err))
+		log.Warn("Budget request could not be read")
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: budget.MsgBudget})
 	case errors.Is(err, budget.ErrNotFound):
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: budget.MsgNotFound})

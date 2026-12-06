@@ -507,8 +507,7 @@ func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
 		return nil, ErrBudgetsNotSupported
 	}
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("budgets request failed with status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, fmt.Errorf("budgets request failed with status %d", resp.StatusCode)
 	}
 	var budgets []ControlPlaneBudget
 	if err := json.NewDecoder(resp.Body).Decode(&budgets); err != nil {
@@ -1407,11 +1406,10 @@ var ErrResourcesNotSupported = errors.New("the control plane does not support ga
 // tell a status it cannot recover from (401, 403) from one worth retrying.
 type ControlPlaneStatusError struct {
 	StatusCode int
-	Body       string
 }
 
 func (e *ControlPlaneStatusError) Error() string {
-	return fmt.Sprintf("control plane returned %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("control plane returned %d", e.StatusCode)
 }
 
 // PushGatewayResources sends a push to POST {base}/gateways/{gatewayID}/resources.
@@ -1444,7 +1442,7 @@ func (s *APIUtilsService) PushGatewayResources(gatewayID string, body GatewayRes
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("gateway resources sync failed: %w",
-			&ControlPlaneStatusError{StatusCode: resp.StatusCode, Body: string(respBody)})
+			&ControlPlaneStatusError{StatusCode: resp.StatusCode})
 	}
 	var out GatewayResourcesResponse
 	if err := json.Unmarshal(respBody, &out); err != nil {

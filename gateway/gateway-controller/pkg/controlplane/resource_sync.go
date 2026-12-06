@@ -154,7 +154,7 @@ func (c *Client) pushResources(req utils.GatewayResourcesRequest, sent map[strin
 	}
 	for _, item := range req.Deleted {
 		if result := resp.Resources[item.DPID]; result.Error != "" {
-			c.logger.Warn("Control plane failed to delete resource", slog.String("id", item.DPID), slog.String("error", result.Error))
+			c.logger.Warn("Control plane failed to delete resource", slog.String("id", item.DPID))
 		}
 	}
 	c.logger.Info("Completed pushing gateway resources to control plane",

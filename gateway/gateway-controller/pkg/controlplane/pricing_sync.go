@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -105,21 +104,21 @@ func (c *Client) pushPricingOnConnect(gatewayID string) {
 	c.pricingWarned.Store(false)
 
 	err = c.retryPush("pricing catalog push", func() error {
-		status, detail, err := c.postPricing(gatewayID, body)
+		status, err := c.postPricing(gatewayID, body)
 		switch {
 		case err != nil:
 			return err // a lost connection: retry
 		case status >= 200 && status < 300:
 			return nil
 		case status == http.StatusTooManyRequests || status >= 500:
-			return fmt.Errorf("pricing catalog push returned %d: %s", status, detail) // retry
+			return fmt.Errorf("pricing catalog push returned %d", status) // retry
 		default:
 			// The control plane refused it (an old control plane has no such route, or
 			// the file is not accepted): retrying won't change that, and prices are
 			// advisory, so it is logged once and the gateway carries on.
 			if c.pricingRejected.CompareAndSwap(false, true) {
 				c.logger.Warn("The control plane did not accept the pricing catalog",
-					slog.Int("status", status), slog.String("detail", detail))
+					slog.Int("status", status))
 			}
 			return nil
 		}
@@ -131,9 +130,9 @@ func (c *Client) pushPricingOnConnect(gatewayID string) {
 		slog.String("gateway_id", gatewayID), slog.Int("bytes", len(body)))
 }
 
-// postPricing sends one attempt. It returns the response status and the start of its
-// body, or an error when no response came.
-func (c *Client) postPricing(gatewayID string, body []byte) (int, string, error) {
+// postPricing sends one attempt. It returns the response status, or an error when no
+// response came. The answer's text is not kept: it is the control plane's, not ours to log.
+func (c *Client) postPricing(gatewayID string, body []byte) (int, error) {
 	url := c.getRestAPIBaseURL() + "/gateways/" + gatewayID + "/pricing"
 
 	ctx, cancel := context.WithTimeout(c.ctx, pricingPushTimeout)
@@ -141,16 +140,15 @@ func (c *Client) postPricing(gatewayID string, body []byte) (int, string, error)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return 0, "", fmt.Errorf("failed to create pricing request: %w", err)
+		return 0, fmt.Errorf("failed to create pricing request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("api-key", c.config.Token)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("failed to send the pricing catalog: %w", err)
+		return 0, fmt.Errorf("failed to send the pricing catalog: %w", err)
 	}
 	defer resp.Body.Close()
-	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return resp.StatusCode, string(bytes.TrimSpace(detail)), nil
+	return resp.StatusCode, nil
 }

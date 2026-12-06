@@ -348,7 +348,7 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 	}
 	amount, err := strconv.ParseFloat(str(limit["amount"]), 64)
 	if err != nil || amount <= 0 {
-		return nil, fmt.Errorf("limit.amount %q is not a positive amount", str(limit["amount"]))
+		return nil, fmt.Errorf("limit.amount is not a positive amount")
 	}
 	b := &budget{
 		name:    str(body["name"]),
@@ -367,7 +367,7 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 	switch b.period {
 	case periodDay, periodWeek, periodMonth:
 	default:
-		return nil, fmt.Errorf("limit.period %q is not day, week or month", b.period)
+		return nil, fmt.Errorf("limit.period is not day, week or month")
 	}
 	if blockAt, ok := limit["blockAt"].(float64); ok {
 		b.blockAt = int(blockAt)
@@ -388,7 +388,7 @@ func (c *catalog) compile(body map[string]any) (*budget, error) {
 	case allocationSeparate:
 		b.providerSeparate = true
 	default:
-		return nil, fmt.Errorf("resource.allocation %q is not shared or separate", str(resource["allocation"]))
+		return nil, fmt.Errorf("resource.allocation is not shared or separate")
 	}
 
 	consumers, _ := body["consumers"].([]any)
@@ -454,7 +454,7 @@ func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (cons
 	case valueTypeLLMProvider:
 		// Only an exemption names a provider here: a provider filter or split is read apart.
 		if !exemption {
-			return consumer{}, fmt.Errorf("type %q is not attribute, project, agent, apiKey or environment", valueType)
+			return consumer{}, fmt.Errorf("type is not attribute, project, agent, apiKey or environment")
 		}
 		cons.id = str(entry["id"])
 	case valueTypeEnvironment:
@@ -476,7 +476,7 @@ func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (cons
 			cons.id = project + "/" + agent
 		}
 	default:
-		return consumer{}, fmt.Errorf("type %q is not attribute, project, agent, apiKey or environment", valueType)
+		return consumer{}, fmt.Errorf("type is not attribute, project, agent, apiKey or environment")
 	}
 	if exemption && valueType != valueTypeAttribute && cons.id == "" {
 		return consumer{}, fmt.Errorf("a %s exemption needs its id", valueType)
@@ -490,7 +490,8 @@ func (c *catalog) consumer(entry map[string]any, separate, exemption bool) (cons
 func (c *catalog) program(expression string, separate bool) (cel.Program, error) {
 	ast, issues := c.env.Compile(expression)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("expression does not compile: %w", issues.Err())
+		// CEL's own text quotes the expression, which is the operator's input: it is not repeated.
+		return nil, fmt.Errorf("expression does not compile")
 	}
 	out := ast.OutputType()
 	if out != types.DynType {
