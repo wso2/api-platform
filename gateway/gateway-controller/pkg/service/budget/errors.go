@@ -103,7 +103,7 @@ type ParseError struct {
 }
 
 func (e *ParseError) Error() string {
-	return fmt.Sprintf("failed to parse budget: %v", e.Cause)
+	return "failed to parse budget"
 }
 
 func (e *ParseError) Unwrap() error {

@@ -34,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 var (
@@ -96,7 +97,7 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 	}
 	var budget api.BudgetRequest
 	if err := json.Unmarshal(raw, &budget); err != nil {
-		return nil, fmt.Errorf("failed to decode budget: %w", err)
+		return nil, fmt.Errorf("failed to decode budget: %w", utils.DecodeFailure(err))
 	}
 
 	if budget.Spec.Limit.Action == api.Allow {

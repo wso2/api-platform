@@ -499,7 +499,7 @@ func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch budgets: %w", err)
+		return nil, fmt.Errorf("failed to fetch budgets: %w", SendFailure(req, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -511,7 +511,7 @@ func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
 	}
 	var budgets []ControlPlaneBudget
 	if err := json.NewDecoder(resp.Body).Decode(&budgets); err != nil {
-		return nil, fmt.Errorf("failed to decode budgets response: %w", err)
+		return nil, fmt.Errorf("failed to decode budgets response: %w", DecodeFailure(err))
 	}
 	s.logger.Info("Fetched control-plane budgets", slog.Int("count", len(budgets)))
 	return budgets, nil
@@ -1430,7 +1430,7 @@ func (s *APIUtilsService) PushGatewayResources(gatewayID string, body GatewayRes
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send gateway resources: %w", err)
+		return nil, fmt.Errorf("failed to send gateway resources: %w", SendFailure(req, err))
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -1446,7 +1446,7 @@ func (s *APIUtilsService) PushGatewayResources(gatewayID string, body GatewayRes
 	}
 	var out GatewayResourcesResponse
 	if err := json.Unmarshal(respBody, &out); err != nil {
-		return nil, fmt.Errorf("failed to parse gateway resources response: %w", err)
+		return nil, fmt.Errorf("failed to parse gateway resources response: %w", DecodeFailure(err))
 	}
 	return &out, nil
 }

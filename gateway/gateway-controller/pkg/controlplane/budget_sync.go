@@ -53,7 +53,7 @@ func (c *Client) handleBudgetEvent(event map[string]interface{}) {
 	}
 	var evt BudgetEvent
 	if err := utils.MapToStruct(event, &evt); err != nil {
-		c.logger.Error("Failed to parse budget event", slog.Any("error", err))
+		c.logger.Error("Failed to parse budget event", slog.Any("error", utils.DecodeFailure(err)))
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))
@@ -73,7 +73,7 @@ func (c *Client) handleBudgetDeletedEvent(event map[string]interface{}) {
 	}
 	var evt BudgetDeletedEvent
 	if err := utils.MapToStruct(event, &evt); err != nil || evt.Payload.BudgetID == "" {
-		c.logger.Error("Failed to parse budget.deleted event", slog.Any("error", err))
+		c.logger.Error("Failed to parse budget.deleted event", slog.Any("error", utils.DecodeFailure(err)))
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))

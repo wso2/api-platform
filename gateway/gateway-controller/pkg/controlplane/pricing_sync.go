@@ -28,6 +28,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 // The pricing catalog is the model price file the policy engine's llm-cost policy reads
@@ -147,7 +149,7 @@ func (c *Client) postPricing(gatewayID string, body []byte) (int, error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("failed to send the pricing catalog: %w", err)
+		return 0, fmt.Errorf("failed to send the pricing catalog: %w", utils.SendFailure(req, err))
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode, nil

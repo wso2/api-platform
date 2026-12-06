@@ -385,7 +385,7 @@ func (r *Redis) Sync(ctx context.Context, source, reportID string, adds []counte
 	for i, k := range keys {
 		total, err := strconv.ParseFloat(raw[i], 64)
 		if err != nil {
-			return nil, fmt.Errorf("counter store: a total in namespace %q is %q: %w", k.Namespace, raw[i], err)
+			return nil, fmt.Errorf("counter store: a total in namespace %q is not a number", k.Namespace)
 		}
 		totals[i] = counterproto.Total{Key: k, Total: total}
 	}
