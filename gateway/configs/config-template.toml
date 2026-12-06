@@ -228,6 +228,8 @@ auth_mode = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_AUTH_MODE" "api-key" }}'
 # Agent Manager's workload heartbeat URL (https only). Workload mode only.
 heartbeat_url = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_HEARTBEAT_URL" "" }}'
 # File holding the workload credential, re-read on every heartbeat. Workload mode only.
+# Its mode must be 0600 or 0400, or it is refused; for a Kubernetes secret, set the
+# volume's defaultMode (or the item's mode) accordingly.
 credential_file = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_CREDENTIAL_FILE" "" }}'
 # Time between heartbeats, plus jitter. Workload mode only.
 heartbeat_interval = "10s"

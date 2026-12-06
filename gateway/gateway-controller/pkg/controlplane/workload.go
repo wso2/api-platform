@@ -251,14 +251,23 @@ func (c *Client) heartbeat() (*heartbeatResponse, error) {
 	}
 }
 
-// readCredential reads the workload credential; it is read on every heartbeat, so a
-// rotated file takes effect at the next one.
+// readCredential reads the workload credential, refusing a file group or others can access;
+// it is read on every heartbeat, so a rotated file takes effect at the next one.
 func readCredential(path string) (string, error) {
 	f, err := os.Open(path) // #nosec G304 -- operator-configured credential file.
 	if err != nil {
 		return "", fmt.Errorf("failed to open workload credential file: %w", err)
 	}
 	defer f.Close()
+	// Stat the opened file, so a symlinked secret mount is checked at its target.
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("failed to stat workload credential file: %w", err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return "", fmt.Errorf("workload credential file %s has mode %#o, which group or others can access; set it to 0600 or 0400",
+			path, perm)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxCredentialBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("failed to read workload credential file: %w", err)

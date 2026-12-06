@@ -374,6 +374,54 @@ func TestReadCredential(t *testing.T) {
 	assert.ErrorContains(t, err, "too large")
 }
 
+func TestReadCredential_RefusesGroupOrOtherAccess(t *testing.T) {
+	dir := t.TempDir()
+	for _, mode := range []os.FileMode{0o600, 0o400, 0o640, 0o644, 0o604} {
+		t.Run(fmt.Sprintf("%#o", mode), func(t *testing.T) {
+			path := filepath.Join(dir, fmt.Sprintf("cred-%o", mode))
+			writeCredential(t, path, "secret-cred")
+			require.NoError(t, os.Chmod(path, mode)) // exact mode, regardless of umask
+
+			credential, err := readCredential(path)
+			if mode&0o077 == 0 {
+				require.NoError(t, err)
+				assert.Equal(t, "secret-cred", credential)
+				return
+			}
+			require.Error(t, err)
+			assert.Empty(t, credential)
+			assert.Contains(t, err.Error(), path)
+			assert.Contains(t, err.Error(), "0600 or 0400")
+			assert.NotContains(t, err.Error(), "secret-cred")
+		})
+	}
+
+	// A symlink is checked at its target, as a mounted secret is.
+	target := filepath.Join(dir, "target")
+	writeCredential(t, target, "secret-cred")
+	require.NoError(t, os.Chmod(target, 0o644))
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(target, link))
+	_, err := readCredential(link)
+	assert.ErrorContains(t, err, "0600 or 0400")
+}
+
+func TestWorkloadMode_NoHeartbeatWithOpenCredentialFile(t *testing.T) {
+	f := newFakeAgentManager(t)
+	client, credFile, logs := startWorkloadClient(t, f)
+	f.waitConnected(t, client)
+
+	require.NoError(t, os.Chmod(credFile, 0o644))
+	sent := len(f.snapshot().beats)
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "0600 or 0400") }, 5*time.Second, 10*time.Millisecond)
+	assert.LessOrEqual(t, len(f.snapshot().beats), sent+1, "no heartbeat is sent with a refused file")
+	assert.NotContains(t, logs.String(), "cred-1")
+
+	// Fixing the mode resumes heartbeats.
+	require.NoError(t, os.Chmod(credFile, 0o600))
+	require.Eventually(t, func() bool { return len(f.snapshot().beats) > sent+1 }, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestAPIKeyMode_Unchanged(t *testing.T) {
 	client := createIntegrationTestClient(t)
 	assert.Nil(t, client.WorkloadTokens())
