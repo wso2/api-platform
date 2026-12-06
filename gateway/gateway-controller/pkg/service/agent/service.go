@@ -227,8 +227,7 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 	// publish an event that would make replicas converge backwards.
 	// The route lock and check keep an Agent off routes a deployed SoapApi publishes; the
 	// Agent's keys are worked out by its own transformer.
-	releaseRoutes, err := utils.GuardRoutes(s.db, nil, s.secretResolver, storedCfg.Kind, storedCfg, storedCfg.UUID,
-		storedCfg.DesiredState == models.StateDeployed, log)
+	releaseRoutes, err := utils.GuardRoutesForUpsert(s.db, nil, s.secretResolver, storedCfg, log)
 	if err != nil {
 		return nil, err
 	}

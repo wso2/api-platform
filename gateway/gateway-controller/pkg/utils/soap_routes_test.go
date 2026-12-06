@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -407,4 +408,50 @@ func TestCheckRoutes_OtherKindsAreCheckedAgainstSoapAPIs(t *testing.T) {
 	require.NoError(t, CheckRoutes(h.service.db, routeCheckRouterConfig(), nil, models.KindMcp, mcpRoutes("/mcp"), "mcp-1", true, logger))
 	// Undeployed, it claims nothing.
 	require.NoError(t, CheckRoutes(h.service.db, routeCheckRouterConfig(), nil, models.KindMcp, mcpRoutes("/calc"), "mcp-1", false, logger))
+}
+
+// The strict field check uses the same YAML scalar rules as the typed parse: an unquoted number
+// in a string-valued field is accepted, and only an unknown key is refused.
+func TestDeployAPIConfiguration_StrictCheckAcceptsUnquotedScalars(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	body := []byte(strings.Replace(string(soapRouteYAML("calc-labels", "/calc-labels", "")),
+		"metadata:\n", "metadata:\n  labels:\n    build: 123\n    beta: true\n", 1))
+	_, err := h.deploy(models.KindSoapApi, body, "", "")
+	require.NoError(t, err)
+}
+
+// A write the timestamp-guarded upsert would discard as stale claims no routes, so it is not
+// refused for a collision it would never make; a newer write on the same routes is.
+func TestGuardRoutesForUpsert_StaleWritesClaimNoRoutes(t *testing.T) {
+	h := newRouteCheckHarness(t)
+	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
+	require.NoError(t, err)
+
+	now := time.Now().Truncate(time.Millisecond)
+	older, newer := now.Add(-time.Hour), now.Add(time.Hour)
+	var rest api.RestAPI
+	rest.Spec.Context = "/mcp"
+	rest.Spec.Version = "v1.0"
+	rest.Spec.Operations = []api.Operation{{Method: api.Ptr(api.OperationMethod("POST")), Path: api.Ptr("/*")}}
+	stored := &models.StoredConfig{UUID: "0199a1b2-0000-7000-8000-00000000f101", Kind: models.KindMcp, Handle: "mcp-a",
+		DisplayName: "mcp-a", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginControlPlane,
+		Configuration: rest, DeployedAt: &now}
+	require.NoError(t, h.service.db.SaveConfig(stored))
+
+	// The stale candidate moves back onto the SoapApi's routes.
+	moved := rest
+	moved.Spec.Context = "/calc"
+	candidate := *stored
+	candidate.Configuration = moved
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	candidate.DeployedAt = &older
+	release, err := GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &candidate, logger)
+	require.NoError(t, err, "a stale write is not checked")
+	release()
+
+	candidate.DeployedAt = &newer
+	_, err = GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &candidate, logger)
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "a newer write is checked: %v", err)
 }

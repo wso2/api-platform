@@ -20,8 +20,9 @@ package utils
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	commonconstants "github.com/wso2/api-platform/common/constants"
@@ -91,22 +92,15 @@ func parseSoapAPIDeployment(parser *config.Parser, data []byte, contentType stri
 
 // rejectUnknownSoapAPIFields refuses a SoapApi body carrying a field the kind does not define.
 // A misspelt key would otherwise be dropped without a word — "deploymentSate: undeployed"
-// would publish the routes it was meant to withdraw. The body is YAML or JSON (JSON is YAML),
-// so it is read as YAML and decoded strictly through JSON. Free-form maps, such as policy
-// params, stay open, and so does anything inside a type with its own decoder (an upstream).
+// would publish the routes it was meant to withdraw. The body is decoded once more with the
+// YAML decoder in known-fields mode (JSON is YAML), so it applies the same scalar rules as the
+// typed parse — an unquoted number in a string field is accepted here as there — and refuses
+// unknown keys only. Free-form maps, such as policy params, stay open.
 func rejectUnknownSoapAPIFields(data []byte) error {
-	var generic any
-	if err := yaml.Unmarshal(data, &generic); err != nil {
-		return fmt.Errorf("failed to unmarshal SOAP API configuration: %w", err)
-	}
-	jsonBytes, err := json.Marshal(generic)
-	if err != nil {
-		return fmt.Errorf("failed to unmarshal SOAP API configuration: %w", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(jsonBytes))
-	dec.DisallowUnknownFields()
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
 	var strict api.SoapAPI
-	if err := dec.Decode(&strict); err != nil {
+	if err := dec.Decode(&strict); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("invalid SOAP API configuration: %w", err)
 	}
 	return nil

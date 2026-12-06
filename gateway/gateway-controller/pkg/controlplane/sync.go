@@ -441,8 +441,7 @@ func (c *Client) processSyncStatusUpdates(deployments []models.ControlPlaneDeplo
 
 		// Activating an artifact claims its routes, so it passes the same route check as a
 		// deployment, under the route lock, before the write.
-		releaseRoutes, err := utils.GuardRoutes(c.db, nil, nil, cfg.Kind, cfg, cfg.UUID,
-			desiredState == models.StateDeployed, c.logger)
+		releaseRoutes, err := utils.GuardRoutesForUpsert(c.db, nil, nil, cfg, c.logger)
 		if err != nil {
 			c.logger.Error("Refusing sync status update: route check failed",
 				slog.String("artifact_id", dep.ArtifactID),

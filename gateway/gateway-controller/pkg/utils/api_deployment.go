@@ -290,6 +290,35 @@ func GuardRoutes(db storage.Storage, routerConfig *config.RouterConfig, secretRe
 	return release, nil
 }
 
+// GuardRoutesForUpsert is GuardRoutes for a write through the timestamp-guarded upsert. That
+// upsert discards a write whose deployed_at is not newer than the stored row's, and a discarded
+// write claims no routes, so such a stale candidate is checked as not deployed: it reports
+// IsStale as before rather than failing on a collision it would never make. Staleness is read
+// under the lock, so it holds for the write that follows.
+func GuardRoutesForUpsert(db storage.Storage, routerConfig *config.RouterConfig, secretResolver funcs.SecretResolver,
+	cfg *models.StoredConfig, logger *slog.Logger) (func(), error) {
+	release, err := LockRoutesForKind(db, cfg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	deployed := cfg.DesiredState == models.StateDeployed && !staleAgainstStored(db, cfg)
+	if err := CheckRoutes(db, routerConfig, secretResolver, cfg.Kind, cfg, cfg.UUID, deployed, logger); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// staleAgainstStored reports whether the timestamp-guarded upsert would discard cfg: a stored
+// row exists with a deployed_at, and cfg's is not strictly newer.
+func staleAgainstStored(db storage.Storage, cfg *models.StoredConfig) bool {
+	existing, err := db.GetConfig(cfg.UUID)
+	if err != nil || existing == nil || existing.DeployedAt == nil {
+		return false
+	}
+	return cfg.DeployedAt == nil || !cfg.DeployedAt.After(*existing.DeployedAt)
+}
+
 // CheckRoutes runs kind's registered KindRouteChecker, if it has one, against the configuration
 // about to be persisted under apiID: the rendered api.SoapAPI or api.RestAPI, or for another
 // kind its *models.StoredConfig. Every path that persists a configuration
@@ -510,8 +539,9 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	if err := s.checkIDOwnership(apiID, kind, params.CreateOnly); err != nil {
 		return nil, err
 	}
+	// A write the timestamp-guarded upsert will discard as stale claims no routes.
 	if err := CheckRoutes(s.db, s.routerConfig, s.secretResolver, kind, storedCfg.Configuration, apiID,
-		storedCfg.DesiredState == models.StateDeployed, params.Logger); err != nil {
+		storedCfg.DesiredState == models.StateDeployed && !staleAgainstStored(s.db, storedCfg), params.Logger); err != nil {
 		return nil, err
 	}
 

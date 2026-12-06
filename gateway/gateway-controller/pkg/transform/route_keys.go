@@ -20,6 +20,7 @@ package transform
 
 import (
 	"log/slog"
+	"slices"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -75,6 +76,7 @@ func NewArtifactRouteKeys(
 		}
 		return keys, nil
 	}
+	routedKinds := EnvoyTranslatorKinds()
 	return func(stored *models.StoredConfig, includeLive bool) (map[string]bool, error) {
 		keys := map[string]bool{}
 		liveFound := false
@@ -85,6 +87,12 @@ func NewArtifactRouteKeys(
 					keys[key] = true
 				}
 			}
+		}
+		// A kind whose routes the translator does not build from these transformers (WebSubApi
+		// and the event gateway's WebBrokerApi take their own paths) is counted by what the
+		// runtime store serves for it alone: there is nothing to render it with.
+		if !slices.Contains(routedKinds, stored.Kind) {
+			return keys, nil
 		}
 		freshKeys, err := fresh(stored)
 		if err != nil {

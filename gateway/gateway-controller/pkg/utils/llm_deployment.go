@@ -388,8 +388,8 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 
 	// Save or update using timestamp-guarded upsert.
 	// affected=false means a newer version already exists (stale event — no-op).
-	releaseRoutes, err := GuardRoutes(s.deploymentService.db, s.deploymentService.routerConfig, s.deploymentService.secretResolver,
-		storedCfg.Kind, storedCfg, storedCfg.UUID, storedCfg.DesiredState == models.StateDeployed, params.Logger)
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -581,8 +581,8 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Save or update using timestamp-guarded upsert.
 	// Policy resolution happens in the EventListener after all replicas consume the
 	// published event, immediately before UpsertAPIConfig is called.
-	releaseRoutes, err := GuardRoutes(s.deploymentService.db, s.deploymentService.routerConfig, s.deploymentService.secretResolver,
-		storedCfg.Kind, storedCfg, storedCfg.UUID, storedCfg.DesiredState == models.StateDeployed, params.Logger)
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
 	if err != nil {
 		return nil, err
 	}
