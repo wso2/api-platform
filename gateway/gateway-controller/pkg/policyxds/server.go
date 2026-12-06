@@ -170,10 +170,15 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 	}
 	combinedCache := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, routeConfigCache, eventChannelCache, webhookSecretCache, logger)
 
-	// The token type is always served, empty unless a publisher runs, so a policy engine
-	// that asks for it never has its whole stream refused.
+	// The token type is always served, so a policy engine that asks for it never has its
+	// whole stream refused. The token itself is served only over mutual TLS, where
+	// OnStreamOpen admits only allow-listed peers; without it the type stays empty.
 	s.workloadTokens = NewWorkloadTokenPublisher(logger)
-	servedCache := workloadTokenRouter{rest: combinedCache, tokens: s.workloadTokens.GetCache()}
+	var tokenCache cache.Cache = cache.NewLinearCache(WorkloadTokenTypeURL)
+	if s.mtls != nil {
+		tokenCache = s.workloadTokens.GetCache()
+	}
+	servedCache := workloadTokenRouter{rest: combinedCache, tokens: tokenCache}
 
 	callbacks := &serverCallbacks{
 		logger:            logger,

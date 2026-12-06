@@ -143,26 +143,31 @@ func workloadTokenResource(token string, expiresAt time.Time) (types.Resource, e
 }
 
 // workloadTokenRouter serves the workload token type from its own cache and every other type from rest.
+// The token goes out only on state-of-the-world streams, whose peer OnStreamOpen checks.
 type workloadTokenRouter struct {
 	rest   cache.Cache
 	tokens cache.Cache
 }
 
-func (r workloadTokenRouter) pick(typeURL string) cache.Cache {
-	if typeURL == WorkloadTokenTypeURL {
-		return r.tokens
-	}
-	return r.rest
-}
+var errWorkloadTokenSotWOnly = fmt.Errorf("%s is served only on state-of-the-world streams", WorkloadTokenTypeURL)
 
 func (r workloadTokenRouter) CreateWatch(req *cache.Request, sub cache.Subscription, out chan cache.Response) (func(), error) {
-	return r.pick(req.GetTypeUrl()).CreateWatch(req, sub, out)
+	if req.GetTypeUrl() == WorkloadTokenTypeURL {
+		return r.tokens.CreateWatch(req, sub, out)
+	}
+	return r.rest.CreateWatch(req, sub, out)
 }
 
 func (r workloadTokenRouter) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.Subscription, out chan cache.DeltaResponse) (func(), error) {
-	return r.pick(req.GetTypeUrl()).CreateDeltaWatch(req, sub, out)
+	if req.GetTypeUrl() == WorkloadTokenTypeURL {
+		return nil, errWorkloadTokenSotWOnly
+	}
+	return r.rest.CreateDeltaWatch(req, sub, out)
 }
 
 func (r workloadTokenRouter) Fetch(ctx context.Context, req *cache.Request) (cache.Response, error) {
-	return r.pick(req.GetTypeUrl()).Fetch(ctx, req)
+	if req.GetTypeUrl() == WorkloadTokenTypeURL {
+		return nil, errWorkloadTokenSotWOnly
+	}
+	return r.rest.Fetch(ctx, req)
 }

@@ -35,6 +35,7 @@ import (
 
 func TestStartWorkloadTokenPublisher_RunsWithControllerTracingOff(t *testing.T) {
 	cfg := &config.Config{TracingConfig: config.TracingConfig{Enabled: false, SendWorkloadToken: true}}
+	cfg.Controller.PolicyServer.TLS.Enabled = true
 	tokens := workload.NewTokenProvider()
 	tokens.Set("workload-token", time.Now().Add(15*time.Minute))
 	publisher := policyxds.NewWorkloadTokenPublisher(slog.Default())

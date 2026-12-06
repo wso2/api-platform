@@ -1538,8 +1538,8 @@ insecure = true
 root_ca_file = ""
 # In workload mode the controller hands its workload token to the policy engine over the
 # policy xDS link, in memory only, even with its own tracing off. With tracing on, the policy
-# engine sends it as an "authorization: Bearer" header on its span exports.
-# Needs controller.controlplane.auth_mode = "workload".
+# engine sends it as an "authorization: Bearer" header on its span exports. Needs
+# controller.controlplane.auth_mode = "workload" and mutual TLS on controller.policy_server.tls.
 send_workload_token = false
 service_version = "1.0.0"
 batch_timeout = "1s"

@@ -21,24 +21,39 @@ package policyxds
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discoverygrpc "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
+	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/workload"
@@ -156,21 +171,111 @@ func TestWorkloadTokenPublisher_StringRedactsToken(t *testing.T) {
 	assert.NotContains(t, fmt.Sprintf("%v %s", p, p), "secret-token")
 }
 
-func TestWorkloadTokenRouter_PicksCacheByType(t *testing.T) {
-	rest := NewSnapshotManager(slog.Default()).GetPolicyCache()
-	tokens := NewWorkloadTokenPublisher(nil).GetCache()
-	r := workloadTokenRouter{rest: rest, tokens: tokens}
+func TestWorkloadTokenRouter_RefusesTokenOutsideSotW(t *testing.T) {
+	r := workloadTokenRouter{rest: NewSnapshotManager(slog.Default()).GetPolicyCache(), tokens: NewWorkloadTokenPublisher(nil).GetCache()}
 
-	assert.Equal(t, tokens, r.pick(WorkloadTokenTypeURL))
-	assert.Equal(t, rest, r.pick(PolicyChainTypeURL))
-	assert.Equal(t, rest, r.pick(RouteConfigTypeURL))
+	_, err := r.CreateDeltaWatch(&discoverygrpc.DeltaDiscoveryRequest{TypeUrl: WorkloadTokenTypeURL}, nil, make(chan cache.DeltaResponse, 1))
+	assert.ErrorIs(t, err, errWorkloadTokenSotWOnly)
+	_, err = r.Fetch(context.Background(), &discoverygrpc.DiscoveryRequest{TypeUrl: WorkloadTokenTypeURL})
+	assert.ErrorIs(t, err, errWorkloadTokenSotWOnly)
 }
 
-// TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife drives the real policy xDS server over gRPC.
-func TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife(t *testing.T) {
+// testPKI holds a CA and PEM certificates it signed, for mutual TLS tests.
+type testPKI struct {
+	ca    *x509.Certificate
+	caKey *ecdsa.PrivateKey
+	caPEM []byte
+}
+
+func newTestPKI(t *testing.T) *testPKI {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "policy xds test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &testPKI{ca: ca, caKey: key, caPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// issue returns a PEM certificate and key for 127.0.0.1 with the given CommonName.
+func (p *testPKI) issue(t *testing.T, cn string) ([]byte, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, p.ca, &key.PublicKey, p.caKey)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+}
+
+// startTestServer serves a policy xDS server, with mutual TLS allowing only "policy-engine" when pki is set.
+func startTestServer(t *testing.T, pki *testPKI) (*Server, string) {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	var opts []ServerOption
+	if pki != nil {
+		dir := t.TempDir()
+		write := func(name string, data []byte) string {
+			path := filepath.Join(dir, name)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			return path
+		}
+		certPEM, keyPEM := pki.issue(t, "gateway-controller")
+		tlsCfg, err := config.BuildXDSServerTLSConfig(config.XDSServerTLSConfig{
+			Enabled: true, CertFile: write("server.crt", certPEM), KeyFile: write("server.key", keyPEM),
+			ClientCAFile: write("ca.crt", pki.caPEM), AllowedClientIdentities: []string{"policy-engine"},
+			MinimumProtocolVersion: "TLS1_2", MaximumProtocolVersion: "TLS1_3", EcdhCurves: "X25519,P-256",
+		})
+		require.NoError(t, err)
+		opts = append(opts, WithMTLS(tlsCfg, []string{"policy-engine"}))
+	}
 	s := NewServer(NewSnapshotManager(log), apikeyxds.NewAPIKeySnapshotManager(nil, log),
-		lazyresourcexds.NewLazyResourceSnapshotManager(nil, log), subscriptionxds.NewSnapshotManager(nil, log), nil, 0, log)
+		lazyresourcexds.NewLazyResourceSnapshotManager(nil, log), subscriptionxds.NewSnapshotManager(nil, log), nil, 0, log, opts...)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = s.grpcServer.Serve(lis) }()
+	t.Cleanup(s.grpcServer.Stop)
+	return s, lis.Addr().String()
+}
+
+// dialADS opens an ADS client, over mutual TLS as cn when pki is set.
+func dialADS(t *testing.T, addr string, pki *testPKI, cn string) discoverygrpc.AggregatedDiscoveryServiceClient {
+	t.Helper()
+	creds := insecure.NewCredentials()
+	if pki != nil {
+		certPEM, keyPEM := pki.issue(t, cn)
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
+		require.NoError(t, err)
+		roots := x509.NewCertPool()
+		require.True(t, roots.AppendCertsFromPEM(pki.caPEM))
+		creds = credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, MinVersion: tls.VersionTLS12})
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return discoverygrpc.NewAggregatedDiscoveryServiceClient(conn)
+}
+
+// TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife drives the real policy xDS server over mutual TLS.
+func TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife(t *testing.T) {
+	pki := newTestPKI(t)
+	s, addr := startTestServer(t, pki)
 	clock := &fakeClock{t: time.Now()}
 	start := clock.t
 	s.WorkloadTokens().now = clock.now
@@ -179,17 +284,9 @@ func TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife(t *testing.T) {
 	src.Set("token-a", start.Add(15*time.Minute))
 	s.WorkloadTokens().refresh(src)
 
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	go func() { _ = s.grpcServer.Serve(lis) }()
-	t.Cleanup(s.grpcServer.Stop)
-
-	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	stream, err := discoverygrpc.NewAggregatedDiscoveryServiceClient(conn).StreamAggregatedResources(ctx)
+	stream, err := dialADS(t, addr, pki, "policy-engine").StreamAggregatedResources(ctx)
 	require.NoError(t, err)
 
 	responses := make(chan *discoverygrpc.DiscoveryResponse, 8)
@@ -257,28 +354,58 @@ func TestServer_SendsWorkloadTokenOnConnectAndPastHalfLife(t *testing.T) {
 	assert.Empty(t, tokenOf(t, resp.GetResources()[0]))
 }
 
-// TestServer_ServesEmptyWorkloadTokenWhenOff keeps the stream open for an engine that asks while sharing is off.
-func TestServer_ServesEmptyWorkloadTokenWhenOff(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
-	s := NewServer(NewSnapshotManager(log), apikeyxds.NewAPIKeySnapshotManager(nil, log),
-		lazyresourcexds.NewLazyResourceSnapshotManager(nil, log), subscriptionxds.NewSnapshotManager(nil, log), nil, 0, log)
-
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	go func() { _ = s.grpcServer.Serve(lis) }()
-	t.Cleanup(s.grpcServer.Stop)
-
-	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+// askToken opens a state-of-the-world stream, asks for the token type and returns the first answer.
+func askToken(t *testing.T, client discoverygrpc.AggregatedDiscoveryServiceClient) (*discoverygrpc.DiscoveryResponse, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	stream, err := discoverygrpc.NewAggregatedDiscoveryServiceClient(conn).StreamAggregatedResources(ctx)
-	require.NoError(t, err)
+	stream, err := client.StreamAggregatedResources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := stream.Send(&discoverygrpc.DiscoveryRequest{TypeUrl: WorkloadTokenTypeURL, Node: &core.Node{Id: "policy-engine"}}); err != nil {
+		return nil, err
+	}
+	return stream.Recv()
+}
 
-	require.NoError(t, stream.Send(&discoverygrpc.DiscoveryRequest{TypeUrl: WorkloadTokenTypeURL, Node: &core.Node{Id: "policy-engine"}}))
-	resp, err := stream.Recv()
-	require.NoError(t, err)
-	assert.Equal(t, WorkloadTokenTypeURL, resp.GetTypeUrl())
-	assert.Empty(t, resp.GetResources())
+func TestServer_NeverSendsWorkloadTokenToUnverifiedPeer(t *testing.T) {
+	src := workload.NewTokenProvider()
+	src.Set("secret-token", time.Now().Add(15*time.Minute))
+
+	t.Run("peer not in allowed_client_identities", func(t *testing.T) {
+		pki := newTestPKI(t)
+		s, addr := startTestServer(t, pki)
+		s.WorkloadTokens().refresh(src)
+
+		resp, err := askToken(t, dialADS(t, addr, pki, "intruder"))
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.Nil(t, resp)
+	})
+
+	t.Run("server without mutual TLS", func(t *testing.T) {
+		s, addr := startTestServer(t, nil)
+		s.WorkloadTokens().refresh(src)
+
+		resp, err := askToken(t, dialADS(t, addr, nil, ""))
+		require.NoError(t, err, "the type is served, so the stream stays open")
+		assert.Equal(t, WorkloadTokenTypeURL, resp.GetTypeUrl())
+		assert.Empty(t, resp.GetResources())
+	})
+
+	t.Run("delta stream from an allowed peer", func(t *testing.T) {
+		pki := newTestPKI(t)
+		s, addr := startTestServer(t, pki)
+		s.WorkloadTokens().refresh(src)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stream, err := dialADS(t, addr, pki, "policy-engine").DeltaAggregatedResources(ctx)
+		require.NoError(t, err)
+		require.NoError(t, stream.Send(&discoverygrpc.DeltaDiscoveryRequest{TypeUrl: WorkloadTokenTypeURL, Node: &core.Node{Id: "policy-engine"}}))
+		resp, err := stream.Recv()
+		require.Error(t, err)
+		assert.Nil(t, resp)
+	})
 }
