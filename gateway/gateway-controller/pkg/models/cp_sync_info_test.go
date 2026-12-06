@@ -57,7 +57,7 @@ func TestCPSyncInfo_EncodeParseRoundTrip(t *testing.T) {
 	in := CPSyncInfoData{
 		ID: "apim-2", Revision: "rev-2",
 		PreviousID: "apim-1", PreviousRevision: "rev-1",
-		Error: "boom", Permanent: true, RetireError: "cannot retire",
+		Error: "boom", Permanent: true, PreviousError: "cannot undeploy",
 	}
 	assert.Equal(t, in, ParseCPSyncInfo(in.Encode()))
 }

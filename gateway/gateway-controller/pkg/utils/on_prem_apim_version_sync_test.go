@@ -40,12 +40,9 @@ import (
 
 // --- fake APIM ---
 
-type recordedCall struct{ Method, Path, Query string }
-
 type fakeAPIMServer struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
-	calls    []recordedCall
 	handlers map[string]http.HandlerFunc // key: "METHOD path"
 }
 
@@ -59,7 +56,6 @@ func newFakeAPIMServer(t *testing.T) *fakeAPIMServer {
 			return
 		}
 		f.mu.Lock()
-		f.calls = append(f.calls, recordedCall{r.Method, r.URL.Path, r.URL.RawQuery})
 		h := f.handlers[r.Method+" "+r.URL.Path]
 		f.mu.Unlock()
 		if h == nil {
@@ -76,16 +72,6 @@ func (f *fakeAPIMServer) handle(method, path string, h http.HandlerFunc) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handlers[method+" "+path] = h
-}
-
-func (f *fakeAPIMServer) callLog() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]string, 0, len(f.calls))
-	for _, c := range f.calls {
-		out = append(out, c.Method+" "+c.Path)
-	}
-	return out
 }
 
 // client is the shared HTTP client the production code receives from the controller; the
@@ -207,10 +193,10 @@ func TestAPIMCallsReturnTypedErrors(t *testing.T) {
 
 func TestFetchAPIInfoFromAPIM_ParsesVersionAndLifecycle(t *testing.T) {
 	f := newFakeAPIMServer(t)
-	f.handle(http.MethodGet, "/api/am/publisher/v4/apis/a1", reply(200, `{"id":"a1","name":"TestAPI","version":"v2","lifeCycleStatus":"PUBLISHED"}`))
+	f.handle(http.MethodGet, "/api/am/publisher/v4/apis/a1", reply(200, `{"id":"a1","name":"TestAPI","version":"v2"}`))
 	info, err := FetchAPIInfoFromAPIM(f.config(), f.client(), "a1", discardLogger())
 	require.NoError(t, err)
-	assert.Equal(t, &APIMAPIInfo{ID: "a1", Name: "TestAPI", Version: "v2", LifeCycleStatus: "PUBLISHED"}, info)
+	assert.Equal(t, &APIMAPIInfo{ID: "a1", Name: "TestAPI", Version: "v2"}, info)
 }
 
 func TestFetchAPIInfoFromAPIM_InvalidJSONIsAnError(t *testing.T) {
@@ -236,121 +222,6 @@ func TestFetchAPIInfoFromAPIM_OversizedErrorBodyKeepsTheHTTPStatus(t *testing.T)
 	_, err := FetchAPIInfoFromAPIM(f.config(), f.client(), "a1", discardLogger())
 	require.Error(t, err)
 	assert.True(t, IsPermanentAPIMError(err), "an oversized document that should be read in full is still rejected")
-}
-
-// --- RetireAPIVersionInAPIM ---
-
-const (
-	undeployPath  = "/api/am/publisher/v4/apis/old/undeploy-revision"
-	infoPath      = "/api/am/publisher/v4/apis/old"
-	lifecyclePath = "/api/am/publisher/v4/apis/change-lifecycle"
-)
-
-func TestRetireAPIVersionInAPIM(t *testing.T) {
-	published := reply(200, `{"id":"old","version":"v2","lifeCycleStatus":"PUBLISHED"}`)
-	created := reply(200, `{"id":"old","version":"v2","lifeCycleStatus":"CREATED"}`)
-
-	tests := []struct {
-		name      string
-		revision  string
-		undeploy  http.HandlerFunc
-		info      http.HandlerFunc
-		lifecycle http.HandlerFunc
-		wantCalls []string
-		wantErr   func(error) bool // nil = no error expected
-	}{
-		{
-			name: "published: undeploy then deprecate", revision: "rev1",
-			undeploy: reply(200, "{}"), info: published, lifecycle: reply(200, "{}"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath, "POST " + lifecyclePath},
-		},
-		{
-			name: "not published: undeploy only, lifecycle untouched", revision: "rev1",
-			undeploy: reply(200, "{}"), info: created,
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath},
-		},
-		{
-			name: "undeploy 404 means already done, deprecation still happens", revision: "rev1",
-			undeploy: reply(404, "gone"), info: published, lifecycle: reply(200, "{}"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath, "POST " + lifecyclePath},
-		},
-		{
-			name: "info 404 means the API is gone, done", revision: "rev1",
-			undeploy: reply(200, "{}"), info: reply(404, "gone"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath},
-		},
-		{
-			name: "lifecycle 404 means done", revision: "rev1",
-			undeploy: reply(200, "{}"), info: published, lifecycle: reply(404, "gone"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath, "POST " + lifecyclePath},
-		},
-		{
-			name: "empty revision skips the undeploy call", revision: "",
-			info: published, lifecycle: reply(200, "{}"),
-			wantCalls: []string{"GET " + infoPath, "POST " + lifecyclePath},
-		},
-		{
-			name: "undeploy 500 is returned as a transient error and stops", revision: "rev1",
-			undeploy:  reply(500, "boom"),
-			wantCalls: []string{"POST " + undeployPath},
-			wantErr:   func(err error) bool { return err != nil && !IsPermanentAPIMError(err) },
-		},
-		{
-			name: "undeploy 400 is returned as a permanent error", revision: "rev1",
-			undeploy:  reply(400, "bad"),
-			wantCalls: []string{"POST " + undeployPath},
-			wantErr:   IsPermanentAPIMError,
-		},
-		{
-			name: "lifecycle 409 is a permanent error", revision: "rev1",
-			undeploy: reply(200, "{}"), info: published, lifecycle: reply(409, "state"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath, "POST " + lifecyclePath},
-			wantErr:   IsPermanentAPIMError,
-		},
-		{
-			name: "info 503 is a transient error", revision: "rev1",
-			undeploy: reply(200, "{}"), info: reply(503, "down"),
-			wantCalls: []string{"POST " + undeployPath, "GET " + infoPath},
-			wantErr:   func(err error) bool { return err != nil && !IsPermanentAPIMError(err) },
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeAPIMServer(t)
-			if tc.undeploy != nil {
-				f.handle(http.MethodPost, undeployPath, tc.undeploy)
-			}
-			if tc.info != nil {
-				f.handle(http.MethodGet, infoPath, tc.info)
-			}
-			if tc.lifecycle != nil {
-				f.handle(http.MethodPost, lifecyclePath, tc.lifecycle)
-			}
-
-			err := RetireAPIVersionInAPIM(f.config(), f.client(), "old", tc.revision, discardLogger())
-
-			if tc.wantErr == nil {
-				assert.NoError(t, err)
-			} else {
-				assert.True(t, tc.wantErr(err), "unexpected error: %v", err)
-			}
-			assert.Equal(t, tc.wantCalls, f.callLog())
-		})
-	}
-}
-
-func TestRetireAPIVersionInAPIM_DeprecateCallCarriesAPIIDAndAction(t *testing.T) {
-	f := newFakeAPIMServer(t)
-	f.handle(http.MethodPost, undeployPath, reply(200, "{}"))
-	f.handle(http.MethodGet, infoPath, reply(200, `{"lifeCycleStatus":"Published"}`)) // case-insensitive
-	f.handle(http.MethodPost, lifecyclePath, reply(200, "{}"))
-
-	require.NoError(t, RetireAPIVersionInAPIM(f.config(), f.client(), "old", "rev1", discardLogger()))
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	last := f.calls[len(f.calls)-1]
-	assert.Equal(t, "apiId=old&action=Deprecate", last.Query)
 }
 
 // --- local validation ---
@@ -611,16 +482,4 @@ func TestAPIMRequest_FailuresBeforeAResponse(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, IsPermanentAPIMError(err))
 	})
-}
-
-func TestRetireAPIVersionInAPIM_DeprecateTransportFailureIsReturned(t *testing.T) {
-	f := newFakeAPIMServer(t)
-	f.handle(http.MethodPost, undeployPath, reply(200, "{}"))
-	f.handle(http.MethodGet, infoPath, reply(200, `{"lifeCycleStatus":"PUBLISHED"}`))
-	f.handle(http.MethodPost, lifecyclePath, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
-
-	err := RetireAPIVersionInAPIM(f.config(), f.client(), "old", "rev1", discardLogger())
-
-	require.Error(t, err)
-	assert.False(t, IsPermanentAPIMError(err), "a dropped connection is retried")
 }

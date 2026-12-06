@@ -57,14 +57,13 @@ func effectiveAPIMTimeout(timeout time.Duration) time.Duration {
 
 // APIM publisher API path constants
 const (
-	apimScheme              = "https://"
-	apimPublisherBasePath   = "/api/am/publisher/v4"
-	apimImportQueryParams   = "?preserveProvider=false&overwrite=true&dryRun=false&rotateRevision=true"
-	apimImportPath          = apimPublisherBasePath + "/apis/import" + apimImportQueryParams
-	apimUndeployPath        = apimPublisherBasePath + "/apis/%s/undeploy-revision?revisionId=%s"
-	apimSwaggerPath         = apimPublisherBasePath + "/apis/%s/swagger"
-	apimAPIInfoPath         = apimPublisherBasePath + "/apis/%s"
-	apimChangeLifecyclePath = apimPublisherBasePath + "/apis/change-lifecycle?apiId=%s&action=Deprecate"
+	apimScheme            = "https://"
+	apimPublisherBasePath = "/api/am/publisher/v4"
+	apimImportQueryParams = "?preserveProvider=false&overwrite=true&dryRun=false&rotateRevision=true"
+	apimImportPath        = apimPublisherBasePath + "/apis/import" + apimImportQueryParams
+	apimUndeployPath      = apimPublisherBasePath + "/apis/%s/undeploy-revision?revisionId=%s"
+	apimSwaggerPath       = apimPublisherBasePath + "/apis/%s/swagger"
+	apimAPIInfoPath       = apimPublisherBasePath + "/apis/%s"
 )
 
 // APIM zip entry path constants

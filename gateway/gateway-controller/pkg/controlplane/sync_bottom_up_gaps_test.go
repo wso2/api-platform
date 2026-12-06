@@ -125,10 +125,10 @@ func TestSync_ImportOntoThePendingPreviousVersionClearsTheCheckpoint(t *testing.
 	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
 	f.failAlways("undeploy:apim-1", 400)
 	runSync(t, c, f)
-	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID, "the retire of v2 is blocked")
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID, "the undeploy of v2 is blocked")
 
 	// The current version disappears from APIM and the gateway goes back to the blocked one:
-	// the import lands on the API that was waiting to be retired, so there is nothing to retire.
+	// the import lands on the API that was waiting to be undeployed, so there is nothing to undeploy.
 	f.mu.Lock()
 	delete(f.apis, "apim-2")
 	f.mu.Unlock()
@@ -139,10 +139,10 @@ func TestSync_ImportOntoThePendingPreviousVersionClearsTheCheckpoint(t *testing.
 	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
 	assert.Equal(t, "apim-1", row.Info.ID)
 	assert.Empty(t, row.Info.PreviousID)
-	assert.Empty(t, row.Info.RetireError)
+	assert.Empty(t, row.Info.PreviousError)
 }
 
-func TestSync_CheckpointWriteFailureStopsBeforeTheRetire(t *testing.T) {
+func TestSync_CheckpointWriteFailureStopsBeforeTheUndeploy(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
@@ -153,7 +153,7 @@ func TestSync_CheckpointWriteFailureStopsBeforeTheRetire(t *testing.T) {
 	runSync(t, c, f)
 
 	assert.Equal(t, 1, f.count("import"))
-	assert.Equal(t, 0, f.count("undeploy"), "the old version is not retired until the new id is stored")
+	assert.Equal(t, 0, f.count("undeploy"), "the old version is not undeployed until the new id is stored")
 }
 
 func TestSync_PanicDoesNotLeaveTheRunGuardStuck(t *testing.T) {
@@ -187,6 +187,34 @@ func TestWaitBottomUpIdle_ReturnsAtOnceWhenNothingRuns(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("waitBottomUpIdle blocked with no run in progress")
 	}
+}
+
+func TestWaitBottomUpIdle_GivesUpAfterTheCap(t *testing.T) {
+	c, _ := newSyncTestClient(t)
+	old := bottomUpIdleWaitCap
+	bottomUpIdleWaitCap = 50 * time.Millisecond
+	t.Cleanup(func() { bottomUpIdleWaitCap = old })
+
+	c.bottomUpMu.Lock()
+	c.bottomUpRunning = true
+	c.bottomUpDone = make(chan struct{}) // never closed: the run does not finish
+	c.bottomUpMu.Unlock()
+
+	start := time.Now()
+	assert.False(t, c.waitBottomUpIdle(), "gives up while the run is still going")
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestWaitBottomUpIdle_ReturnsTrueWhenTheRunEndsInTime(t *testing.T) {
+	c, _ := newSyncTestClient(t)
+	done := make(chan struct{})
+	c.bottomUpMu.Lock()
+	c.bottomUpRunning = true
+	c.bottomUpDone = done
+	c.bottomUpMu.Unlock()
+	go func() { time.Sleep(20 * time.Millisecond); close(done) }()
+
+	assert.True(t, c.waitBottomUpIdle())
 }
 
 func TestSubmitAPIMSyncAndWait_RunsOnThePoolAndWaits(t *testing.T) {

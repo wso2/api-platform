@@ -409,15 +409,6 @@ func (h *RestAPIHandler) mapDeleteError(w http.ResponseWriter, log *slog.Logger,
 		return
 	}
 
-	if errors.Is(err, restapi.ErrPreviousVersionRetirePending) {
-		log.Warn("Delete deferred until the previous APIM version is retired", slog.String("handle", handle))
-		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
-			Status:  "error",
-			Message: "The API cannot be deleted yet because a pending clean-up in the control plane has not finished. Try again later.",
-		})
-		return
-	}
-
 	// Topic lifecycle or internal errors
 	httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
 		Status:  "error",

@@ -761,7 +761,7 @@ var syncRetryBackoff = func(attempt int) time.Duration {
 // permanent error excluded, see GetPendingBottomUpAPIs):
 //   - the export is validated locally before any APIM call;
 //   - a changed version is imported as a new APIM version and the previous version is
-//     retired afterwards (undeployed from this gateway, deprecated if PUBLISHED);
+//     undeployed from this gateway afterwards (its lifecycle state is not changed);
 //   - the swagger APIM holds is merged with the manifest operations;
 //   - transient errors are retried with backoff, permanent ones (400/409/422 and local
 //     errors) are recorded and not retried until the API is updated;
@@ -821,16 +821,32 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 	}
 }
 
-// waitBottomUpIdle blocks until no bottom-up run is in progress, including any rerun queued behind it.
-func (c *Client) waitBottomUpIdle() {
+// bottomUpIdleWaitCap bounds how long a blocking caller (such as an API delete) waits for a run
+// that is already in progress, so an unhealthy APIM cannot hold the caller for long. A variable so
+// tests can shorten it.
+var bottomUpIdleWaitCap = 10 * time.Second
+
+// waitBottomUpIdle blocks until no bottom-up run is in progress, including any rerun queued behind it,
+// or until bottomUpIdleWaitCap has passed. It returns false when it gave up waiting.
+func (c *Client) waitBottomUpIdle() bool {
 	c.bottomUpMu.Lock()
 	if !c.bottomUpRunning {
 		c.bottomUpMu.Unlock()
-		return
+		return true
 	}
 	done := c.bottomUpDone
 	c.bottomUpMu.Unlock()
-	<-done
+
+	timer := time.NewTimer(bottomUpIdleWaitCap)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		c.logger.Warn("Bottom-up sync: still running after the wait limit, not waiting any longer",
+			slog.Duration("limit", bottomUpIdleWaitCap))
+		return false
+	}
 }
 
 // runBottomUpSync does one pass over the pending APIs.
@@ -889,11 +905,11 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 
 			info.Revision = ""
 
-			// A version change that is not fully retired still has the previous version deployed.
+			// A version change whose previous version was not undeployed yet still has it deployed.
 			// Clean it up too, and keep the checkpoint if that fails so the cleanup can be retried.
 			if info.PreviousID != "" {
-				if err := c.retirePreviousVersion(api, apimConfig, &info); err != nil {
-					c.recordSyncFailure(api, info, fmt.Errorf("failed to retire the previous version: %w", err))
+				if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+					c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
 					continue
 				}
 			}
@@ -907,18 +923,19 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 		}
 
 		// --- Deploy / update flow ---
-		// A retire that was checkpointed by an earlier run is resumed first, independently of
-		// the import below: it must not depend on the manifest being exportable or on APIM
-		// accepting the next import. If it still fails the checkpoint stays and is retried.
+		// An undeploy of the previous version that was checkpointed by an earlier run is resumed
+		// first, independently of the import below: it must not depend on the manifest being
+		// exportable or on APIM accepting the next import. If it still fails the checkpoint stays
+		// and is retried.
 		if info.PreviousID != "" {
-			if err := c.retirePreviousVersion(api, apimConfig, &info); err != nil {
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to retire the previous version: %w", err))
+			if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
 				continue
 			}
 		}
 
 		// When the manifest version differs from the version of the stored APIM API, the
-		// import creates the new version and the previous one is retired afterwards.
+		// import creates the new version and the previous one is undeployed afterwards.
 		// Local validation first: nothing may be sent to APIM for an API that cannot be exported.
 		_, manifestVersion, err := utils.ExportedNameAndVersion(api)
 		if err != nil {
@@ -959,10 +976,10 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 		}
 
 		if versionChanged && info.PreviousID != "" {
-			// Only reached when the retire above failed permanently: a transient failure stops the run earlier.
+			// Only reached when the undeploy above failed permanently: a transient failure stops the run earlier.
 			c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
-				"the version changed to %q while the previous version could not be retired (previous APIM API %s: %s); "+
-					"retire it in APIM, then update the API again", manifestVersion, info.PreviousID, info.RetireError)})
+				"the version changed to %q while the previous version could not be undeployed (previous APIM API %s: %s); "+
+					"undeploy it in APIM, then update the API again", manifestVersion, info.PreviousID, info.PreviousError)})
 			continue
 		}
 
@@ -1015,21 +1032,21 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 		oldID, oldRevision := info.ID, info.Revision
 		info.ID = importResp.ID
 		info.Revision = importResp.Revision
-		retireNow := false // only a version change made by this import is retired here
+		undeployNow := false // only a version change made by this import is undeployed here
 		if versionChanged && oldID != "" && oldID != importResp.ID {
 			info.PreviousID = oldID
 			info.PreviousRevision = oldRevision
-			retireNow = true
+			undeployNow = true
 		}
 		if info.PreviousID == info.ID {
-			// The import landed on the API that was meant to be retired (a version set back).
-			info.PreviousID, info.PreviousRevision, info.RetireError = "", "", ""
-			retireNow = false
+			// The import landed on the API that was meant to be undeployed (a version set back).
+			info.PreviousID, info.PreviousRevision, info.PreviousError = "", "", ""
+			undeployNow = false
 		}
 
-		if retireNow {
+		if undeployNow {
 			// Store the new id and the previous id before retiring, so a crash or a failed
-			// retire resumes from here instead of repeating the version change.
+			// the undeploy resumes from here instead of repeating the version change.
 			info.Error, info.Permanent = "", false
 			if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info.Encode()); dbErr != nil {
 				c.logger.Error("Bottom-up sync: failed to store the new APIM id; the next run repeats the import",
@@ -1039,8 +1056,8 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 				continue
 			}
 
-			if err := c.retirePreviousVersion(api, apimConfig, &info); err != nil {
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to retire the previous version: %w", err))
+			if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
 				continue
 			}
 		}
@@ -1088,28 +1105,36 @@ func (c *Client) callWithRetry(api *models.StoredConfig, operation string, final
 	return err
 }
 
-// retirePreviousVersion retires the APIM version recorded as previous in info (undeployed,
-// deprecated if PUBLISHED) and updates info:
-//   - success: the previous id, revision and any earlier retire error are cleared;
+// undeployPreviousVersion undeploys the APIM version recorded as previous in info from this
+// gateway (its lifecycle state is not changed) and updates info:
+//   - success: the previous id, revision and any earlier error are cleared. A 404 counts as
+//     success, because the revision is already gone, and an empty revision means nothing is
+//     deployed, so nothing is called;
 //   - permanent failure: retrying cannot help, so it returns nil, but the previous id and
-//     revision are kept and RetireError records why. The target is not lost: a later update or a
+//     revision are kept and PreviousError records why. The target is not lost: a later update or a
 //     delete of the API tries it again, and the operator can see what is left to clean up;
 //   - transient failure: returned, with info unchanged, so the caller stores it as a retryable failure.
-func (c *Client) retirePreviousVersion(api *models.StoredConfig, apimConfig *utils.APIMConfig, info *models.CPSyncInfoData) error {
-	err := c.callWithRetry(api, "retire previous version", nil, func() error {
-		return utils.RetireAPIVersionInAPIM(*apimConfig, c.httpClient, info.PreviousID, info.PreviousRevision, c.logger)
+func (c *Client) undeployPreviousVersion(api *models.StoredConfig, apimConfig *utils.APIMConfig, info *models.CPSyncInfoData) error {
+	err := c.callWithRetry(api, "undeploy previous version", nil, func() error {
+		if info.PreviousRevision == "" {
+			return nil
+		}
+		return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, info.PreviousID, info.PreviousRevision, c.logger)
 	})
+	if err != nil && utils.IsAPIMStatus(err, http.StatusNotFound) {
+		err = nil
+	}
 	switch {
 	case err == nil:
-		info.PreviousID, info.PreviousRevision, info.RetireError = "", "", ""
+		info.PreviousID, info.PreviousRevision, info.PreviousError = "", "", ""
 		return nil
 	case utils.IsPermanentAPIMError(err):
-		c.logger.Error("Bottom-up sync: previous version could not be retired",
+		c.logger.Error("Bottom-up sync: previous version could not be undeployed",
 			slog.String("uuid", api.UUID),
 			slog.String("previous_apim_api_id", info.PreviousID),
 			slog.Any("error", err),
 		)
-		info.RetireError = err.Error()
+		info.PreviousError = err.Error()
 		return nil
 	default:
 		return err

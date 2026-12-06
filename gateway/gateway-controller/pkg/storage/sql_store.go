@@ -699,7 +699,7 @@ func (s *sqlStore) UpsertConfig(cfg *models.StoredConfig) (bool, error) {
 	// incoming deployed_at is strictly newer (or the stored value is NULL).
 	// cp_artifact_id and created_at are written on INSERT only — preserved on update.
 	// cp_sync_status is reset on update. cp_sync_info is reset too, except for an API created on the
-	// gateway: its bottom-up sync state (APIM revision, previous version still to retire) must survive
+	// gateway: its bottom-up sync state (APIM revision, previous version still to undeploy) must survive
 	// a re-apply. This is decided inside the UPDATE, so a sync result recorded concurrently is never
 	// overwritten by a stale copy.
 	syncInfoClause := "cp_sync_info = ?"

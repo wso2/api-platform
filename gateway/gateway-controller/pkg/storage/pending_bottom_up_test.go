@@ -140,7 +140,7 @@ func TestUpdateCPSyncStatusIfUnchanged_WritesStatusWhenNotEdited(t *testing.T) {
 
 	info := models.CPSyncInfoData{ID: "apim-1", Revision: "rev-1"}
 	require.NoError(t, s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, info.ID, models.CPSyncStatusSuccess, info.Encode(), snapshot.UpdatedAt))
-	// A second write of the same sync (for example the id stored before a retire step) is still accepted.
+	// A second write of the same sync (for example the id stored before the undeploy of the previous version) is still accepted.
 	require.NoError(t, s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, info.ID, models.CPSyncStatusSuccess, info.Encode(), snapshot.UpdatedAt))
 
 	got, err := s.GetConfig(cfg.UUID)

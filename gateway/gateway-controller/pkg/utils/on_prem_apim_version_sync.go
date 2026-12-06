@@ -36,8 +36,6 @@ import (
 const (
 	// apimMaxResponseBytes bounds every APIM response body read by the sync helpers.
 	apimMaxResponseBytes = 8 << 20
-
-	apimLifeCyclePublished = "PUBLISHED"
 )
 
 // APIMHTTPError is returned when APIM answers a sync call with a non-success status.
@@ -121,10 +119,9 @@ func readAPIMResponse(r io.Reader) ([]byte, error) {
 
 // APIMAPIInfo is the part of an APIM API record the sync needs.
 type APIMAPIInfo struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Version         string `json:"version"`
-	LifeCycleStatus string `json:"lifeCycleStatus"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // apimRequest sends one authenticated request and returns the status and bounded body.
@@ -182,44 +179,6 @@ func FetchAPIInfoFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID 
 		return nil, fmt.Errorf("failed to parse api info response: %w", err)
 	}
 	return &info, nil
-}
-
-// RetireAPIVersionInAPIM retires an APIM API version the gateway no longer serves:
-// it undeploys the given revision from this gateway and deprecates the API only when
-// it is PUBLISHED (any other lifecycle state is left alone). A 404 at any step means
-// the work is already done, so the call is safe to repeat. An empty revisionID skips
-// the undeploy (nothing is known to be deployed).
-func RetireAPIVersionInAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID, revisionID string, logger *slog.Logger) error {
-	if revisionID != "" {
-		if err := UndeployRevisionFromAPIM(apimConfig, httpClient, apiID, revisionID, logger); err != nil && !IsAPIMStatus(err, http.StatusNotFound) {
-			return err
-		}
-	}
-
-	info, err := FetchAPIInfoFromAPIM(apimConfig, httpClient, apiID, logger)
-	if err != nil {
-		if IsAPIMStatus(err, http.StatusNotFound) {
-			return nil
-		}
-		return err
-	}
-	if !strings.EqualFold(info.LifeCycleStatus, apimLifeCyclePublished) {
-		return nil
-	}
-
-	url := fmt.Sprintf(apimScheme+"%s"+apimChangeLifecyclePath, apimConfig.Host, apiID)
-	logger.Info("Deprecating retired API version in APIM", slog.String("api_id", apiID))
-	status, body, err := apimRequest(apimConfig, httpClient, http.MethodPost, url, "change-lifecycle")
-	if err != nil {
-		return err
-	}
-	if status == http.StatusNotFound {
-		return nil
-	}
-	if status != http.StatusOK && status != http.StatusCreated {
-		return newAPIMHTTPError("change-lifecycle", status, body)
-	}
-	return nil
 }
 
 // ExportedNameAndVersion returns the API name and version exactly as the export sends them to APIM.

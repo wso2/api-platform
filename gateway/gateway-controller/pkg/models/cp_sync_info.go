@@ -38,7 +38,7 @@ const (
 	cpSyncKeyPreviousRevision = "previousRevision"
 	cpSyncKeyError            = "error"
 	cpSyncKeyPermanent        = "permanent"
-	cpSyncKeyRetireError      = "retireError"
+	cpSyncKeyPreviousError    = "previousError"
 )
 
 // CPSyncInfoData is the structured content of the cp_sync_info column for a
@@ -47,18 +47,18 @@ type CPSyncInfoData struct {
 	// ID and Revision identify the APIM API (and its deployed revision) the gateway API maps to.
 	ID       string
 	Revision string
-	// PreviousID and PreviousRevision identify the APIM version that has to be retired
-	// after a version change. They stay set until the retire step has finished.
+	// PreviousID and PreviousRevision identify the APIM version that has to be undeployed
+	// after a version change. They stay set until that undeploy has finished.
 	PreviousID       string
 	PreviousRevision string
 	// Error is the last failure text; empty after a successful sync.
 	Error string
 	// Permanent marks Error as a failure that will not clear by retrying until the API is updated.
 	Permanent bool
-	// RetireError records a permanent failure to retire the previous version. PreviousID and
+	// PreviousError records a permanent failure to undeploy the previous version. PreviousID and
 	// PreviousRevision stay set with it, so the cleanup target is not lost. It does not block the
-	// sync of the current version; the next update or a delete of the API tries the retire again.
-	RetireError string
+	// sync of the current version; the next update or a delete of the API tries the undeploy again.
+	PreviousError string
 }
 
 // ParseCPSyncInfo reads a cp_sync_info value. It tolerates an empty value, the
@@ -80,7 +80,7 @@ func ParseCPSyncInfo(raw string) CPSyncInfoData {
 	data.PreviousRevision = fields[cpSyncKeyPreviousRevision]
 	data.Error = fields[cpSyncKeyError]
 	data.Permanent = fields[cpSyncKeyPermanent] == "true"
-	data.RetireError = fields[cpSyncKeyRetireError]
+	data.PreviousError = fields[cpSyncKeyPreviousError]
 	return data
 }
 
@@ -101,7 +101,7 @@ func (d CPSyncInfoData) Encode() string {
 	if d.Permanent {
 		fields[cpSyncKeyPermanent] = "true"
 	}
-	set(cpSyncKeyRetireError, truncateCPSyncText(d.RetireError))
+	set(cpSyncKeyPreviousError, truncateCPSyncText(d.PreviousError))
 	// A map of strings always marshals, so the error cannot happen.
 	out, _ := json.Marshal(fields)
 	return string(out)
