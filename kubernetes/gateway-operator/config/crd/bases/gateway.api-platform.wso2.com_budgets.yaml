@@ -79,12 +79,14 @@ spec:
                 type: array
               filters:
                 description: |-
-                  Filters are the LLM usage the budget counts. Every filter must match (AND). Empty
-                  means all LLM usage.
+                  Filters are the LLM usage the budget counts. Filters of different types must all match
+                  (AND); several of one type are alternatives (OR), except attribute filters, each of
+                  which must hold. Empty means all LLM usage.
                 items:
                   description: |-
-                    BudgetFilter is one condition on the LLM usage the budget counts. Filters combine
-                    with AND.
+                    BudgetFilter is one condition on the LLM usage the budget counts. Filters of different
+                    types must all match (AND); several of one type are alternatives (OR), except attribute
+                    filters, each of which must hold.
                   properties:
                     expression:
                       description: Expression is a CEL condition over the request

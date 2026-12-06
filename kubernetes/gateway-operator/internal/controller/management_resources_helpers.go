@@ -111,6 +111,8 @@ func newObjectListSameType(template client.ObjectList) client.ObjectList {
 		return &apiv1.SubscriptionPlanList{}
 	case *apiv1.SubscriptionList:
 		return &apiv1.SubscriptionList{}
+	case *apiv1.BudgetList:
+		return &apiv1.BudgetList{}
 	default:
 		return nil
 	}
@@ -178,6 +180,12 @@ func extractItems(list client.ObjectList) []client.Object {
 		}
 		return out
 	case *apiv1.SubscriptionList:
+		out := make([]client.Object, 0, len(v.Items))
+		for i := range v.Items {
+			out = append(out, &v.Items[i])
+		}
+		return out
+	case *apiv1.BudgetList:
 		out := make([]client.Object, 0, len(v.Items))
 		for i := range v.Items {
 			out = append(out, &v.Items[i])

@@ -34,6 +34,9 @@ spec:
   filters:
     - type: llmProvider
       id: mock-openai
+    # Only the Online Shop project's agents; without this, agents of every project count.
+    - type: project
+      id: online-shop
   exemptions:
     - type: agent
       project: online-shop

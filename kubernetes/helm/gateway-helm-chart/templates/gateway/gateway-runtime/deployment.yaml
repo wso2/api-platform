@@ -140,8 +140,8 @@ spec:
             - name: APIP_GW_COUNTERS_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ $redisSecret.name }}
-                  key: {{ $redisSecret.key }}
+                  name: {{ $redisSecret.name | quote }}
+                  key: {{ $redisSecret.key | quote }}
             {{- end }}
             {{- range $deployment.extraEnv }}
             - {{- toYaml . | nindent 14 }}

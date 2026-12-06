@@ -78,8 +78,9 @@ type BudgetLimit struct {
 	SplitBy *BudgetSplit `json:"splitBy,omitempty"`
 }
 
-// BudgetFilter is one condition on the LLM usage the budget counts. Filters combine
-// with AND.
+// BudgetFilter is one condition on the LLM usage the budget counts. Filters of different
+// types must all match (AND); several of one type are alternatives (OR), except attribute
+// filters, each of which must hold.
 type BudgetFilter struct {
 	// Type is what the filter matches.
 	// +kubebuilder:validation:Required
@@ -153,8 +154,9 @@ type BudgetConfigData struct {
 	// +kubebuilder:validation:Required
 	Limit BudgetLimit `json:"limit"`
 
-	// Filters are the LLM usage the budget counts. Every filter must match (AND). Empty
-	// means all LLM usage.
+	// Filters are the LLM usage the budget counts. Filters of different types must all match
+	// (AND); several of one type are alternatives (OR), except attribute filters, each of
+	// which must hold. Empty means all LLM usage.
 	// +optional
 	// +kubebuilder:validation:MaxItems=20
 	Filters []BudgetFilter `json:"filters,omitempty"`

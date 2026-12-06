@@ -255,8 +255,10 @@ helm install gateway . \
 A database password is only mounted when its database is in use: the PostgreSQL settings take
 effect with `storage.type=postgres`, the SQL Server settings with `storage.type=sqlserver`.
 
-- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`); a literal
-  `token.value` cannot be mounted, so it is rejected with `source=file`.
+- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`), except for
+  Redis: leaving `gateway.controller.redis.passwordSecretRef.name` empty renders no password,
+  which suits an unauthenticated Redis. A literal `token.value` cannot be mounted, so it is
+  rejected with `source=file`.
 - `mountPath` must be inside a directory the controller's `{{ file }}` token may read:
   `/secrets/gateway-controller` or `/etc/gateway-controller`, or a directory listed in
   `APIP_CONFIG_FILE_SOURCE_ALLOWLIST` (set it through `gateway.controller.deployment.extraEnv`).
@@ -274,7 +276,8 @@ effect with `storage.type=postgres`, the SQL Server settings with `storage.type=
   `/`, `?`, `#`, `%`) must be stored URL-encoded in the Secret, or use the individual connection
   fields (`host`, `user`, ...) instead of a DSN. The same applies to the `{{ env }}` token.
 - Like the env var, the file is read once at startup: restart the controller after rotating the
-  Secret.
+  Secret. The gateway runtime reads the Redis password at startup too, so after rotating that
+  Secret restart both the controller and the runtime Deployments.
 
 #### The management API admin credential
 
