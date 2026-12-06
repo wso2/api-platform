@@ -113,7 +113,8 @@ build: binary ## Build Docker image for this machine's platform (from a binary z
 # the zip of the same version hold the same binaries.
 #
 # The binaries are compiled by Dockerfile.build and exported with its `binary` stage
-# (at linux-<arch>/platform-api). Its builder stage runs on the build machine's own
+# (at linux-<arch>/platform-api; <arch> is TARGETARCH, so a platform variant such
+# as linux/arm64/v8 still exports at linux-arm64). Its builder stage runs on the build machine's own
 # platform and cross-compiles, so no emulation is needed.
 #
 # Building both platforms in one go needs a builder that supports multi-platform
@@ -151,11 +152,12 @@ binary: ## Build target/$(BINARY_NAME).zip (needs a multi-platform builder, unle
 		.
 	@mkdir -p target/.binary-stage/platform-api/bin target/.binary-stage/platform-api/internal/database target/.binary-stage/platform-api/resources
 	@for p in $$(echo "$(BINARY_PLATFORMS)" | tr ',' ' '); do \
-		src="target/.binary-out/$$(echo $$p | tr '/' '_')/$$(echo $$p | tr '/' '-')/platform-api"; \
+		os_arch="$$(echo $$p | cut -d/ -f1-2 | tr '/' '-')"; \
+		src="target/.binary-out/$$(echo $$os_arch | tr '-' '_')/$$os_arch/platform-api"; \
 		if [ ! -f "$$src" ] && ! echo "$(BINARY_PLATFORMS)" | grep -q ','; then \
-			src="target/.binary-out/$$(echo $$p | tr '/' '-')/platform-api"; \
+			src="target/.binary-out/$$os_arch/platform-api"; \
 		fi; \
-		dst="target/.binary-stage/platform-api/bin/$$(echo $$p | tr '/' '-')"; \
+		dst="target/.binary-stage/platform-api/bin/$$os_arch"; \
 		test -f "$$src" || { echo "Error: no binary exported for $$p ($$src)" >&2; exit 1; }; \
 		mkdir -p "$$dst" && cp "$$src" "$$dst/platform-api"; \
 	done
