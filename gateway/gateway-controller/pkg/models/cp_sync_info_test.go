@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,4 +106,14 @@ func TestGetContextTemplate(t *testing.T) {
 
 	_, err = (&StoredConfig{SourceConfiguration: "nope"}).GetContextTemplate()
 	assert.Error(t, err)
+}
+
+func TestCPSyncInfo_ErrorTextIsCutOnARuneBoundary(t *testing.T) {
+	// 1023 one-byte characters followed by a two-byte one: the limit falls inside the last character.
+	long := strings.Repeat("a", maxCPSyncErrorLen-1) + "é" + "tail"
+
+	got := ParseCPSyncInfo(CPSyncInfoData{ID: "apim-1", Error: long}.Encode())
+
+	assert.Equal(t, strings.Repeat("a", maxCPSyncErrorLen-1), got.Error, "the split character is dropped, not half kept")
+	assert.True(t, utf8.ValidString(got.Error))
 }

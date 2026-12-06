@@ -20,6 +20,7 @@ package utils
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -538,4 +539,88 @@ func TestMergeSwagger_FallbackLogsAWarning(t *testing.T) {
 	stored := "swagger: '2.0'\npaths: {}\n"
 	assert.Equal(t, stored, mergeSwaggerWithManifest(stored, api.Configuration))
 	assert.Contains(t, buf.String(), "not an OpenAPI 3.x document")
+}
+
+// --- error paths ---
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestLocalExportError_UnwrapsToTheCause(t *testing.T) {
+	cause := errors.New("cause")
+	assert.ErrorIs(t, &LocalExportError{Err: cause}, cause)
+	assert.Equal(t, "cause", (&LocalExportError{Err: cause}).Error())
+}
+
+func TestReadAPIMResponse_ReadErrorIsReturned(t *testing.T) {
+	_, err := readAPIMResponse(failingReader{})
+	require.Error(t, err)
+	assert.False(t, IsPermanentAPIMError(err), "a broken connection is worth retrying")
+}
+
+func TestExportedNameAndVersion(t *testing.T) {
+	name, version, err := ExportedNameAndVersion(buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", nil))
+	require.NoError(t, err)
+	assert.Equal(t, "TestAPI", name)
+	assert.Equal(t, "v1", version)
+
+	_, _, err = ExportedNameAndVersion(&models.StoredConfig{Configuration: "not a rest api"})
+	assert.Error(t, err)
+}
+
+func TestImportAPIToAPIM_ServiceUnavailableIsATransientTypedError(t *testing.T) {
+	f := newFakeAPIMServer(t)
+	f.handle(http.MethodPost, "/api/am/publisher/v4/apis/import", reply(503, "maintenance"))
+
+	_, err := ImportAPIToAPIMWithConfig(f.config(), f.client(), discardLogger(), "x.zip", bytes.NewBufferString("zip"))
+
+	var httpErr *APIMHTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, 503, httpErr.StatusCode)
+	assert.False(t, IsPermanentAPIMError(err))
+}
+
+func TestAPIMRequest_FailuresBeforeAResponse(t *testing.T) {
+	t.Run("no access token", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+		cfg := APIMConfig{Host: strings.TrimPrefix(srv.URL, "https://"), TokenURL: srv.URL + "/oauth2/token",
+			ClientID: "c", ClientSecret: "s", InsecureSkipVerify: true, Timeout: time.Second}
+
+		_, err := FetchAPIInfoFromAPIM(cfg, srv.Client(), "a1", discardLogger())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "access token")
+	})
+
+	t.Run("request cannot be built", func(t *testing.T) {
+		f := newFakeAPIMServer(t)
+		_, _, err := apimRequest(f.config(), f.client(), "BAD METHOD", f.srv.URL, "api info")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to create api info request")
+	})
+
+	t.Run("APIM cannot be reached", func(t *testing.T) {
+		f := newFakeAPIMServer(t)
+		cfg := f.config()
+		cfg.Host = "127.0.0.1:1" // the token comes from the fake, the API call goes nowhere
+		_, err := FetchAPIInfoFromAPIM(cfg, f.client(), "a1", discardLogger())
+		require.Error(t, err)
+		assert.False(t, IsPermanentAPIMError(err))
+	})
+}
+
+func TestRetireAPIVersionInAPIM_DeprecateTransportFailureIsReturned(t *testing.T) {
+	f := newFakeAPIMServer(t)
+	f.handle(http.MethodPost, undeployPath, reply(200, "{}"))
+	f.handle(http.MethodGet, infoPath, reply(200, `{"lifeCycleStatus":"PUBLISHED"}`))
+	f.handle(http.MethodPost, lifecyclePath, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+
+	err := RetireAPIVersionInAPIM(f.config(), f.client(), "old", "rev1", discardLogger())
+
+	require.Error(t, err)
+	assert.False(t, IsPermanentAPIMError(err), "a dropped connection is retried")
 }

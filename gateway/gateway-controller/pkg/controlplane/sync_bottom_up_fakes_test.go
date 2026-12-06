@@ -78,6 +78,9 @@ type fakeAPIM struct {
 	// onImport, if set, runs at the start of every import call (outside the lock).
 	onImport func()
 
+	// emptyImportID makes import answer 200 with no API id (a malformed APIM response).
+	emptyImportID bool
+
 	inImport, maxInImport int
 }
 
@@ -357,6 +360,10 @@ func (f *fakeAPIM) serveImport(w http.ResponseWriter, r *http.Request) {
 	f.imports = append(f.imports, rec)
 
 	w.Header().Set("Content-Type", "application/json")
+	if f.emptyImportID {
+		_, _ = io.WriteString(w, `{"id":"","revision":""}`)
+		return
+	}
 	_, _ = fmt.Fprintf(w, `{"id":%q,"revision":%q}`, target.ID, target.Revision)
 }
 

@@ -55,7 +55,9 @@ type CPSyncInfoData struct {
 	Error string
 	// Permanent marks Error as a failure that will not clear by retrying until the API is updated.
 	Permanent bool
-	// RetireError records a permanent failure to retire the previous version. It does not block the sync.
+	// RetireError records a permanent failure to retire the previous version. PreviousID and
+	// PreviousRevision stay set with it, so the cleanup target is not lost. It does not block the
+	// sync of the current version; the next update or a delete of the API tries the retire again.
 	RetireError string
 }
 
@@ -100,10 +102,8 @@ func (d CPSyncInfoData) Encode() string {
 		fields[cpSyncKeyPermanent] = "true"
 	}
 	set(cpSyncKeyRetireError, truncateCPSyncText(d.RetireError))
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return "{}"
-	}
+	// A map of strings always marshals, so the error cannot happen.
+	out, _ := json.Marshal(fields)
 	return string(out)
 }
 

@@ -19,7 +19,6 @@
 package utils
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,28 +128,21 @@ type APIMAPIInfo struct {
 }
 
 // apimRequest sends one authenticated request and returns the status and bounded body.
-func apimRequest(apimConfig APIMConfig, httpClient *http.Client, method, url string, body []byte, operation string) (int, []byte, error) {
+func apimRequest(apimConfig APIMConfig, httpClient *http.Client, method, url, operation string) (int, []byte, error) {
 	tokenService := NewAPIMTokenService(apimConfig, httpClient)
 	token, err := tokenService.getAccessToken()
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to get access token: %w", err)
 	}
 
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), effectiveAPIMTimeout(apimConfig.Timeout))
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to create %s request: %w", operation, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -178,7 +170,7 @@ func FetchAPIInfoFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID 
 	url := fmt.Sprintf(apimScheme+"%s"+apimAPIInfoPath, apimConfig.Host, apiID)
 	logger.Info("Fetching API info from APIM", slog.String("api_id", apiID))
 
-	status, body, err := apimRequest(apimConfig, httpClient, http.MethodGet, url, nil, "api info")
+	status, body, err := apimRequest(apimConfig, httpClient, http.MethodGet, url, "api info")
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +209,7 @@ func RetireAPIVersionInAPIM(apimConfig APIMConfig, httpClient *http.Client, apiI
 
 	url := fmt.Sprintf(apimScheme+"%s"+apimChangeLifecyclePath, apimConfig.Host, apiID)
 	logger.Info("Deprecating retired API version in APIM", slog.String("api_id", apiID))
-	status, body, err := apimRequest(apimConfig, httpClient, http.MethodPost, url, nil, "change-lifecycle")
+	status, body, err := apimRequest(apimConfig, httpClient, http.MethodPost, url, "change-lifecycle")
 	if err != nil {
 		return err
 	}

@@ -310,7 +310,7 @@ func TestSync_RetireTransientErrorIsRetriedWithinTheRun(t *testing.T) {
 	assert.Equal(t, 1, f.count("import"), "only the retire call is repeated, not the import")
 }
 
-func TestSync_PermanentRetireErrorIsRecordedAndDoesNotBlock(t *testing.T) {
+func TestSync_PermanentRetireErrorKeepsThePreviousVersionAndDoesNotBlock(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
@@ -324,22 +324,73 @@ func TestSync_PermanentRetireErrorIsRecordedAndDoesNotBlock(t *testing.T) {
 	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "the new version is in place; the sync does not stay failed")
 	assert.Equal(t, "apim-2", row.Info.ID)
 	assert.Contains(t, row.Info.RetireError, "400")
-	assert.Empty(t, row.Info.PreviousID, "no endless retry of a retire that cannot succeed")
+	assert.Equal(t, "apim-1", row.Info.PreviousID, "the cleanup target is not lost")
+	assert.NotEmpty(t, row.Info.PreviousRevision)
 
 	f.resetLog()
 	runSync(t, c, f)
-	assert.Empty(t, f.opLog(), "nothing is retried afterwards")
+	assert.Empty(t, f.opLog(), "nothing is retried automatically afterwards")
+
+	// An update of the API tries the retire again; once APIM accepts it the error is cleared.
+	f.clearFailures()
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	runSync(t, c, f)
+	row = readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Empty(t, row.Info.PreviousID)
+	assert.Empty(t, row.Info.RetireError)
+	assert.False(t, f.get("apim-1").Deployed)
 }
 
-func TestSync_SecondVersionChangeWhileUnresolvedIsPermanent(t *testing.T) {
+func TestSync_RetireCheckpointIsResumedEvenWhenTheImportCannotRun(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
 	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
 	f.failAlways("undeploy:apim-1", 503)
 	runSync(t, c, f)
-	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID, "version change v2->v3 is unresolved")
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID)
+
+	// The retire endpoint recovers, but reading the new version from APIM now fails: the old
+	// code never reached the retire step in that case.
 	f.clearFailures()
+	f.failAlways("info:apim-2", 503)
+	f.resetLog()
+	runSync(t, c, f)
+
+	assert.False(t, f.get("apim-1").Deployed, "the previous version is retired without waiting for the import")
+	row := readSyncRow(t, db, uuid)
+	assert.Empty(t, row.Info.PreviousID, "the checkpoint is cleared once the retire worked")
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status, "the pending update still fails and is retried")
+	assert.Equal(t, "apim-2", row.Info.ID)
+}
+
+func TestSync_RetireCheckpointStillFailingStopsBeforeTheImport(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+	f.resetLog()
+
+	runSync(t, c, f) // still failing
+
+	assert.Equal(t, 0, f.count("import"))
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status)
+	assert.False(t, row.Info.Permanent)
+	assert.Equal(t, "apim-1", row.Info.PreviousID, "the checkpoint is kept for the next attempt")
+}
+
+func TestSync_SecondVersionChangeWhileRetireIsBlockedIsPermanent(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 400)
+	runSync(t, c, f)
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID, "version change v2->v3 is blocked")
 	f.resetLog()
 
 	editGatewayAPI(t, db, uuid, shopV("v4"), models.StateDeployed)
@@ -350,16 +401,38 @@ func TestSync_SecondVersionChangeWhileUnresolvedIsPermanent(t *testing.T) {
 	row := readSyncRow(t, db, uuid)
 	assert.Equal(t, models.CPSyncStatusFailed, row.Status)
 	assert.True(t, row.Info.Permanent)
-	assert.Contains(t, row.Info.Error, "unresolved")
+	assert.Contains(t, row.Info.Error, "could not be retired")
 	assert.Equal(t, "apim-2", row.Info.ID, "ids are kept")
 	assert.Equal(t, "apim-1", row.Info.PreviousID, "the pending retire is kept")
 
-	// Setting the version back to the pending target resolves it.
+	// Setting the version back to the current one is a plain update: it syncs, and the blocked
+	// retire stays recorded.
 	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
 	runSync(t, c, f)
 	row = readSyncRow(t, db, uuid)
 	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Equal(t, "apim-1", row.Info.PreviousID)
+}
+
+func TestSync_SecondVersionChangeResumesTheRetireFirst(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID)
+	f.clearFailures()
+
+	editGatewayAPI(t, db, uuid, shopV("v4"), models.StateDeployed)
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "the pending retire is finished, then v4 is created")
+	assert.Equal(t, "apim-3", row.Info.ID)
 	assert.Empty(t, row.Info.PreviousID)
+	assert.False(t, f.get("apim-1").Deployed)
+	assert.False(t, f.get("apim-2").Deployed)
 }
 
 func TestSync_VersionCheckReadErrorNeverImportsABlindDuplicate(t *testing.T) {
@@ -620,21 +693,87 @@ func TestSync_UndeployWithoutRevisionMakesNoCall(t *testing.T) {
 	assert.Equal(t, "apim-1", row.ArtifactID)
 }
 
-func TestSync_UndeployKeepsPendingPreviousID(t *testing.T) {
+func TestSync_UndeployAlsoRetiresThePendingPreviousVersion(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
-	row := readSyncRow(t, db, uuid)
-	row.Info.PreviousID, row.Info.PreviousRevision = "apim-0", "rev-0"
-	require.NoError(t, db.UpdateCPSyncStatus(uuid, row.Info.ID, models.CPSyncStatusPending, row.Info.Encode()))
-	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateUndeployed)
+	f.update("apim-1", func(a *fakeAPIMAPI) { a.Status = "PUBLISHED" })
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID)
+	f.clearFailures()
 
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
 	runSync(t, c, f)
 
 	got := readSyncRow(t, db, uuid)
-	assert.Equal(t, "apim-1", got.Info.ID)
-	assert.Equal(t, "apim-0", got.Info.PreviousID, "a pending retire is not wiped by the undeploy")
-	assert.Equal(t, "rev-0", got.Info.PreviousRevision)
+	assert.Equal(t, models.CPSyncStatusSuccess, got.Status)
+	assert.Equal(t, "apim-2", got.Info.ID)
+	assert.Empty(t, got.Info.Revision)
+	assert.Empty(t, got.Info.PreviousID, "the previous version is cleaned up with the undeploy")
+	assert.False(t, f.get("apim-2").Deployed)
+	assert.False(t, f.get("apim-1").Deployed)
+	assert.Equal(t, "DEPRECATED", f.get("apim-1").Status)
+}
+
+func TestSync_UndeployWithNothingDeployedStillRetiresThePreviousVersion(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+
+	// The undeploy removes the current revision, but the previous cleanup keeps failing.
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
+	runSync(t, c, f)
+	row := readSyncRow(t, db, uuid)
+	require.Equal(t, models.CPSyncStatusFailed, row.Status)
+	require.Empty(t, row.Info.Revision, "nothing is deployed for the current version any more")
+	require.Equal(t, "apim-1", row.Info.PreviousID)
+
+	// The next run has an empty current revision, which must not count as done.
+	f.clearFailures()
+	runSync(t, c, f)
+
+	row = readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Empty(t, row.Info.PreviousID)
+	assert.False(t, f.get("apim-1").Deployed)
+}
+
+func TestSync_UndeployPreviousRetireFailureKeepsTheCheckpoint(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		wantState models.CPSyncStatus
+	}{
+		{"transient", 503, models.CPSyncStatusFailed},
+		{"permanent", 400, models.CPSyncStatusSuccess},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, db := newSyncTestClient(t)
+			f := newFakeAPIM(t)
+			uuid := syncedShop(t, c, f)
+			editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+			f.failAlways("undeploy:apim-1", 503)
+			runSync(t, c, f)
+			f.clearFailures()
+			f.failAlways("undeploy:apim-1", tc.status)
+
+			editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
+			runSync(t, c, f)
+
+			got := readSyncRow(t, db, uuid)
+			assert.Equal(t, tc.wantState, got.Status)
+			assert.Equal(t, "apim-2", got.Info.ID)
+			assert.Empty(t, got.Info.Revision, "the current version is undeployed either way")
+			assert.Equal(t, "apim-1", got.Info.PreviousID, "the cleanup target is not lost")
+			assert.False(t, f.get("apim-2").Deployed)
+		})
+	}
 }
 
 func TestSync_UndeployFailureKeepsIDAndClassifies(t *testing.T) {

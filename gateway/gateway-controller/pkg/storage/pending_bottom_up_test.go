@@ -233,3 +233,25 @@ func TestUpsertConfig_ResetsSyncInfoOfControlPlaneAPIs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.CPSyncInfo, "control-plane artifacts keep the earlier behaviour: sync info is reset on update")
 }
+
+func TestGetPendingBottomUpAPIs_UnreadableRowIsAnError(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+	_, err := s.db.Exec(`UPDATE rest_apis SET configuration = 'not json' WHERE uuid = ?`, cfg.UUID)
+	require.NoError(t, err)
+
+	_, err = s.GetPendingBottomUpAPIs()
+
+	require.Error(t, err)
+}
+
+func TestUpdateCPSyncStatusIfUnchanged_DatabaseErrorIsReturned(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+	require.NoError(t, s.db.Close())
+
+	err := s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, "apim-1", models.CPSyncStatusSuccess, "{}", cfg.UpdatedAt)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to update cp_sync_status")
+}
