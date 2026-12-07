@@ -829,6 +829,23 @@ func (c *Client) undeployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.S
 		}
 	}
 
+	// A version change whose old version could not be undeployed yet still has it deployed.
+	// Try it again here, and do not report the undeploy as done while it is still deployed.
+	if info.PreviousID != "" {
+		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+			info.Revision = ""
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
+			return
+		}
+		if info.PreviousID != "" {
+			info.Revision = ""
+			c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
+				"the API was undeployed, but the previous version (APIM API %s) could not be undeployed; undeploy it in APIM",
+				info.PreviousID)})
+			return
+		}
+	}
+
 	// The APIM id stays stored (only the revision is cleared) so a later redeploy can still
 	// detect a version change.
 	info.Revision = ""
@@ -870,6 +887,14 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 			storedKnown = true
 			versionChanged = apimInfo.Version != manifestVersion
 		case utils.IsAPIMStatus(err, http.StatusNotFound):
+			if info.PreviousID != "" {
+				// A version change is refused while the previous version is still deployed, and the
+				// version of a missing API cannot be compared.
+				c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
+					"the stored APIM API %s was not found while the previous version (APIM API %s) is still deployed; "+
+						"undeploy it in APIM, then update the API again", info.ID, info.PreviousID)})
+				return
+			}
 			// The stored API no longer exists in APIM: the import matches by name and version.
 			c.logger.Warn("Bottom-up sync: stored APIM API not found, importing without it",
 				slog.String("uuid", api.UUID), slog.String("apim_api_id", info.ID))
@@ -888,8 +913,10 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 		return
 	}
 
-	// For an update, APIM's swagger is sent back as it is. A new version has no APIM swagger yet,
-	// so it is generated locally (the previous version's swagger must not be reused).
+	// For an update, APIM's swagger is sent back as it is. A version change is built from the
+	// gateway definition: the swagger is generated locally, and it replaces the swagger of the
+	// target version if APIM already holds it (APIM matches the target by name and version only,
+	// and the previous version's swagger must not be reused).
 	swaggerOverride := ""
 	if storedKnown && !versionChanged {
 		swagger, err := utils.FetchSwaggerFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)

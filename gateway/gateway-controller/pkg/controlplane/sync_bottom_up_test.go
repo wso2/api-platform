@@ -815,3 +815,72 @@ func TestSync_PreconditionErrors(t *testing.T) {
 	c.gatewayPath = ""
 	assert.Error(t, c.SyncArtifactsToOnPremAPIM(newFakeAPIM(t).config()), "not on-prem")
 }
+
+// An undeploy must not report success while the previous version is still deployed in APIM.
+func TestSync_UndeployWhilePreviousVersionIsStillDeployedStaysFailed(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		permanent bool
+	}{
+		{"permanent", 400, true},
+		{"transient", 503, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, db := newSyncTestClient(t)
+			f := newFakeAPIM(t)
+			uuid := syncedShop(t, c, f)
+			editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+			f.failAlways("undeploy:apim-1", tc.status)
+			runSync(t, c, f) // the old version stays deployed and is remembered
+
+			editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
+			runSync(t, c, f)
+
+			row := readSyncRow(t, db, uuid)
+			assert.Equal(t, models.CPSyncStatusFailed, row.Status, "not reported as undeployed")
+			assert.Equal(t, tc.permanent, row.Info.Permanent)
+			assert.NotEmpty(t, row.Info.Error)
+			assert.Equal(t, "apim-2", row.Info.ID, "the APIM id is kept")
+			assert.Empty(t, row.Info.Revision, "the current version is undeployed")
+			assert.Equal(t, "apim-1", row.Info.PreviousID, "the cleanup target is not lost")
+			assert.False(t, f.get("apim-2").Deployed)
+
+			// Once APIM accepts the undeploy, the next sync of the API finishes it.
+			f.clearFailures()
+			editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
+			runSync(t, c, f)
+			row = readSyncRow(t, db, uuid)
+			assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+			assert.Empty(t, row.Info.PreviousID)
+			assert.False(t, f.get("apim-1").Deployed)
+		})
+	}
+}
+
+// A version change is refused while the previous version is still deployed, also when the stored
+// API cannot be read back from APIM (its version cannot be compared).
+func TestSync_StoredAPIGoneWhilePreviousVersionIsPendingStopsBeforeTheImport(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 400)
+	runSync(t, c, f) // previous version stays deployed
+	f.clearFailures()
+	f.failAlways("undeploy:apim-1", 400)
+	f.failAlways("info:apim-2", 404)
+
+	editGatewayAPI(t, db, uuid, shopV("v4"), models.StateDeployed)
+	f.resetLog()
+	runSync(t, c, f)
+
+	assert.Zero(t, f.count("import"), "nothing is imported")
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status)
+	assert.True(t, row.Info.Permanent)
+	assert.Contains(t, row.Info.Error, "not found")
+	assert.Equal(t, "apim-2", row.Info.ID)
+	assert.Equal(t, "apim-1", row.Info.PreviousID)
+}
