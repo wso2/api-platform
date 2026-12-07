@@ -28,9 +28,7 @@ import (
 	"net/http"
 	"strings"
 
-	management "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -206,77 +204,4 @@ func ValidateExportable(api *models.StoredConfig) error {
 		return &LocalExportError{Err: fmt.Errorf("no upstream URL configured for endpoint")}
 	}
 	return nil
-}
-
-// openAPIPathItemMethods are the keys of an OpenAPI path item that hold an operation.
-var openAPIPathItemMethods = map[string]bool{
-	"get": true, "put": true, "post": true, "delete": true,
-	"options": true, "head": true, "patch": true, "trace": true,
-}
-
-// mergeSwaggerWithManifest rebuilds only the "paths" of the OpenAPI document APIM holds
-// for the API so the operations match the manifest, and keeps everything else in that
-// document as it is:
-//   - an operation (path + method) still in the manifest keeps the definition APIM has;
-//   - an operation only in the manifest is added from the locally generated definition;
-//   - an operation no longer in the manifest is dropped (and a path left with no
-//     operation is dropped), while path-level keys of a kept path survive.
-//
-// The stored document is returned unchanged when the manifest has no operations, when
-// it is not an OpenAPI 3.x document, or when it cannot be parsed or written back.
-func mergeSwaggerWithManifest(stored string, config interface{}) string {
-	restAPI, ok := config.(management.RestAPI)
-	if !ok || len(restAPI.Spec.Operations) == 0 {
-		warnSwaggerNotMerged("the API has no operations")
-		return stored
-	}
-
-	var doc map[string]interface{}
-	if err := yaml.Unmarshal([]byte(stored), &doc); err != nil || doc == nil {
-		warnSwaggerNotMerged("the stored definition could not be parsed")
-		return stored
-	}
-	if !strings.HasPrefix(fmt.Sprint(doc["openapi"]), "3.") {
-		warnSwaggerNotMerged("the stored definition is not an OpenAPI 3.x document")
-		return stored
-	}
-
-	generated := buildOpenAPIPathsFromRestAPI(restAPI.Spec.Operations)
-	existing, _ := doc["paths"].(map[string]interface{})
-
-	merged := make(map[string]interface{}, len(generated))
-	for path, genItem := range generated {
-		genOps, _ := genItem.(map[string]interface{})
-		existingItem, _ := existing[path].(map[string]interface{})
-
-		item := make(map[string]interface{}, len(genOps))
-		for key, value := range existingItem {
-			if !openAPIPathItemMethods[strings.ToLower(key)] {
-				item[key] = value // path-level parameters, summary, extensions
-			}
-		}
-		for method, genOp := range genOps {
-			if existingOp, found := existingItem[method]; found {
-				item[method] = existingOp
-			} else {
-				item[method] = genOp
-			}
-		}
-		merged[path] = item
-	}
-	doc["paths"] = merged
-
-	out, err := yaml.Marshal(doc)
-	if err != nil {
-		warnSwaggerNotMerged("the merged definition could not be written")
-		return stored
-	}
-	return string(out)
-}
-
-// warnSwaggerNotMerged logs that the definition APIM holds is sent back unchanged, so
-// operations added or removed on the gateway do not show in APIM for this sync.
-func warnSwaggerNotMerged(reason string) {
-	slog.Default().Warn("Bottom-up sync: the APIM definition was kept as it is, operation changes were not applied to it",
-		slog.String("reason", reason))
 }

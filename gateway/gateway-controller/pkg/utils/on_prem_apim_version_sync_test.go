@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -267,15 +266,6 @@ func opsFor(pairs ...string) []management.Operation {
 	return ops
 }
 
-func mergeAndParse(t *testing.T, stored string, ops []management.Operation) map[string]interface{} {
-	t.Helper()
-	api := buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", ops)
-	out := mergeSwaggerWithManifest(stored, api.Configuration)
-	var doc map[string]interface{}
-	require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
-	return doc
-}
-
 const storedOAS3 = `openapi: 3.0.1
 info:
   title: TestAPI
@@ -305,90 +295,6 @@ paths:
         "200": {description: OK}
 `
 
-func TestMergeSwagger_AddsNewKeepsExistingDropsRemoved(t *testing.T) {
-	doc := mergeAndParse(t, storedOAS3, opsFor("GET", "/items", "POST", "/items", "GET", "/extra"))
-
-	paths := doc["paths"].(map[string]interface{})
-	assert.Len(t, paths, 2, "/gone is no longer in the manifest")
-
-	items := paths["/items"].(map[string]interface{})
-	get := items["get"].(map[string]interface{})
-	assert.Equal(t, "List items (edited in APIM)", get["summary"], "an operation still in the manifest keeps APIM's definition")
-	assert.Contains(t, items, "post", "a new operation is added")
-	assert.NotContains(t, items, "delete", "an operation no longer in the manifest is dropped")
-	assert.Contains(t, items, "parameters", "path-level parameters of a kept path survive")
-
-	assert.Contains(t, paths, "/extra")
-	assert.Contains(t, paths["/extra"].(map[string]interface{}), "get")
-	assert.NotContains(t, paths, "/gone")
-}
-
-func TestMergeSwagger_KeepsEverythingOutsidePaths(t *testing.T) {
-	doc := mergeAndParse(t, storedOAS3, opsFor("GET", "/items"))
-
-	assert.Equal(t, "3.0.1", doc["openapi"])
-	assert.Equal(t, "keep-me", doc["x-custom"])
-	assert.Contains(t, doc, "components")
-	info := doc["info"].(map[string]interface{})
-	assert.Equal(t, "edited in APIM", info["description"])
-	servers := doc["servers"].([]interface{})
-	assert.Equal(t, "https://old-backend.example.com", servers[0].(map[string]interface{})["url"], "servers are not refreshed by the merge")
-}
-
-func TestMergeSwagger_MethodMatchIsCaseInsensitive(t *testing.T) {
-	doc := mergeAndParse(t, storedOAS3, opsFor("get", "/items"))
-	get := doc["paths"].(map[string]interface{})["/items"].(map[string]interface{})["get"].(map[string]interface{})
-	assert.Equal(t, "List items (edited in APIM)", get["summary"])
-}
-
-func TestMergeSwagger_PathParametersGeneratedForNewOperation(t *testing.T) {
-	doc := mergeAndParse(t, storedOAS3, opsFor("GET", "/items/{itemId}"))
-	op := doc["paths"].(map[string]interface{})["/items/{itemId}"].(map[string]interface{})["get"].(map[string]interface{})
-	params := op["parameters"].([]interface{})
-	assert.Equal(t, "itemId", params[0].(map[string]interface{})["name"])
-}
-
-func TestMergeSwagger_LeftUnchanged(t *testing.T) {
-	oas2 := "swagger: \"2.0\"\ninfo:\n  title: TestAPI\n  version: v1\npaths:\n  /old:\n    get:\n      responses:\n        \"200\": {description: OK}\n"
-
-	tests := []struct {
-		name   string
-		stored string
-		ops    []management.Operation
-	}{
-		{"manifest without operations", storedOAS3, nil},
-		{"OpenAPI 2.0 document", oas2, opsFor("GET", "/items")},
-		{"not parseable as YAML or JSON", "{{{ not yaml", opsFor("GET", "/items")},
-		{"empty document", "", opsFor("GET", "/items")},
-		{"yaml that is not a mapping", "- a\n- b\n", opsFor("GET", "/items")},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			api := buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", tc.ops)
-			assert.Equal(t, tc.stored, mergeSwaggerWithManifest(tc.stored, api.Configuration))
-		})
-	}
-}
-
-func TestMergeSwagger_AcceptsJSONFromAPIM(t *testing.T) {
-	stored := `{"openapi":"3.0.1","info":{"title":"TestAPI","version":"v1"},"paths":{"/items":{"get":{"summary":"kept","responses":{"200":{"description":"OK"}}}}}}`
-	doc := mergeAndParse(t, stored, opsFor("GET", "/items", "POST", "/items"))
-	items := doc["paths"].(map[string]interface{})["/items"].(map[string]interface{})
-	assert.Equal(t, "kept", items["get"].(map[string]interface{})["summary"])
-	assert.Contains(t, items, "post")
-}
-
-func TestExportAPIAsZip_MergesAPIMSwaggerWithManifest(t *testing.T) {
-	api := buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", opsFor("GET", "/items", "GET", "/extra"))
-	buf, err := ExportAPIAsZip(api, "gw", storedOAS3)
-	require.NoError(t, err)
-
-	swagger := readZipEntries(t, buf)["TestAPI-v1/Definitions/swagger.yaml"]
-	assert.Contains(t, swagger, "/extra", "operations added on the gateway reach APIM's swagger")
-	assert.Contains(t, swagger, "List items (edited in APIM)")
-	assert.NotContains(t, swagger, "/gone")
-}
-
 func TestReadAPIMResponse_LimitIsAnErrorNotATruncation(t *testing.T) {
 	atLimit := strings.Repeat("a", apimMaxResponseBytes)
 	body, err := readAPIMResponse(strings.NewReader(atLimit))
@@ -398,18 +304,6 @@ func TestReadAPIMResponse_LimitIsAnErrorNotATruncation(t *testing.T) {
 	_, err = readAPIMResponse(strings.NewReader(atLimit + "b"))
 	require.Error(t, err)
 	assert.True(t, IsPermanentAPIMError(err), "a larger response cannot shrink by retrying")
-}
-
-func TestMergeSwagger_FallbackLogsAWarning(t *testing.T) {
-	var buf bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
-
-	api := buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", opsFor("GET", "/items"))
-	stored := "swagger: '2.0'\npaths: {}\n"
-	assert.Equal(t, stored, mergeSwaggerWithManifest(stored, api.Configuration))
-	assert.Contains(t, buf.String(), "not an OpenAPI 3.x document")
 }
 
 // --- error paths ---
@@ -482,4 +376,16 @@ func TestAPIMRequest_FailuresBeforeAResponse(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, IsPermanentAPIMError(err))
 	})
+}
+
+func TestExportAPIAsZip_KeepsAPIMSwaggerAsItIs(t *testing.T) {
+	// The gateway has /extra and no /gone; APIM's swagger (possibly edited in the Publisher) has the opposite.
+	api := buildStoredConfig("TestAPI", "v1", "/test", "https://backend.example.com", opsFor("GET", "/items", "GET", "/extra"))
+	buf, err := ExportAPIAsZip(api, "gw", storedOAS3)
+	require.NoError(t, err)
+
+	swagger := readZipEntries(t, buf)["TestAPI-v1/Definitions/swagger.yaml"]
+	assert.Equal(t, storedOAS3, swagger, "the swagger APIM holds is sent back unchanged")
+	assert.NotContains(t, swagger, "/extra", "an operation added on the gateway is not applied")
+	assert.Contains(t, swagger, "/gone", "an operation removed on the gateway is not applied")
 }

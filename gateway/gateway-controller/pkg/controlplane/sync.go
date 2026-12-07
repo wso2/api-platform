@@ -763,7 +763,7 @@ var syncRetryBackoff = func(attempt int) time.Duration {
 //   - the export is validated locally before any APIM call;
 //   - a changed version is imported as a new APIM version and the previous version is
 //     undeployed from this gateway afterwards (its lifecycle state is not changed);
-//   - the swagger APIM holds is merged with the manifest operations;
+//   - the swagger APIM holds is sent back as it is (operations are not synced);
 //   - transient errors are retried with backoff, permanent ones (400/409/422 and local
 //     errors) are recorded and not retried until the API is updated;
 //   - the APIM id is kept on every outcome.
@@ -816,28 +816,49 @@ func (c *Client) lockBottomUpAPI(uuid string) func() {
 	return mu.Unlock
 }
 
+// readPendingAPI re-reads an API and returns it only if it still needs a sync: an API that another
+// caller has just synced or deleted, or that failed permanently, returns nil.
+func (c *Client) readPendingAPI(uuid string) *models.StoredConfig {
+	api, err := c.db.GetConfig(uuid)
+	if err != nil {
+		if !storage.IsNotFoundError(err) {
+			c.logger.Error("Bottom-up sync: failed to re-read the API, skipping it",
+				slog.String("uuid", uuid), slog.Any("error", err))
+		}
+		return nil
+	}
+	if api.CPSyncStatus != models.CPSyncStatusPending &&
+		!(api.CPSyncStatus == models.CPSyncStatusFailed && !models.ParseCPSyncInfo(api.CPSyncInfo).Permanent) {
+		return nil // already synced by another caller, or failed permanently
+	}
+	return api
+}
+
 // syncBottomUpAPI syncs one API. A deploy or update holds the API's lock and works on a fresh copy of the row,
 // so an API that another caller has just synced or deleted is skipped, never synced twice.
 func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.StoredConfig) {
 	// An undeploy (including the one a delete triggers) does not wait for the lock: as before,
 	// it must not queue behind a run that is stuck on a slow APIM, or a delete would take the
 	// time of both runs added together.
+	locked := false
 	if pending.DesiredState != models.StateUndeployed {
 		unlock := c.lockBottomUpAPI(pending.UUID)
 		defer unlock()
+		locked = true
 	}
 
-	api, err := c.db.GetConfig(pending.UUID)
-	if err != nil {
-		if !storage.IsNotFoundError(err) {
-			c.logger.Error("Bottom-up sync: failed to re-read the API, skipping it",
-				slog.String("uuid", pending.UUID), slog.Any("error", err))
-		}
+	api := c.readPendingAPI(pending.UUID)
+	if api == nil {
 		return
 	}
-	if api.CPSyncStatus != models.CPSyncStatusPending &&
-		!(api.CPSyncStatus == models.CPSyncStatusFailed && !models.ParseCPSyncInfo(api.CPSyncInfo).Permanent) {
-		return // already synced by another caller, or failed permanently
+	// The API may have been set to deploy again after the pass listed it as undeployed. A deploy
+	// always runs under the lock, so take it and read the row again.
+	if !locked && api.DesiredState != models.StateUndeployed {
+		unlock := c.lockBottomUpAPI(pending.UUID)
+		defer unlock()
+		if api = c.readPendingAPI(pending.UUID); api == nil {
+			return
+		}
 	}
 
 	info := models.ParseCPSyncInfo(api.CPSyncInfo)
@@ -958,9 +979,10 @@ func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.S
 		return
 	}
 
-	// Keep APIM's swagger and rebuild only its paths. A new version has no APIM swagger
-	// yet, so it is generated locally. Only 404 falls back to local generation; any other
-	// read error fails the run rather than silently replacing APIM's swagger.
+	// Keep APIM's swagger exactly as it is: it may have been edited in the Publisher, and
+	// operations added or removed on the gateway are not applied to it. A new version has no
+	// APIM swagger yet, so it is generated locally. Only 404 falls back to local generation;
+	// any other read error fails the run rather than silently replacing APIM's swagger.
 	swaggerOverride := ""
 	if storedKnown && !versionChanged {
 		var swagger string
@@ -1086,7 +1108,7 @@ func (c *Client) callWithRetry(api *models.StoredConfig, operation string, final
 //     delete of the API tries it again, and the operator can see what is left to clean up;
 //   - transient failure: returned, with info unchanged, so the caller stores it as a retryable failure.
 func (c *Client) undeployPreviousVersion(api *models.StoredConfig, apimConfig *utils.APIMConfig, info *models.CPSyncInfoData) error {
-	err := c.callWithRetry(api, "undeploy previous version", nil, func() error {
+	err := c.callWithRetry(api, "undeploy previous version", []int{http.StatusNotFound}, func() error {
 		if info.PreviousRevision == "" {
 			return nil
 		}

@@ -723,8 +723,8 @@ func FetchSwaggerFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID 
 //	└── Definitions/swagger.yaml
 //
 // swaggerOverride, if non-empty, is the OpenAPI definition APIM currently holds for the API.
-// It is kept as the base and only its "paths" are rebuilt from the manifest operations
-// (see mergeSwaggerWithManifest); when empty the definition is generated locally.
+// It is sent back exactly as it is, so edits made in APIM are kept and operations added or
+// removed on the gateway are not applied to it; when empty the definition is generated locally.
 // Returns a bytes.Buffer containing the zip file.
 //
 // Every error returned here is a local one (nothing has been sent to APIM yet) and is
@@ -756,7 +756,7 @@ func exportAPIAsZip(api *models.StoredConfig, gatewayName string, swaggerOverrid
 	// Use fetched swagger for updates, generate locally for new APIs
 	var openAPIDefinition string
 	if swaggerOverride != "" {
-		openAPIDefinition = mergeSwaggerWithManifest(swaggerOverride, api.Configuration)
+		openAPIDefinition = swaggerOverride
 	} else {
 		openAPIDefinition = extractOpenAPIDefinition(api.Configuration, apiName, apiVersion)
 	}

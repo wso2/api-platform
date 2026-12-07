@@ -80,9 +80,9 @@ func TestSync_ExportsContextTemplate(t *testing.T) {
 	assert.Equal(t, "/testshop/{version}", f.lastImport().Context)
 }
 
-// --- R4: swagger merge ---
+// --- swagger: APIM's definition is kept as it is ---
 
-func TestSync_UpdateMergesSwaggerWithManifest(t *testing.T) {
+func TestSync_UpdateKeepsAPIMSwaggerAsItIs(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
@@ -91,6 +91,7 @@ func TestSync_UpdateMergesSwaggerWithManifest(t *testing.T) {
 	f.update("apim-1", func(a *fakeAPIMAPI) {
 		a.Swagger = strings.Replace(a.Swagger, "Successful response", "Edited in APIM", 1)
 	})
+	stored := f.get("apim-1").Swagger
 
 	g := shopV("v2")
 	g.Ops = append(g.Ops, [2]string{"GET", "/extra"})
@@ -98,10 +99,24 @@ func TestSync_UpdateMergesSwaggerWithManifest(t *testing.T) {
 	runSync(t, c, f)
 
 	swagger := f.lastImport().Swagger
-	assert.Contains(t, swagger, "/extra", "an operation added on the gateway reaches APIM")
-	assert.Contains(t, swagger, "/items")
-	assert.Contains(t, swagger, "Edited in APIM", "APIM's edit of an operation that is still in the manifest survives")
+	assert.Equal(t, stored, swagger, "the swagger APIM holds is sent back unchanged")
+	assert.NotContains(t, swagger, "/extra", "an operation added on the gateway is not applied")
+	assert.Contains(t, swagger, "Edited in APIM", "APIM's edit survives")
 	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
+}
+
+func TestSync_RemovedOperationStaysInAPIMSwagger(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	stored := f.get("apim-1").Swagger
+
+	g := shopV("v2")
+	g.Ops = g.Ops[:1] // the gateway drops every operation but the first
+	editGatewayAPI(t, db, uuid, g, models.StateDeployed)
+	runSync(t, c, f)
+
+	assert.Equal(t, stored, f.lastImport().Swagger, "an operation removed on the gateway is not removed from APIM")
 }
 
 func TestSync_SwaggerFetchNotFoundFallsBackToGeneration(t *testing.T) {
@@ -295,6 +310,22 @@ func TestSync_UndeployPreviousNotFoundCountsAsDone(t *testing.T) {
 	assert.Empty(t, row.Info.PreviousID)
 	assert.Empty(t, row.Info.PreviousError)
 	assert.Equal(t, 1, f.count("import"))
+	assert.Equal(t, 1, f.count("undeploy"), "a 404 is final: it is not retried")
+}
+
+func TestSync_UndeployPreviousNotFoundIsFinalEvenIfLaterCallsWouldFail(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failNext("undeploy:apim-1", 404, 503, 503)
+
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "the 404 already confirmed the undeploy")
+	assert.Empty(t, row.Info.PreviousID)
+	assert.Equal(t, 1, f.count("undeploy"))
 }
 
 func TestSync_UndeployPreviousTransientErrorIsRetriedWithinTheRun(t *testing.T) {
@@ -953,6 +984,48 @@ func TestSync_UndeployPassDoesNotWaitForARunStuckOnTheSameAPI(t *testing.T) {
 	require.NoError(t, <-first)
 }
 
+func TestSync_PassThatListedAnUndeployTakesTheLockWhenTheAPIIsDeployedAgain(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first pass never reached the import")
+	}
+
+	// A pass that listed the API while it was undeployed, before the redeploy edit.
+	stale := &models.StoredConfig{UUID: uuid, DesiredState: models.StateUndeployed}
+	second := make(chan struct{})
+	go func() { c.syncBottomUpAPI(f.config(), stale); close(second) }()
+	select {
+	case <-second:
+		t.Fatal("a deploy started without the lock while another import was running")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	releaseRun()
+	require.NoError(t, <-first)
+	<-second
+	assert.Equal(t, int32(1), imports.Load(), "the API was imported once")
+}
+
 func TestSync_OverlappingPassesSyncDifferentAPIsIndependently(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
@@ -1012,7 +1085,7 @@ func TestSync_EditDuringSyncIsNotMarkedSynced(t *testing.T) {
 	uuid := seedGatewayAPI(t, db, shopV("v2"))
 
 	edited := shopV("v2")
-	edited.Ops = [][2]string{{"GET", "/items"}, {"GET", "/extra"}}
+	edited.Context = "/shop-edited"
 	var once sync.Once
 	f.onImport = func() { once.Do(func() { editGatewayAPI(t, db, uuid, edited, models.StateDeployed) }) }
 
@@ -1023,7 +1096,7 @@ func TestSync_EditDuringSyncIsNotMarkedSynced(t *testing.T) {
 
 	runSync(t, c, f)
 	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
-	assert.Contains(t, f.lastImport().Swagger, "/extra", "the edit reached APIM")
+	assert.Equal(t, "/shop-edited", f.lastImport().Context, "the edit reached APIM")
 }
 
 func TestSync_EditDuringFailingSyncIsNotMarkedPermanent(t *testing.T) {
