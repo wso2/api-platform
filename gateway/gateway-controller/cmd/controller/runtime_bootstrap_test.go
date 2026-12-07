@@ -1,22 +1,28 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/secrets"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/httpkit/netguard"
 )
 
@@ -352,6 +358,91 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_ContinuesWhenUndeployCa
 	require.NoError(t, err)
 	assert.Equal(t, 1, loadedCount)
 	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+}
+
+func TestStartup_ResolvesExistingEncryptedSecretThroughVault(t *testing.T) {
+	metrics.Init()
+	dir := t.TempDir()
+	logger := newDiscardLogger()
+	keyPath := filepath.Join(dir, "v1.key")
+	key := make([]byte, aesgcm.AESKeySize)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(keyPath, key, 0o600))
+	provider, err := aesgcm.NewAESGCMProvider([]aesgcm.KeyConfig{{Version: "v1", FilePath: keyPath}}, logger)
+	require.NoError(t, err)
+	encryptionManager, err := encryption.NewProviderManager([]encryption.EncryptionProvider{provider}, logger)
+	require.NoError(t, err)
+
+	dbConfig := storage.BackendConfig{Type: "sqlite", SQLitePath: filepath.Join(dir, "gateway.db")}
+	db, err := storage.NewStorage(dbConfig, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	const handle = "amp-test-credential-1"
+	const original = "value-before-upgrade"
+	require.NoError(t, secrets.NewSecretsService(db, encryptionManager, logger).UpsertFromPlatform(handle, "Test credential", original))
+	existing, err := db.GetSecret(handle)
+	require.NoError(t, err)
+
+	artifact := storedRestAPI("vault-api", "", nil)
+	rest := artifact.Configuration.(api.RestAPI)
+	upstream := `http://backend/{{ secret "amp-test-credential-1" }}`
+	rest.Spec.Upstream.Main.Url = &upstream
+	artifact.Configuration, artifact.SourceConfiguration = rest, rest
+	artifact.DisplayName, artifact.Version = "Vault API", "v1.0.0"
+	artifact.DesiredState = models.StateDeployed
+	require.NoError(t, db.SaveConfig(artifact))
+	require.NoError(t, db.Close())
+
+	reopened, err := storage.NewStorage(dbConfig, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	service := secrets.NewSecretsService(reopened, encryptionManager, logger)
+	resolver := vault.NewDBAdapter(service)
+	configs, err := reopened.GetAllConfigs()
+	require.NoError(t, err)
+	require.Len(t, configs, 1)
+	loaded, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		configs, storage.NewRuntimeConfigStore(), resolver, &fakeRuntimeTransformer{}, logger, false, nil,
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, loaded)
+	rendered := configs[0].Configuration.(api.RestAPI)
+	require.Equal(t, "http://backend/"+original, *rendered.Spec.Upstream.Main.Url)
+	persisted, err := reopened.GetSecret(handle)
+	require.NoError(t, err)
+	require.Equal(t, existing.Ciphertext, persisted.Ciphertext)
+
+	const rotated = "value-after-upgrade"
+	require.NoError(t, resolver.UpsertFromPlatform(handle, "Test credential", rotated))
+	value, err := service.Resolve(handle)
+	require.NoError(t, err)
+	require.Equal(t, rotated, value)
+}
+
+func TestStartup_RendersTemplatesWithoutSecretStore(t *testing.T) {
+	restrictTemplateEnv(t, "BACKEND_HOST")
+	t.Setenv("BACKEND_HOST", "backend.example.test")
+	artifact := storedRestAPI("vault-disabled-api", "", nil)
+	rest := artifact.Configuration.(api.RestAPI)
+	upstream := `http://{{ env "BACKEND_HOST" }}`
+	rest.Spec.Upstream.Main.Url = &upstream
+	artifact.Configuration = rest
+	artifact.DesiredState = models.StateDeployed
+
+	resolver := vault.NewDBAdapter(nil)
+	loaded, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{artifact}, storage.NewRuntimeConfigStore(), resolver,
+		&fakeRuntimeTransformer{}, newDiscardLogger(), false, nil,
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, loaded)
+	rendered := artifact.Configuration.(api.RestAPI)
+	require.Equal(t, "http://backend.example.test", *rendered.Spec.Upstream.Main.Url)
+	_, err = resolver.Resolve("missing")
+	require.ErrorContains(t, err, "local secret store is not configured")
 }
 
 // End to end against a real SQLite store: an API deployed before the allow list
