@@ -145,7 +145,8 @@ type Storage interface {
 	GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error)
 
 	// GetPendingBottomUpAPIs returns all RestApi artifacts with origin=gateway_api
-	// and cp_sync_status IN ('pending', 'failed').
+	// and cp_sync_status IN ('pending', 'failed'), except rows that failed with a
+	// permanent error (they are returned again after an update sets them to 'pending').
 	//
 	// Used by the bottom-up sync to determine which APIs need to be pushed to
 	// the on-prem control plane. Returns an empty slice if none are pending.

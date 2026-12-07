@@ -1426,7 +1426,8 @@ func (s *sqlStore) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredC
 }
 
 // GetPendingBottomUpAPIs returns all RestApi artifacts that originated from the gateway REST API
-// and have a cp_sync_status of 'pending' or 'failed'.
+// and have a cp_sync_status of 'pending' or 'failed', except rows that failed with a
+// permanent error (those are returned again once an update sets them back to 'pending').
 // Used by the bottom-up sync to determine which APIs need to be pushed to the control plane.
 func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	query := fmt.Sprintf(`
@@ -1445,7 +1446,22 @@ func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	}
 	defer rows.Close()
 
-	return s.scanConfigRows(rows)
+	configs, err := s.scanConfigRows(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	// Rows that failed with a permanent error stay out of the pending set until the artifact
+	// is updated (an update sets the status back to 'pending'). Filtered here rather than in
+	// SQL so the query stays identical for SQLite and PostgreSQL.
+	pending := configs[:0]
+	for _, cfg := range configs {
+		if cfg.CPSyncStatus == models.CPSyncStatusFailed && models.ParseCPSyncInfo(cfg.CPSyncInfo).Permanent {
+			continue
+		}
+		pending = append(pending, cfg)
+	}
+	return pending, nil
 }
 
 // loadResourceConfig loads the configuration from the correct type table into the StoredConfig.
