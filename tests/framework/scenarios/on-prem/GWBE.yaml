@@ -138,3 +138,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/backend_templated_access_control.feature
           scenario: "A templated Backend chosen by backendExpression gets the policy's answer for a key whose host is refused"
+  - id: GWBE-012
+    title: "Deploy an API that reaches a Backend with no base path by upstream.main.ref, by dynamic-endpoint's targetUpstream, or by its backendExpression; a GET for the API's context with nothing after it and the query limit=10 gets 200, and the Backend receives the path / and the query limit=10."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/backend_management.feature
+          scenario: "A root request keeps its query string on its way to a Backend with no base path, chosen by <chosen by>"
