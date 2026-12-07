@@ -43,6 +43,8 @@ type faultyDB struct {
 	storage.Storage
 	pendingErr error
 	writeErr   error
+	// pendingWriteErr fails only the writes that store a pending status.
+	pendingWriteErr error
 }
 
 func (d *faultyDB) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
@@ -55,6 +57,9 @@ func (d *faultyDB) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 func (d *faultyDB) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
 	if d.writeErr != nil {
 		return d.writeErr
+	}
+	if d.pendingWriteErr != nil && status == models.CPSyncStatusPending {
+		return d.pendingWriteErr
 	}
 	return d.Storage.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
 }
@@ -99,4 +104,30 @@ func TestSync_ImportResponseWithoutAnIDIsATransientFailure(t *testing.T) {
 	assert.False(t, row.Info.Permanent)
 	assert.Contains(t, row.Info.Error, "did not contain an API id")
 	assert.Empty(t, row.Info.ID, "no id is invented")
+}
+
+// The previous id must be stored before the old version is undeployed: if it cannot be, the old
+// version is left deployed and the next sync finishes the job.
+func TestSync_FailedCheckpointWriteLeavesThePreviousVersionDeployed(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	c.db = &faultyDB{Storage: c.db, pendingWriteErr: errors.New("database unavailable")}
+
+	runSync(t, c, f)
+
+	assert.Equal(t, 0, f.count("undeploy"), "the old version is not touched without a stored previous id")
+	assert.True(t, f.get("apim-1").Deployed)
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status)
+	assert.False(t, row.Info.Permanent)
+	assert.Equal(t, "apim-2", row.Info.ID)
+	assert.Equal(t, "apim-1", row.Info.PreviousID)
+
+	c.db = db
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	runSync(t, c, f)
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
+	assert.False(t, f.get("apim-1").Deployed)
 }

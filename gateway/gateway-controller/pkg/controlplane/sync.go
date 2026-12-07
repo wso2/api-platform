@@ -959,7 +959,12 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 		// Store the new id together with the previous one before undeploying it, so a failed
 		// undeploy is resumed by the next sync instead of being forgotten.
 		info.PreviousID, info.PreviousRevision = oldID, oldRevision
-		c.recordSyncPending(api, info)
+		if err := c.recordSyncPending(api, info); err != nil {
+			// Without the stored previous id a failed undeploy could not be resumed, so the old
+			// version is left alone until the checkpoint can be written.
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to record the previous version before undeploying it: %w", err))
+			return
+		}
 		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
 			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
 			return
@@ -1065,13 +1070,14 @@ func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncI
 	c.writeSyncStatus(api, info.ID, models.CPSyncStatusSuccess, info)
 }
 
-func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncInfoData) {
+func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncInfoData) error {
 	info.Error, info.Permanent = "", false
-	c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info)
+	return c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info)
 }
 
-func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, status models.CPSyncStatus, info models.CPSyncInfoData) {
-	if dbErr := c.db.UpdateCPSyncStatus(api.UUID, artifactID, status, info.Encode()); dbErr != nil {
+func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, status models.CPSyncStatus, info models.CPSyncInfoData) error {
+	dbErr := c.db.UpdateCPSyncStatus(api.UUID, artifactID, status, info.Encode())
+	if dbErr != nil {
 		c.logger.Error("Bottom-up sync: failed to record sync status",
 			slog.String("uuid", api.UUID),
 			slog.String("display_name", api.DisplayName),
@@ -1079,6 +1085,7 @@ func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, st
 			slog.Any("error", dbErr),
 		)
 	}
+	return dbErr
 }
 
 // syncEventType maps an artifact kind to the corresponding eventhub.EventType.
