@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -61,6 +63,10 @@ func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 		s.portalActorSendsWith)
 	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with an empty JSON object$`,
 		s.portalActorSendsEmptyObject)
+	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH|DELETE)" request to "([^"]*)" on the managed API Portal (with no|with an invalid) CSRF token with:$`,
+		s.portalActorSendsWithCSRF)
+	sc.Step(`^the consumer's portal session cookie "([^"]*)" should be HttpOnly, Secure and scoped to "([^"]*)", and replaced at sign-in$`,
+		s.assertSessionCookie)
 	sc.Step(`^the portal administrator creates a resource at "([^"]*)" on the managed API Portal stored as "([^"]*)" with:$`,
 		s.portalAdminCreates)
 	sc.Step(`^I generate a portal handle stored as "([^"]*)"$`, s.generatePortalHandle)
@@ -135,6 +141,11 @@ func (s *Steps) portalAdminCall(ctx context.Context, method, path string, body a
 // portalActorCall sends one request of the portal's REST API as the portal administrator or the
 // consumer and publishes the answer.
 func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string, body any) (*httpx.Response, error) {
+	return s.portalActorCallCSRF(ctx, actor, method, path, body, csrfSession)
+}
+
+// portalActorCallCSRF is portalActorCall with the CSRF header csrf chooses.
+func (s *Steps) portalActorCallCSRF(ctx context.Context, actor, method, path string, body any, csrf csrfMode) (*httpx.Response, error) {
 	browser, err := portalActorBrowser(ctx, actor)
 	if err != nil {
 		return nil, err
@@ -144,7 +155,7 @@ func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string,
 		return nil, err
 	}
 	httpx.ClearPublished(ctx)
-	resp, err := browser.apiRequest(ctx, method, path, body)
+	resp, err := browser.apiRequestCSRF(ctx, method, path, body, csrf)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +163,66 @@ func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string,
 	// published has both redacted.
 	published, _ := redactSubscriptionTokens(resp)
 	return resp, s.publishPortalAnswer(ctx, redactJSONField(published, apiKeyValueField))
+}
+
+// portalActorSendsWithCSRF sends the table as a session write without the session's CSRF token:
+// with none, or with one no portal session issued.
+func (s *Steps) portalActorSendsWithCSRF(ctx context.Context, actor, method, path, which string, table *godog.Table) error {
+	body, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	csrf := csrfNone
+	if which == "with an invalid" {
+		csrf = csrfForged
+	}
+	_, err = s.portalActorCallCSRF(ctx, actor, method, path, body, csrf)
+	return err
+}
+
+// assertSessionCookie checks the consumer's portal session cookie: its latest Set-Cookie is
+// HttpOnly, Secure and scoped to path, and sign-in replaced the value the portal set before it.
+func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) error {
+	browser, err := scenarioBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	lines := browser.setCookies[name]
+	var values []string
+	var last *http.Cookie
+	for _, line := range lines {
+		cookie, err := http.ParseSetCookie(line)
+		if err != nil {
+			return fmt.Errorf("the portal set cookie %q with a line that does not parse: %w", name, err)
+		}
+		if cookie.Value == "" {
+			continue
+		}
+		values = append(values, cookie.Value)
+		last = cookie
+	}
+	if last == nil {
+		return fmt.Errorf("the portal set no session cookie %q while the consumer signed in", name)
+	}
+	var problems []string
+	if !last.HttpOnly {
+		problems = append(problems, "it is not HttpOnly")
+	}
+	if !last.Secure {
+		problems = append(problems, "it is not Secure")
+	}
+	if last.Path != path {
+		problems = append(problems, fmt.Sprintf("its path is %q, want %q", last.Path, path))
+	}
+	if len(values) < 2 {
+		problems = append(problems, "the portal set no session before sign-in, so sign-in replaced none")
+	} else if values[0] == last.Value {
+		problems = append(problems, "sign-in kept the session the portal set before it")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("the consumer's session cookie %q: %s", name, strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 func (s *Steps) portalActorSends(ctx context.Context, actor, method, path string) error {

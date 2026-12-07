@@ -12651,3 +12651,67 @@ func TestStepListingsAreSentThroughTheFunnel(t *testing.T) {
 	require.NoError(t, err, "the funnel published the page")
 	require.Equal(t, http.StatusOK, published.StatusCode)
 }
+
+func TestSessionWritesCanLeaveOutOrForgeTheCSRFToken(t *testing.T) {
+	var seen http.Header
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		http.SetCookie(w, &http.Cookie{Name: "connect.sid", Value: "s2", Path: "/api-portal", HttpOnly: true, Secure: true})
+		writeJSON(w, http.StatusForbidden, map[string]any{"message": "CSRF token missing or invalid"})
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	browser.jar.SetCookies(portal, []*http.Cookie{{Name: portalCSRFCookie, Value: "real-token", Path: "/"}})
+	local.Set(keyPortalBrowser, browser)
+	table := valuesTable(t, []string{"displayName", "CSRF Label"})
+
+	require.NoError(t, steps.portalActorSendsWith(ctx, "consumer", http.MethodPost, "/labels", table))
+	require.Equal(t, "real-token", seen.Get(portalCSRFHeader), "a normal write sends the session's token")
+	require.NoError(t, steps.portalActorSendsWithCSRF(ctx, "consumer", http.MethodPost, "/labels", "with no", table))
+	require.Empty(t, seen.Values(portalCSRFHeader), "no CSRF header at all")
+	require.NoError(t, steps.portalActorSendsWithCSRF(ctx, "consumer", http.MethodPost, "/labels", "with an invalid", table))
+	require.Equal(t, forgedCSRFToken, seen.Get(portalCSRFHeader))
+	require.NotEqual(t, "real-token", forgedCSRFToken)
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusForbidden), "the refusal is published")
+	require.Len(t, browser.setCookies["connect.sid"], 3, "every Set-Cookie line is recorded, in order")
+
+	empty, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	local.Set(keyPortalBrowser, empty)
+	require.ErrorIs(t, steps.portalActorSendsWithCSRF(ctx, "consumer", http.MethodPost, "/labels", "with no", table), errNoConsumerSession,
+		"without a session of its own the write is not sent, so a refusal can only come from the header")
+}
+
+func TestSessionCookieChecks(t *testing.T) {
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	portal, err := url.Parse("https://portal.example.com")
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	local.Set(keyPortalBrowser, browser)
+	good := []string{
+		"connect.sid=before; Path=/api-portal; HttpOnly; Secure",
+		"connect.sid=after; Path=/api-portal; HttpOnly; Secure; SameSite=Lax",
+	}
+	browser.setCookies["connect.sid"] = good
+	require.NoError(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"))
+
+	for name, lines := range map[string][]string{
+		"not HttpOnly":     {good[0], "connect.sid=after; Path=/api-portal; Secure"},
+		"not Secure":       {good[0], "connect.sid=after; Path=/api-portal; HttpOnly"},
+		"its path is":      {good[0], "connect.sid=after; Path=/; HttpOnly; Secure"},
+		"replaced none":    {good[1]},
+		"kept the session": {good[1], good[1]},
+	} {
+		browser.setCookies["connect.sid"] = lines
+		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), name)
+	}
+	delete(browser.setCookies, "connect.sid")
+	require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), "set no session cookie")
+}
