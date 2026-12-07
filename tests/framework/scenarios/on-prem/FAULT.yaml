@@ -276,3 +276,47 @@ scenarios:
       refs:
         - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors_disabled.feature
           scenario: "A backend error is preserved with or without a body"
+  - id: FAULT-025
+    title: "Send a request to an LLM provider route where a policy writes its own plain-text 403 body without describing the failure, with enable_openai_format on; 403 in the OpenAI envelope with the body text as error.message and error.type permission_error, while a request to another path gets 200."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The error format is gateway configuration and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors.feature
+          scenario: "A policy's own body on an LLM route is reshaped into the OpenAI envelope"
+  - id: FAULT-026
+    title: "Exceed basic-ratelimit on an LLM provider with enable_openai_format on; 429 in the OpenAI envelope with error.type rate_limit_error, the throttling code and the x-ratelimit headers kept, after requests under the limit got 200."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The error format is gateway configuration and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors.feature
+          scenario: "A rate-limit rejection on an LLM route is returned in the OpenAI envelope"
+  - id: FAULT-027
+    title: "With enable_openai_format off, send a request to an LLM provider route where a policy writes its own plain-text 403 body; the body reaches the client as written, while a request to another path gets 200."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The error format is gateway configuration and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors_disabled.feature
+          scenario: "A policy's own body is sent as written"
+  - id: FAULT-028
+    title: "With enable_openai_format off, exceed basic-ratelimit on an LLM provider; 429 with the rate limiter's own body and no OpenAI envelope, after requests under the limit got 200."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The error format is gateway configuration and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors_disabled.feature
+          scenario: "A rate-limit rejection keeps the rate limiter's own body"

@@ -28,9 +28,10 @@ Feature: OpenAI-compatible error responses for LLM APIs
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  # The option is scoped by API kind, not by provider template. A guardrail written for REST APIs
-  # writes its own JSON body without describing the failure; on an LLM route that body is
-  # reshaped and the guardrail's status is kept.
+  # The option is scoped by API kind, not by provider template. The guardrail describes its
+  # rejection, and on an LLM route that description is rendered in the OpenAI envelope with the
+  # guardrail's status kept. A policy that writes its own body without describing the failure is
+  # covered by FAULT-025.
   @FAULT-017
   Scenario Outline: A policy rejection on a <template> provider is returned in the OpenAI envelope
     Given I generate a unique resource name from "oai-err-guard-<template>" and store it as "providerName"
@@ -282,3 +283,69 @@ Feature: OpenAI-compatible error responses for LLM APIs
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
+
+  # respond writes its own plain-text body and describes nothing. On an LLM route the body is
+  # reshaped: its text becomes error.message and the status keeps its OpenAI class.
+  @FAULT-025
+  Scenario: A policy's own body on an LLM route is reshaped into the OpenAI envelope
+    Given I generate a unique resource name from "oai-err-respond" and store it as "providerName"
+    And I generate a unique value from "oai-err-respond-display" and store it as "providerDisplayName"
+    And I generate a unique API version from "oai-err-respond" and store it as "providerVersion"
+    And I generate a unique API context from "/oai-err-respond" and store it as "providerContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                                                                                                                                                                   |
+      | name               | ${CTX:providerName}                                                                                                                                                                         |
+      | displayName        | ${CTX:providerDisplayName}                                                                                                                                                                  |
+      | version            | ${CTX:providerVersion}                                                                                                                                                                      |
+      | template           | openai                                                                                                                                                                                      |
+      | spec.context       | ${CTX:providerContext}                                                                                                                                                                      |
+      | spec.upstream.url  | http://testbench:3000                                                                                                                                                                       |
+      | accessControl.mode | allow_all                                                                                                                                                                                   |
+      | spec.policies      | [{"name":"respond","version":"v1","paths":[{"path":"/forbidden","methods":["GET"],"params":{"statusCode":403,"body":"Caller is not allowed to use this model","headers":[{"name":"content-type","value":"text/plain"}]}}]}] |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:providerContext}/get" until status 200
+
+    When I send a "GET" request to "${CTX:providerContext}/forbidden"
+    Then the response status code should be 403
+    And the response header "Content-Type" should contain "application/json"
+    And the JSON response field "error.message" should be "Caller is not allowed to use this model"
+    And the JSON response field "error.type" should be "permission_error"
+    And the JSON response field "error.code" should be null
+    And the JSON response field "error.param" should be null
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # The shipped rate limiter describes its rejection. The envelope carries its throttling class
+  # and code, and the limiter's own response headers are kept.
+  @FAULT-026
+  Scenario: A rate-limit rejection on an LLM route is returned in the OpenAI envelope
+    Given I generate a unique resource name from "oai-err-limit" and store it as "providerName"
+    And I generate a unique value from "oai-err-limit-display" and store it as "providerDisplayName"
+    And I generate a unique API version from "oai-err-limit" and store it as "providerVersion"
+    And I generate a unique API context from "/oai-err-limit" and store it as "providerContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                                                                        |
+      | name                | ${CTX:providerName}                                                                              |
+      | displayName         | ${CTX:providerDisplayName}                                                                       |
+      | version             | ${CTX:providerVersion}                                                                           |
+      | template            | openai                                                                                           |
+      | spec.context        | ${CTX:providerContext}                                                                           |
+      | spec.upstream.url   | http://testbench:3000                                                                            |
+      | accessControl.mode  | allow_all                                                                                        |
+      | spec.globalPolicies | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}] |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:providerContext}/get" until status 200
+
+    When I send 5 "GET" requests to "${CTX:providerContext}/get"
+    Then the response status code should be 429
+    And the response header "Content-Type" should contain "application/json"
+    And the response header "x-ratelimit-limit" should exist
+    And the JSON response field "error.type" should be "rate_limit_error"
+    And the JSON response field "error.message" should be "Message throttled out"
+    And the JSON response field "error.code" should match pattern "^90080[02]$"
+    And the response body should not contain "Rate limit exceeded"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+

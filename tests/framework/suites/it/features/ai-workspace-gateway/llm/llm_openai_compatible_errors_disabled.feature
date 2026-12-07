@@ -140,3 +140,62 @@ Feature: Opting out of OpenAI-compatible error responses for LLM APIs
     Then the response should be successful
     When I delete the LLM provider "${CTX:emptyProviderName}"
     Then the response should be successful
+
+  # With the option off, a policy's own body is sent as the policy wrote it.
+  @FAULT-027
+  Scenario: A policy's own body is sent as written
+    Given I generate a unique resource name from "oai-off-respond" and store it as "providerName"
+    And I generate a unique value from "oai-off-respond-display" and store it as "providerDisplayName"
+    And I generate a unique API version from "oai-off-respond" and store it as "providerVersion"
+    And I generate a unique API context from "/oai-off-respond" and store it as "providerContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}                                                                                                                                                                   |
+      | name               | ${CTX:providerName}                                                                                                                                                                         |
+      | displayName        | ${CTX:providerDisplayName}                                                                                                                                                                  |
+      | version            | ${CTX:providerVersion}                                                                                                                                                                      |
+      | template           | openai                                                                                                                                                                                      |
+      | spec.context       | ${CTX:providerContext}                                                                                                                                                                      |
+      | spec.upstream.url  | http://testbench:3000                                                                                                                                                                       |
+      | accessControl.mode | allow_all                                                                                                                                                                                   |
+      | spec.policies      | [{"name":"respond","version":"v1","paths":[{"path":"/forbidden","methods":["GET"],"params":{"statusCode":403,"body":"Caller is not allowed to use this model","headers":[{"name":"content-type","value":"text/plain"}]}}]}] |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:providerContext}/get" until status 200
+
+    When I send a "GET" request to "${CTX:providerContext}/forbidden"
+    Then the response status code should be 403
+    And the response header "Content-Type" should contain "text/plain"
+    And the response body should contain "Caller is not allowed to use this model"
+    And the response body should not contain "permission_error"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # With the option off, the rate limiter's own body is sent as it wrote it.
+  @FAULT-028
+  Scenario: A rate-limit rejection keeps the rate limiter's own body
+    Given I generate a unique resource name from "oai-off-limit" and store it as "providerName"
+    And I generate a unique value from "oai-off-limit-display" and store it as "providerDisplayName"
+    And I generate a unique API version from "oai-off-limit" and store it as "providerVersion"
+    And I generate a unique API context from "/oai-off-limit" and store it as "providerContext"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                                                                        |
+      | name                | ${CTX:providerName}                                                                              |
+      | displayName         | ${CTX:providerDisplayName}                                                                       |
+      | version             | ${CTX:providerVersion}                                                                           |
+      | template            | openai                                                                                           |
+      | spec.context        | ${CTX:providerContext}                                                                           |
+      | spec.upstream.url   | http://testbench:3000                                                                            |
+      | accessControl.mode  | allow_all                                                                                        |
+      | spec.globalPolicies | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}] |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:providerContext}/get" until status 200
+
+    When I send 5 "GET" requests to "${CTX:providerContext}/get"
+    Then the response status code should be 429
+    And the JSON response field "error" should be "Too Many Requests"
+    And the JSON response field "message" should contain "Rate limit exceeded"
+    And the response body should not contain "rate_limit_error"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+

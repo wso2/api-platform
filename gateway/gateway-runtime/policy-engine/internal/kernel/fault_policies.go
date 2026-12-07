@@ -67,10 +67,16 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	// over (see producerBodyStands). On an LLM route in the OpenAI format the body is reshaped
 	// instead (see faultformat.OpenAIPolicyBodyFault). As on the response path, that happens
 	// only when formatting, after the fault entries, and fills only the gaps in any
-	// re-description. An encoded body is kept.
+	// re-description.
+	//
+	// An encoded body is kept as written, described or not: replacing it would leave its
+	// Content-Encoding describing bytes that are gone.
 	var lifted *policy.FaultDetails
-	if immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body) {
-		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok && !encodedBody(immResp.Headers) {
+	switch {
+	case immResp.Body != nil && encodedBody(immResp.Headers):
+		ec.faultBodyAuthored = true
+	case immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body):
+		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok {
 			lifted = &fault
 		} else {
 			ec.faultBodyAuthored = true
@@ -286,23 +292,38 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	if ec.faultBodyAuthored {
 		return
 	}
-	// The last such body is the one the client receives.
+	// The last body written is the one the client receives, so it alone is judged. A body an
+	// earlier action wrote was overwritten and lends the failure nothing.
 	var authored policy.ResponseAction
 	for _, r := range results {
-		if body := faultformat.AuthoredBody(r.Action); body != nil && !faultformat.DescribedError(r.Action) &&
-			ec.producerBodyStands(body) {
+		if r.Skipped || r.Error != nil {
+			continue // the translator applies neither
+		}
+		if faultformat.AuthoredBody(r.Action) != nil {
 			authored = r.Action
 		}
 	}
 	if authored == nil {
 		return
 	}
-	// On an OpenAI route the body is reshaped instead, unless it is encoded. The fault entries
-	// have already run, so it only fills gaps in any re-description of theirs.
+	// An encoded body is kept as written, described or not: replacing it would leave its
+	// Content-Encoding describing bytes that are gone.
+	if actionEncoded(authored) {
+		ec.faultBodyAuthored = true
+		return
+	}
+	// A body whose action described the failure is a fallback, not authored: what is rendered
+	// is the phase's attributed description, the same one the fault entries and analytics saw.
+	// No earlier body is consulted, since none of them reaches the client.
+	if faultformat.DescribedError(authored) || !ec.producerBodyStands(actionBody(authored)) {
+		return
+	}
+	// On an OpenAI route the body is reshaped instead. The fault entries have already run, so it
+	// only fills gaps in any re-description of theirs.
 	//
 	// On a router failure nothing is declared yet, and the body carries no code or type. The
 	// router's own description fills those, or the envelope would lose them.
-	if fault, ok := ec.openAIPolicyBodyFault(actionBody(authored)); ok && !actionEncoded(authored) {
+	if fault, ok := ec.openAIPolicyBodyFault(actionBody(authored)); ok {
 		if router := routerErrorFor(ec.resolvedFaultSource(), ec.responseCodeDetails); router != nil {
 			fault = *withFallbackDetails(&fault, *router)
 			if fault.Code == "" { // withFallbackDetails leaves Code alone

@@ -794,11 +794,12 @@ the gateway produces on an `LlmProvider` or `LlmProxy` route is returned as
 |---|---|
 | A policy that described its failure in `Fault` | The envelope from that description |
 | A policy that wrote only its own body | The envelope, with the body's message lifted out (`message`, `error_description`, `detail`, `error` or `description`, or plain text up to 512 bytes); a guardrail's body also yields an `error.guardrail` block (`interveningGuardrail`, `action`, `actionReason`, `direction`, and `assessments` when the guardrail's `showAssessment` put it there) |
-| A policy body already in the OpenAI envelope, or an explicitly empty body | Kept as written |
-| A router failure (refused, reset, timeout, no healthy upstream) | The envelope, with `server_error` and the router failure's code (`101503`, `101504`, …) |
-| An error the policy engine raises itself (a failed policy chain, a body over the decompression limit, a `Content-Encoding` it cannot decode) | The envelope, with `error_id` set and `type` from the status; `code` is `null` unless the engine supplied one, which the encoding rejections never do (`415` or `400` on a request, `502` on a response) |
+| A policy body already in the OpenAI envelope, an explicitly empty body, or a body whose own action sets a `Content-Encoding` (described or not) | Kept as written |
+| A router failure (refused, reset, timeout, no healthy upstream) | The envelope, with `server_error` and the router failure's code (`101503`, `101504`, …). Two exceptions on a route where no policy reads the response body: a router reply with no body stays bodyless, and an encoded router reply is passed through as it is |
+| An error the policy engine raises itself (a failed policy chain, a buffered request body over the decompression limit, a `Content-Encoding` it cannot decode) | The envelope, with `error_id` set and `type` from the status; `code` is `null` unless the engine supplied one, which the encoding rejections never do (`415` or `400` on a request, `502` on a response) |
+| An upstream response body over the decompression limit (buffered or streaming), or a streaming request body over it | No envelope: the policy engine closes the stream, and the `error_id` is only in the gateway log and trace |
 | A body written by one of the API's fault policies | Kept as written |
-| The provider's own error response | Passed through unchanged, bodyless or not |
+| The provider's own error response | Passed through unchanged, bodyless or not, unless a response policy rejects it (then that rejection is what is formatted) |
 
 A model endpoint that names its own error format with `error_format` follows that format and its
 rules instead, whether or not this envelope is on.

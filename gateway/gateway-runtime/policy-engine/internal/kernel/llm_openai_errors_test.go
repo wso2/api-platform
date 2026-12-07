@@ -992,3 +992,172 @@ func TestLLMOpenAIErrors_DirectResponseIsFormattedOnARouteWithNoBodyPolicy(t *te
 	assert.Equal(t, extprocconfigv3.ProcessingMode_NONE, off.getModeOverride().GetResponseBodyMode(),
 		"with the option off nothing about the route changes")
 }
+
+// ─── Encoded bodies and the last body written ────────────────────────────────
+
+// gzipBody is a gzip header, enough for any check that reads the body as encoded bytes.
+var gzipBody = []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
+
+// A rejection that describes its failure and sends an encoded body keeps that body: rendering
+// the description over it would leave its Content-Encoding describing bytes that are gone. The
+// same holds on a route that names its own error format. An unencoded described rejection is
+// still rendered.
+func TestLLMOpenAIErrors_EncodedBodyOfADescribedRejectionIsKept(t *testing.T) {
+	described := &policy.FaultDetails{Message: "Blocked", Type: policy.FaultTypeGuardrail}
+	for _, format := range []string{"", "anthropic"} {
+		ec := llmCtx(t, nil, nil)
+		ec.errorFormat = format
+		out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+			StatusCode: 422,
+			Headers:    map[string]string{"Content-Encoding": "gzip", contentTypeHeader: "application/json"},
+			Body:       gzipBody,
+			Fault:      described,
+		})
+		assert.Equal(t, gzipBody, out.Body, "format %q: the encoded body is sent as written", format)
+		assert.Equal(t, "gzip", out.Headers["Content-Encoding"], "format %q: with its encoding", format)
+	}
+
+	ec := llmCtx(t, nil, nil)
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 422,
+		Headers:    map[string]string{contentTypeHeader: "application/json"},
+		Body:       []byte(`{"fallback":"body"}`),
+		Fault:      described,
+	})
+	assert.Equal(t, "Blocked", openAIErrorOf(t, out.Body)["message"], "an unencoded fallback is rendered over")
+}
+
+// describedResponseRejection is a response-phase rejection whose last action wrote a body and
+// described the failure, after an earlier action wrote a legacy guardrail body. earlierStatus
+// says whether the earlier action also set the status, which decides which action the phase
+// attributes the failure to.
+func describedResponseRejection(lastBody []byte, lastHeaders map[string]string, earlierStatus bool) *executor.ResponseExecutionResult {
+	status := 422
+	earlier := policy.DownstreamResponseModifications{Body: legacyGuardrailBody("RESPONSE")}
+	if earlierStatus {
+		earlier.StatusCode = &status
+	}
+	return &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{
+		{PolicyName: "word-count-guardrail", PolicyVersion: "v1", Action: earlier},
+		{PolicyName: "content-check", PolicyVersion: "v1", Action: policy.DownstreamResponseModifications{
+			StatusCode:   &status,
+			Body:         lastBody,
+			HeadersToSet: lastHeaders,
+			IsFault:      true,
+			Fault:        &policy.FaultDetails{Message: "Blocked by the content check", Type: policy.FaultTypeValidation},
+		}},
+	}}
+}
+
+// The last body written is the client's. When its action described the failure, the phase's
+// attributed description is rendered, and a guardrail body an earlier action wrote lends it
+// nothing. The rendered account and the attribution the fault entries and analytics see agree:
+// when the describing action set the status it is the attributed producer; when an earlier
+// action set the status first, that action is, and it declared nothing.
+func TestLLMOpenAIErrors_AnEarlierBodyLendsNothingToTheLastDescribedOne(t *testing.T) {
+	for _, format := range []string{"", "openai"} {
+		for _, tc := range []struct {
+			earlierStatus bool
+			producer      string
+			message       string
+		}{
+			{false, "content-check", "Blocked by the content check"},
+			{true, "word-count-guardrail", "An unexpected error occurred."},
+		} {
+			ec := llmCtx(t, nil, nil)
+			ec.errorFormat = format
+			withRejectedBody(ec, 422)
+			execResult := describedResponseRejection([]byte(`{"fallback":"body"}`), nil, tc.earlierStatus)
+
+			ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+
+			name := fmt.Sprintf("format %q, earlier status %v", format, tc.earlierStatus)
+			formatted := formattedResult(execResult)
+			require.NotNil(t, formatted, "%s: the fallback body is rendered over", name)
+			inner := openAIErrorOf(t, formatted)
+			assert.Equal(t, tc.message, inner["message"], name)
+			assert.NotContains(t, inner, "guardrail", "%s: the earlier guardrail body is not the client's", name)
+			assert.Equal(t, tc.producer, ec.faultPolicyName, "%s: attribution names the producer", name)
+			if attributed := ec.attributedFault(); attributed != nil {
+				assert.Equal(t, tc.message, attributed.Message, "%s: the body and the attribution agree", name)
+			} else {
+				assert.Equal(t, "An unexpected error occurred.", tc.message, "%s: nothing declared, nothing claimed", name)
+			}
+		}
+	}
+}
+
+// A described fallback body that sets no status does not take over a router failure: the
+// router's own description, with its code, is still what an LLM route renders.
+func TestLLMOpenAIErrors_DescribedFallbackBodyKeepsTheRouterDescription(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	withRejectedBody(ec, 503)
+	ec.responseCodeDetails = codeDetailsNoHealthyUpstream
+	execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+		PolicyName: "p2", PolicyVersion: "v1",
+		Action: policy.DownstreamResponseModifications{
+			Body:  []byte(`{"fallback":"x"}`),
+			Fault: &policy.FaultDetails{Message: "described by p2"},
+		},
+	}}}
+
+	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originUpstream))
+	inner := openAIErrorOf(t, formattedResult(execResult))
+	assert.Equal(t, codeUpstreamUnavailable, inner["code"], "the router's code is kept")
+	assert.Equal(t, "server_error", inner["type"])
+}
+
+// On a kind whose undescribed failures are left as released gateways sent them, a router
+// failure with a described fallback body is still left alone.
+func TestLLMOpenAIErrors_DescribedFallbackBodyLeavesOtherKindsRouterFailureAlone(t *testing.T) {
+	for _, kind := range []policy.APIKind{policy.APIKindRestApi, policy.APIKindMCP} {
+		ec := faultExecCtx(t, nil, nil)
+		ec.sharedCtx.APIKind = kind
+		enableFaultFormatter(t, ec, kind)
+		withRejectedBody(ec, 503)
+		ec.responseCodeDetails = codeDetailsNoHealthyUpstream
+		execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+			PolicyName: "p2", PolicyVersion: "v1",
+			Action: policy.DownstreamResponseModifications{
+				Body:  []byte(`{"fallback":"x"}`),
+				Fault: &policy.FaultDetails{Message: "described by p2"},
+			},
+		}}}
+
+		ec.runFaultPoliciesOnResponse(context.Background(), execResult, originUpstream)
+		assert.Nil(t, formattedResult(execResult), "%s: not formatted, as on main", kind)
+	}
+}
+
+// The same rejection with an encoded last body keeps that body as written.
+func TestLLMOpenAIErrors_EncodedLastBodyOfADescribedResponseRejectionIsKept(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	withRejectedBody(ec, 422)
+	execResult := describedResponseRejection(gzipBody, map[string]string{"Content-Encoding": "gzip"}, false)
+
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+
+	assert.Nil(t, formattedResult(execResult), "no envelope replaces the encoded body")
+	assert.Equal(t, gzipBody, execResult.Results[1].Action.(policy.DownstreamResponseModifications).Body)
+}
+
+// A skipped or failed action's body never reaches the client, so the body before it is judged.
+func TestLLMOpenAIErrors_SkippedOrFailedActionsDoNotCountAsTheLastBody(t *testing.T) {
+	for name, mark := range map[string]func(*executor.ResponsePolicyResult){
+		"skipped": func(r *executor.ResponsePolicyResult) { r.Skipped = true },
+		"failed":  func(r *executor.ResponsePolicyResult) { r.Error = errors.New("policy failed") },
+	} {
+		ec := llmCtx(t, nil, nil)
+		withRejectedBody(ec, 422)
+		execResult := bodyRejection(422)
+		later := execResult.Results[0]
+		later.PolicyName = "never-applied"
+		later.Action = policy.DownstreamResponseModifications{Body: []byte(`{"error":{"message":"not sent"}}`)}
+		mark(&later)
+		execResult.Results = append(execResult.Results, later)
+
+		require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway), name)
+		inner := openAIErrorOf(t, formattedResult(execResult))
+		assert.Equal(t, "word count violation", inner["message"], "%s: the applied body is the one lifted", name)
+	}
+}
