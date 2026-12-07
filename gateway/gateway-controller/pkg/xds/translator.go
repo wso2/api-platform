@@ -528,6 +528,7 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: upstreamPath + rdcRoute.UpstreamPathOverride,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isMCPResourceRoute || isGraphQLRoute {
 		// MCP "/mcp" resource: the whole gateway-facing path ("<context>/mcp") maps to
 		// exactly the configured upstream URL path. We deliberately do NOT append "/mcp"
@@ -544,6 +545,7 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: mcpSubstitution,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isRootPath {
 		// Root path ("/") matches both /ctx and /ctx/. Using a non-capturing pattern
 		// avoids an empty capture group when the trailing slash is absent, which would
@@ -2172,6 +2174,7 @@ func (t *Translator) createRoute(apiId, apiName, apiVersion, context, method, pa
 			},
 			Substitution: mcpSubstitution,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isRootPath {
 		// Root path ("/") matches both /ctx and /ctx/. Using a non-capturing pattern
 		// avoids an empty capture group when the trailing slash is absent, which would
@@ -3836,6 +3839,24 @@ func setRouteHTTPRoute(r *route.Route, pathTemplate string) {
 	routeMeta.Fields[envoyRouteHTTPRouteKey] = structpb.NewStringValue(pathTemplate)
 }
 
+// setFixedUpstreamPathRoute marks route r, in its metadata under the request transformation
+// filter's name, as a route whose rewrite maps its whole path to one fixed upstream path (an
+// MCP endpoint, a GraphQL API, an agent card) rather than stripping the API context and
+// prepending the upstream's base path. The script computes a path the second way, so on such a
+// route it leaves the route's rewrite in charge instead of handing its path to the router's
+// upstream filter (see lua/request_transformation.lua).
+func setFixedUpstreamPathRoute(r *route.Route) {
+	filterMetadata := ensureRouteFilterMetadata(r)
+	luaMeta := filterMetadata[wellknown.Lua]
+	if luaMeta == nil {
+		luaMeta = &structpb.Struct{Fields: map[string]*structpb.Value{}}
+		filterMetadata[wellknown.Lua] = luaMeta
+	} else if luaMeta.Fields == nil {
+		luaMeta.Fields = map[string]*structpb.Value{}
+	}
+	luaMeta.Fields[fixedUpstreamPathRouteKey] = structpb.NewBoolValue(true)
+}
+
 // setEndpointTransportSocketMatchID tags an endpoint with the lb_id its Cluster_
 // TransportSocketMatch was registered under, so Envoy selects the matching per-endpoint TLS
 // transport socket. Shared by the single-endpoint (processEndpoint) and weighted
@@ -3907,6 +3928,11 @@ const (
 	// metadata only in its own.
 	upstreamPathMetadataNamespace = "api_platform.request_transformation"
 	upstreamPathMetadataKey       = "upstream_path"
+
+	// fixedUpstreamPathRouteKey marks a route that maps its whole path to one fixed upstream
+	// path; the script hands no path to the router's upstream filter there. See
+	// setFixedUpstreamPathRoute.
+	fixedUpstreamPathRouteKey = "fixed_upstream_path"
 
 	// upstreamPathFilterName names the router's upstream filter that applies that path.
 	upstreamPathFilterName = "api_platform.upstream_path"

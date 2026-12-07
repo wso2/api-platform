@@ -9,10 +9,14 @@
 -- router forwards the request. A path this script completed must not get that rewrite: it
 -- applies whenever the path still begins with the API context. So a completed path also goes
 -- to dynamic metadata (namespace api_platform.request_transformation, key upstream_path), and
--- the router's upstream filter writes it back to :path after the route's rewrite.
+-- the router's upstream filter writes it back to :path after the route's rewrite. A route whose
+-- rewrite maps its whole path to one fixed upstream path (an MCP endpoint, a GraphQL API, an
+-- agent card) is marked fixed_upstream_path in its metadata; a path computed here doesn't follow
+-- that mapping, so the route's rewrite stays in charge there.
 
 local UPSTREAM_PATH_NAMESPACE = "api_platform.request_transformation"
 local UPSTREAM_PATH_KEY = "upstream_path"
+local FIXED_UPSTREAM_PATH_KEY = "fixed_upstream_path"
 
 local allowed_methods = {
   GET = true,
@@ -61,7 +65,7 @@ end
 
 -- Strip API context from path and prepend upstream base path
 -- E.g., context="/weather/v1.0", upstream="/anything", path="/weather/v1.0/api/v2"
--- returns "/anything/api/v2", true
+-- returns "/anything/api/v2", true; path="/weather/v1.0?q=1" returns "/anything/?q=1", true
 -- The second result says whether the context was stripped, so the path is complete: the route's
 -- own rewrite must not apply to it.
 local function compute_upstream_path(handle, target_path, api_context, upstream_base_path)
@@ -88,6 +92,9 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
       relative_path = string.sub(target_path, #api_context + 1)
       if relative_path == "" then
         relative_path = "/"
+      elseif string.sub(relative_path, 1, 1) == "?" then
+        -- A root operation's request with a query string: the path keeps its slash.
+        relative_path = "/" .. relative_path
       end
       stripped = true
       handle:logInfo("compute_upstream_path: stripped to relative_path=" .. tostring(relative_path))
@@ -111,6 +118,13 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
   else
     return upstream_base_path .. relative_path, stripped
   end
+end
+
+-- Whether the route maps its whole path to one fixed upstream path (route metadata under this
+-- filter's name).
+local function route_maps_a_fixed_path(handle)
+  local route_metadata = handle:metadata()
+  return route_metadata ~= nil and route_metadata:get(FIXED_UPSTREAM_PATH_KEY) == true
 end
 
 function envoy_on_request(handle)
@@ -165,7 +179,7 @@ function envoy_on_request(handle)
     if final_path ~= nil then
       handle:logInfo("path_rewrite: final_path=" .. tostring(final_path) .. " complete=" .. tostring(complete))
       handle:headers():replace(":path", final_path)
-      if complete then
+      if complete and not route_maps_a_fixed_path(handle) then
         -- Written back to :path by the router's upstream filter, after the route's own path
         -- rewrite, which would otherwise apply to this completed path a second time.
         stream_info:dynamicMetadata():set(UPSTREAM_PATH_NAMESPACE, UPSTREAM_PATH_KEY, final_path)
