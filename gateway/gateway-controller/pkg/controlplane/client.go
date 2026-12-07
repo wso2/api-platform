@@ -181,6 +181,10 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// Bottom-up sync run guard (see SyncArtifactsToOnPremAPIM).
+	// bottomUpAPILocks holds one mutex per API uuid, see lockBottomUpAPI.
+	bottomUpAPILocks sync.Map
 }
 
 // NewClient creates a new control plane client
