@@ -101,7 +101,7 @@ func TestVault_ExternalRefUsesNamedResolver(t *testing.T) {
 	require.Len(t, shared.calls, 1)
 	assert.Equal(t, vault.Ref{Resolver: "shared", Path: "gw/c1", Field: "api_key", Version: 2}, shared.calls[0])
 	assert.Empty(t, customer.calls)
-	assert.Equal(t, []string{"shared", "customer"}, v.ResolverNames())
+	assert.Equal(t, []string{"customer", "shared"}, v.ResolverNames())
 }
 
 func TestVault_UnknownResolver(t *testing.T) {
