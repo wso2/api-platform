@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -10669,8 +10671,13 @@ type serviceAccountPlatform struct {
 	tokenForm    url.Values
 	tokenAuth    string
 	// listSuffix, when set, makes the account list name the last created account with this suffix
-	// on its id, as the platform does when the id its name gives is taken.
+	// on its id, as the platform does when the id its name gives is taken. The list also holds a
+	// person's account with the same display name, since display names are not unique.
 	listSuffix string
+	// failSecondPage makes the account list report a second page and refuse it.
+	failSecondPage bool
+	// accounts are what GET /service-accounts/{id} answers, by id.
+	accounts map[string]map[string]any
 }
 
 func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
@@ -10690,10 +10697,27 @@ func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
 			_, _ = w.Write([]byte(strings.ReplaceAll(p.createBody, "{{name}}", name)))
 		case r.Method == http.MethodGet && r.URL.Path == "/service-accounts" && p.listSuffix != "":
 			name, _ := p.created["displayName"].(string)
-			writeJSON(w, http.StatusOK, map[string]any{"list": []map[string]any{
-				{"id": "someone-elses", "displayName": "someone else"},
-				{"id": name + p.listSuffix, "displayName": name},
-			}})
+			page := []map[string]any{
+				{"id": "someone-elses", "displayName": name, "description": "A person's account"},
+				{"id": name + p.listSuffix, "displayName": name, "description": p.created["description"]},
+			}
+			if !p.failSecondPage {
+				writeJSON(w, http.StatusOK, map[string]any{"list": page})
+				return
+			}
+			if r.URL.Query().Get("offset") != "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "BAD_REQUEST"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"list": page,
+				"pagination": map[string]int{"total": 5, "offset": 0, "limit": 2}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/service-accounts/"):
+			account, ok := p.accounts[strings.TrimPrefix(r.URL.Path, "/service-accounts/")]
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND"})
+				return
+			}
+			writeJSON(w, http.StatusOK, account)
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/service-accounts/"):
 			p.deleted = append(p.deleted, strings.TrimPrefix(r.URL.Path, "/service-accounts/"))
 			w.WriteHeader(http.StatusNoContent)
@@ -10884,15 +10908,19 @@ func TestRedactAccessToken(t *testing.T) {
 
 func TestServiceAccountCleanupDeletesTheAccount(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
-	platform := &serviceAccountPlatform{}
+	platform := &serviceAccountPlatform{accounts: map[string]map[string]any{
+		"syn-sa-1": {"id": "syn-sa-1", "displayName": "syn-sa-1", "description": serviceAccountDescription},
+		"person":   {"id": "person", "displayName": "person", "description": "A person's account"},
+	}}
 	topo := cloudAPIStub(t, platform.handler(t))
 	registry := cleanup.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, RegisterDeleters(registry, topo))
 	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
 	require.NoError(t, cleanup.Install(ctx, registry))
 	require.NoError(t, registerServiceAccount(ctx, "syn-sa-1"))
+	require.NoError(t, registerServiceAccount(ctx, "person"))
 	require.NoError(t, registry.Sweep(ctx))
-	require.Equal(t, []string{"syn-sa-1"}, platform.deleted)
+	require.Equal(t, []string{"syn-sa-1"}, platform.deleted, "only the test's account is deleted")
 }
 
 // planPlatform answers the subscription-plan routes and records what it was sent.
@@ -11284,8 +11312,8 @@ func TestServiceAccountWhoseAnswerNamesNoIdIsFoundByItsName(t *testing.T) {
 	require.ErrorContains(t, err, "names no id")
 	require.NotContains(t, err.Error(), "apsa_leak")
 	name := optionalValue(ctx, keyServiceAccountID)
-	require.ElementsMatch(t, []string{name, name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
-		"the suffixed id the platform gave is registered, not only the name")
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
+		"the test's account is registered under the suffixed id the platform gave, and the guess is dropped")
 
 	// When the account cannot be found, the step says it may be left behind.
 	platform.listSuffix = ""
@@ -11328,4 +11356,56 @@ func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
 	require.Equal(t, 4750*time.Millisecond, floor)
 	require.Equal(t, 8*time.Second, ceiling)
 	require.Less(t, ceiling, 10*time.Second, "an answer after twice the timeout does not count")
+}
+
+func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix, platform.failSecondPage = `{}`, "-x7k2", true
+	err := steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.NotContains(t, err.Error(), "may be left behind", "the account was on the page read before the failure")
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount))
+}
+
+func TestServiceAccountCleanupNeverDeletesAnAccountThatIsNotTheTests(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix = `{}`, "-x7k2"
+	require.Error(t, steps.createServiceAccount(ctx, "ap_service_account"))
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
+		"a guess whose handle another account holds is not left registered")
+
+	// The handle the name gives belongs to a person's account; the test's has the suffix.
+	platform.accounts = map[string]map[string]any{
+		name:           {"id": name, "displayName": name, "description": "A person's account"},
+		name + "-x7k2": {"id": name + "-x7k2", "displayName": name, "description": serviceAccountDescription},
+		"other-run":    {"id": "other-run", "displayName": "someone", "description": serviceAccountDescription},
+	}
+	deleter := serviceAccountDeleter(steps.topo, steps.client)
+	for _, id := range []string{name, "other-run", "gone"} {
+		require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindServiceAccount, ID: id}), id)
+	}
+	require.Empty(t, platform.deleted, "a person's account, an account without a generated name and a missing one are left alone")
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindServiceAccount, ID: name + "-x7k2"}))
+	require.Equal(t, []string{name + "-x7k2"}, platform.deleted, "the test's own account is deleted")
+}
+
+func TestStepListingsAreSentThroughTheFunnel(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{"list": []map[string]any{{"id": "a"}}})
+	}))
+	defer server.Close()
+	_, ctx, _, _ := cloudSteps(t, nil)
+	funnel := httpx.NewFunnel(httpx.NewClient(httpx.Options{}), 0, 0)
+	// No raw client is given, so the page can only have gone through the funnel.
+	items, err := listCollectionPages(ctx, nil, server.URL, "token", "/things", nil, funnel)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, int32(1), calls.Load())
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err, "the funnel published the page")
+	require.Equal(t, http.StatusOK, published.StatusCode)
 }
