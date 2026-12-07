@@ -20,6 +20,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -384,6 +385,13 @@ func TestLLMOpenAIErrors_BackendErrorPassesThroughOnARouteWithNoBodyPolicy(t *te
 // anything the formatter adds is added here.
 func llmRouteBodylessResponse(t *testing.T, requiresBody bool, status, codeDetails string) *extprocv3.CommonResponse {
 	t.Helper()
+	return llmRouteBodylessResponseInFormat(t, requiresBody, status, codeDetails, "")
+}
+
+// llmRouteBodylessResponseInFormat is llmRouteBodylessResponse on a route that names
+// errorFormat as its own error format ("" for none), as a model endpoint does.
+func llmRouteBodylessResponseInFormat(t *testing.T, requiresBody bool, status, codeDetails, errorFormat string) *extprocv3.CommonResponse {
+	t.Helper()
 	k := NewKernel()
 	chainExecutor := executor.NewChainExecutor(nil, nil, noop.NewTracerProvider().Tracer(""))
 	server := NewExternalProcessorServer(k, chainExecutor, config.TracingConfig{}, "", 1<<20, 1<<20, nil,
@@ -397,6 +405,7 @@ func llmRouteBodylessResponse(t *testing.T, requiresBody bool, status, codeDetai
 			{Key: ":method", RawValue: []byte("POST")},
 		}},
 	}, RouteMetadata{APIKind: string(policy.APIKindLlmProvider)})
+	ec.errorFormat = errorFormat
 	ec.responseCodeDetails = codeDetails
 
 	resp, err := ec.processResponseHeaders(context.Background(), &extprocv3.HttpHeaders{
@@ -860,4 +869,126 @@ func TestLLMOpenAIErrors_PolicyBodyOverARouterFailureKeepsTheRouterDescription(t
 	assert.Equal(t, "Try again later", inner["message"], "the policy's text wins")
 	assert.Equal(t, codeUpstreamUnavailable, inner["code"], "the router's code is kept")
 	assert.Equal(t, "server_error", inner["type"], "the router's type is kept")
+}
+
+// ─── LLM routes that name their own error format ─────────────────────────────
+
+// anthropicErrorOf asserts body is the Anthropic error document and returns its error object.
+func anthropicErrorOf(t *testing.T, body []byte) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(body, &doc), "body: %s", body)
+	assert.Equal(t, "error", doc["type"], "an Anthropic error says so at the top: %s", body)
+	inner, ok := doc["error"].(map[string]any)
+	require.True(t, ok, "expected an Anthropic error object, got: %s", body)
+	return inner
+}
+
+// With the option on, a route that names its own error format still follows that format's
+// rules: a bodyless backend error is rendered in it, where a route that names none passes
+// the provider's empty response through (TestLLMOpenAIErrors_BodylessBackendErrorStaysEmpty).
+func TestLLMOpenAIErrors_RouteFormatRendersABodylessBackendError(t *testing.T) {
+	common := llmRouteBodylessResponseInFormat(t, true, "502", codeDetailsViaUpstream, "anthropic")
+	require.NotNil(t, common.GetBodyMutation(), "the route promises its format for every error")
+	inner := anthropicErrorOf(t, common.GetBodyMutation().GetBody())
+	assert.Equal(t, "api_error", inner["type"])
+	assert.NotEmpty(t, inner["message"])
+}
+
+// With the option on, a policy body in another shape on a route that names its own format is
+// rendered over, as that format's rules say, not lifted into the OpenAI envelope.
+func TestLLMOpenAIErrors_RouteFormatRendersOverAPolicyBodyInAnotherShape(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	ec.errorFormat = "anthropic"
+	withRejectedBody(ec, 422)
+
+	execResult := bodyRejection(422)
+	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+
+	formatted := formattedResult(execResult)
+	require.NotNil(t, formatted, "the policy's own body does not stand on this route")
+	inner := anthropicErrorOf(t, formatted)
+	assert.Equal(t, "invalid_request_error", inner["type"])
+	assert.NotEqual(t, "word count violation", inner["message"], "rendered over, not lifted")
+	assert.Nil(t, ec.faultDeclared, "nothing is lifted from the body")
+}
+
+// A body already in the route's format stands, with the option on as off.
+func TestLLMOpenAIErrors_RouteFormatKeepsAPolicyBodyAlreadyInIt(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	ec.errorFormat = "openai"
+	withRejectedBody(ec, 404)
+
+	execResult := bodyRejection(404)
+	inFormat := []byte(`{"error":{"message":"model gpt-9 not found","type":"invalid_request_error","param":"model","code":"model_not_found"}}`)
+	mods := execResult.Results[0].Action.(policy.DownstreamResponseModifications)
+	mods.Body = inFormat
+	execResult.Results[0].Action = mods
+
+	assert.False(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+	assert.Nil(t, formattedResult(execResult), "no envelope replaces it")
+}
+
+// The engine's own rejections of a body it cannot decode reach a route that names its own
+// error format in that format, whether or not the OpenAI option is on: the route promises every
+// gateway error in its format. Before, they kept the engine's plain JSON body.
+func TestLLMOpenAIErrors_RouteFormatRendersEngineBodyRejections(t *testing.T) {
+	unsupported := func(ec *PolicyExecutionContext) *extprocv3.ProcessingResponse {
+		return ec.rejectUnsupportedEncoding(context.Background(), []string{"zstd"}, "request_body",
+			typev3.StatusCode_UnsupportedMediaType, http.StatusUnsupportedMediaType, "Unsupported Media Type")
+	}
+	undecodable := func(ec *PolicyExecutionContext) *extprocv3.ProcessingResponse {
+		return ec.rejectUndecodableBody(context.Background(), errors.New("gzip: invalid header"), "response_body",
+			typev3.StatusCode_BadGateway, http.StatusBadGateway, "Bad Gateway")
+	}
+	offCtx := func(t *testing.T) *PolicyExecutionContext {
+		ec := faultExecCtx(t, nil, nil)
+		ec.sharedCtx.APIKind = policy.APIKindLlmProxy
+		return ec
+	}
+	for option, newCtx := range map[string]func(*testing.T) *PolicyExecutionContext{
+		"option on":  func(t *testing.T) *PolicyExecutionContext { return llmCtx(t, nil, nil) },
+		"option off": offCtx,
+	} {
+		for name, tc := range map[string]struct {
+			reject   func(*PolicyExecutionContext) *extprocv3.ProcessingResponse
+			message  string
+			wantType string
+		}{
+			"unsupported encoding": {unsupported, "Unsupported Media Type", "invalid_request_error"},
+			"undecodable body":     {undecodable, "Bad Gateway", "api_error"},
+		} {
+			ec := newCtx(t)
+			ec.errorFormat = "anthropic"
+			imm := tc.reject(ec).GetImmediateResponse()
+			inner := anthropicErrorOf(t, imm.GetBody())
+			assert.Equal(t, tc.message, inner["message"], "%s, %s", option, name)
+			assert.Equal(t, tc.wantType, inner["type"], "%s, %s", option, name)
+			assert.Equal(t, immediateHeader(imm, "x-error-id"), inner["error_id"],
+				"%s, %s: the correlation id is kept", option, name)
+		}
+	}
+}
+
+// A reply Envoy answers itself on a matched LLM route (direct_response) is the gateway's own,
+// so on a route with no body-reading policy it is buffered and replaced like a router failure.
+func TestLLMOpenAIErrors_DirectResponseIsFormattedOnARouteWithNoBodyPolicy(t *testing.T) {
+	ec := llmRouteNoBodyPolicy(t, true, "404", codeDetailsDirectResponse)
+	assert.Equal(t, extprocconfigv3.ProcessingMode_BUFFERED, ec.getModeOverride().GetResponseBodyMode(),
+		"the direct reply's body has to come back to the engine to be replaced")
+
+	resp, err := ec.processResponseBody(context.Background(), &extprocv3.HttpBody{
+		Body: []byte("not found"), EndOfStream: true,
+	})
+	require.NoError(t, err)
+	mutation := resp.GetResponseBody().GetResponse().GetBodyMutation().GetBody()
+	require.NotNil(t, mutation, "the direct reply's text is replaced")
+	inner := openAIErrorOf(t, mutation)
+	assert.Equal(t, "No API matched the request.", inner["message"])
+	assert.Equal(t, codeNoRoute, inner["code"])
+	assert.Equal(t, "invalid_request_error", inner["type"])
+
+	off := llmRouteNoBodyPolicy(t, false, "404", codeDetailsDirectResponse)
+	assert.Equal(t, extprocconfigv3.ProcessingMode_NONE, off.getModeOverride().GetResponseBodyMode(),
+		"with the option off nothing about the route changes")
 }

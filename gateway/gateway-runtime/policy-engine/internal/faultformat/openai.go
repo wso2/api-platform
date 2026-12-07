@@ -120,17 +120,10 @@ func legacyAssessments(raw json.RawMessage) map[string]any {
 	return map[string]any{"details": value}
 }
 
-// isOpenAIBody reports whether a body is already the OpenAI envelope.
+// isOpenAIBody reports whether a body is already the OpenAI envelope. Members are matched by
+// their exact names, as an SDK reads them: see InRouteFormat.
 func isOpenAIBody(body []byte) bool {
-	var envelope struct {
-		Error *struct {
-			Message *string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return false
-	}
-	return envelope.Error != nil && envelope.Error.Message != nil
+	return InRouteFormat(string(ShapeOpenAI), body)
 }
 
 // maxLegacyMessageBytes caps a message lifted from a plain-text body.

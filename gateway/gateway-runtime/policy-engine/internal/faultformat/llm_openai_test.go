@@ -252,6 +252,17 @@ func TestOpenAIPolicyBodyFault_KeepsAnAlreadyOpenAIBody(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// Only the exact member names count: an SDK cannot read `Error.Message`, so such a body is
+// reshaped rather than kept.
+func TestOpenAIPolicyBodyFault_ReshapesAnEnvelopeWithTheWrongCase(t *testing.T) {
+	fault, ok := OpenAIPolicyBodyFault([]byte(`{"Error":{"Message":"model not allowed"}}`))
+	assert.True(t, ok)
+	assert.Empty(t, fault.Message, "no readable member to lift either")
+
+	_, ok = OpenAIPolicyBodyFault([]byte(`{"error":{"MESSAGE":"model not allowed"}}`))
+	assert.True(t, ok)
+}
+
 // The body every shipped guardrail writes, exactly as word-count-guardrail v1.0.2 sends it.
 const legacyWordCountBody = `{"message":{"action":"GUARDRAIL_INTERVENED",` +
 	`"actionReason":"Violation of applied word count constraints detected",` +
