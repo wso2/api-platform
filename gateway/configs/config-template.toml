@@ -1015,7 +1015,8 @@ max_body_bytes = 16777216
 # =============================================================================
 # Budget spend and AI cost are counted in the shared counters ([counters]). Their totals
 # go to the control plane about every second, and in full on every (re)connect; it keeps
-# the highest total of each source and adds the sources up. With Redis the totals are kept
+# the highest total, so the gateways of one organization must use the same Redis.
+# With Redis the totals are kept
 # there; without it only in the gateway-controller's memory, so a crash loses what was not
 # sent. Without a control plane token, nothing is sent.
 [ai_cost_management.tracking]
@@ -1056,8 +1057,8 @@ interval = "1s"
 [counters.redis]
 # Without Redis the counters live in the gateway-controller's memory: shared only by its
 # own policy engines and lost on restart. With Redis (or Valkey) every gateway sharing it
-# sees the same totals; keep persistence on and eviction off. Policy engines and
-# gateway-controllers both connect. Give each organization its own key_prefix, or the same
+# sees the same totals, and all gateways of one organization must use the same one; keep
+# persistence on and eviction off. Policy engines and gateway-controllers both connect. Give each organization its own key_prefix, or the same
 # budget key adds up across them; the braces keep every key in one Redis Cluster slot.
 enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
 address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
