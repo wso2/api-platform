@@ -487,3 +487,41 @@ Feature: Global backend management
     Then the response should be successful
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 200
+
+  # The API's context with nothing after it is a request for the Backend's root. With no base path
+  # to put in front of it, the Backend receives /, and the query string the client sent.
+  @GWBE-012
+  Scenario Outline: A root request keeps its query string on its way to a Backend with no base path, chosen by <chosen by>
+    Given I generate a unique resource name from "ep-root" and store it as "backendName"
+    And I generate a unique value from "backend-root-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-root" and store it as "apiContext"
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.endpoints | [{"url":"http://testbench:3000"}] |
+    Then the response status code should be 201
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion} |
+      | name             | ${CTX:apiName}            |
+      | spec.displayName | ${CTX:apiName}            |
+      | spec.version     | v1.0                      |
+      | spec.context     | ${CTX:apiContext}         |
+      | spec.upstream    | <upstream>                |
+      | spec.operations  | <operations>              |
+    Then the response should be successful
+
+    When I set header "x-backend" to "${CTX:backendName}"
+    And I send a "GET" request to "${CTX:apiContext}?limit=10" until status 200
+    Then the JSON response field "path" should be "/"
+    And the JSON response field "query" should be "limit=10"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
+    Examples:
+      | chosen by         | upstream                                         | operations |
+      | upstream.main.ref | {"main":{"ref":"${CTX:backendName}"}}            | [{"method":"GET","path":"/"}] |
+      | targetUpstream    | {"main":{"url":"http://testbench:3000/default"}} | [{"method":"GET","path":"/","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendName}"}}]}] |
+      | backendExpression | {"main":{"url":"http://testbench:3000/default"}} | [{"method":"GET","path":"/","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"backendExpression":"request.Headers['x-backend'][0]","availableBackends":["${CTX:backendName}"]}}]}] |
