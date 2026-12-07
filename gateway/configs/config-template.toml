@@ -435,6 +435,29 @@ max_idle_conns = 2
 conn_max_lifetime = "30m"
 conn_max_idle_time = "5m"
 
+# No external resolver is configured by default. Add a resolver for core gateway
+# management API artifacts that use {{ secret "kv://<resolver>/<path>[?version=N][#field]" }}.
+# The gateway reads KV v2 at render time and stores the reference. The field defaults
+# to "value". Use a scoped read token and an active or forwarding endpoint over HTTPS.
+[controller.vault]
+# Maximum startup window for external secret reads and recovery. When it expires,
+# affected artifacts are held back and retried in the background. Zero disables
+# startup retries and still allows the initial reads.
+startup_wait = "60s"
+
+# [[controller.vault.resolvers]]
+# name = "customer"
+# type = "openbao"
+# address = "https://openbao.example:8200"
+# mount = "secret"
+# namespace = ""
+# ca_file = ""
+# tls_skip_verify = false
+# request_timeout = "10s"
+#
+# [controller.vault.resolvers.auth]
+# token_file = "/var/run/secrets/openbao/token"
+
 # =============================================================================
 # ROUTER CONFIGURATION
 # =============================================================================

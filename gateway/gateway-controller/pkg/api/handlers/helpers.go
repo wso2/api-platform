@@ -31,6 +31,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
@@ -72,10 +73,21 @@ func intPtr(i int) *int {
 }
 
 // mapRenderError checks whether err wraps a *templateengine.RenderError and, if so,
-// writes a 400 response with a user-friendly message and returns true.
+// writes a 400 response with a user-friendly message and returns true. A secret
+// store outage is not a problem with the request: it gets a 503 with
+// Retry-After so the client retries instead of changing the artifact.
 // operation is used for metrics labelling (e.g. "create", "update").
 // Returns false when err is not a RenderError, allowing the caller to proceed.
 func mapRenderError(w http.ResponseWriter, operation string, err error) bool {
+	if errors.Is(err, vault.ErrUnavailable) {
+		metrics.ValidationErrorsTotal.WithLabelValues(operation, "secret_store_unavailable").Inc()
+		w.Header().Set("Retry-After", "10")
+		httputil.WriteJSON(w, http.StatusServiceUnavailable, api.ErrorResponse{
+			Status:  "error",
+			Message: "A secret store the configuration references is temporarily unavailable. Retry the request later.",
+		})
+		return true
+	}
 	var renderErr *templateengine.RenderError
 	if !errors.As(err, &renderErr) {
 		return false

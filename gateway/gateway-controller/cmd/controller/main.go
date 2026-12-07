@@ -43,7 +43,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	"github.com/wso2/api-platform/httpkit/httpclient"
@@ -359,8 +359,14 @@ func main() {
 		secretsService = secrets.NewSecretsService(db, encryptionProviderManager, log)
 	}
 	log.Info("Loaded encryption providers")
-	// Keep rendering and validating stored artifacts even with encryption disabled.
-	var secretVault vault.Vault = vault.NewDBAdapter(secretsService)
+
+	// The vault resolves every {{ secret "..." }} placeholder: plain handles from the
+	// encrypted database (as before) and kv:// references from configured resolvers.
+	secretVault, err := vaultsetup.Build(cfg.Controller.Vault, secretsService, log)
+	if err != nil {
+		log.Error("Failed to initialize the gateway secret vault", slog.Any("error", err))
+		os.Exit(1)
+	}
 
 	// Load policy definitions from files before any startup hydration or policy derivation.
 	policyLoader := utils.NewPolicyLoader(log)
@@ -534,11 +540,64 @@ func main() {
 	// the initial snapshots below cover all of them.
 	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
-	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretVault, transformerRegistry,
+	// An artifact whose kv:// secret is gone or no longer readable is held out
+	// of memory, with no wait and no retry: the control plane's sync replaces
+	// it with a current revision once the controller connects.
+	holdBack := func(c *models.StoredConfig) {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
+	}
+	startupWait := cfg.Controller.Vault.StartupWait
+	startupDeadline := time.Now().Add(startupWait)
+	startupSecretCtx := context.Background()
+	var cancelStartupSecrets context.CancelFunc
+	if startupWait > 0 && len(cfg.Controller.Vault.Resolvers) > 0 {
+		startupSecretCtx, cancelStartupSecrets = context.WithDeadline(startupSecretCtx, startupDeadline)
+		defer cancelStartupSecrets()
+	}
+	startupResolver := startupSecretResolver{ctx: startupSecretCtx, vault: secretVault}
+	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, startupResolver, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
-		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), log); err != nil {
+		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
+	if err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
+	}
+	// Before serving xDS, give an unavailable secret store controller.vault.startup_wait
+	// to recover, so a router still holding the deferred routes keeps them meanwhile.
+	deferredWait := &deferredStartupWait{
+		wait:  time.Until(startupDeadline),
+		stop:  quit,
+		log:   log,
+		now:   time.Now,
+		after: time.After,
+		retry: func(configs []*models.StoredConfig) ([]*models.StoredConfig, error) {
+			var still []*models.StoredConfig
+			_, err := loadRuntimeConfigs(configs, runtimeStore, startupResolver, transformerRegistry, log,
+				cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
+				utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log),
+				func(c *models.StoredConfig) { still = append(still, c) }, holdBack)
+			return still, err
+		},
+	}
+	deferredConfigs, err = deferredWait.run(deferredConfigs)
+	if cancelStartupSecrets != nil {
+		cancelStartupSecrets()
+	}
+	if err != nil {
+		if !errors.Is(err, errStartupInterrupted) {
+			log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
+		}
+		os.Exit(endStartupWithoutDatabase(err, controllerAdminServer, cfg.Controller.Server.ShutdownTimeout, log, db))
+	}
+	// An artifact whose secrets could not be read is held out of memory, so the
+	// first snapshot gives it no route, and the event listener applies it once
+	// the secret store recovers. The stored row is untouched.
+	for _, c := range deferredConfigs {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back deferred artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
 	}
 
 	// Generate initial xDS snapshot
@@ -775,6 +834,7 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info("EventListener started for multi-replica sync")
+	evtListener.RetryDeferred(deferredConfigs)
 
 	// Initialize API server with the configured validator and API key manager
 	apiServer, err := handlers.NewAPIServer(

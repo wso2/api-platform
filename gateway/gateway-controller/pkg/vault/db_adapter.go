@@ -18,11 +18,7 @@
 
 package vault
 
-import (
-	"errors"
-
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/secrets"
-)
+import "errors"
 
 var errStoreNotConfigured = errors.New("the gateway's local secret store is not configured")
 
@@ -34,11 +30,11 @@ type Vault interface {
 
 // DBAdapter uses the gateway's existing encrypted secret service.
 type DBAdapter struct {
-	store *secrets.SecretService
+	store Vault
 }
 
 // NewDBAdapter wraps the secret service, which may be nil when encryption is disabled.
-func NewDBAdapter(store *secrets.SecretService) *DBAdapter {
+func NewDBAdapter(store Vault) *DBAdapter {
 	return &DBAdapter{store: store}
 }
 
