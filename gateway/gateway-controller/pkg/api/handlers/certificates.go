@@ -567,21 +567,15 @@ func (s *APIServer) DeleteCertificate(w http.ResponseWriter, r *http.Request, id
 			}
 		}
 		if usage == models.CertificateUsageUpstream {
-			if errResp, statusCode, blocked := s.checkUpstreamCertificateDeletable(preDeleteCert); blocked {
-				httputil.WriteJSON(w, statusCode, errResp)
-				return
-			}
-			if errResp, statusCode, blocked := s.checkBackendCertificateReferences(preDeleteCert.Name, false); blocked {
+			errResp, statusCode, blocked := s.checkUpstreamCertificateDeletable(preDeleteCert)
+			if errResp, statusCode, blocked = s.certificateDeleteConflict(preDeleteCert.Name, false, errResp, statusCode, blocked); blocked {
 				httputil.WriteJSON(w, statusCode, errResp)
 				return
 			}
 		}
 		if usage == models.CertificateUsageIdentity {
-			if errResp, statusCode, blocked := s.checkGatewayIdentityDeletable(preDeleteCert); blocked {
-				httputil.WriteJSON(w, statusCode, errResp)
-				return
-			}
-			if errResp, statusCode, blocked := s.checkBackendCertificateReferences(preDeleteCert.Name, true); blocked {
+			errResp, statusCode, blocked := s.checkGatewayIdentityDeletable(preDeleteCert)
+			if errResp, statusCode, blocked = s.certificateDeleteConflict(preDeleteCert.Name, true, errResp, statusCode, blocked); blocked {
 				httputil.WriteJSON(w, statusCode, errResp)
 				return
 			}

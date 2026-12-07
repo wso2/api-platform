@@ -68,8 +68,20 @@ func (e *ValidationError) Unwrap() error { return ErrValidation }
 
 // Reference is one deployed API that names a Backend as a fixed target.
 type Reference struct {
+	// Kind is the API's kind: RestApi, or a kind deployed as a REST API (see deployedAsRestAPI).
+	Kind      string
 	APIHandle string
+	// FieldPath is the field that names the Backend. It is set for a RestApi only: the REST API
+	// another kind is deployed as doesn't share that kind's field paths.
 	FieldPath string
+}
+
+// label names the API in a message: its handle, with its kind unless it is a RestApi.
+func (r Reference) label() string {
+	if r.Kind == "" || r.Kind == models.KindRestApi {
+		return r.APIHandle
+	}
+	return fmt.Sprintf("%s (%s)", r.APIHandle, r.Kind)
 }
 
 // InUseError is a delete refused because deployed APIs name the Backend as a fixed target: their
@@ -83,9 +95,9 @@ func (e *InUseError) Error() string {
 	handles := make([]string, 0, len(e.References))
 	seen := map[string]bool{}
 	for _, ref := range e.References {
-		if !seen[ref.APIHandle] {
-			seen[ref.APIHandle] = true
-			handles = append(handles, ref.APIHandle)
+		if label := ref.label(); !seen[label] {
+			seen[label] = true
+			handles = append(handles, label)
 		}
 	}
 	return fmt.Sprintf("Backend '%s' is the fixed target of deployed APIs: %s", e.Name, strings.Join(handles, ", "))
@@ -98,8 +110,17 @@ type EventPublisher interface {
 	PublishEvent(gatewayID string, event eventhub.Event) error
 }
 
-// DeployedRestAPIs returns every deployed RestApi configuration.
+// DeployedRestAPIs returns every deployed configuration that routes as a REST API, each with its
+// Configuration in that REST API form.
 type DeployedRestAPIs func() ([]*models.StoredConfig, error)
+
+// HydrateRestAPI puts a stored configuration of another kind into the REST API form it is
+// deployed as, in its Configuration.
+type HydrateRestAPI func(*models.StoredConfig) error
+
+// deployedAsRestAPI lists the kinds the delete guard checks: a RestApi, and every kind the gateway
+// deploys through the REST API transformer, which routes them to Backends the same way.
+var deployedAsRestAPI = []string{models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy}
 
 // Service implements the Backend resource: validation, persistence, the in-use guard on delete,
 // and propagation to this replica (immediately) and to the others (through the event hub).
@@ -368,11 +389,18 @@ func (s *Service) References(name string) ([]Reference, error) {
 		if !ok || definesUpstream(restCfg.Spec.UpstreamDefinitions, name) {
 			continue
 		}
-		refs = append(refs, upstreamRefs(cfg.Handle, restCfg.Spec, name)...)
-		refs = append(refs, s.policyRefs(cfg.Handle, "spec.policies", restCfg.Spec.Policies, name)...)
+		apiRefs := upstreamRefs(cfg.Handle, restCfg.Spec, name)
+		apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, "spec.policies", restCfg.Spec.Policies, name)...)
 		for i, op := range restCfg.Spec.Operations {
-			refs = append(refs, s.policyRefs(cfg.Handle, fmt.Sprintf("spec.operations[%d].policies", i), op.Policies, name)...)
+			apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, fmt.Sprintf("spec.operations[%d].policies", i), op.Policies, name)...)
 		}
+		for i := range apiRefs {
+			apiRefs[i].Kind = cfg.Kind
+			if cfg.Kind != models.KindRestApi {
+				apiRefs[i].FieldPath = ""
+			}
+		}
+		refs = append(refs, apiRefs...)
 	}
 	sort.SliceStable(refs, func(i, j int) bool { return refs[i].APIHandle < refs[j].APIHandle })
 	return refs, nil
@@ -457,26 +485,43 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 	}
 }
 
-// DeployedRestAPIsFrom lists the deployed RestApi configurations the delete guard checks. It
-// reads the database, the source of truth, whenever there is one: an API is written there before
-// any replica applies it, so nothing deployed is missed. The in-memory store converges from the
-// database asynchronously and would still hold an API for a moment after it is deleted, refusing
-// a delete that is safe. The store is read only when the controller runs without a database.
-func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore) DeployedRestAPIs {
+// DeployedRestAPIsFrom lists the deployed configurations the delete guard checks: every RestApi,
+// and every MCP proxy, LLM provider and LLM proxy, which are deployed as REST APIs and can name a
+// Backend the same way. hydrate puts one of those into its REST API form; a configuration that
+// can't be read that way refuses the check, as a failed read does. It reads the database, the
+// source of truth, whenever there is one: an API is written there before any replica applies it,
+// so nothing deployed is missed. The in-memory store converges from the database asynchronously
+// and would still hold an API for a moment after it is deleted, refusing a delete that is safe.
+// The store is read only when the controller runs without a database.
+func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, hydrate HydrateRestAPI) DeployedRestAPIs {
 	return func() ([]*models.StoredConfig, error) {
-		var configs []*models.StoredConfig
-		if db != nil {
-			stored, err := db.GetAllConfigsByKind(models.KindRestApi)
-			if err != nil {
-				return nil, err
+		var deployed []*models.StoredConfig
+		for _, kind := range deployedAsRestAPI {
+			var configs []*models.StoredConfig
+			if db != nil {
+				stored, err := db.GetAllConfigsByKind(kind)
+				if err != nil {
+					return nil, err
+				}
+				configs = stored
+			} else if store != nil {
+				configs = store.GetAllByKind(kind)
 			}
-			configs = stored
-		} else if store != nil {
-			configs = store.GetAllByKind(models.KindRestApi)
-		}
-		deployed := make([]*models.StoredConfig, 0, len(configs))
-		for _, cfg := range configs {
-			if cfg.DesiredState == models.StateDeployed {
+			for _, cfg := range configs {
+				if cfg.DesiredState != models.StateDeployed {
+					continue
+				}
+				if _, ok := cfg.Configuration.(api.RestAPI); !ok {
+					if hydrate == nil {
+						return nil, fmt.Errorf("can't read %s '%s' as a REST API", cfg.Kind, cfg.Handle)
+					}
+					// A copy: the store's own configuration is never changed.
+					hydrated := *cfg
+					if err := hydrate(&hydrated); err != nil {
+						return nil, fmt.Errorf("can't read %s '%s' as a REST API: %w", cfg.Kind, cfg.Handle, err)
+					}
+					cfg = &hydrated
+				}
 				deployed = append(deployed, cfg)
 			}
 		}
