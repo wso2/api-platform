@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud
 Feature: APIP cloud REST API lifecycle
@@ -390,3 +390,20 @@ Feature: APIP cloud REST API lifecycle
     Then the cloud API response status code should be 400
     And the cloud API error code should be "VALIDATION_FAILED"
     And the submitted synthetic REST API should not exist
+
+  # The cloud counterpart of on-premises "The REST API list is filtered by project" (platform-api
+  # artifact management, which carries no scenario ID). The suite's two projects are shared with the
+  # other runners' scenarios, so each list is checked for this scenario's two APIs, read page by
+  # page, and not for its size. The second API goes in the suite's other project.
+  @ID_APIP_BASIC_024 @type:negative
+  Scenario: The REST API list of a project holds that project's APIs and not another project's
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    When I create a synthetic REST API in the APIP test project
+    And I create a synthetic REST API in the other APIP test project
+    Then the REST APIs listed for the APIP test project should contain the synthetic REST API
+    And the REST APIs listed for the APIP test project should not contain the synthetic REST API of the other project
+    And the REST APIs listed for the other APIP test project should contain the synthetic REST API of the other project
+    And the REST APIs listed for the other APIP test project should not contain the synthetic REST API
+    When I list the REST APIs of an APIP project that does not exist
+    Then the cloud API response status code should be 404

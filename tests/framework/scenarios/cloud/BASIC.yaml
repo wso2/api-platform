@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud REST API Lifecycle (BASIC).
 #
@@ -213,3 +213,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_basic.feature
           scenario: "A REST API create over the cloud's request body cap is refused, and one under it is created"
+  - id: ID_APIP_BASIC_024
+    title: "The REST API list of a project holds that project's APIs and not another project's, and a project that does not exist is not found."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "The REST API list is filtered by project", which has
+      # no scenario ID. The projects are shared, so the lists are checked for the scenario's APIs, not
+      # for their size.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_basic.feature
+          scenario: "The REST API list of a project holds that project's APIs and not another project's"
