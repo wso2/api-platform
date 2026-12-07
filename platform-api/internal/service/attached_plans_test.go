@@ -173,3 +173,51 @@ func TestLogAttachedPlanChanges_LogsOnlyWhatChanged(t *testing.T) {
 		}
 	}
 }
+
+// fakeDraftPlans records the plans it is asked to take out of the drafts.
+type fakeDraftPlans struct {
+	calls [][]string
+	err   error
+}
+
+func (f *fakeDraftPlans) RemovePlansFromDrafts(_, _ string, handles []string) (int64, error) {
+	f.calls = append(f.calls, handles)
+	return int64(len(handles)), f.err
+}
+
+// TestRemoveDetachedPlansFromDrafts: only the plans a save detaches are taken out of the drafts, and a
+// failure is logged, not returned.
+func TestRemoveDetachedPlansFromDrafts(t *testing.T) {
+	plans := func(handles ...string) model.AttachedPlans {
+		out := model.AttachedPlans{}
+		for _, h := range handles {
+			out = append(out, model.AttachedPlan{Handle: h})
+		}
+		return out
+	}
+	var logs bytes.Buffer
+	slogger := slog.New(slog.NewTextHandler(&logs, nil))
+
+	f := &fakeDraftPlans{}
+	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold", "silver", "bronze"), plans("silver", "platinum"))
+	if len(f.calls) != 1 || strings.Join(f.calls[0], ",") != "gold,bronze" {
+		t.Fatalf("removed %v, want [gold bronze]", f.calls)
+	}
+
+	// Nothing detached: the drafts aren't touched.
+	f = &fakeDraftPlans{}
+	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold"), plans("gold", "silver"))
+	if len(f.calls) != 0 {
+		t.Fatalf("removed %v, want nothing", f.calls)
+	}
+
+	// A failure is logged.
+	f = &fakeDraftPlans{err: sql.ErrConnDone}
+	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold"), nil)
+	if !strings.Contains(logs.String(), "could not be removed") {
+		t.Fatalf("no warning logged: %s", logs.String())
+	}
+
+	// No remover: nothing happens.
+	removeDetachedPlansFromDrafts(nil, slogger, "org", "api", plans("gold"), nil)
+}

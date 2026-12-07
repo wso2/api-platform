@@ -273,6 +273,10 @@ type PublicationRepository interface {
 	// filled). Returns the saved row with its resolved UUID and audit
 	// timestamps.
 	SaveDraftDetails(pub *model.Publication, plans []model.PublicationSelection, docs []model.PublicationSelection, actor string) (*model.Publication, error)
+	// RemovePlansFromDrafts takes the plans (by handle) out of every publication draft of the
+	// artifact, on every API Portal, when they are detached from it: a draft offers only the plans
+	// attached to its API. The live listings keep them until their next publish.
+	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
 	// PromoteDraftToPublication makes the draft row for (artifactUUID,
 	// apiPortalUUID, orgUUID) live. The uuid of whichever row was first
 	// published for this pairing is the durable "anchor" identity and never

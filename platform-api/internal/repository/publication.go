@@ -748,6 +748,33 @@ func (r *PublicationRepo) deleteMappingsNotIn(tx *sql.Tx, table, column, orgUUID
 	return nil
 }
 
+// RemovePlansFromDrafts takes the plans named by planHandles out of every publication draft of the
+// artifact, on every API Portal: a draft offers only the plans attached to its API. The live listings
+// keep them until they are next published. Returns how many draft selections were removed.
+func (r *PublicationRepo) RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error) {
+	if len(planHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		DELETE FROM api_publication_plan_mappings
+		WHERE organization_uuid = ?
+			AND publication_uuid IN (
+				SELECT uuid FROM api_publications
+				WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1)
+			AND subscription_plan_uuid IN (
+				SELECT uuid FROM subscription_plans
+				WHERE organization_uuid = ? AND handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(planHandles)), ",") + `))`
+	args := []any{orgUUID, orgUUID, artifactUUID, orgUUID}
+	for _, h := range planHandles {
+		args = append(args, h)
+	}
+	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to remove plans from the publication drafts: %w", err)
+	}
+	return result.RowsAffected()
+}
+
 // UnpublishPublication is PromoteDraftToPublication's mirror, called only
 // after PortalPublisher.Unpublish has already succeeded. One transaction:
 //   - No draft exists: the live row (the anchor) is demoted into the draft

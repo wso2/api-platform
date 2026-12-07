@@ -5627,6 +5627,8 @@ type PublicationDraftDetailsInput struct {
 		TechnicalOwner      *string              `json:"technicalOwner,omitempty" yaml:"technicalOwner,omitempty"`
 		TechnicalOwnerEmail *openapi_types.Email `json:"technicalOwnerEmail,omitempty" yaml:"technicalOwnerEmail,omitempty"`
 	} `json:"owners,omitempty" yaml:"owners,omitempty"`
+
+	// SubscriptionPlanIds The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active and not deprecated, unless the live listing already offers it. Otherwise the request gets 400. A plan detached from the API is removed from its drafts on every API Portal.
 	SubscriptionPlanIds *SubscriptionPlanIdList `json:"subscriptionPlanIds,omitempty" yaml:"subscriptionPlanIds,omitempty"`
 	Tags                *[]string               `json:"tags,omitempty" yaml:"tags,omitempty"`
 	Version             string                  `json:"version" yaml:"version"`
@@ -6332,7 +6334,7 @@ type SubscriptionPlanConditionWindow struct {
 // SubscriptionPlanConditionWindowTimeUnit A MONTH is a calendar month.
 type SubscriptionPlanConditionWindowTimeUnit string
 
-// SubscriptionPlanIdList defines model for SubscriptionPlanIdList.
+// SubscriptionPlanIdList The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active and not deprecated, unless the live listing already offers it. Otherwise the request gets 400. A plan detached from the API is removed from its drafts on every API Portal.
 type SubscriptionPlanIdList = []string
 
 // SubscriptionPlanLimit defines model for SubscriptionPlanLimit.

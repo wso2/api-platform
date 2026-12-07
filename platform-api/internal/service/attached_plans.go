@@ -78,6 +78,45 @@ func logAttachedPlanChanges(slogger *slog.Logger, orgUUID, apiID, apiKind, actor
 		"orgId", orgUUID, "apiId", apiID, "apiKind", apiKind, "attached", attached, "detached", detached, "actor", actor)
 }
 
+// draftPlanRemover takes the plans detached from an API out of its publication drafts
+// (repository.PublicationRepository).
+type draftPlanRemover interface {
+	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+}
+
+// removeDetachedPlansFromDrafts takes the plans a save detached from an API out of the API's publication
+// drafts, on every API Portal, so a draft offers only the API's plans. The live listings keep them until
+// their next publish. A failure is logged rather than returned: the API is already saved, and a draft that
+// still names a detached plan is refused nothing by it.
+func removeDetachedPlansFromDrafts(remover draftPlanRemover, slogger *slog.Logger, orgUUID, apiID string, before, after model.AttachedPlans) {
+	if remover == nil {
+		return
+	}
+	now := after.Handles()
+	var detached []string
+	for _, h := range before.Handles() {
+		if !slices.Contains(now, h) {
+			detached = append(detached, h)
+		}
+	}
+	if len(detached) == 0 {
+		return
+	}
+	removed, err := remover.RemovePlansFromDrafts(apiID, orgUUID, detached)
+	if slogger == nil {
+		return
+	}
+	if err != nil {
+		slogger.Warn("Detached subscription plans could not be removed from the API's publication drafts",
+			"orgId", orgUUID, "apiId", apiID, "plans", detached, "error", err)
+		return
+	}
+	if removed > 0 {
+		slogger.Info("Removed detached subscription plans from the API's publication drafts",
+			"orgId", orgUUID, "apiId", apiID, "plans", detached, "removed", removed)
+	}
+}
+
 // annotatePlanRefs fills in each reference's displayName and sourceStatus against the catalog, by the
 // publication rule (see sourceStatus in the publication handler): DELETED when the plan no longer
 // exists (its stored name is kept), DEPRECATED when it was deprecated, UPDATED when it changed after it

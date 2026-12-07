@@ -55,6 +55,14 @@ type APIService struct {
 	slogger              *slog.Logger
 	auditRepo            repository.AuditRepository
 	identity             *IdentityService
+	// draftPlans takes plans detached from an API out of its publication drafts; nil leaves the drafts.
+	draftPlans draftPlanRemover
+}
+
+// SetDraftPlanRemover sets what takes the plans detached from an API out of its publication drafts
+// (the publication repository), so a draft offers only the API's plans.
+func (s *APIService) SetDraftPlanRemover(remover draftPlanRemover) {
+	s.draftPlans = remover
 }
 
 // NewAPIService creates a new API service
@@ -492,6 +500,8 @@ func (s *APIService) UpdateAPI(apiUUID string, req *api.RESTAPI, orgUUID, update
 		return nil, err
 	}
 	logAttachedPlanChanges(s.slogger, orgUUID, apiUUID, "rest", updatedBy,
+		existingAPIModel.Configuration.SubscriptionPlans, updatedAPIModel.Configuration.SubscriptionPlans)
+	removeDetachedPlansFromDrafts(s.draftPlans, s.slogger, orgUUID, apiUUID,
 		existingAPIModel.Configuration.SubscriptionPlans, updatedAPIModel.Configuration.SubscriptionPlans)
 
 	// Best-effort: delete secrets rotated away from on Main/Sandbox auth. Must

@@ -264,3 +264,40 @@ func TestPublish_StopsWhenThePlanStepFails(t *testing.T) {
 		})
 	}
 }
+
+// attachedPlansArtifacts is an artifact repository that reports the plans attached to the API.
+type attachedPlansArtifacts struct {
+	repository.ArtifactRepository
+	attached []string
+	err      error
+}
+
+func (a attachedPlansArtifacts) AttachedPlanHandles(_, _, _ string) ([]string, bool, error) {
+	return a.attached, len(a.attached) > 0, a.err
+}
+
+// TestCheckPlansAttached: a publication offers only the plans attached to the API; an API that lists none
+// offers every active plan.
+func TestCheckPlansAttached(t *testing.T) {
+	check := func(attached, handles []string) error {
+		s := &PublicationService{artifactRepo: attachedPlansArtifacts{attached: attached}}
+		return s.checkPlansAttached("rest-api", "api-uuid", "org", handles)
+	}
+	if err := check([]string{"gold", "silver"}, []string{"gold"}); err != nil {
+		t.Fatalf("an attached plan was refused: %v", err)
+	}
+	err := check([]string{"gold"}, []string{"gold", "bronze", "tin"})
+	if err == nil || !strings.Contains(err.Error(), "not attached to the API: bronze, tin") {
+		t.Fatalf("unattached plans: got %v", err)
+	}
+	if err := check(nil, []string{"bronze"}); err != nil {
+		t.Fatalf("an API that lists no plans refused one: %v", err)
+	}
+	if err := check([]string{"gold"}, nil); err != nil {
+		t.Fatalf("no plans: %v", err)
+	}
+	failing := &PublicationService{artifactRepo: attachedPlansArtifacts{err: errors.New("db down")}}
+	if err := failing.checkPlansAttached("rest-api", "api-uuid", "org", []string{"gold"}); err == nil {
+		t.Fatal("a read failure was ignored")
+	}
+}

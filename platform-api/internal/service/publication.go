@@ -311,6 +311,9 @@ func (s *PublicationService) SaveDraftDetails(apiType, apiId, apiPortalId, orgUU
 	planHandles = dedupe(planHandles)
 	docHandles = dedupe(docHandles)
 
+	if err := s.checkPlansAttached(apiType, artifactUUID, orgUUID, planHandles); err != nil {
+		return nil, err
+	}
 	kept := func() ([]string, error) { return s.livePlanHandles(artifactUUID, portalUUID, orgUUID) }
 	plans, err := s.resolvePlanSelections(planHandles, orgUUID, kept)
 	if err != nil {
@@ -444,6 +447,43 @@ func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, k
 			"subscriptionPlanIds that are not active: " + strings.Join(inactive, ", "))
 	}
 	return plans, nil
+}
+
+// attachedPlansReader reads the plans attached to an artifact (repository.ArtifactRepo). Test doubles of the
+// artifact repository without it skip the check below.
+type attachedPlansReader interface {
+	AttachedPlanHandles(artifactUUID, kind, orgUUID string) (handles []string, listed bool, err error)
+}
+
+// checkPlansAttached refuses a plan the API doesn't have attached (Develop › Usage Plans): a publication, its
+// draft included, offers only the API's plans, also one the live listing already offers. An API that lists no
+// plans offers every active plan, so nothing is refused for it.
+func (s *PublicationService) checkPlansAttached(apiType, artifactUUID, orgUUID string, handles []string) error {
+	if len(handles) == 0 {
+		return nil
+	}
+	reader, ok := s.artifactRepo.(attachedPlansReader)
+	if !ok {
+		return nil
+	}
+	attached, listed, err := reader.AttachedPlanHandles(artifactUUID, apiType, orgUUID)
+	if err != nil {
+		return fmt.Errorf("failed to read the plans attached to the API: %w", err)
+	}
+	if !listed {
+		return nil
+	}
+	var missing []string
+	for _, h := range handles {
+		if !slices.Contains(attached, h) {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) > 0 {
+		return apperror.APIPublicationValidationFailed.New(
+			"subscriptionPlanIds that are not attached to the API: " + strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // resolvePlanSelections resolves each subscription plan handle to a selection
@@ -724,6 +764,9 @@ func (s *PublicationService) Publish(ctx context.Context, apiType, apiId, apiPor
 	if deleted := deletedHandles(draftPlans); len(deleted) > 0 {
 		return nil, false, apperror.APIPublicationValidationFailed.New(
 			"subscriptionPlanIds that were deleted: " + strings.Join(deleted, ", "))
+	}
+	if err := s.checkPlansAttached(apiType, artifactUUID, orgUUID, draft.SubscriptionPlanIds); err != nil {
+		return nil, false, err
 	}
 	kept := func() ([]string, error) { return s.livePlanHandles(artifactUUID, portal.ID, orgUUID) }
 	plans, err := s.activePlansInOrder(draft.SubscriptionPlanIds, orgUUID, kept)
