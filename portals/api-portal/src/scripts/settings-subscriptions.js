@@ -93,7 +93,7 @@
                 : ' title="' + (suspend ? 'Suspend' : 'Resume') + '"')
       + ' aria-label="' + (suspend ? 'Suspend' : 'Resume') + '"><i class="bi ' + (suspend ? 'bi-pause-circle' : 'bi-play-circle') + '"></i></button>';
     var delBtn = s.endsAt ? '' : '<button type="button" class="cfg-icon-btn cfg-icon-btn--danger cfg-sub-delete-btn" data-id="' + id + '"'
-      + ' title="Unsubscribe" aria-label="Unsubscribe"><i class="bi bi-x-circle"></i></button>';
+      + ' title="Unsubscribe" aria-label="Unsubscribe"><i class="bi bi-trash"></i></button>';
     return '<div class="cfg-row-actions">' + planBtn + statusBtn + delBtn + '</div>';
   }
 
