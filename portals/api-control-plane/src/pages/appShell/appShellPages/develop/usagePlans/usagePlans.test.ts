@@ -85,6 +85,30 @@ describe('usage plans helpers', () => {
     ).toEqual([]);
   });
 
+  it('offers v2 for an unlimited plan, and the version every ticked plan needs', () => {
+    const unlimited = { conditions: [] };
+    const region = {
+      conditions: [
+        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+      ],
+    };
+    expect(policiesToAttach([unlimited as never], 'rest', none)).toEqual(['subscription-validation@v2']);
+    // An unlimited plan ticked after one that needs v2 (whose policies were skipped) is offered v2,
+    // not v1, and not the other plan's policies.
+    expect(
+      policiesToAttach([unlimited as never], 'rest', none, [], [region as never, unlimited as never]),
+    ).toEqual(['subscription-validation@v2']);
+    // A plan with request limits ticked next to one that needs v2: v2, and the rate-limit policy
+    // that enforces request limits with v2.
+    expect(
+      policiesToAttach([requests as never], 'rest', none, [], [region as never, requests as never]),
+    ).toEqual(['subscription-validation@v2', 'subscription-request-ratelimit']);
+    // Alone, it still gets v1, which enforces request limits itself.
+    expect(policiesToAttach([requests as never], 'rest', none, [], [requests as never])).toEqual([
+      'subscription-validation',
+    ]);
+  });
+
   it('does not offer a policy that is on some resources only', () => {
     expect(
       policiesToAttach([requests as never], 'rest', {

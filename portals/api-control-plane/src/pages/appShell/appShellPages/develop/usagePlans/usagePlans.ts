@@ -176,9 +176,19 @@ export const policiesToAttach = (
   kind: ApiKind,
   attachment: PolicyAttachment,
   apiPolicies: readonly Policy[] = [],
+  tickedPlans: readonly Pick<SubscriptionPlan, 'conditions'>[] = plans,
 ): string[] => {
   const uncovered = new Set(uncoveredCustomPolicies(plans, kind, apiPolicies));
-  return requiredPolicies(plans, kind, knownKeys(attachment)).filter(
+  const known = knownKeys(attachment);
+  // Which subscription-validation is decided by every ticked plan, not only the ones just ticked: a
+  // plan with no conditions ticked next to one that needs v2 needs v2 as well.
+  const isValidation = (key: string) => parsePolicyKey(key).name === SUBSCRIPTION_VALIDATION;
+  const validation =
+    requiredPolicies(tickedPlans, kind, known).find(isValidation) ?? SUBSCRIPTION_VALIDATION;
+  const forPlans = requiredPolicies(plans, kind, new Set([...known, validation])).filter(
+    (key) => !isValidation(key),
+  );
+  return [validation, ...forPlans].filter(
     (name) =>
       uncovered.has(name) || (!attachment.attached.has(name) && !attachment.partial.has(name)),
   );

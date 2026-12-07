@@ -210,6 +210,41 @@ describe('UsagePlansPanel', () => {
     expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
   });
 
+  it('offers v2 for an unlimited plan, also when it is ticked after a plan whose policies were skipped', async () => {
+    const open = aSubscriptionPlan({ conditions: [], displayName: 'Open', id: 'open' });
+    const regional = aSubscriptionPlan({
+      conditions: [
+        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+      ],
+      displayName: 'Regional',
+      id: 'regional',
+    });
+    server.use(collection('/subscription-plans', [open, regional, gold]));
+    const { user } = renderPanel();
+    const labels = (dialog: HTMLElement) =>
+      within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'));
+
+    await user.click(await boxOf('Regional'));
+    let dialog = await screen.findByRole('dialog');
+    expect(labels(dialog)).toEqual(['subscription-validation v2', 'region-guard v1']);
+    await user.click(within(dialog).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Not v1: the ticked Regional plan needs v2, and Open needs nothing more.
+    await user.click(await boxOf('Open'));
+    dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Open needs these policies, which this API does not have yet.');
+    expect(labels(dialog)).toEqual(['subscription-validation v2']);
+    await user.click(within(dialog).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Gold alone gets v1, which enforces its request limits itself; next to Regional it needs v2,
+    // and with v2 the rate-limit policy for those limits.
+    await user.click(await boxOf('Gold'));
+    dialog = await screen.findByRole('dialog');
+    expect(labels(dialog)).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
+  });
+
   it('keeps the plan ticked but adds no policy when the offer is declined', async () => {
     const { user } = renderPanel();
 

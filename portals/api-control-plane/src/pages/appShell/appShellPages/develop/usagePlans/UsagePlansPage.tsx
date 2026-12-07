@@ -561,7 +561,8 @@ function PlanAttachmentPanel({
     const nameOf = (plans: DisplayablePlan[]) =>
       plans.length === 1 ? plans[0].displayName : intl.formatMessage(messages.selectedPlans);
     if (added.length > 0) {
-      const needed = policiesToAttach(added, kind, attachment, policies);
+      const tickedPlans = next.flatMap((id) => plansById.get(id) ?? []);
+      const needed = policiesToAttach(added, kind, attachment, policies, tickedPlans);
       const move = validationMove(policies, ops, needed);
       if (move && move.kind !== 'move') {
         // subscription-validation is on only some resources, or configured differently on them: the

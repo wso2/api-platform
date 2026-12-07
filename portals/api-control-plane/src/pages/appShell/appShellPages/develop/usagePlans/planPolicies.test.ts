@@ -68,8 +68,9 @@ describe('enforcerOf', () => {
     expect(rows).toEqual([
       { id: 'constructor', partial: false, policy: null, status: 'noPolicy', type: 'custom' },
     ]);
+    // No policy enforces it, so the plan is like an unlimited one: v2, which records its conditions.
     expect(requiredPolicies([{ conditions: [custom('constructor')] }])).toEqual([
-      SUBSCRIPTION_VALIDATION,
+      'subscription-validation@v2',
     ]);
   });
 });
@@ -342,5 +343,25 @@ describe('a custom condition that names its policy', () => {
       conditions: [{ id: 'requests', params: {}, type: 'request-count' }],
     } as never;
     expect(requiredPolicies([requestsOnly], 'rest')).toEqual(['subscription-validation']);
+  });
+
+  it('asks for v2 for unlimited plans, and keeps the version an API already has', () => {
+    const unlimited = { conditions: [] } as never;
+    const requestsOnly = {
+      conditions: [{ id: 'requests', params: {}, type: 'request-count' }],
+    } as never;
+    // A tool-call limit is not counted on a REST API, so the plan is unlimited there.
+    const toolsOnly = {
+      conditions: [{ id: 'tool-calls', params: {}, type: 'tool-call-count' }],
+    } as never;
+    expect(requiredPolicies([unlimited], 'rest')).toEqual(['subscription-validation@v2']);
+    expect(requiredPolicies([{} as never], 'rest')).toEqual(['subscription-validation@v2']);
+    expect(requiredPolicies([toolsOnly], 'rest')).toEqual(['subscription-validation@v2']);
+    // Next to a plan with request limits only, v1 still enforces them.
+    expect(requiredPolicies([unlimited, requestsOnly], 'rest')).toEqual(['subscription-validation']);
+    // An API that has v1 keeps it.
+    expect(requiredPolicies([unlimited], 'rest', new Set([SUBSCRIPTION_VALIDATION]))).toEqual([
+      SUBSCRIPTION_VALIDATION,
+    ]);
   });
 });
