@@ -386,7 +386,7 @@ func TestStartup_ResolvesExistingEncryptedSecretThroughVault(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	const handle = "amp-test-credential-1"
+	const handle = "platform-test-credential-1"
 	const original = "value-before-upgrade"
 	require.NoError(t, secrets.NewSecretsService(db, encryptionManager, logger).UpsertFromPlatform(handle, "Test credential", original))
 	existing, err := db.GetSecret(handle)
@@ -394,7 +394,7 @@ func TestStartup_ResolvesExistingEncryptedSecretThroughVault(t *testing.T) {
 
 	artifact := storedRestAPI("vault-api", "", nil)
 	rest := artifact.Configuration.(api.RestAPI)
-	upstream := `http://backend/{{ secret "amp-test-credential-1" }}`
+	upstream := `http://backend/{{ secret "platform-test-credential-1" }}`
 	rest.Spec.Upstream.Main.Url = &upstream
 	artifact.Configuration, artifact.SourceConfiguration = rest, rest
 	artifact.DisplayName, artifact.Version = "Vault API", "v1.0.0"
@@ -744,13 +744,13 @@ func TestLoadStartupRuntimeConfigs_HoldsBackArtifactsWhoseExternalSecretIsGone(t
 		t.Run(name, func(t *testing.T) {
 			runtimeStore := storage.NewRuntimeConfigStore()
 			secretResolver := &fakeSecretResolver{errors: map[string]error{
-				"kv://amp/amp/org/secret/old": fmt.Errorf("%w: kv://amp/amp/org/secret/old#value", cause),
-				"local-missing":               fmt.Errorf("%w: local-missing", cause),
+				"kv://shared/tenant/org/secret/old": fmt.Errorf("%w: kv://shared/tenant/org/secret/old#value", cause),
+				"local-missing":                     fmt.Errorf("%w: local-missing", cause),
 			}}
 			configs := []*models.StoredConfig{
 				{
 					UUID: "rest-1", Kind: models.KindRestApi, Handle: "rotated", DisplayName: "Rotated", Version: "v1",
-					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://amp/amp/org/secret/old" }}`}},
+					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://shared/tenant/org/secret/old" }}`}},
 				},
 				{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
 			}
