@@ -27,6 +27,12 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
+// Policies see the engine's own check through BackendInfo.AllowsHost, so a policy that checks a
+// templated Backend's host before naming it decides exactly as the engine does here.
+func init() {
+	policy.SetBackendHostCheck(templatedHostAllowed)
+}
+
 // compiledHostRules caches each distinct hostname rule compiled once. The rule comes from the
 // gateway's network access control, so there are only ever a few, and they change only when the
 // controller restarts with new settings.
