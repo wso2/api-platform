@@ -85,7 +85,7 @@ After a successful deploy, the identity and trust certificates it names can't be
 
 ## Add a tls block to a global Backend
 
-A gateway-wide `Backend` is a backend defined once for the whole gateway, which an API reaches when its `upstream.main.ref` or `upstream.sandbox.ref` names it, or through the `dynamic-endpoint` policy. It takes the same `tls` block, directly in its `spec`:
+A gateway-wide `Backend` is a backend defined once for the whole gateway, which an API reaches when its `upstream.main.ref` or `upstream.sandbox.ref` names it, or through the `dynamic-endpoint` policy. If the API has its own `upstreamDefinitions` entry with the same name, `ref` and the policy's `targetUpstream` resolve to that entry and its `tls` block, not to the Backend. A Backend takes the same `tls` block, directly in its `spec`:
 
 ```yaml
 apiVersion: gateway.choreolabs.com/v1
