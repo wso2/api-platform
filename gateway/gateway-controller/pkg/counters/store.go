@@ -27,9 +27,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
@@ -65,24 +62,10 @@ type Memory struct {
 	retention time.Duration
 	lastSweep time.Time
 	now       func() time.Time
-	// sources tells the budget counters of this process apart from those of others, as the ID
-	// of a Redis hash does; spent and unpriced requests of one counter share one.
-	sources map[sourceKey]memorySource
 }
 
 type memoryCounter struct {
 	total   float64
-	touched time.Time
-}
-
-// sourceKey is a budget counter without its namespace, as a Redis hash is one for both.
-type sourceKey struct {
-	id     string
-	window int64
-}
-
-type memorySource struct {
-	id      string
 	touched time.Time
 }
 
@@ -96,7 +79,6 @@ func NewMemory(retention time.Duration) *Memory {
 		applied:   map[string]time.Time{},
 		retention: retention,
 		now:       time.Now,
-		sources:   map[sourceKey]memorySource{},
 	}
 }
 
@@ -115,7 +97,6 @@ func (m *Memory) Sync(_ context.Context, source, reportID string, adds []counter
 				c.total += add.Delta
 				c.touched = now
 				m.totals[add.Key] = c
-				m.touchSource(add.Key, now)
 			}
 		}
 	}
@@ -124,29 +105,6 @@ func (m *Memory) Sync(_ context.Context, source, reportID string, adds []counter
 		totals = append(totals, counterproto.Total{Key: key, Total: m.totals[key].total})
 	}
 	return totals, nil
-}
-
-// touchSource gives a budget counter a source when it has none, and notes its use.
-func (m *Memory) touchSource(key counterproto.Key, now time.Time) {
-	if key.Namespace != budgetspend.NamespaceSpend && key.Namespace != budgetspend.NamespaceUnpriced {
-		return
-	}
-	k := sourceKey{key.ID, key.Window}
-	s, ok := m.sources[k]
-	if !ok {
-		s.id = uuid.NewString()
-	}
-	s.touched = now
-	m.sources[k] = s
-}
-
-// SourceOf returns the source of the budget counter key is of: the same for its spent and its
-// unpriced requests, new when the counter is made again after it was forgotten. Empty for a
-// counter nothing was added to, and for any other counter.
-func (m *Memory) SourceOf(key counterproto.Key) string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.sources[sourceKey{key.ID, key.Window}].id
 }
 
 // Totals returns the matching counters.
@@ -179,11 +137,6 @@ func (m *Memory) sweepLocked(now time.Time) {
 	for key, c := range m.totals {
 		if now.Sub(c.touched) > m.retention {
 			delete(m.totals, key)
-		}
-	}
-	for key, s := range m.sources {
-		if now.Sub(s.touched) > m.retention {
-			delete(m.sources, key)
 		}
 	}
 }

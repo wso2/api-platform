@@ -36,10 +36,8 @@ import (
 // Spend is one budget usage's totals in one period.
 type Spend struct {
 	// ID is the usage counter's ID (see common/budgetspend), Window its period's start.
-	ID     string
-	Window int64
-	// Source is the hash's own ID; empty for a hash made before hashes had one.
-	Source   string
+	ID       string
+	Window   int64
 	Spent    float64
 	Unpriced float64
 }
@@ -63,7 +61,7 @@ func (r *Redis) TakeChangedSpend(ctx context.Context) ([]Spend, error) {
 	usages := make([]Spend, 0, len(taken))
 	for _, h := range taken {
 		usages = append(usages, Spend{
-			ID: h.key.ID, Window: h.key.Window, Source: h.fields[sourceField],
+			ID: h.key.ID, Window: h.key.Window,
 			Spent: h.number(spendFieldSpent), Unpriced: h.number(spendFieldUnpriced),
 		})
 	}

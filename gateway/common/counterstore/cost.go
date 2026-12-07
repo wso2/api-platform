@@ -22,17 +22,13 @@ import "context"
 
 // AI cost is sent on as running totals, as budget spend is (spend.go): the list of changed
 // counters says which totals a gateway-controller has yet to send on. A hash holds one
-// month's totals for one combination of cost values, and an ID of its own (sourceField), so
-// the control plane tells apart the totals of two stores, and of one store before and after
-// it lost its data.
+// month's totals for one combination of cost values.
 
 // Cost is the running total of one combination of cost values in one month.
 type Cost struct {
 	// ID is the cost counter's ID (see common/budgetspend), Window its month's start.
-	ID     string
-	Window int64
-	// Source is the hash's own ID.
-	Source           string
+	ID               string
+	Window           int64
 	USD              float64
 	MissingPrice     float64
 	UsageUnavailable float64
@@ -50,7 +46,7 @@ func (r *Redis) TakeChangedCost(ctx context.Context) ([]Cost, error) {
 	costs := make([]Cost, 0, len(taken))
 	for _, h := range taken {
 		costs = append(costs, Cost{
-			ID: h.key.ID, Window: h.key.Window, Source: h.fields[sourceField],
+			ID: h.key.ID, Window: h.key.Window,
 			USD:              h.number(costFieldUSD),
 			MissingPrice:     h.number(costFieldMissingPrice),
 			UsageUnavailable: h.number(costFieldUsageUnavailable),

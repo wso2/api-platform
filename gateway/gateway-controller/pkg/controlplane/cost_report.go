@@ -34,12 +34,11 @@ import (
 
 // AI cost reaches the control plane as running totals over the control-plane WebSocket, as
 // budget spend does (budget_usage.go): {"type":"cost.report","payload":{"rows":[...]}}. A
-// row is what one combination of values reached in one month, as one source counted it:
-// the totals of what policy engines reported to this gateway-controller are kept in its
-// memory (counters.CostStore), those they wrote to Redis themselves are read there
-// (cost_report_store.go). The control plane keeps the higher total of each source and adds
-// the sources up, so a repeated, late or lower row changes nothing and nothing is
-// acknowledged:
+// row is what one combination of values reached in one month: the totals of what policy
+// engines reported to this gateway-controller are kept in its memory (counters.CostStore),
+// those they wrote to Redis themselves are read there (cost_report_store.go). The control
+// plane keeps the higher total, so a repeated, late or lower row changes nothing and nothing
+// is acknowledged:
 //
 //   - Every second the totals that changed are sent, at most 500 rows a message.
 //   - On every (re)connect all totals are sent again, so totals lost with a connection or
@@ -84,7 +83,6 @@ type CostReportPayload struct {
 // CostRow is the total of one combination of values in one month, as counted by Source;
 // empty dimension strings mean unknown. CostKey is the UUIDv5 of the values.
 type CostRow struct {
-	Source                   string `json:"source"`
 	Month                    string `json:"month"`
 	CostKey                  string `json:"costKey"`
 	Project                  string `json:"project"`
@@ -263,8 +261,7 @@ func wireRows(rows []counters.CostRow) []CostRow {
 	out := make([]CostRow, len(rows))
 	for i, r := range rows {
 		out[i] = CostRow{
-			Source: r.Source,
-			Month:  r.Month, CostKey: r.CostKey, Project: r.Project, Agent: r.Agent, APIKey: r.APIKey,
+			Month: r.Month, CostKey: r.CostKey, Project: r.Project, Agent: r.Agent, APIKey: r.APIKey,
 			User: r.User, LLMProvider: r.LLMProvider, Model: r.Model, Environment: r.Environment, Cost: formatMicros(r.Micros),
 			MissingPriceRequests: r.MissingPriceRequests, UsageUnavailableRequests: r.UsageUnavailableRequests,
 		}
