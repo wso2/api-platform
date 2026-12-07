@@ -107,6 +107,9 @@ type startupSecretResolver struct {
 }
 
 func (r startupSecretResolver) Resolve(reference string) (string, error) {
+	if vault.IsExternalRef(reference) && r.ctx.Err() != nil {
+		return "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
+	}
 	return r.vault.Get(r.ctx, reference)
 }
 
@@ -173,14 +176,15 @@ func loadStartupRuntimeConfigs(
 }
 
 // externalRefGone reports whether err is a kv:// reference whose entry no
-// longer exists or that the gateway's identity may no longer read. Local
+// longer exists, cannot be read, or names a resolver no longer configured. Local
 // handles are not covered: a missing local secret still fails as before.
 func externalRefGone(err error) bool {
 	var se *funcs.SecretError
 	if !errors.As(err, &se) || !vault.IsExternalRef(se.Key) {
 		return false
 	}
-	return errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrAccessDenied)
+	return errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrAccessDenied) ||
+		errors.Is(err, vault.ErrResolverNotConfigured)
 }
 
 func loadRuntimeConfigsFromExistingAPIConfigurations(

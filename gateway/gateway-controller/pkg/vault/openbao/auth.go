@@ -26,28 +26,32 @@ import (
 // tokenFileAuth caches the token until OpenBao denies a read. The pointer
 // distinguishes the token used for that read from a concurrent refresh.
 type tokenFileAuth struct {
-	path   string
-	cached atomic.Pointer[string]
+	readToken func() (string, error)
+	cached    atomic.Pointer[string]
 }
 
 func (a *tokenFileAuth) token(ctx context.Context) (*string, error) {
 	for {
-		if tok := a.cached.Load(); tok != nil {
-			return tok, nil
+		cached := a.cached.Load()
+		if cached != nil && *cached != "" {
+			return cached, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		tok, err := readCredentialFile(a.path)
+		tok, err := a.readToken()
 		if err != nil {
 			return nil, err
 		}
-		if a.cached.CompareAndSwap(nil, &tok) {
+		if a.cached.CompareAndSwap(cached, &tok) {
 			return &tok, nil
 		}
 	}
 }
 
 func (a *tokenFileAuth) invalidate(tok *string) {
-	a.cached.CompareAndSwap(tok, nil)
+	// A new empty pointer gives this invalidation its own generation. A
+	// concurrent file read can only publish into the generation it started in.
+	empty := ""
+	a.cached.CompareAndSwap(tok, &empty)
 }
