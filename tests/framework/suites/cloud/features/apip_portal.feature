@@ -4718,6 +4718,41 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response should report:
       | message | CSRF token missing or invalid |
 
+  # The cloud counterpart of on-premises APIP-033's page access, with the consumer for the developer
+  # and the portal administrator for the administrator. A managed portal first tries a silent
+  # sign-in for an anonymous visitor to its catalogue (see the portal's own sign-in scenarios) and to
+  # its settings page; the pages that hold a consumer's own items send the visitor to sign in.
+  @ID_APIP_PORTAL_115 @layer:inherited @type:security
+  Scenario: Portal pages follow sign-in and the administrator role
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    # An anonymous visitor is sent to sign in for the applications, subscriptions and api-keys pages
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/applications" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the portal answer header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/login"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/subscriptions" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the portal answer header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/login"
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api-keys" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the portal answer header "Location" should contain "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/login"
+    # An anonymous visitor to the settings page is sent to sign in, and the redirect never names an undefined view
+    When I request "/api-portal/${CTX:cloudPortalOrg}/settings" from the managed API Portal
+    Then the cloud API response status code should be 302
+    And the portal answer should send the visitor to the identity provider for a silent sign-in
+    And the portal answer header "Location" should not contain "undefined"
+    # The consumer opens their applications but is refused the settings page, which the portal administrator opens
+    Given I sign in to the managed API Portal as the consumer
+    And I sign in to the managed API Portal as the portal administrator
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/applications" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/settings" from the managed API Portal
+    Then the cloud API response status code should be 403
+    And the portal answer should contain "Access denied"
+    When the portal administrator requests "/api-portal/${CTX:cloudPortalOrg}/settings" from the managed API Portal
+    Then the cloud API response status code should be 200
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

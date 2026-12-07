@@ -686,7 +686,22 @@ func (s *Steps) consumerRequestsFromPortalWith(ctx context.Context, path string,
 	if err != nil {
 		return err
 	}
-	path, err = expandCloudValue(ctx, path)
+	return s.requestPortalPage(ctx, browser, path, headers)
+}
+
+// actorRequestsFromPortal GETs a path of the portal with the consumer's or the portal
+// administrator's session and publishes the answer.
+func (s *Steps) actorRequestsFromPortal(ctx context.Context, actor, path string) error {
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return err
+	}
+	return s.requestPortalPage(ctx, browser, path, nil)
+}
+
+// requestPortalPage GETs a path of the portal with a browser's session and publishes the answer.
+func (s *Steps) requestPortalPage(ctx context.Context, browser *portalBrowser, path string, headers map[string]string) error {
+	path, err := expandCloudValue(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -696,7 +711,7 @@ func (s *Steps) consumerRequestsFromPortalWith(ctx context.Context, path string,
 	}
 	target := browser.portal.ResolveReference(ref)
 	if !sameOrigin(target, browser.portal) {
-		return fmt.Errorf("the consumer's request would leave the portal for %s", target.Redacted())
+		return fmt.Errorf("the portal request would leave the portal for %s", target.Redacted())
 	}
 	httpx.ClearPublished(ctx)
 	resp, err := browser.sendWith(ctx, http.MethodGet, target.String(), nil, headers)
@@ -813,6 +828,6 @@ func (s *Steps) registerPortalSignInSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer should be signed in to the managed API Portal$`, s.assertConsumerSignedIn)
 	sc.Step(`^the consumer should not be signed in to the managed API Portal$`, s.assertConsumerNotSignedIn)
 	sc.Step(`^a visitor without the consumer's session should be sent to sign in$`, s.assertVisitorWithoutSessionSentToSignIn)
-	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal$`, s.consumerRequestsFromPortal)
+	sc.Step(`^the (consumer|portal administrator) requests "([^"]*)" from the managed API Portal$`, s.actorRequestsFromPortal)
 	sc.Step(`^I sign out of the managed API Portal$`, s.signOutConsumer)
 }

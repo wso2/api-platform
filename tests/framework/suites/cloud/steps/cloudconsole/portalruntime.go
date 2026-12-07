@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -63,6 +65,7 @@ func (s *Steps) registerPortalRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^the portal answer should send the visitor to the identity provider for a silent sign-in$`, s.assertSilentSignInRedirect)
 	sc.Step(`^the portal answer should carry no "([^"]*)" header$`, s.assertPortalAnswerLacksHeader)
 	sc.Step(`^the portal answer header "([^"]*)" should contain "([^"]*)"$`, s.assertPortalAnswerHeader)
+	sc.Step(`^the portal answer header "([^"]*)" should not contain "([^"]*)"$`, s.assertPortalAnswerHeaderOmits)
 	sc.Step(`^the sign-in of the managed API Portal should (offer|not offer) sign-up$`, s.assertSignUpOffer)
 	sc.Step(`^the managed API Portal should no longer serve$`, s.awaitPortalStopsServing)
 	sc.Step(`^I request a managed API Portal under the handle of the deleted synthetic managed API Portal$`, s.requestPortalUnderDeletedHandle)
@@ -299,14 +302,33 @@ func (s *Steps) assertPortalAnswerLacksHeader(ctx context.Context, header string
 
 // assertPortalAnswerHeader checks a header of the published portal answer contains the text.
 func (s *Steps) assertPortalAnswerHeader(ctx context.Context, header, text string) error {
+	return portalAnswerHeaderHas(ctx, header, text, true)
+}
+
+// assertPortalAnswerHeaderOmits checks that a header of the published answer does not contain text.
+func (s *Steps) assertPortalAnswerHeaderOmits(ctx context.Context, header, text string) error {
+	return portalAnswerHeaderHas(ctx, header, text, false)
+}
+
+// portalAnswerHeaderHas checks whether a header of the published answer contains text, ignoring case.
+func portalAnswerHeaderHas(ctx context.Context, header, text string, want bool) error {
+	text, err := expandCloudValue(ctx, text)
+	if err != nil {
+		return err
+	}
 	resp, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	if got := resp.Headers.Get(header); !strings.Contains(strings.ToLower(got), strings.ToLower(text)) {
-		return fmt.Errorf("the portal answer header %s is %q, want it to contain %q: %s", header, got, text, resp.Describe())
+	got := resp.Headers.Get(header)
+	if strings.Contains(strings.ToLower(got), strings.ToLower(text)) == want {
+		return nil
 	}
-	return nil
+	verdict := "contain"
+	if !want {
+		verdict = "not contain"
+	}
+	return fmt.Errorf("the portal answer header %s is %q, want it to %s %q: %s", header, got, verdict, text, resp.Describe())
 }
 
 // signUpOffered opens the portal's sign-in as a new visitor, takes the sign-up action on its first

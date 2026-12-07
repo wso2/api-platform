@@ -1082,3 +1082,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "A portal session cookie is protected and replaced at sign-in, and a session write without a valid CSRF token is refused"
+  - id: ID_APIP_PORTAL_115
+    title: "An anonymous visitor is sent to sign in for the applications, subscriptions and api-keys pages and for the settings page, whose redirect never names an undefined view; the consumer opens their applications but is refused the settings page, which the portal administrator opens."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-033's page access. Scope and role modes are
+      # deployment configuration that a managed portal fixes, so they are not checked here.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Portal pages follow sign-in and the administrator role"

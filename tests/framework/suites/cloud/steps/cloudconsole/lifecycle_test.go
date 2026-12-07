@@ -12715,3 +12715,35 @@ func TestSessionCookieChecks(t *testing.T) {
 	delete(browser.setCookies, "connect.sid")
 	require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), "set no session cookie")
 }
+
+func TestEachActorRequestsPortalPagesWithTheirOwnSession(t *testing.T) {
+	var cookie string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie = r.Header.Get("Cookie")
+		w.Header().Set("Location", "/api-portal/acme/views/default/login")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	for key, session := range map[string]string{keyPortalBrowser: "consumer", keyPortalAdminBrowser: "admin"} {
+		browser, err := newPortalBrowser(steps.client, portal)
+		require.NoError(t, err)
+		browser.jar.SetCookies(portal, []*http.Cookie{{Name: "connect.sid", Value: session}})
+		local.Set(key, browser)
+	}
+	require.NoError(t, steps.actorRequestsFromPortal(ctx, "portal administrator", "/api-portal/acme/settings"))
+	require.Equal(t, "connect.sid=admin", cookie)
+	require.NoError(t, steps.actorRequestsFromPortal(ctx, "consumer", "/api-portal/acme/settings"))
+	require.Equal(t, "connect.sid=consumer", cookie)
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusForbidden), "the answer is published")
+
+	local.Set("org", "acme")
+	require.NoError(t, steps.assertPortalAnswerHeader(ctx, "Location", "/api-portal/${CTX:org}/views/default/login"), "values are expanded")
+	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Location", "undefined"))
+	require.ErrorContains(t, steps.assertPortalAnswerHeaderOmits(ctx, "Location", "/LOGIN"), "want it to not contain", "case is ignored")
+	require.ErrorContains(t, steps.actorRequestsFromPortal(ctx, "consumer", "https://elsewhere.example.test/x"), "would leave the portal")
+}
