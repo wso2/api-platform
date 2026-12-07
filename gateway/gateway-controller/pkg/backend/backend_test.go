@@ -484,7 +484,23 @@ func TestService_DeleteIsRefusedWhileAnLLMProxysGlobalPolicyNamesTheBackend(t *t
 	f := newFixture(t)
 	_, err := f.svc.Create(yamlReq(tenantA))
 	require.NoError(t, err)
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, nil, saveAssistantProxy(t, f, "tenant-a"))
 
+	_, err = f.svc.Delete("tenant-a", "corr-7")
+	var inUse *InUseError
+	require.True(t, errors.As(err, &inUse), "got %v", err)
+	assert.Equal(t, []Reference{{Kind: models.KindLlmProxy, APIHandle: "assistant-proxy"}}, inUse.References,
+		"the provider names no Backend")
+
+	_, ok := f.store.Get("tenant-a")
+	assert.True(t, ok, "a refused delete changes nothing")
+}
+
+// saveAssistantProxy stores an LLM proxy whose global dynamic-endpoint policy has the given fixed
+// target, with the provider and template it is converted with, as deployment stores them. It
+// returns the conversion startup applies, for the guard to read the proxy through.
+func saveAssistantProxy(t *testing.T, f *fixture, targetUpstream string) HydrateRestAPI {
+	t.Helper()
 	require.NoError(t, f.configs.SaveLLMProviderTemplate(&models.StoredLLMProviderTemplate{
 		UUID:          "0000-template-1-0000-000000000000",
 		Configuration: api.LLMProviderTemplate{Metadata: api.Metadata{Name: "openai"}},
@@ -502,7 +518,7 @@ func TestService_DeleteIsRefusedWhileAnLLMProxysGlobalPolicyNamesTheBackend(t *t
 			},
 		},
 	}))
-	fixed := map[string]interface{}{"targetUpstream": "tenant-a"}
+	fixed := map[string]interface{}{"targetUpstream": targetUpstream}
 	require.NoError(t, f.configs.SaveConfig(&models.StoredConfig{
 		UUID: "0000-proxy-1-0000-000000000000", Kind: models.KindLlmProxy, Handle: "assistant-proxy",
 		DisplayName: "Assistant", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
@@ -519,16 +535,90 @@ func TestService_DeleteIsRefusedWhileAnLLMProxysGlobalPolicyNamesTheBackend(t *t
 	// The policies the gateway image loads: the proxy's conversion adds set-headers of its own.
 	definitions := dynamicEndpointDefinitions()
 	definitions["set-headers|v1.0.0"] = models.PolicyDefinition{Name: "set-headers", Version: "v1.0.0"}
-	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, func(c *models.StoredConfig) error {
+	return func(c *models.StoredConfig) error {
 		return utils.HydrateLLMConfig(c, storage.NewConfigStore(), f.configs, &config.RouterConfig{}, definitions)
-	})
+	}
+}
 
-	_, err = f.svc.Delete("tenant-a", "corr-7")
+// secretsOf resolves secrets by handle, as the gateway's secret store does.
+type secretsOf map[string]string
+
+func (s secretsOf) Resolve(handle string) (string, error) {
+	if value, ok := s[handle]; ok {
+		return value, nil
+	}
+	return "", fmt.Errorf("no secret named %s", handle)
+}
+
+// saveRestAPI stores a deployed RestApi as deployment stores it: as written, its templates unrendered.
+func saveRestAPI(t *testing.T, f *fixture, uuid, handle string, edit func(*api.APIConfigData)) {
+	t.Helper()
+	spec := api.APIConfigData{DisplayName: handle, Version: "v1.0", Context: "/" + handle,
+		Operations: []api.Operation{{Method: api.Ptr(api.OperationMethodGET), Path: api.Ptr("/items")}}}
+	spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://orders:8080")}
+	edit(&spec)
+	restAPI := api.RestAPI{ApiVersion: api.RestAPIApiVersionGatewayApiPlatformWso2Comv1, Kind: api.RestAPIKindRestApi,
+		Metadata: api.Metadata{Name: handle}, Spec: spec}
+	require.NoError(t, f.configs.SaveConfig(&models.StoredConfig{
+		UUID: uuid, Kind: models.KindRestApi, Handle: handle, DisplayName: handle, Version: "v1.0",
+		DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		SourceConfiguration: restAPI, Configuration: restAPI,
+	}))
+}
+
+// The database keeps an API as written, its templates unrendered, and the gateway routes by what
+// they render to. An API whose upstream or fixed target renders to the Backend's name holds it, as
+// a literal reference does, whatever kind it is; one that renders to another name doesn't.
+func TestService_DeleteIsRefusedWhileATemplatedReferenceRendersToTheBackend(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	_, err = f.svc.Create(yamlReq(strings.Replace(tenantA, "name: tenant-a", "name: tenant-c", 1)))
+	require.NoError(t, err)
+
+	saveRestAPI(t, f, "0000-orders-1-0000-000000000000", "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr(`{{ secret "orders-backend" }}`)}
+	})
+	fixed := map[string]interface{}{"targetUpstream": `{{ secret "orders-backend" }}`}
+	saveRestAPI(t, f, "0000-catalog-1-0000-000000000000", "catalog-api", func(spec *api.APIConfigData) {
+		spec.Operations[0].Policies = &[]api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &fixed}}
+	})
+	saveRestAPI(t, f, "0000-billing-1-0000-000000000000", "billing-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr(`{{ secret "billing-backend" }}`)}
+	})
+	hydrate := saveAssistantProxy(t, f, `{{ secret "orders-backend" }}`)
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil,
+		secretsOf{"orders-backend": "tenant-a", "billing-backend": "tenant-b"}, hydrate)
+
+	_, err = f.svc.Delete("tenant-a", "corr-8")
 	var inUse *InUseError
 	require.True(t, errors.As(err, &inUse), "got %v", err)
-	assert.Equal(t, []Reference{{Kind: models.KindLlmProxy, APIHandle: "assistant-proxy"}}, inUse.References,
-		"the provider names no Backend")
+	assert.ElementsMatch(t, []Reference{
+		{Kind: models.KindRestApi, APIHandle: "orders-api", FieldPath: "spec.upstream.main.ref"},
+		{Kind: models.KindRestApi, APIHandle: "catalog-api", FieldPath: "spec.operations[0].policies[0].params.targetUpstream"},
+		{Kind: models.KindLlmProxy, APIHandle: "assistant-proxy"},
+	}, inUse.References, "billing-api renders to tenant-b")
+	_, ok := f.store.Get("tenant-a")
+	assert.True(t, ok, "a refused delete changes nothing")
 
+	_, err = f.svc.Delete("tenant-c", "corr-9")
+	assert.NoError(t, err, "no deployed API renders to tenant-c")
+}
+
+// An API whose templates can't be rendered can't be checked, so the delete is refused, naming it.
+func TestService_DeleteIsRefusedWhileADeployedAPIsTemplatesCantBeRendered(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	saveRestAPI(t, f, "0000-orders-1-0000-000000000000", "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr(`{{ secret "orders-backend" }}`)}
+	})
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, secretsOf{}, nil)
+
+	_, err = f.svc.Delete("tenant-a", "corr-10")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrInUse)
+	assert.ErrorContains(t, err, "RestApi 'orders-api'")
 	_, ok := f.store.Get("tenant-a")
 	assert.True(t, ok, "a refused delete changes nothing")
 }
@@ -553,7 +643,7 @@ func TestDeployedRestAPIsFrom_ReadsEveryKindDeployedAsARestAPI(t *testing.T) {
 		c.Configuration = api.RestAPI{}
 		return nil
 	}
-	got, err := DeployedRestAPIsFrom(nil, store, hydrate)()
+	got, err := DeployedRestAPIsFrom(nil, store, nil, hydrate)()
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	assert.Equal(t, []string{"Mcp/weather-mcp"}, hydrated, "a RestApi is already in that form")
@@ -565,9 +655,9 @@ func TestDeployedRestAPIsFrom_ReadsEveryKindDeployedAsARestAPI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, stored.Configuration, "the store's own configuration is not changed")
 
-	_, err = DeployedRestAPIsFrom(nil, store, func(*models.StoredConfig) error { return errors.New("no template") })()
+	_, err = DeployedRestAPIsFrom(nil, store, nil, func(*models.StoredConfig) error { return errors.New("no template") })()
 	assert.ErrorContains(t, err, "weather-mcp")
-	_, err = DeployedRestAPIsFrom(nil, store, nil)()
+	_, err = DeployedRestAPIsFrom(nil, store, nil, nil)()
 	assert.Error(t, err, "without a way to convert it, the check can't run")
 }
 
@@ -704,11 +794,11 @@ func TestDeployedRestAPIsFrom_ReadsTheDatabaseWhenThereIsOne(t *testing.T) {
 	store := storage.NewConfigStore()
 	require.NoError(t, store.Add(stale))
 
-	withDB, err := DeployedRestAPIsFrom(db, store, nil)()
+	withDB, err := DeployedRestAPIsFrom(db, store, nil, nil)()
 	require.NoError(t, err)
 	assert.Empty(t, withDB, "a deleted API still in memory must not block the delete")
 
-	storeOnly, err := DeployedRestAPIsFrom(nil, store, nil)()
+	storeOnly, err := DeployedRestAPIsFrom(nil, store, nil, nil)()
 	require.NoError(t, err)
 	require.Len(t, storeOnly, 1)
 	assert.Equal(t, "deleted-api", storeOnly[0].Handle)

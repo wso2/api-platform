@@ -35,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
@@ -111,7 +112,7 @@ type EventPublisher interface {
 }
 
 // DeployedRestAPIs returns every deployed configuration that routes as a REST API, each with its
-// Configuration in that REST API form.
+// Configuration in that REST API form, rendered as the gateway routes it.
 type DeployedRestAPIs func() ([]*models.StoredConfig, error)
 
 // HydrateRestAPI puts a stored configuration of another kind into the REST API form it is
@@ -493,7 +494,12 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 // so nothing deployed is missed. The in-memory store converges from the database asynchronously
 // and would still hold an API for a moment after it is deleted, refusing a delete that is safe.
 // The store is read only when the controller runs without a database.
-func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, hydrate HydrateRestAPI) DeployedRestAPIs {
+//
+// The database keeps an API's templates ({{ env "..." }}, {{ secret "..." }}) as written, and the
+// gateway routes by what they render to, so each configuration is rendered with secrets, as
+// deployment and every replica render it, before its references are read. One that can't be
+// rendered refuses the check too.
+func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secrets funcs.SecretResolver, hydrate HydrateRestAPI) DeployedRestAPIs {
 	return func() ([]*models.StoredConfig, error) {
 		var deployed []*models.StoredConfig
 		for _, kind := range deployedAsRestAPI {
@@ -511,18 +517,20 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, hydrat
 				if cfg.DesiredState != models.StateDeployed {
 					continue
 				}
-				if _, ok := cfg.Configuration.(api.RestAPI); !ok {
+				// A copy: the store's own configuration is never changed.
+				read := *cfg
+				if _, ok := read.Configuration.(api.RestAPI); !ok {
 					if hydrate == nil {
 						return nil, fmt.Errorf("can't read %s '%s' as a REST API", cfg.Kind, cfg.Handle)
 					}
-					// A copy: the store's own configuration is never changed.
-					hydrated := *cfg
-					if err := hydrate(&hydrated); err != nil {
+					if err := hydrate(&read); err != nil {
 						return nil, fmt.Errorf("can't read %s '%s' as a REST API: %w", cfg.Kind, cfg.Handle, err)
 					}
-					cfg = &hydrated
 				}
-				deployed = append(deployed, cfg)
+				if err := templateengine.RenderSpec(&read, secrets, nil); err != nil {
+					return nil, fmt.Errorf("can't render the templates of %s '%s': %w", cfg.Kind, cfg.Handle, err)
+				}
+				deployed = append(deployed, &read)
 			}
 		}
 		return deployed, nil

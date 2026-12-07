@@ -841,7 +841,8 @@ func main() {
 			return len(certStore.GetCombinedCertificates()) > 0
 		})
 		// The delete guard reads MCP proxies and LLM artifacts in the REST API form they are
-		// deployed as, by the conversions startup hydration applies.
+		// deployed as, by the conversions startup hydration applies, and renders each API's
+		// templates with the gateway's secrets.
 		hydrateRestAPI := func(c *models.StoredConfig) error {
 			if c.Kind == models.KindMcp {
 				return utils.HydrateStoredMCPConfig(c, policyVersionResolver)
@@ -852,7 +853,7 @@ func main() {
 			DB:                backendDB,
 			Validator:         backendValidator,
 			PolicyDefinitions: policyDefinitions,
-			DeployedRestAPIs:  backend.DeployedRestAPIsFrom(db, configStore, hydrateRestAPI),
+			DeployedRestAPIs:  backend.DeployedRestAPIsFrom(db, configStore, secretsService, hydrateRestAPI),
 			Syncer:            backendSyncer,
 			Events:            eventHubInstance,
 			GatewayID:         gatewayID,
