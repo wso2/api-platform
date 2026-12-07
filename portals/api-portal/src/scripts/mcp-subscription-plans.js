@@ -360,9 +360,8 @@
       async function confirmUnsub() {
         if (!_sub) return;
         var immediate = _unsubAction === 'immediate';
-        var resp;
         try {
-          resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)
+          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)
             + (immediate ? '?immediate=true' : '')), {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },

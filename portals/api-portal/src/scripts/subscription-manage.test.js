@@ -516,6 +516,17 @@ for (const kind of ['api', 'mcp']) {
         assert.strictEqual(page.window.__tokenMeta['sub-1'].maskedToken, 'new-****abcd');
     });
 
+    test(`${kind}: confirming an unsubscribe after the dialog closed sends nothing`, async () => {
+        const page = loadPage({ kind });
+        page.open('sub-1');
+        page.el('ManageUnsubBtn').click();
+        assert.strictEqual(page.el('UnsubDialog').style.display, 'flex');
+        await page.close();
+        page.el('UnsubConfirmBtn').click();
+        await flush();
+        assert.strictEqual(page.requests.length, 0);
+    });
+
     test(`${kind}: suspending updates the dialog that is still open`, async () => {
         const page = loadPage({ kind });
         page.respond = async () => json(200, {});
