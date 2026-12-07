@@ -35,7 +35,8 @@ type GatewayEventDTO struct {
 	// the configured claim / user_id), or constants.DeletedUser if the actor's
 	// internal UUID has no mapping. Never the internal UUID — see
 	// service.IdentityService.SubForUUID.
-	UserId string `json:"userId,omitempty"`
+	UserId      string `json:"userId,omitempty"`
+	AckDeadline string `json:"ackDeadline,omitempty"`
 }
 
 // ConnectionAckDTO represents the acknowledgment message sent when a gateway connects.

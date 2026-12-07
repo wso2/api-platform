@@ -52,7 +52,7 @@ spec:
               type: duration
               default: '"60s"'
           action: |
-            set - only to enable OpenBao KV v2 references in the core gateway.
+            set - only to enable OpenBao KV v2 references in the gateway or Event Gateway.
             Give the resolver a read-only token scoped to its assigned KV paths.
 
               [[controller.vault.resolvers]]

@@ -19,6 +19,7 @@
 package templateengine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -75,6 +76,32 @@ func SetPostRenderCheck(check PostRenderCheck) {
 		return
 	}
 	postRenderCheck.Store(&check)
+}
+
+type scopedSecretResolver struct {
+	ctx context.Context
+	get func(context.Context, string) (string, error)
+}
+
+func (r scopedSecretResolver) Resolve(reference string) (string, error) {
+	return r.get(r.ctx, reference)
+}
+
+// RenderSpecContext bounds secret reads by the deployment's context when the
+// resolver supports contextual reads.
+func RenderSpecContext(ctx context.Context, cfg *models.StoredConfig, resolver funcs.SecretResolver, logger *slog.Logger) error {
+	if ctx == nil {
+		return RenderSpec(cfg, resolver, logger)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if contextual, ok := resolver.(interface {
+		Get(context.Context, string) (string, error)
+	}); ok {
+		resolver = scopedSecretResolver{ctx: ctx, get: contextual.Get}
+	}
+	return RenderSpec(cfg, resolver, logger)
 }
 
 // RenderSpec renders template expressions in the spec of a StoredConfig.

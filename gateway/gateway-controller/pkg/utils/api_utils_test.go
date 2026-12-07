@@ -23,6 +23,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -103,7 +104,7 @@ func TestAPIUtilsService_FetchAPIDefinition(t *testing.T) {
 		}
 		svc := NewAPIUtilsService(cfg, testHTTPClient(), logger)
 
-		result, err := svc.FetchAPIDefinition("test-api-123")
+		result, err := svc.FetchAPIDefinition(context.Background(), "test-api-123")
 		assert.NoError(t, err)
 		assert.Equal(t, expectedData, result)
 	})
@@ -121,7 +122,7 @@ func TestAPIUtilsService_FetchAPIDefinition(t *testing.T) {
 		}
 		svc := NewAPIUtilsService(cfg, testHTTPClient(), logger)
 
-		result, err := svc.FetchAPIDefinition("nonexistent")
+		result, err := svc.FetchAPIDefinition(context.Background(), "nonexistent")
 		assert.Error(t, err)
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "404")
@@ -135,7 +136,7 @@ func TestAPIUtilsService_FetchAPIDefinition(t *testing.T) {
 		}
 		svc := NewAPIUtilsService(cfg, testHTTPClient(), logger)
 
-		result, err := svc.FetchAPIDefinition("0000-test-api-0000-000000000000")
+		result, err := svc.FetchAPIDefinition(context.Background(), "0000-test-api-0000-000000000000")
 		assert.Error(t, err)
 		assert.Nil(t, result)
 	})

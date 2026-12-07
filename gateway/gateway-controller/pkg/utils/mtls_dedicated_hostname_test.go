@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -95,7 +96,7 @@ func TestCreateAPIFromYAML_MtlsRequiresDedicatedHostname(t *testing.T) {
 		service := newTestAPIDeploymentService(storage.NewConfigStore(), newTestMockDB(), nil, validator, routerConfig)
 		utilsService := NewAPIUtilsService(PlatformAPIConfig{}, testHTTPClient(), logger)
 		deployedAt := time.Now()
-		_, err := utilsService.CreateAPIFromYAML(controlPlaneMtlsAuthYAML(vhosts),
+		_, err := utilsService.CreateAPIFromYAML(context.Background(), controlPlaneMtlsAuthYAML(vhosts),
 			"0000-cp-mtls-0000-000000000000", "deployment-1", &deployedAt, "corr-1", service)
 		return err
 	}

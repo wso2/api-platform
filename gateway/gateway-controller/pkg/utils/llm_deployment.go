@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,7 @@ var (
 
 // LLMDeploymentParams carries input to deploy/update a provider
 type LLMDeploymentParams struct {
+	Context       context.Context     // Optional control-plane retry budget.
 	Data          []byte              // Raw configuration data (YAML/JSON)
 	ContentType   string              // Content type for parsing
 	ID            string              // Optional ID; if empty, generated
@@ -382,12 +384,15 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	// Render template expressions to catch invalid function names or secret references early.
 	// The rendered Configuration is not persisted — SourceConfiguration (unrendered) is what
 	// the DB stores, and each replica's EventListener re-derives Configuration from it on consumption.
-	if err := templateengine.RenderSpec(storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
+	if err := templateengine.RenderSpecContext(params.Context, storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
 
 	// Save or update using timestamp-guarded upsert.
 	// affected=false means a newer version already exists (stale event — no-op).
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
 		params.Logger.Error("Failed to save or update LLM provider configuration",
@@ -568,13 +573,16 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Render template expressions to catch invalid function names or secret references early.
 	// The rendered Configuration is not persisted — SourceConfiguration (unrendered) is what
 	// the DB stores, and each replica's EventListener re-derives Configuration from it on consumption.
-	if err := templateengine.RenderSpec(storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
+	if err := templateengine.RenderSpecContext(params.Context, storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
 
 	// Save or update using timestamp-guarded upsert.
 	// Policy resolution happens in the EventListener after all replicas consume the
 	// published event, immediately before UpsertAPIConfig is called.
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save or update LLM proxy configuration: %w", err)
