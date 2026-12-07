@@ -799,10 +799,14 @@ the gateway produces on an `LlmProvider` or `LlmProxy` route is returned as
 | A body written by one of the API's fault policies | Kept as written |
 | The provider's own error response | Passed through unchanged, bodyless or not |
 
-`type` follows the failure class, then the status (`authentication_error` for 401,
-`permission_error` 403, `not_found_error` 404, `rate_limit_error` 429, `invalid_request_error`
-other 4xx and guardrails, `server_error` 5xx). `param` is always `null`; `code` is the fault code,
-or `null` when nothing supplied one. The status code is never changed, and other response headers
+A model endpoint that names its own error format with `error_format` follows that format and its
+rules instead, whether or not this envelope is on.
+
+`type` is OpenAI's class for the status: `authentication_error` for 401, `permission_error` for
+403, `rate_limit_error` for 429, `invalid_request_error` for 400, 404, 405, 409, 413, 415 and 422
+(the status the shipped guardrails reject with), and `server_error` otherwise. A failure with no
+message of its own gets a sentence for its status. `param` is always `null`; `code` is the fault
+code, or `null` when nothing supplied one. The status code is never changed, and other response headers
 are kept.
 
 To send errors as they are produced instead — the bodies the policies write themselves, for

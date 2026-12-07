@@ -37,6 +37,8 @@ import {
   useAgentProxy,
 } from '../../../../contexts/agentProxy';
 import { AIEntityProvider } from '../../../../contexts/AIEntitiesContext';
+import { GuardrailsProvider } from '../../../../contexts/GuardrailsContext';
+import { POLICY_CATEGORIES } from '../../../../Components/GuardrailPill';
 import type { AgentProxy } from '../../../../utils/types';
 import ExternalServerStepBanner from '../quickStart/ExternalServerStepBanner';
 import type { ExternalServerStepBannerStepId } from '../quickStart/ExternalServerStepBanner';
@@ -154,13 +156,16 @@ function AgentProxiesDeployContent({
 
   return (
     <AIEntityProvider type="agent-proxy" id={agentProxyId} initialEntity={agentProxy}>
-      <GatewayDeployProvider
-        apiId={agentProxyId}
-        resourceType="agent-proxy"
-        readOnly={Boolean(agentProxy.readOnly)}
-      >
-        <AgentProxiesDeployLayout agentProxy={agentProxy} />
-      </GatewayDeployProvider>
+      {/* Agent policies can come from any category, so all are loaded for the version check. */}
+      <GuardrailsProvider categories={POLICY_CATEGORIES.join(',')}>
+        <GatewayDeployProvider
+          apiId={agentProxyId}
+          resourceType="agent-proxy"
+          readOnly={Boolean(agentProxy.readOnly)}
+        >
+          <AgentProxiesDeployLayout agentProxy={agentProxy} />
+        </GatewayDeployProvider>
+      </GuardrailsProvider>
     </AIEntityProvider>
   );
 }

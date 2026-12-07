@@ -20,7 +20,6 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -48,16 +47,6 @@ func llmCtx(t *testing.T, faultPolicies []policy.Policy, faultSpecs []policy.Pol
 	ec := faultExecCtxWithOptions(t, faultPolicies, faultSpecs, WithLLMOpenAIErrors(true))
 	ec.sharedCtx.APIKind = policy.APIKindLlmProxy
 	return ec
-}
-
-// openAIMessageOf asserts body is the OpenAI envelope and returns its inner object.
-func openAIErrorOf(t *testing.T, body []byte) map[string]any {
-	t.Helper()
-	var envelope map[string]map[string]any
-	require.NoError(t, json.Unmarshal(body, &envelope), "body is not the OpenAI envelope: %s", body)
-	inner, ok := envelope["error"]
-	require.True(t, ok, "missing `error` object: %s", body)
-	return inner
 }
 
 // formattedResult returns the body the formatter appended in the response phase, or nil.
@@ -180,9 +169,9 @@ func TestLLMOpenAIErrors_FaultRedescriptionWinsOverAReshapedProducerBody(t *test
 	ec := llmCtx(t, []policy.Policy{&faultRedescriberPolicy{fault: &policy.FaultDetails{
 		Message: "Blocked by policy", Code: "906201", Type: policy.FaultTypeGuardrail,
 	}}}, specs(1))
-	withRejectedBody(ec, 446)
+	withRejectedBody(ec, 422)
 
-	execResult := bodyRejection(446)
+	execResult := bodyRejection(422)
 	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
 
 	formatted := formattedResult(execResult)
@@ -205,9 +194,9 @@ func TestLLMOpenAIErrors_ProducerBodyMessageFillsAMessagelessRedescription(t *te
 		},
 	}
 	ec := llmCtx(t, []policy.Policy{&faultRedescriberPolicy{fault: redescription}}, specs(1))
-	withRejectedBody(ec, 446)
+	withRejectedBody(ec, 422)
 
-	execResult := bodyRejection(446)
+	execResult := bodyRejection(422)
 	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
 
 	formatted := formattedResult(execResult)

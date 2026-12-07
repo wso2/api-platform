@@ -63,11 +63,13 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	// DESCRIBED the failure, in which case the body is a fallback for a gateway that cannot
 	// render one and this gateway renders instead. See faultformat.ShouldFormat.
 	//
-	// On an OpenAI route the body is reshaped instead (see faultformat.OpenAIPolicyBodyFault).
-	// As on the response path, that happens only when formatting, after the fault entries, and
-	// fills only the gaps in any re-description. An encoded body is kept.
+	// On a route that names an error format, a body not already in that format is rendered
+	// over (see producerBodyStands). On an LLM route in the OpenAI format the body is reshaped
+	// instead (see faultformat.OpenAIPolicyBodyFault). As on the response path, that happens
+	// only when formatting, after the fault entries, and fills only the gaps in any
+	// re-description. An encoded body is kept.
 	var lifted *policy.FaultDetails
-	if immResp.Body != nil && immResp.Fault == nil {
+	if immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body) {
 		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok && !encodedBody(immResp.Headers) {
 			lifted = &fault
 		} else {
@@ -287,7 +289,8 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	// The last such body is the one the client receives.
 	var authored policy.ResponseAction
 	for _, r := range results {
-		if faultformat.BodyAuthored(r.Action) && !faultformat.DescribedError(r.Action) {
+		if body := faultformat.AuthoredBody(r.Action); body != nil && !faultformat.DescribedError(r.Action) &&
+			ec.producerBodyStands(body) {
 			authored = r.Action
 		}
 	}
@@ -332,6 +335,21 @@ func withFallbackDetails(declared *policy.FaultDetails, fallback policy.FaultDet
 		out.Guardrail = fallback.Guardrail
 	}
 	return &out
+}
+
+// producerBodyStands reports whether a body the producing policy wrote, describing no
+// failure, is the client's response.
+//
+// It is — unless the route names an error format and the body is not already in it. Such a
+// route promises every gateway error in its format: the model endpoint answers OpenAI SDKs,
+// which cannot read an authentication policy's own `{"error":"Unauthorized",...}`. So a body
+// in another shape is rendered over, keeping its status, while a body already in the format
+// stands: the model endpoint's own dispatch errors keep the param and code they wrote.
+func (ec *PolicyExecutionContext) producerBodyStands(body []byte) bool {
+	if !faultformat.IsRouteFormat(ec.errorFormat) {
+		return true
+	}
+	return faultformat.InRouteFormat(ec.errorFormat, body)
 }
 
 // noteUpstreamAuthoredBody records that the BACKEND decided the client's body.

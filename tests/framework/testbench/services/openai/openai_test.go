@@ -19,14 +19,20 @@
 package openai
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/api-platform/tests/framework/testbench/services/entra"
 )
 
 func send(t *testing.T, path, body string) *httptest.ResponseRecorder {
@@ -397,6 +403,138 @@ func TestScriptedRequestsThatScriptNothingAreRejected(t *testing.T) {
 	}
 }
 
+// timedFlushRecorder records when each flush happened and how much of the body was written by then.
+type timedFlushRecorder struct {
+	*httptest.ResponseRecorder
+	start   time.Time
+	flushes []timedFlush
+}
+
+type timedFlush struct {
+	after time.Duration
+	bytes int
+}
+
+func (r *timedFlushRecorder) Flush() {
+	r.flushes = append(r.flushes, timedFlush{after: time.Since(r.start), bytes: r.Body.Len()})
+	r.ResponseRecorder.Flush()
+}
+
+// sendTimed sends a scripted request and reports how long the handler took. Call it inside a
+// synctest bubble, where pauses take no real time and are exact.
+func sendTimed(ctx context.Context, reply string) (*timedFlushRecorder, time.Duration) {
+	rec := &timedFlushRecorder{ResponseRecorder: httptest.NewRecorder(), start: time.Now()}
+	New().Handler().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost,
+		"/scripted/chat/completions", strings.NewReader(`{"x_testbench_reply":`+reply+`}`)))
+	return rec, time.Since(rec.start)
+}
+
+func TestScriptedEventDelayPausesOnlyBetweenEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		event := len(`data: {"a":1}` + "\n\n")
+		rec, took := sendTimed(t.Context(), `{"eventDelayMs":300,"events":[{"a":1},{"a":2},{"a":3}]}`)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+		require.Equal(t, "true", rec.Header().Get(ScriptedHeader))
+		require.Equal(t, "300", rec.Header().Get(ScriptedEventDelayHeader))
+		require.Equal(t, []timedFlush{
+			{after: 0, bytes: event},
+			{after: 300 * time.Millisecond, bytes: 2 * event},
+			{after: 600 * time.Millisecond, bytes: 3 * event},
+		}, rec.flushes)
+		require.Equal(t, 600*time.Millisecond, took, "no pause after the last event")
+	})
+}
+
+func TestScriptedEventDelayChangesOnlyTheTimingAndItsHeader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const events = `"events":[{"a":1},"data: not json","data: [DONE]"]`
+		plain, plainTook := sendTimed(t.Context(), `{`+events+`}`)
+		null, nullTook := sendTimed(t.Context(), `{"eventDelayMs":null,`+events+`}`)
+		paused, _ := sendTimed(t.Context(), `{"eventDelayMs":5,`+events+`}`)
+
+		require.Zero(t, plainTook)
+		require.Zero(t, nullTook, "null is the same as leaving the field out")
+		require.NotContains(t, plain.Header(), ScriptedEventDelayHeader)
+		require.Equal(t, plain.Header(), null.Header())
+		require.Equal(t, plain.Body.String(), null.Body.String())
+		require.Equal(t, plain.Body.String(), paused.Body.String())
+
+		require.Equal(t, "5", paused.Header().Get(ScriptedEventDelayHeader))
+		paused.Header().Del(ScriptedEventDelayHeader)
+		require.Equal(t, plain.Header(), paused.Header())
+	})
+}
+
+func TestScriptedEventDelayAcceptsEventStreamsUpToTheLimit(t *testing.T) {
+	cases := map[string]struct {
+		reply string
+		took  time.Duration
+	}{
+		"shortest":                 {`{"eventDelayMs":1,"events":[{},{}]}`, time.Millisecond},
+		"one longest pause":        {`{"eventDelayMs":10000,"events":[{},{}]}`, maxEventDelay},
+		"two pauses at the limit":  {`{"eventDelayMs":5000,"events":[{},{},{}]}`, maxEventDelay},
+		"three rounded down":       {`{"eventDelayMs":3333,"events":[{},{},{},{}]}`, 9999 * time.Millisecond},
+		"explicit content type":    {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-stream"}`, time.Millisecond},
+		"content type with params": {`{"eventDelayMs":1,"events":[{},{}],"contentType":"Text/Event-Stream; charset=utf-8"}`, time.Millisecond},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec, took := sendTimed(t.Context(), tc.reply)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Equal(t, tc.took, took)
+			})
+		})
+	}
+}
+
+func TestScriptedEventDelayIsRefusedWhereItCannotPause(t *testing.T) {
+	const tooFew, notStream = "needs at least two events", "needs a text/event-stream reply"
+	const limit = "must be at least 1, and the pauses together at most 10000 ms"
+	cases := map[string]struct{ reply, reason string }{
+		"body":                  {`{"eventDelayMs":1,"body":{}}`, tooFew},
+		"raw":                   {`{"eventDelayMs":1,"raw":"hi"}`, tooFew},
+		"no events":             {`{"eventDelayMs":1,"events":[]}`, tooFew},
+		"one event":             {`{"eventDelayMs":1,"events":[{}]}`, tooFew},
+		"json content type":     {`{"eventDelayMs":1,"events":[{},{}],"contentType":"application/json"}`, notStream},
+		"similar content type":  {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-streams"}`, notStream},
+		"invalid content type":  {`{"eventDelayMs":1,"events":[{},{}],"contentType":"text/event-stream; ="}`, notStream},
+		"zero":                  {`{"eventDelayMs":0,"events":[{},{}]}`, limit},
+		"negative":              {`{"eventDelayMs":-1,"events":[{},{}]}`, limit},
+		"one pause too long":    {`{"eventDelayMs":10001,"events":[{},{}]}`, limit},
+		"two pauses too long":   {`{"eventDelayMs":5001,"events":[{},{},{}]}`, limit},
+		"three pauses too long": {`{"eventDelayMs":3334,"events":[{},{},{},{}]}`, limit},
+		"largest integer":       {`{"eventDelayMs":9223372036854775807,"events":[{},{},{}]}`, limit},
+		"too large to read":     {`{"eventDelayMs":9223372036854775808,"events":[{},{}]}`, "cannot unmarshal number"},
+		"fraction":              {`{"eventDelayMs":1.5,"events":[{},{}]}`, "cannot unmarshal number"},
+		"text":                  {`{"eventDelayMs":"1","events":[{},{}]}`, "cannot unmarshal string"},
+		"null event":            {`{"eventDelayMs":1,"events":[{},null]}`, "scripted event 1 is null"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec, took := sendTimed(t.Context(), tc.reply)
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Contains(t, rec.Body.String(), tc.reason)
+				require.NotContains(t, rec.Header(), ScriptedHeader)
+				require.NotContains(t, rec.Header(), ScriptedEventDelayHeader)
+				require.Zero(t, took, "a refused request is answered at once")
+			})
+		})
+	}
+}
+
+func TestScriptedEventDelayStopsWhenTheCallerDisconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 450*time.Millisecond)
+		defer cancel()
+		rec, took := sendTimed(ctx, `{"eventDelayMs":300,"events":[{"a":1},{"a":2},{"a":3}]}`)
+		require.Equal(t, 450*time.Millisecond, took, "the second pause ends with the request")
+		require.Equal(t, "data: {\"a\":1}\n\ndata: {\"a\":2}\n\n", rec.Body.String())
+	})
+}
+
 func TestScriptedReplyIsIgnoredOutsideThePrefix(t *testing.T) {
 	payload := `{"model":"gpt-4o","x_testbench_reply":{"body":{"model":"scripted"}}}`
 	for _, path := range []string{"/openai/v1/chat/completions", "/scripted", "/scriptedx/chat", "/v1/scripted/chat"} {
@@ -430,4 +568,130 @@ func TestScriptedRepliesAreIndependentUnderConcurrentUse(t *testing.T) {
 	for i := 0; i < requests; i++ {
 		require.NoError(t, <-errs)
 	}
+}
+
+const azureChatPath = AzurePathPrefix + "/openai/deployments/coding/chat/completions?api-version=2024-10-21"
+
+// entraToken is a token the testbench Entra mock issues for audience.
+func entraToken(t *testing.T, audience string) string {
+	t.Helper()
+	claims, err := json.Marshal(entra.Claims{Aud: audience, Tid: "7f3c2a10-4b5e-4c6d-8e9f-0a1b2c3d4e5f", AppID: "system-assigned", N: 1})
+	require.NoError(t, err)
+	return entra.TokenPrefix + base64.RawURLEncoding.EncodeToString(claims)
+}
+
+// postAzureChat posts a chat request to the Azure route; an empty path means the default deployment URL.
+func postAzureChat(t *testing.T, path string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	if path == "" {
+		path = azureChatPath
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path,
+		strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// azureErrorCode returns the code of an answer in Azure's error envelope.
+func azureErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+	return body.Error.Code
+}
+
+// azureChatReply returns the reply of a chat completion.
+func azureChatReply(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var completion struct {
+		Object  string `json:"object"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &completion), rec.Body.String())
+	require.Equal(t, "chat.completion", completion.Object)
+	require.Len(t, completion.Choices, 1)
+	return completion.Choices[0].Message.Content
+}
+
+func TestAzureChatAnswersWithTheDeploymentName(t *testing.T) {
+	rec := postAzureChat(t, "", map[string]string{"api-key": ValidAPIKey})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "coding", azureChatReply(t, rec))
+
+	rec = postAzureChat(t, AzurePathPrefix+"/openai/deployments/travel/chat/completions?api-version=2024-10-21", map[string]string{"api-key": ValidAPIKey})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "travel", azureChatReply(t, rec))
+}
+
+func TestAzureChatAcceptsEntraTokensForBothAudiences(t *testing.T) {
+	for _, audience := range []string{entra.CognitiveAudience, entra.FoundryAudience} {
+		rec := postAzureChat(t, "", map[string]string{"Authorization": "Bearer " + entraToken(t, audience)})
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", audience, rec.Body.String())
+		require.Equal(t, "coding", azureChatReply(t, rec))
+	}
+}
+
+func TestAzureChatRejectsOtherCredentials(t *testing.T) {
+	for name, headers := range map[string]map[string]string{
+		"no credential":                nil,
+		"a wrong key":                  {"api-key": "wrong"},
+		"a token for another resource": {"Authorization": "Bearer " + entraToken(t, "api://other")},
+	} {
+		rec := postAzureChat(t, "", headers)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, name)
+		require.Equal(t, "401", azureErrorCode(t, rec), name)
+	}
+}
+
+func TestAzureChatRequiresAnAPIVersion(t *testing.T) {
+	rec := postAzureChat(t, AzurePathPrefix+"/openai/deployments/coding/chat/completions", map[string]string{"api-key": ValidAPIKey})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, "400", azureErrorCode(t, rec))
+}
+
+func TestAzureChatChecksTheCredentialBeforeTheAPIVersion(t *testing.T) {
+	rec := postAzureChat(t, AzurePathPrefix+"/openai/deployments/coding/chat/completions", nil)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	require.Equal(t, "401", azureErrorCode(t, rec))
+}
+
+func TestOpenAIChatStillTakesNoCredential(t *testing.T) {
+	rec := send(t, "/openai/v1/chat/completions", `{"messages":[{"role":"user","content":"hi"}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotEmpty(t, azureChatReply(t, rec))
+}
+
+// Azure answers chat completions to POST only; other methods must not reach the default completion.
+func TestAzureChatAllowsOnlyPost(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		req := httptest.NewRequestWithContext(t.Context(), method, azureChatPath, nil)
+		req.Header.Set("api-key", ValidAPIKey)
+		rec := httptest.NewRecorder()
+		New().Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusMethodNotAllowed, rec.Code, method)
+		require.Equal(t, http.MethodPost, rec.Header().Get("Allow"), method)
+	}
+}
+
+// The openai-to-azure-openai-transformer suite sends an Azure deployment path with no key and
+// expects the default completion, so only the prefixed path takes the Azure credential rule.
+func TestAzureDeploymentPathOutsideThePrefixKeepsTheDefaultChat(t *testing.T) {
+	rec := send(t, "/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	model, content := chatContent(t, rec)
+	require.Equal(t, "gpt-4o", model)
+	require.Equal(t, "Hello from the testbench.", content)
 }

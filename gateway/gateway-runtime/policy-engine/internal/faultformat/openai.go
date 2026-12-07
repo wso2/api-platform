@@ -21,7 +21,6 @@ package faultformat
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -34,127 +33,8 @@ func OpenAIErrorKinds() []policy.APIKind {
 	return []policy.APIKind{policy.APIKindLlmProvider, policy.APIKindLlmProxy}
 }
 
-// ─── OpenAI ──────────────────────────────────────────────────────────────────
-
-// openAIRenderer emits the OpenAI error envelope:
-//
-//	{"error":{"message":"…","type":"…","param":null,"code":"…"|null}}
-//
-// `param` and `code` are always present, as in the reference API. Gateway extras (error_id,
-// guardrail) go inside `error`, so the top level stays what SDKs expect.
-type openAIRenderer struct{}
-
-func (openAIRenderer) ContentType() string { return "application/json" }
-
-type openAIErrorObject struct {
-	Message   string                     `json:"message"`
-	Type      string                     `json:"type"`
-	Param     *string                    `json:"param"`
-	Code      *string                    `json:"code"`
-	ErrorID   string                     `json:"error_id,omitempty"`
-	Guardrail *openAIGuardrailErrorBlock `json:"guardrail,omitempty"`
-}
-
-// openAIGuardrailErrorBlock is guardrailBlock plus the direction, which lives on FaultDetails.
-type openAIGuardrailErrorBlock struct {
-	guardrailBlock
-	Direction string `json:"direction,omitempty"`
-}
-
-// openAIGuardrailFor returns the guardrail block for e, or nil when e describes no guardrail.
-func openAIGuardrailFor(e policy.FaultDetails) *openAIGuardrailErrorBlock {
-	g := guardrailFor(e)
-	if g == nil {
-		return nil
-	}
-	return &openAIGuardrailErrorBlock{
-		guardrailBlock: *g,
-		Direction:      strings.ToUpper(e.Direction),
-	}
-}
-
-type openAIErrorBody struct {
-	Error openAIErrorObject `json:"error"`
-}
-
-// Render returns the envelope for in: the fault's message, type and code, plus the error_id and
-// the guardrail block when present.
-func (openAIRenderer) Render(in RenderInput) []byte {
-	e := in.Err
-	var code *string
-	if e.Code != "" {
-		code = &e.Code
-	}
-	obj := openAIErrorObject{
-		Message:   openAIMessage(e, in.Status),
-		Type:      openAITypeFor(e.Type, in.Status),
-		Code:      code,
-		ErrorID:   in.ErrorID,
-		Guardrail: openAIGuardrailFor(e),
-	}
-	body, err := json.Marshal(openAIErrorBody{Error: obj})
-	if err != nil {
-		// Only the guardrail's assessments can fail to encode. Drop the block and keep the
-		// rest, which is plain strings and cannot fail.
-		obj.Guardrail = nil
-		body, _ = json.Marshal(openAIErrorBody{Error: obj})
-	}
-	return body
-}
-
-// openAIMessage is fallbackMessage, but prefers the status text to the generic sentence.
-func openAIMessage(e policy.FaultDetails, status int) string {
-	if e.Message != "" {
-		return e.Message
-	}
-	if text := http.StatusText(status); text != "" {
-		return text
-	}
-	return fallbackMessage(e)
-}
-
-// OpenAI error `type` values, spelled as the reference API does.
-const (
-	openAITypeInvalidRequest = "invalid_request_error"
-	openAITypeAuthentication = "authentication_error"
-	openAITypePermission     = "permission_error"
-	openAITypeNotFound       = "not_found_error"
-	openAITypeRateLimit      = "rate_limit_error"
-	openAITypeServer         = "server_error"
-)
-
-// openAITypeFor maps the fault type onto an OpenAI type, falling back to the status.
-func openAITypeFor(faultType string, status int) string {
-	switch faultType {
-	case policy.FaultTypeAuthentication:
-		return openAITypeAuthentication
-	case policy.FaultTypeAuthorization:
-		return openAITypePermission
-	case policy.FaultTypeThrottling:
-		return openAITypeRateLimit
-	case policy.FaultTypeGuardrail, policy.FaultTypeValidation, policy.FaultTypeRequestSize:
-		// OpenAI reports its own content-policy refusals as invalid requests.
-		return openAITypeInvalidRequest
-	case policy.FaultTypeRouting:
-		return openAITypeNotFound
-	case policy.FaultTypeUpstream, policy.FaultTypeInternal:
-		return openAITypeServer
-	}
-	switch {
-	case status == http.StatusUnauthorized:
-		return openAITypeAuthentication
-	case status == http.StatusForbidden:
-		return openAITypePermission
-	case status == http.StatusNotFound:
-		return openAITypeNotFound
-	case status == http.StatusTooManyRequests:
-		return openAITypeRateLimit
-	case status >= 400 && status < 500:
-		return openAITypeInvalidRequest
-	default:
-		return openAITypeServer
-	}
-}
+// The OpenAI renderer itself is in renderers.go, shared with model endpoints that name the
+// OpenAI format with error_format.
 
 // ─── Reshaping a body a policy wrote ─────────────────────────────────────────
 

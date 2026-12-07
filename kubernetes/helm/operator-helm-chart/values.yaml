@@ -3,6 +3,49 @@ replicaCount: 1
 # Namespaces to watch (cluster-wide if empty)
 watchNamespaces: []
 
+# APIGateway CRD conversion webhook. APIGateway is served at v1 (storage), v1alpha1 and
+# v2alpha1, and v2alpha1 adds spec.adminCredentials, so the API server converts between
+# versions through the operator. The operator creates and renews the webhook's TLS
+# certificate itself (Secret <fullname>-webhook-cert in the release namespace) and
+# points the APIGateway CRD at the <fullname>-webhook Service. Requests through v1
+# never need the webhook; requests through v1alpha1 or v2alpha1 fail while no operator
+# pod is ready, so consider replicaCount >= 2 where those versions are used.
+conversionWebhook:
+  # Container port the webhook listens on (the Service exposes it on 443)
+  port: 9443
+  # Largest ConversionReview request body accepted, in bytes. A LIST through
+  # v1alpha1/v2alpha1 converts every object in one request.
+  maxRequestBytes: 67108864
+  # Prefer the hybrid post-quantum X25519MLKEM768 TLS key exchange; classical groups
+  # remain as fallback for API servers without it.
+  pqcKeyExchange: true
+
+# Run the operator in the node's network namespace. Set it where the Kubernetes API
+# server cannot reach pod IPs, for example EKS with an overlay CNI: the API server calls
+# the conversion webhook, so the webhook has to listen on an address it can reach. The
+# webhook (conversionWebhook.port) and health (healthProbe.port) ports are then bound on
+# the node, so pick ports nothing else on the node uses, and the scheduler keeps two
+# operator pods off the same node. Rollouts then stop an old pod before starting its
+# replacement (see strategy), so with replicaCount 1 the operator, and with it the
+# conversion webhook, is briefly unavailable on every rollout.
+hostNetwork: false
+# Pod DNS policy. Empty: ClusterFirstWithHostNet with hostNetwork (so the operator still
+# resolves cluster Services), otherwise the cluster default (ClusterFirst).
+dnsPolicy: ""
+# Deployment strategy. Empty: with hostNetwork, RollingUpdate with maxSurge 0 and
+# maxUnavailable 1, because a replacement pod cannot start on a node whose operator pod
+# still holds the host ports; otherwise the Kubernetes default. Set it to surge instead
+# where there are always free eligible nodes, for example:
+#   strategy:
+#     type: RollingUpdate
+#     rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+strategy: {}
+
+# Health and readiness probes (/healthz, /readyz)
+healthProbe:
+  # Port the probes are served on
+  port: 8081
+
 # Override the chart name used for resource naming
 nameOverride: ""
 # Override the full name used for resource naming
@@ -35,7 +78,7 @@ image:
   # repository: ghcr.io/wso2/api-platform/gateway-operator
   # For local registry: host.docker.internal:5000/gateway-operator
   repository: ghcr.io/wso2/api-platform/gateway-operator
-  tag: "0.12.0"
+  tag: "0.13.0"
   pullPolicy: Always  # Uses locally loaded image from nerdctl load
 
 serviceAccount:
@@ -96,7 +139,7 @@ gateway:
   controlPlaneHost: "http://platform-api:3001"
   helm:
     chartName: "oci://ghcr.io/wso2/api-platform/helm-charts/gateway"
-    chartVersion: "2026.11.19-r1"
+    chartVersion: "2026.11.26-r1"
     valuesFilePath: "/config/gateway_values.yaml"
     # Allow insecure connections to OCI registries (skips TLS verification, still uses HTTPS)
     insecureRegistry: false
@@ -150,11 +193,12 @@ gateway:
           auth:
             basic:
               enabled: true
-              users:
-                - username: "admin"
-                  password: "admin"
-                  password_hashed: false
-                  roles: ["admin"]
+              # No shared default user. Each gateway's admin user comes from its
+              # APIGateway spec.adminCredentials, users in its configRef values, or a
+              # password the operator generates into the Secret <gateway>-admin-credentials
+              # on first deployment. Gateways an earlier operator deployed with admin/admin
+              # keep it. Users listed here apply to every gateway.
+              users: []
             idp:
               enabled: false
               jwks_url: ""

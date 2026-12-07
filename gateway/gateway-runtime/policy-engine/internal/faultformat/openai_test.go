@@ -20,11 +20,7 @@ package faultformat
 
 import (
 	"encoding/json"
-	"math"
-	"net/http"
-	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,415 +28,269 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
-// openAIError is the envelope an OpenAI SDK parses. Decoded into a map for the inner object so
-// a test can tell an explicit null apart from an absent field — the SDKs read both `param` and
-// `code` and the reference API always sends them.
-func decodeOpenAI(t *testing.T, body []byte) map[string]any {
+// openAIDoc decodes a rendered OpenAI error, failing the test if it is not one.
+func openAIDoc(t *testing.T, body []byte) map[string]any {
 	t.Helper()
-	var envelope map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(body, &envelope), "body must be JSON: %s", body)
-	require.Len(t, envelope, 1, "the top level carries only `error`, as the SDKs expect: %s", body)
-	raw, ok := envelope["error"]
-	require.True(t, ok, "missing `error` object: %s", body)
-	var inner map[string]any
-	require.NoError(t, json.Unmarshal(raw, &inner), "`error` must be an object: %s", body)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(body, &doc), "body: %s", body)
+	require.Len(t, doc, 1, "the top level is exactly OpenAI's: one error member")
+	inner, ok := doc["error"].(map[string]any)
+	require.True(t, ok, "body: %s", body)
 	return inner
 }
 
-// LLM kinds negotiate the OpenAI shape whatever the request's Accept or Content-Type.
-func TestNegotiate_LLMKindsAreOpenAI(t *testing.T) {
-	for _, kind := range []policy.APIKind{policy.APIKindLlmProvider, policy.APIKindLlmProxy} {
-		for _, req := range []Request{
-			{APIKind: kind},
-			{APIKind: kind, Accept: "application/xml"},
-			{APIKind: kind, ContentType: "text/xml"},
-			{APIKind: kind, ContentType: "text/event-stream"},
-		} {
-			assert.Equal(t, ShapeOpenAI, Negotiate(req),
-				"%s speaks the OpenAI wire whatever the request carries: %+v", kind, req)
-		}
-	}
-}
+// ─── Renderer ────────────────────────────────────────────────────────────────
 
-func TestOpenAIErrorKinds_AreTheLLMKinds(t *testing.T) {
-	assert.ElementsMatch(t,
-		[]policy.APIKind{policy.APIKindLlmProvider, policy.APIKindLlmProxy},
-		OpenAIErrorKinds())
-}
-
-func TestKindSet_WithAddsKindsWithoutTouchingTheOriginal(t *testing.T) {
-	base := SupportedKinds()
-	extended := base.With(OpenAIErrorKinds()...)
-
-	assert.True(t, extended.Enabled(policy.APIKindAgent), "the shipped kinds survive")
-	assert.True(t, extended.Enabled(policy.APIKindLlmProvider))
-	assert.True(t, extended.Enabled(policy.APIKindLlmProxy))
-	assert.False(t, base.Enabled(policy.APIKindLlmProxy), "With must not mutate the receiver")
-}
-
-func TestKindSet_WithNothingIsStillNoKinds(t *testing.T) {
-	assert.Nil(t, KindSet(nil).With(), "an empty set stays nil, so Enabled reads it as no kinds")
-	assert.Nil(t, KindSet(nil).With(""), "a blank kind is not a kind")
-}
-
-func TestRender_OpenAI_CarriesTheFaultInTheSDKEnvelope(t *testing.T) {
-	body, contentType, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{
+func TestRender_OpenAI(t *testing.T) {
+	r := NewRegistry()
+	body, contentType, ok := r.Render(ShapeOpenAI, RenderInput{
 		Err: policy.FaultDetails{
-			Code:        "900901",
-			Type:        policy.FaultTypeAuthentication,
-			Message:     "Invalid API key",
-			Description: "secret detail that must not leave",
+			Code:    policy.FaultCodeAuthMissingCredentials,
+			Type:    policy.FaultTypeAuthentication,
+			Message: "Missing API key",
 		},
-		Status:  http.StatusUnauthorized,
-		ErrorID: "abc-123",
+		Status: 401,
 	})
 	require.True(t, ok)
 	assert.Equal(t, "application/json", contentType)
 
-	inner := decodeOpenAI(t, body)
-	assert.Equal(t, "Invalid API key", inner["message"])
-	assert.Equal(t, "authentication_error", inner["type"])
-	assert.Equal(t, "900901", inner["code"])
+	inner := openAIDoc(t, body)
+	assert.Equal(t, "Missing API key", inner["message"])
+	assert.Equal(t, "authentication_error", inner["type"],
+		"type is OpenAI's class from the status, not the gateway's own")
+	assert.Equal(t, policy.FaultCodeAuthMissingCredentials, inner["code"])
 	assert.Contains(t, inner, "param")
 	assert.Nil(t, inner["param"])
-	assert.Equal(t, "abc-123", inner["error_id"])
-	assert.NotContains(t, string(body), "secret detail", "Description is never rendered")
+	assert.NotContains(t, inner, "error_id", "a policy's failure is correlated by request id")
+	assert.NotContains(t, inner, "guardrail")
 }
 
-func TestRender_OpenAI_SparseErrorStillHasEveryField(t *testing.T) {
-	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{Status: http.StatusServiceUnavailable})
+// A sparse error is still a document an OpenAI SDK reads: a message, a class, and the two
+// members it expects as null rather than missing or empty.
+func TestRender_OpenAISparseError(t *testing.T) {
+	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{Status: 503, ErrorID: "e-1"})
 	require.True(t, ok)
-
-	inner := decodeOpenAI(t, body)
-	assert.Equal(t, "Service Unavailable", inner["message"],
-		"with nothing described, the status text beats a generic sentence")
-	assert.Equal(t, "server_error", inner["type"])
-	assert.Contains(t, inner, "code")
-	assert.Nil(t, inner["code"], "an unclassified error sends an explicit null code")
-	assert.Contains(t, inner, "param")
-	assert.NotContains(t, inner, "error_id")
+	assert.JSONEq(t,
+		`{"error":{"message":"An unexpected error occurred.","type":"server_error","param":null,"code":null,"error_id":"e-1"}}`,
+		string(body))
 }
 
-// A status Go has no text for (a backend's private 599) still gets a sentence, not "".
-func TestRender_OpenAI_UnnamedStatusFallsBackToTheGenericMessage(t *testing.T) {
-	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{Status: 599})
-	require.True(t, ok)
-
-	assert.Equal(t, "An unexpected error occurred.", decodeOpenAI(t, body)["message"])
-}
-
-// The type follows the fault type when there is one, and the status otherwise.
-func TestRender_OpenAI_TypeFollowsTheFaultClassThenTheStatus(t *testing.T) {
-	cases := []struct {
-		name      string
-		faultType string
-		status    int
-		want      string
-	}{
-		{"authentication class", policy.FaultTypeAuthentication, http.StatusUnauthorized, "authentication_error"},
-		{"authorization class", policy.FaultTypeAuthorization, http.StatusForbidden, "permission_error"},
-		{"throttling class", policy.FaultTypeThrottling, http.StatusTooManyRequests, "rate_limit_error"},
-		{"guardrail class", policy.FaultTypeGuardrail, http.StatusUnprocessableEntity, "invalid_request_error"},
-		{"validation class", policy.FaultTypeValidation, http.StatusBadRequest, "invalid_request_error"},
-		{"request size class", policy.FaultTypeRequestSize, http.StatusRequestEntityTooLarge, "invalid_request_error"},
-		{"routing class", policy.FaultTypeRouting, http.StatusNotFound, "not_found_error"},
-		{"upstream class", policy.FaultTypeUpstream, http.StatusServiceUnavailable, "server_error"},
-		{"internal class", policy.FaultTypeInternal, http.StatusInternalServerError, "server_error"},
-		{"unclassified 401", "", http.StatusUnauthorized, "authentication_error"},
-		{"unclassified 403", "", http.StatusForbidden, "permission_error"},
-		{"unclassified 404", "", http.StatusNotFound, "not_found_error"},
-		{"unclassified 429", "", http.StatusTooManyRequests, "rate_limit_error"},
-		{"unclassified 422", "", http.StatusUnprocessableEntity, "invalid_request_error"},
-		{"unclassified 502", "", http.StatusBadGateway, "server_error"},
-		{"unknown class falls back to status", "somethingNew", http.StatusTooManyRequests, "rate_limit_error"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{
-				Err:    policy.FaultDetails{Type: tc.faultType, Message: "m"},
-				Status: tc.status,
-			})
-			require.True(t, ok)
-			assert.Equal(t, tc.want, decodeOpenAI(t, body)["type"])
-		})
-	}
-}
-
-func TestRender_OpenAI_GuardrailBlockSitsInsideTheErrorObject(t *testing.T) {
+func TestRender_OpenAIDescriptionIsNeverForwarded(t *testing.T) {
 	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{
-		Err: policy.FaultDetails{
-			Type:      policy.FaultTypeGuardrail,
-			Direction: policy.DirectionRequest,
-			Message:   "Blocked by content guardrail",
-			Guardrail: &policy.GuardrailDetails{
-				InterveningGuardrail: "word-count-guardrail",
-				Action:               "GUARDRAIL_INTERVENED",
-				Assessments:          map[string]any{"limit": float64(10)},
-			},
-		},
-		Status: http.StatusUnprocessableEntity,
+		Err:    policy.FaultDetails{Message: "Blocked", Description: "the secret prompt"},
+		Status: 400,
 	})
 	require.True(t, ok)
-
-	g, ok := decodeOpenAI(t, body)["guardrail"].(map[string]any)
-	require.True(t, ok, "guardrail detail belongs under error, not beside it: %s", body)
-	assert.Equal(t, "word-count-guardrail", g["interveningGuardrail"])
-	assert.Equal(t, "REQUEST", g["direction"])
-	assert.Equal(t, map[string]any{"limit": float64(10)}, g["assessments"])
+	assert.NotContains(t, string(body), "the secret prompt")
 }
 
-// A guardrail can fill its assessments with a value JSON cannot carry. The client still gets
-// an envelope it can parse, with the failure's own type and message; only the block is lost.
-func TestRender_OpenAI_UnmarshalableAssessmentStillYieldsAnEnvelope(t *testing.T) {
+func TestRender_OpenAICarriesTheGuardrailBlock(t *testing.T) {
 	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{
 		Err: policy.FaultDetails{
-			Type:    policy.FaultTypeGuardrail,
-			Message: "Blocked by content guardrail",
-			Guardrail: &policy.GuardrailDetails{
-				InterveningGuardrail: "word-count-guardrail",
-				Assessments:          map[string]any{"score": math.NaN()},
-			},
+			Message:   "Blocked",
+			Guardrail: &policy.GuardrailDetails{InterveningGuardrail: "regex-guardrail", Action: "GUARDRAIL_INTERVENED"},
 		},
-		Status: http.StatusUnprocessableEntity,
+		Status: 422,
 	})
 	require.True(t, ok)
-
-	inner := decodeOpenAI(t, body)
-	assert.Equal(t, "invalid_request_error", inner["type"], "the type still follows the fault")
-	assert.Equal(t, "Blocked by content guardrail", inner["message"])
-	assert.NotContains(t, inner, "guardrail", "only the block that cannot be encoded is dropped")
-	assert.Contains(t, inner, "param")
-	assert.Contains(t, inner, "code")
-}
-
-// ─── Reshaping a body a policy wrote ─────────────────────────────────────────
-
-func llmInput() Input {
-	return Input{
-		FormatterEnabled: true,
-		APIKind:          policy.APIKindLlmProxy,
-		Status:           http.StatusUnauthorized,
-	}
-}
-
-// The point of the option: on an LLM route a policy that still writes its own JSON does not
-// get to hand an OpenAI SDK a body it cannot parse. The kernel describes the failure with the
-// body's own message, and ShouldFormat renders that description.
-func TestOpenAIPolicyBodyFault_LiftsThePolicysMessage(t *testing.T) {
-	fault, ok := OpenAIPolicyBodyFault([]byte(`{"error":"Unauthorized","message":"Invalid or missing API key"}`))
+	inner := openAIDoc(t, body)
+	guardrail, ok := inner["guardrail"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, policy.FaultDetails{Message: "Invalid or missing API key"}, fault)
-
-	in := llmInput()
-	in.Err = fault
-	in.PolicyDescribed = true
-	d := ShouldFormat(NewRegistry(), in)
-	require.True(t, d.Format, d.Reason)
-	inner := decodeOpenAI(t, d.Body)
-	assert.Equal(t, "Invalid or missing API key", inner["message"])
-	assert.Equal(t, "authentication_error", inner["type"])
-}
-
-// A body with no usable message is still reshaped: the envelope falls back to the status text.
-func TestOpenAIPolicyBodyFault_BodyWithoutAMessageIsStillReshaped(t *testing.T) {
-	fault, ok := OpenAIPolicyBodyFault([]byte(`<html>denied</html>`))
-	assert.True(t, ok)
-	assert.Equal(t, policy.FaultDetails{}, fault)
-}
-
-func TestOpenAIPolicyBodyFault_KeepsAnExplicitlyEmptyBody(t *testing.T) {
-	_, ok := OpenAIPolicyBodyFault([]byte{})
-	assert.False(t, ok)
-}
-
-// A body that is already the OpenAI envelope — an LLM-only policy that writes it natively —
-// is kept byte-for-byte, so a richer `code`/`param` it set is not flattened.
-func TestOpenAIPolicyBodyFault_KeepsAnAlreadyOpenAIBody(t *testing.T) {
-	_, ok := OpenAIPolicyBodyFault([]byte(`{"error":{"message":"model not allowed","type":"invalid_request_error","param":"model","code":"model_not_found"}}`))
-	assert.False(t, ok)
-}
-
-// The body every shipped guardrail writes, exactly as word-count-guardrail v1.0.2 sends it.
-const legacyWordCountBody = `{"message":{"action":"GUARDRAIL_INTERVENED",` +
-	`"actionReason":"Violation of applied word count constraints detected",` +
-	`"direction":"REQUEST","interveningGuardrail":"word-count-guardrail"},"type":"WORD_COUNT_GUARDRAIL"}`
-
-// A guardrail's body carries the whole intervention; lifting only a message would drop it.
-func TestOpenAIPolicyBodyFault_GuardrailBodyBecomesAGuardrailFault(t *testing.T) {
-	fault, ok := OpenAIPolicyBodyFault([]byte(legacyWordCountBody))
-	require.True(t, ok)
-
-	assert.Equal(t, policy.FaultDetails{
-		Type:      policy.FaultTypeGuardrail,
-		Direction: policy.DirectionRequest,
-		Message:   "Violation of applied word count constraints detected",
-		Guardrail: &policy.GuardrailDetails{
-			InterveningGuardrail: "word-count-guardrail",
-			Action:               policy.GuardrailActionIntervened,
-			ActionReason:         "Violation of applied word count constraints detected",
-		},
-	}, fault)
-}
-
-func TestOpenAIPolicyBodyFault_GuardrailRendersTheGuardrailBlock(t *testing.T) {
-	fault, ok := OpenAIPolicyBodyFault([]byte(legacyWordCountBody))
-	require.True(t, ok)
-
-	in := llmInput()
-	in.Status = http.StatusUnprocessableEntity
-	in.Err = fault
-	in.PolicyDescribed = true
-	d := ShouldFormat(NewRegistry(), in)
-	require.True(t, d.Format, d.Reason)
-
-	inner := decodeOpenAI(t, d.Body)
-	assert.Equal(t, "Violation of applied word count constraints detected", inner["message"])
+	assert.Equal(t, "regex-guardrail", guardrail["interveningGuardrail"])
 	assert.Equal(t, "invalid_request_error", inner["type"])
-	g, ok := inner["guardrail"].(map[string]any)
-	require.True(t, ok, "the guardrail block is carried: %s", d.Body)
-	assert.Equal(t, "word-count-guardrail", g["interveningGuardrail"])
-	assert.Equal(t, "GUARDRAIL_INTERVENED", g["action"])
-	assert.Equal(t, "Violation of applied word count constraints detected", g["actionReason"])
-	assert.Equal(t, "REQUEST", g["direction"])
-	assert.NotContains(t, g, "assessments", "absent unless the guardrail's showAssessment put it there")
 }
 
-// The guardrails write assessments as a string, an array or an object; GuardrailDetails holds
-// an object. An object is carried as it is, anything else under "details".
-func TestOpenAIPolicyBodyFault_GuardrailAssessments(t *testing.T) {
-	cases := []struct {
-		name        string
-		assessments string
-		want        map[string]any
-	}{
-		{"string", `"Expected between 1 and 5 words."`, map[string]any{"details": "Expected between 1 and 5 words."}},
-		{"array", `["blocked"]`, map[string]any{"details": []any{"blocked"}}},
-		{"array of objects", `[{"field":"model","description":"model is required"}]`,
-			map[string]any{"details": []any{map[string]any{"field": "model", "description": "model is required"}}}},
-		{"object", `{"categories":[{"category":"Hate","severity":4}]}`,
-			map[string]any{"categories": []any{map[string]any{"category": "Hate", "severity": float64(4)}}}},
-		{"null", `null`, nil},
+// Unmarshalable assessments drop the block, not the error.
+func TestRender_OpenAIDegradesOnUnmarshalableAssessments(t *testing.T) {
+	body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{
+		Err: policy.FaultDetails{
+			Message:   "Blocked",
+			Guardrail: &policy.GuardrailDetails{Assessments: map[string]any{"bad": make(chan int)}},
+		},
+		Status: 400,
+	})
+	require.True(t, ok)
+	inner := openAIDoc(t, body)
+	assert.Equal(t, "Blocked", inner["message"])
+	assert.NotContains(t, inner, "guardrail")
+}
+
+func TestOpenAIErrorTypeFor(t *testing.T) {
+	tests := map[int]string{
+		400: "invalid_request_error",
+		401: "authentication_error",
+		403: "permission_error",
+		404: "invalid_request_error",
+		405: "invalid_request_error",
+		409: "invalid_request_error",
+		413: "invalid_request_error",
+		415: "invalid_request_error",
+		422: "invalid_request_error",
+		429: "rate_limit_error",
+		402: "server_error",
+		500: "server_error",
+		502: "server_error",
+		503: "server_error",
+		504: "server_error",
+		0:   "server_error",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			body := `{"type":"X_GUARDRAIL","message":{"action":"GUARDRAIL_INTERVENED",` +
-				`"interveningGuardrail":"x-guardrail","direction":"RESPONSE","assessments":` + tc.assessments + `}}`
-			fault, ok := OpenAIPolicyBodyFault([]byte(body))
-			require.True(t, ok)
-			require.NotNil(t, fault.Guardrail)
-			assert.Equal(t, tc.want, fault.Guardrail.Assessments)
-			assert.Equal(t, policy.DirectionResponse, fault.Direction)
+	for status, want := range tests {
+		assert.Equal(t, want, openAIErrorTypeFor(status), "status %d", status)
+	}
+}
+
+// ─── Negotiation ─────────────────────────────────────────────────────────────
+
+// The route's own format outranks the kind and every request signal: an OpenAI client
+// parses OpenAI errors whatever its Accept header says.
+func TestNegotiate_RouteFormatOutranksKindAndRequest(t *testing.T) {
+	for _, req := range []Request{
+		{APIKind: policy.APIKindLlmProxy, RouteFormat: "openai"},
+		{APIKind: policy.APIKindLlmProxy, RouteFormat: "openai", Accept: "application/xml"},
+		{APIKind: policy.APIKindLlmProxy, RouteFormat: "openai", ContentType: "text/xml"},
+		{APIKind: policy.APIKindLlmProxy, RouteFormat: "openai", ContentType: "text/event-stream"},
+		{APIKind: policy.APIKindMCP, RouteFormat: "openai"},
+		{APIKind: policy.APIKindAgent, RouteFormat: "openai", Transport: "JSONRPC"},
+	} {
+		assert.Equal(t, ShapeOpenAI, Negotiate(req), "%+v", req)
+	}
+}
+
+// An unknown route format changes nothing: the kind and the request decide as before.
+func TestNegotiate_UnknownRouteFormatIsIgnored(t *testing.T) {
+	assert.Equal(t, ShapeJSON, Negotiate(Request{APIKind: policy.APIKindRestApi, RouteFormat: "cohere"}))
+	assert.Equal(t, ShapeOpenAI, Negotiate(Request{APIKind: policy.APIKindLlmProxy, RouteFormat: "cohere"}),
+		"an LLM kind falls back to its own shape, which enable_openai_format gates")
+	assert.Equal(t, ShapeJSONRPC, Negotiate(Request{APIKind: policy.APIKindMCP, RouteFormat: "OpenAI"}),
+		"route formats are matched exactly")
+}
+
+func TestIsRouteFormat(t *testing.T) {
+	for _, name := range []string{"openai", "anthropic", "gemini"} {
+		assert.True(t, IsRouteFormat(name), name)
+	}
+	for _, name := range []string{"", "OpenAI", "json", "jsonrpc", "xml", "passthrough"} {
+		assert.False(t, IsRouteFormat(name), "%q is a shape, not a route format", name)
+	}
+}
+
+// ─── ShouldFormat on a route that named its format ───────────────────────────
+
+func TestShouldFormat_RouteFormat(t *testing.T) {
+	r := NewRegistry()
+	// LlmProxy is not a formatted kind, so anything rendered below is the route's doing.
+	base := Input{
+		APIKind:     policy.APIKindLlmProxy,
+		RouteFormat: "openai",
+		Status:      404,
+		Err:         policy.FaultDetails{Code: "101501", Message: "Not Found"},
+	}
+
+	t.Run("enables formatting on a kind that formats nothing", func(t *testing.T) {
+		in := base
+		in.PolicyDescribed = true
+		d := ShouldFormat(r, in)
+		require.True(t, d.Format, "reason: %s", d.Reason)
+		assert.Equal(t, "application/json", d.ContentType)
+		assert.Equal(t, "Not Found", openAIDoc(t, d.Body)["message"])
+	})
+
+	t.Run("renders failures no policy described", func(t *testing.T) {
+		in := base
+		in.PolicyDescribed = false
+		in.ErrorID = "engine-1"
+		d := ShouldFormat(r, in)
+		require.True(t, d.Format, "an opted-in route has no released body to preserve; reason: %s", d.Reason)
+		assert.Equal(t, "engine-1", openAIDoc(t, d.Body)["error_id"])
+	})
+
+	t.Run("an authored body still stands", func(t *testing.T) {
+		in := base
+		in.BodyAuthored = true
+		in.PolicyDescribed = true
+		d := ShouldFormat(r, in)
+		assert.False(t, d.Format)
+		assert.Contains(t, d.Reason, "authored")
+	})
+
+	t.Run("HEAD still carries no body", func(t *testing.T) {
+		in := base
+		in.RequestMethod = "HEAD"
+		d := ShouldFormat(r, in)
+		assert.False(t, d.Format)
+		assert.Contains(t, d.Reason, "HEAD")
+	})
+
+	t.Run("an unknown route format enables nothing", func(t *testing.T) {
+		in := base
+		in.RouteFormat = "cohere"
+		in.PolicyDescribed = true
+		d := ShouldFormat(r, in)
+		assert.False(t, d.Format)
+		assert.Contains(t, d.Reason, "not enabled")
+	})
+}
+
+// The same failure on the same kind without the route format behaves exactly as before:
+// LlmProxy formats nothing, so existing proxies keep their bytes.
+func TestShouldFormat_NoRouteFormatLeavesLLMKindsAlone(t *testing.T) {
+	r := NewRegistry()
+	for _, kind := range []policy.APIKind{policy.APIKindLlmProxy, policy.APIKindLlmProvider, policy.APIKindRestApi} {
+		d := ShouldFormat(r, Input{
+			APIKind:          kind,
+			FormatterEnabled: SupportedKinds().Enabled(kind),
+			PolicyDescribed:  true,
+			Status:           401,
+			Err:              policy.FaultDetails{Message: "Denied"},
 		})
+		assert.False(t, d.Format, "%s must forward its errors unchanged", kind)
 	}
 }
 
-// Assessments that are not valid JSON on their own are dropped rather than guessed at.
-func TestLegacyAssessments_UnparseableIsDropped(t *testing.T) {
-	assert.Nil(t, legacyAssessments(json.RawMessage(`{"unterminated":`)))
-}
-
-// Without interveningGuardrail an object under `message` is not a guardrail's body, and with no
-// actionReason there is no sentence to lift: both fall back the ordinary way.
-func TestOpenAIPolicyBodyFault_GuardrailShapeNeedsTheGuardrailName(t *testing.T) {
-	fault, ok := OpenAIPolicyBodyFault([]byte(`{"message":{"action":"GUARDRAIL_INTERVENED"}}`))
-	require.True(t, ok)
-	assert.Equal(t, policy.FaultDetails{}, fault)
-
-	fault, ok = OpenAIPolicyBodyFault([]byte(`{"message":{"interveningGuardrail":"g","direction":"sideways"}}`))
-	require.True(t, ok)
-	assert.Equal(t, policy.FaultTypeGuardrail, fault.Type)
-	assert.Empty(t, fault.Message, "no actionReason: the renderer falls back to the status text")
-	assert.Empty(t, fault.Direction, "an unknown direction is left unset, not guessed")
-}
-
-// Authorship still stands in ShouldFormat itself: whatever the kernel leaves marked authored —
-// an operator's fault entry, the backend's own error — is never overwritten.
-func TestShouldFormat_OpenAIKeepsAuthoredBodies(t *testing.T) {
-	in := llmInput()
-	in.BodyAuthored = true
-
-	d := ShouldFormat(NewRegistry(), in)
-	assert.False(t, d.Format)
-	assert.Contains(t, d.Reason, "authored")
-}
-
-// On an LLM route the OpenAI shape renders a failure no policy described — a router error,
-// the engine's own 500 — because an OpenAI SDK can read nothing else.
-func TestShouldFormat_OpenAIRendersAnUndescribedFailure(t *testing.T) {
-	in := llmInput()
-	in.Status = http.StatusServiceUnavailable
-	in.PolicyDescribed = false
-
-	d := ShouldFormat(NewRegistry(), in)
-	require.True(t, d.Format, d.Reason)
-	assert.Equal(t, "server_error", decodeOpenAI(t, d.Body)["type"])
-}
-
-// Every other shape keeps the "format only what a policy described" rule.
-func TestShouldFormat_UndescribedFailureStillStandsOffLLM(t *testing.T) {
-	in := Input{
+// On an enabled kind the PolicyDescribed gate is untouched when no route format is named.
+func TestShouldFormat_PolicyDescribedGateHoldsWithoutRouteFormat(t *testing.T) {
+	d := ShouldFormat(NewRegistry(), Input{
+		APIKind:          policy.APIKindMCP,
 		FormatterEnabled: true,
-		APIKind:          policy.APIKindAgent,
-		Status:           http.StatusServiceUnavailable,
-	}
-	d := ShouldFormat(NewRegistry(), in)
+		Status:           500,
+	})
 	assert.False(t, d.Format)
 	assert.Contains(t, d.Reason, "no policy described")
 }
 
-func TestShouldFormat_OpenAIOffMeansNothingChanges(t *testing.T) {
-	in := llmInput()
-	in.FormatterEnabled = false
-
-	assert.False(t, ShouldFormat(NewRegistry(), in).Format)
-}
-
-// A message is lifted from the fields a policy body commonly uses, most specific first.
-func TestLegacyMessage(t *testing.T) {
-	cases := []struct {
-		name string
-		body string
-		want string
-	}{
-		{"message field", `{"error":"Unauthorized","message":"Invalid API key"}`, "Invalid API key"},
-		{"error string only", `{"error":"Forbidden"}`, "Forbidden"},
-		{"error_description", `{"error":"invalid_token","error_description":"Token expired"}`, "Token expired"},
-		{"detail", `{"detail":"Too many requests"}`, "Too many requests"},
-		{"nested error message", `{"error":{"message":"inner"}}`, "inner"},
-		{"non-string message is skipped", `{"message":{"action":"GUARDRAIL_INTERVENED"},"error":"Guardrail"}`, "Guardrail"},
-		{"plain text", "  Rate limit exceeded \n", "Rate limit exceeded"},
-		{"empty", "", ""},
-		{"json with nothing usable", `{"foo":"bar"}`, ""},
-		{"json array", `["a"]`, ""},
-		{"binary", "\xff\xfe\x00", ""},
+// A failure with no message of its own reads as a sentence for its status, so an SDK's
+// exception says what went wrong; 401 is the gateway's one authentication wording.
+func TestRender_OpenAIMessageForStatus(t *testing.T) {
+	for status, want := range map[int]string{
+		401: "Invalid or expired credentials.",
+		403: "You do not have access to this resource.",
+		429: "Too many requests. Retry after a short wait.",
+		500: "An unexpected error occurred.",
+	} {
+		body, _, ok := NewRegistry().Render(ShapeOpenAI, RenderInput{Status: status})
+		require.True(t, ok)
+		assert.Equal(t, want, openAIDoc(t, body)["message"], "status %d", status)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, legacyMessage([]byte(tc.body)))
-		})
+	body, _, _ := NewRegistry().Render(ShapeOpenAI, RenderInput{Status: 401, Err: policy.FaultDetails{Message: "Key revoked"}})
+	assert.Equal(t, "Key revoked", openAIDoc(t, body)["message"], "a message of its own wins")
+}
+
+func TestInRouteFormat(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"error":{"message":"x","type":"invalid_request_error"}}`:    true,
+		`{"error":{"message":""}}`:                                    true,
+		`{"error":"Unauthorized","message":"Valid API key required"}`: false,
+		`{"error":{"type":"x"}}`:                                      false,
+		`{"error":{"message":42}}`:                                    false,
+		`{"error":{"message":null}}`:                                  false,
+		`{"error":null}`:                                              false,
+		`{"Error":{"Message":"x"}}`:                                   false,
+		`{"error":{"Message":"x"}}`:                                   false,
+		`["error"]`:                                                   false,
+		`Too Many Requests`:                                           false,
+		``:                                                            false,
+	} {
+		assert.Equal(t, want, InRouteFormat("openai", []byte(body)), "body %q", body)
 	}
-}
-
-// A plain-text body longer than the cap is cut to it.
-func TestLegacyMessage_PlainTextIsCapped(t *testing.T) {
-	long := make([]byte, 4096)
-	for i := range long {
-		long[i] = 'a'
-	}
-	assert.LessOrEqual(t, len(legacyMessage(long)), maxLegacyMessageBytes)
-}
-
-func TestLegacyMessage_CapDoesNotSplitARune(t *testing.T) {
-	// The two-byte "é" straddles the cap, so a byte cut would leave half of it behind.
-	text := strings.Repeat("a", maxLegacyMessageBytes-1) + "é and more"
-
-	got := legacyMessage([]byte(text))
-
-	assert.True(t, utf8.ValidString(got), "the cut must not leave a split rune")
-	assert.Equal(t, strings.Repeat("a", maxLegacyMessageBytes-1), got)
-}
-
-func TestLegacyMessage_PlainTextIsNotAnHTMLPage(t *testing.T) {
-	assert.Equal(t, "", legacyMessage([]byte("<html><body>Bad Gateway</body></html>")),
-		"markup is not a message; the status text is the better fallback")
+	assert.False(t, InRouteFormat("", []byte(`{"error":{"message":"x"}}`)), "no route format, nothing to be in")
 }

@@ -107,6 +107,7 @@ func (ec *PolicyExecutionContext) faultFormatInput(
 		ErrorID:          ec.engineErrorID,
 		APIKind:          ec.apiKind(),
 		Transport:        ec.resolvedTransport(),
+		RouteFormat:      ec.errorFormat,
 		ContentType:      ec.requestHeader(headerContentType),
 		Accept:           ec.requestHeader(headerAccept),
 		RequestMethod:    ec.requestMethod(),
@@ -287,9 +288,13 @@ func (ec *PolicyExecutionContext) needsErrorBodyForFormatting() bool {
 }
 
 // llmOpenAIErrors reports whether the option is on and the route serves an LLM API kind.
+//
+// False on a route that names its own error format (a model endpoint's error_format): that
+// route's format and its rules for policy and backend bodies govern instead.
 func (ec *PolicyExecutionContext) llmOpenAIErrors() bool {
 	return ec.server != nil && ec.server.llmOpenAIErrors &&
-		slices.Contains(faultformat.OpenAIErrorKinds(), ec.apiKind())
+		slices.Contains(faultformat.OpenAIErrorKinds(), ec.apiKind()) &&
+		!faultformat.IsRouteFormat(ec.errorFormat)
 }
 
 // openAIPolicyBodyFault is faultformat.OpenAIPolicyBodyFault, always false off an OpenAI route.
@@ -322,6 +327,8 @@ type requestShapeSignals struct {
 	Accept      string
 	// Transport is the Agent route's wire protocol. See faultformat.Request.Transport.
 	Transport string
+	// RouteFormat is the error shape the route opted into. See faultformat.Request.RouteFormat.
+	RouteFormat string
 }
 
 // shapeSignalsFromHeaders reads the shape signals straight off the ext_proc request-headers
@@ -330,8 +337,8 @@ type requestShapeSignals struct {
 // Used on the paths with no execution context. Header names arrive lower-cased from Envoy
 // (HTTP/2 requires it, and Envoy normalizes HTTP/1 to match), and are compared case-
 // insensitively anyway so a test constructing a message by hand cannot silently miss.
-func shapeSignalsFromHeaders(kind policy.APIKind, headers *extprocv3.HttpHeaders) requestShapeSignals {
-	sig := requestShapeSignals{APIKind: kind}
+func shapeSignalsFromHeaders(kind policy.APIKind, routeFormat string, headers *extprocv3.HttpHeaders) requestShapeSignals {
+	sig := requestShapeSignals{APIKind: kind, RouteFormat: routeFormat}
 	if headers == nil || headers.Headers == nil {
 		return sig
 	}
@@ -383,6 +390,7 @@ func (s *ExternalProcessorServer) formatSterileError(
 		ErrorID:         errorID,
 		APIKind:         sig.APIKind,
 		Transport:       sig.Transport,
+		RouteFormat:     sig.RouteFormat,
 		ContentType:     sig.ContentType,
 		Accept:          sig.Accept,
 		RequestMethod:   sig.Method,
@@ -424,5 +432,6 @@ func (ec *PolicyExecutionContext) shapeSignals() requestShapeSignals {
 		ContentType: ec.requestHeader(headerContentType),
 		Accept:      ec.requestHeader(headerAccept),
 		Transport:   ec.resolvedTransport(),
+		RouteFormat: ec.errorFormat,
 	}
 }

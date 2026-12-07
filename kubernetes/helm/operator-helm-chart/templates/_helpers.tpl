@@ -122,6 +122,13 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
 - apiGroups:
   - ""
   resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
   - nodes
   verbs:
   - get
@@ -342,4 +349,83 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - patch
   - update
 {{- end }}
+{{- end -}}
+
+{{/*
+Names of the APIGateway conversion webhook Service and certificate Secret.
+*/}}
+{{- define "gateway-operator.conversionWebhookServiceName" -}}
+{{- printf "%s-webhook" (include "gateway-operator.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "gateway-operator.conversionWebhookSecretName" -}}
+{{- printf "%s-webhook-cert" (include "gateway-operator.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
+Pod label that marks operator pods serving the APIGateway conversion webhook. The
+webhook Service selects it, so it only reaches pods of a release that serves the
+webhook. It is not part of the Deployment's selector, which is immutable.
+*/}}
+{{- define "gateway-operator.conversionWebhookPodLabel" -}}
+gateway.api-platform.wso2.com/conversion-webhook-server: "true"
+{{- end -}}
+
+{{/*
+Conversion webhook settings with their defaults applied. An upgrade with
+--reuse-values keeps the previous release's values, which predate
+conversionWebhook, so every key falls back to the same default as values.yaml.
+*/}}
+{{- define "gateway-operator.conversionWebhookPort" -}}
+{{- $cw := .Values.conversionWebhook | default dict -}}
+{{- $cw.port | default 9443 -}}
+{{- end -}}
+
+{{/*
+Operator flags for the APIGateway conversion webhook.
+*/}}
+{{- define "gateway-operator.conversionWebhookArgs" -}}
+{{- $cw := .Values.conversionWebhook | default dict -}}
+- --conversion-webhook-port={{ include "gateway-operator.conversionWebhookPort" . }}
+- --conversion-webhook-service-name={{ include "gateway-operator.conversionWebhookServiceName" . }}
+- --conversion-webhook-cert-secret={{ include "gateway-operator.conversionWebhookSecretName" . }}
+- --conversion-webhook-max-request-bytes={{ int64 ($cw.maxRequestBytes | default 67108864) }}
+- --conversion-webhook-pqc-key-exchange={{ ternary $cw.pqcKeyExchange true (hasKey $cw "pqcKeyExchange") }}
+{{- end -}}
+
+{{/*
+Health probe port, defaulting to 8081 for an upgrade with --reuse-values whose
+previous values predate healthProbe.
+*/}}
+{{- define "gateway-operator.healthProbePort" -}}
+{{- $hp := .Values.healthProbe | default dict -}}
+{{- $hp.port | default 8081 -}}
+{{- end -}}
+
+{{/*
+Deployment strategy: the explicit strategy, else on hostNetwork a rolling update that
+stops an old pod before starting its replacement (a surge pod cannot schedule on a node
+whose operator pod still holds the webhook and health host ports), else unset.
+*/}}
+{{- define "gateway-operator.strategy" -}}
+{{- if .Values.strategy -}}
+{{- toYaml .Values.strategy -}}
+{{- else if .Values.hostNetwork -}}
+type: RollingUpdate
+rollingUpdate:
+  maxSurge: 0
+  maxUnavailable: 1
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod DNS policy: the explicit dnsPolicy, else ClusterFirstWithHostNet on hostNetwork
+(ClusterFirst would fall back to the node's resolver there), else unset.
+*/}}
+{{- define "gateway-operator.dnsPolicy" -}}
+{{- if .Values.dnsPolicy -}}
+{{- .Values.dnsPolicy -}}
+{{- else if .Values.hostNetwork -}}
+ClusterFirstWithHostNet
+{{- end -}}
 {{- end -}}
