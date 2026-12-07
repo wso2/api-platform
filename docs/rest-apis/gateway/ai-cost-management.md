@@ -210,59 +210,47 @@ Status Code **200**
 |---|---|---|---|---|
 |» status|string|false|none|none|
 |» count|integer|false|none|none|
-|» budgets|[allOf]|false|none|none|
-
-*allOf*
-
-|Name|Type|Required|Restrictions|Description|
-|---|---|---|---|---|
-|»» *anonymous*|[BudgetRequest](schemas.md#schemabudgetrequest)|false|none|none|
-|»»» apiVersion|string|true|none|Budget specification version|
-|»»» kind|string|true|none|Budget kind|
-|»»» metadata|[BudgetMetadata](schemas.md#schemabudgetmetadata)|true|none|none|
-|»»»» name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
-|»»»» labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|»»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.wso2.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
-|»»»»» **additionalProperties**|string|false|none|none|
-|»»» spec|[BudgetSpec](schemas.md#schemabudgetspec)|true|none|none|
-|»»»» status|string|false|none|An inactive budget is kept but matches no traffic.|
-|»»»» limit|[BudgetLimit](schemas.md#schemabudgetlimit)|true|none|none|
-|»»»»» amount|string|true|none|A positive amount with up to 2 decimal places, such as "100.00".|
-|»»»»» period|string|true|none|UTC calendar day, ISO week starting Monday, or calendar month.|
-|»»»»» action|string|true|none|block refuses requests at the block point; allow only counts.|
-|»»»»» blockAt|integer|false|none|Percentage of the amount at which a block budget refuses requests.|
-|»»»»» splitBy|[BudgetSplit](schemas.md#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage.|
-|»»»»»» type|string|true|none|none|
-|»»»»»» expression|string|false|none|attribute only. CEL over the request returning a string or a list of strings.|
-|»»»» filters|[[BudgetFilter](schemas.md#schemabudgetfilter)]|false|none|Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.|
+|» budgets|[[Budget](schemas.md#schemabudget)]|false|none|none|
+|»» apiVersion|string|true|none|Budget specification version|
+|»» kind|string|true|none|Budget kind|
+|»» metadata|[BudgetMetadata](schemas.md#schemabudgetmetadata)|true|none|none|
+|»»» name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
+|»»» labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
+|»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
+|»»»» **additionalProperties**|string|false|none|none|
+|»» spec|[BudgetSpec](schemas.md#schemabudgetspec)|true|none|none|
+|»»» status|string|false|none|An inactive budget is kept but matches no traffic.|
+|»»» limit|[BudgetLimit](schemas.md#schemabudgetlimit)|true|none|none|
+|»»»» amount|string|true|none|A positive amount with up to 2 decimal places, such as "100.00".|
+|»»»» period|string|true|none|UTC calendar day, ISO week starting Monday, or calendar month.|
+|»»»» action|string|true|none|block refuses requests at the block point; allow only counts.|
+|»»»» blockAt|integer|false|none|Percentage of the amount at which a block budget refuses requests.|
+|»»»» splitBy|[BudgetSplit](schemas.md#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage.|
 |»»»»» type|string|true|none|none|
-|»»»»» id|string|false|none|The LLM provider, project, agent or API key name. Required for llmProvider; omitted for project, agent or apiKey means any one. Not for an attribute.|
-|»»»»» project|string|false|none|agent only, with id: the agent's project; agent names are unique only per project. Omit both for any agent.|
-|»»»»» expression|string|false|none|attribute only. CEL condition over the request, returning bool.|
-|»»»» exemptions|[[BudgetExemption](schemas.md#schemabudgetexemption)]|false|none|Matching traffic is left out of this budget.|
-|»»»»» type|string|true|none|none|
-|»»»»» expression|string|false|none|attribute only. CEL condition over the request.|
-|»»»»» id|string|false|none|The project or agent name.|
-|»»»»» project|string|false|none|agent only. The agent's project.|
-|»»»» displayName|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|»»»» description|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|»»»» warnings|object|false|none|Accepted for compatibility with the control plane's Budget, which sends its warnings to notification channels; ignored by the gateway (not validated, stored or returned).|
-|»»»»» thresholds|[integer]|false|none|none|
-|»»»»» channels|[string]|false|none|none|
-
-*and*
-
-|Name|Type|Required|Restrictions|Description|
-|---|---|---|---|---|
-|»» *anonymous*|object|false|none|none|
-|»»» status|[BudgetStatus](schemas.md#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
-|»»»» id|string|false|none|Unique identifier assigned by the server (equal to metadata.name)|
-|»»»» createdAt|string(date-time)|false|none|Timestamp when the budget was first created (UTC)|
-|»»»» updatedAt|string(date-time)|false|none|Timestamp when the budget was last updated (UTC)|
-|»»»» currentPeriod|[BudgetCurrentPeriod](schemas.md#schemabudgetcurrentperiod)|false|none|Spend in the current period, as the control plane shows it: totals include every gateway sharing the counter store.|
-|»»»»» periodStart|string(date)|true|none|none|
-|»»»»» spent|string|true|none|USD, total across the budget's usages|
-|»»»»» unpricedRequests|integer(int64)|true|none|Requests charged $0 this period because they had no price|
+|»»»»» expression|string|false|none|attribute only. CEL over the request returning a string or a list of strings.|
+|»»» filters|[[BudgetFilter](schemas.md#schemabudgetfilter)]|false|none|Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.|
+|»»»» type|string|true|none|none|
+|»»»» id|string|false|none|The LLM provider, project, agent or API key name. Required for llmProvider; omitted for project, agent or apiKey means any one. Not for an attribute.|
+|»»»» project|string|false|none|agent only, with id: the agent's project; agent names are unique only per project. Omit both for any agent.|
+|»»»» expression|string|false|none|attribute only. CEL condition over the request, returning bool.|
+|»»» exemptions|[[BudgetExemption](schemas.md#schemabudgetexemption)]|false|none|Matching traffic is left out of this budget.|
+|»»»» type|string|true|none|none|
+|»»»» expression|string|false|none|attribute only. CEL condition over the request.|
+|»»»» id|string|false|none|The project or agent name.|
+|»»»» project|string|false|none|agent only. The agent's project.|
+|»»» displayName|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
+|»»» description|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
+|»»» warnings|object|false|none|Accepted for compatibility with the control plane's Budget, which sends its warnings to notification channels; ignored by the gateway (not validated, stored or returned).|
+|»»»» thresholds|[integer]|false|none|none|
+|»»»» channels|[string]|false|none|none|
+|»» status|[BudgetStatus](schemas.md#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
+|»»» id|string|false|none|Unique identifier assigned by the server (equal to metadata.name)|
+|»»» createdAt|string(date-time)|false|none|Timestamp when the budget was first created (UTC)|
+|»»» updatedAt|string(date-time)|false|none|Timestamp when the budget was last updated (UTC)|
+|»»» currentPeriod|[BudgetCurrentPeriod](schemas.md#schemabudgetcurrentperiod)|false|none|Spend in the current period, as the control plane shows it: totals include every gateway sharing the counter store.|
+|»»»» periodStart|string(date)|true|none|none|
+|»»»» spent|string|true|none|USD, total across the budget's usages|
+|»»»» unpricedRequests|integer(int64)|true|none|Requests charged $0 this period because they had no price|
 
 #### Enumerated Values
 

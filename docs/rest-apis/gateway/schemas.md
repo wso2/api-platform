@@ -3270,18 +3270,20 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 #### Properties
 
-allOf
-
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|*anonymous*|[BudgetRequest](#schemabudgetrequest)|false|none|none|
+|apiVersion|string|true|none|Budget specification version|
+|kind|string|true|none|Budget kind|
+|metadata|[BudgetMetadata](#schemabudgetmetadata)|true|none|none|
+|spec|[BudgetSpec](#schemabudgetspec)|true|none|none|
+|status|[BudgetStatus](#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
 
-and
+##### Enumerated Values
 
-|Name|Type|Required|Restrictions|Description|
-|---|---|---|---|---|
-|*anonymous*|object|false|none|none|
-|» status|[BudgetStatus](#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
+|Property|Value|
+|---|---|
+|apiVersion|ai-control-plane.choreolabs.com/v1|
+|kind|Budget|
 
 ## BudgetStatus
 
@@ -3437,7 +3439,7 @@ One usage's spend this period
 |---|---|---|---|---|
 |name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.wso2.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
+|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
 |» **additionalProperties**|string|false|none|none|
 
 ## BudgetSpec

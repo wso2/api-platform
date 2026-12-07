@@ -32,7 +32,7 @@ import (
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
 )
 
-const budgetFinalizer = "gateway.api-platform.wso2.com/budget-finalizer"
+const budgetFinalizer = "gateway.api-platform.choreolabs.com/budget-finalizer"
 
 // BudgetReconciler reconciles Budget CRs against the gateway-controller management API
 // at /budgets.
