@@ -29,7 +29,7 @@ func TestParseRef_LocalHandles(t *testing.T) {
 	// Every handle the management API accepts today must stay a local handle.
 	for _, h := range []string{
 		"openai-key",
-		"amp-5f1c2e-3",
+		"platform-5f1c2e-3",
 		"my.secret_v2",
 		"kv:not-a-ref", // no "//", so still a plain handle
 		"weird#name?x=1",
@@ -53,16 +53,16 @@ func TestParseRef_External(t *testing.T) {
 		want Ref
 	}{
 		{
-			in:   "kv://amp-shared/gateways/gw1/openai#api_key",
-			want: Ref{Resolver: "amp-shared", Path: "gateways/gw1/openai", Field: "api_key"},
+			in:   "kv://shared-vault/gateways/gw1/openai#api_key",
+			want: Ref{Resolver: "shared-vault", Path: "gateways/gw1/openai", Field: "api_key"},
 		},
 		{
 			in:   "kv://customer/llm/openai",
 			want: Ref{Resolver: "customer", Path: "llm/openai", Field: DefaultField},
 		},
 		{
-			in:   "kv://amp-shared/creds/c1?version=3#token",
-			want: Ref{Resolver: "amp-shared", Path: "creds/c1", Field: "token", Version: 3},
+			in:   "kv://shared-vault/creds/c1?version=3#token",
+			want: Ref{Resolver: "shared-vault", Path: "creds/c1", Field: "token", Version: 3},
 		},
 		{
 			in:   "kv://r1/a?version=12",
@@ -115,7 +115,7 @@ func TestParseRef_ExternalInvalid(t *testing.T) {
 }
 
 func TestValidResolverName(t *testing.T) {
-	assert.True(t, ValidResolverName("amp-shared"))
+	assert.True(t, ValidResolverName("shared-vault"))
 	assert.True(t, ValidResolverName("a"))
 	assert.False(t, ValidResolverName(""))
 	assert.False(t, ValidResolverName("-a"))

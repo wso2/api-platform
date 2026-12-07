@@ -75,7 +75,7 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	run := time.Now().Format("150405.000")
 	base := "gateways/it-" + strings.ReplaceAll(run, ".", "")
 
-	// AMP (the owner) writes two versions of gw1's credential and one for gw2.
+	// The secret owner writes two versions of gw1's credential and one for gw2.
 	write := func(path string, data map[string]any) {
 		status, _ := bao(t, addr, root, http.MethodPost, "secret/data/"+path, map[string]any{"data": data})
 		require.Equal(t, http.StatusOK, status, "write %s", path)
@@ -105,11 +105,11 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(gwToken), 0o600))
 
-	kv, err := openbao.New(openbao.Config{Name: "amp-shared", Address: addr, TokenFile: tokenFile}, nil)
+	kv, err := openbao.New(openbao.Config{Name: "shared-vault", Address: addr, TokenFile: tokenFile}, nil)
 	require.NoError(t, err)
-	v := vault.New(nil, map[string]vault.Adapter{"amp-shared": kv}, nil)
+	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
 
-	ref := func(s string) string { return "kv://amp-shared/" + base + s }
+	ref := func(s string) string { return "kv://shared-vault/" + base + s }
 
 	got, err := v.Resolve(ref("/gw1/openai#api_key"))
 	require.NoError(t, err)
@@ -194,16 +194,16 @@ func TestIntegration_KVResolverWithAppRole(t *testing.T) {
 	secretFile := filepath.Join(t.TempDir(), "secret-id")
 	require.NoError(t, os.WriteFile(secretFile, []byte(firstSecretID+"\n"), 0o600))
 
-	kv, err := openbao.New(openbao.Config{Name: "amp-shared", Address: addr,
+	kv, err := openbao.New(openbao.Config{Name: "shared-vault", Address: addr,
 		AppRole: &openbao.AppRoleAuthConfig{RoleID: roleID, SecretIDFile: secretFile, MountPath: mount}}, nil)
 	require.NoError(t, err)
-	v := vault.New(nil, map[string]vault.Adapter{"amp-shared": kv}, nil)
-	own := "kv://amp-shared/" + base + "/gw1/openai#api_key"
+	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
+	own := "kv://shared-vault/" + base + "/gw1/openai#api_key"
 
 	got, err := v.Resolve(own)
 	require.NoError(t, err)
 	assert.Equal(t, "sk-1", got)
-	_, err = v.Resolve("kv://amp-shared/" + base + "/gw2/openai#api_key")
+	_, err = v.Resolve("kv://shared-vault/" + base + "/gw2/openai#api_key")
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "another gateway's entry")
 
 	// Rotate the secret ID: write the new one and destroy the old one, so any

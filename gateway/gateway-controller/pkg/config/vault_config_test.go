@@ -30,9 +30,9 @@ import (
 
 func validResolver() VaultResolverConfig {
 	return VaultResolverConfig{
-		Name:    "amp-shared",
+		Name:    "shared-vault",
 		Type:    "openbao",
-		Address: "https://openbao.amp.svc:8200",
+		Address: "https://openbao.example.test:8200",
 		Auth:    VaultAuthConfig{TokenFile: "/var/run/secrets/openbao/token"},
 	}
 }
@@ -59,7 +59,7 @@ func TestValidateVaultConfig_Valid(t *testing.T) {
 
 func TestValidateVaultConfig_Invalid(t *testing.T) {
 	tests := map[string]func(r *VaultResolverConfig){
-		"bad name":           func(r *VaultResolverConfig) { r.Name = "AMP" },
+		"bad name":           func(r *VaultResolverConfig) { r.Name = "UPPER" },
 		"empty name":         func(r *VaultResolverConfig) { r.Name = "" },
 		"unsupported type":   func(r *VaultResolverConfig) { r.Type = "aws" },
 		"missing address":    func(r *VaultResolverConfig) { r.Address = "" },
@@ -112,7 +112,7 @@ func TestLoadConfig_VaultResolvers(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	contents := `
 [[controller.vault.resolvers]]
-name = "amp-shared"
+name = "shared-vault"
 type = "openbao"
 address = '{{ env "APIP_GW_CONTROLLER_VAULT_ADDR" }}'
 mount = "secret"
@@ -122,15 +122,15 @@ request_timeout = "5s"
 token_file = "/var/run/secrets/openbao/token"
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o644))
-	t.Setenv("APIP_GW_CONTROLLER_VAULT_ADDR", "https://openbao.amp.svc:8200")
+	t.Setenv("APIP_GW_CONTROLLER_VAULT_ADDR", "https://openbao.example.test:8200")
 
 	cfg, err := LoadConfig(configPath)
 	require.NoError(t, err)
 	require.Len(t, cfg.Controller.Vault.Resolvers, 1)
 	r := cfg.Controller.Vault.Resolvers[0]
-	assert.Equal(t, "amp-shared", r.Name)
+	assert.Equal(t, "shared-vault", r.Name)
 	assert.Equal(t, "openbao", r.Type)
-	assert.Equal(t, "https://openbao.amp.svc:8200", r.Address)
+	assert.Equal(t, "https://openbao.example.test:8200", r.Address)
 	assert.Equal(t, 5*time.Second, r.RequestTimeout)
 	assert.Equal(t, "/var/run/secrets/openbao/token", r.Auth.TokenFile)
 }
@@ -139,7 +139,7 @@ func TestLoadConfig_VaultResolverWithAppRole(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	contents := `
 [[controller.vault.resolvers]]
-name = "amp-shared"
+name = "shared-vault"
 type = "openbao"
 address = "http://openbao:8200"
 
@@ -164,7 +164,7 @@ func TestLoadConfig_InvalidVaultResolverFails(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	contents := `
 [[controller.vault.resolvers]]
-name = "amp-shared"
+name = "shared-vault"
 type = "openbao"
 address = "https://openbao:8200"
 `

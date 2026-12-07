@@ -237,7 +237,7 @@ func writeFile(t *testing.T, name, content string) string {
 func newTestKV(t *testing.T, srv *httptest.Server, cfg Config) *KV {
 	t.Helper()
 	if cfg.Name == "" {
-		cfg.Name = "amp"
+		cfg.Name = "shared"
 	}
 	cfg.Address = srv.URL
 	cfg.HTTPClient = srv.Client()
@@ -247,7 +247,7 @@ func newTestKV(t *testing.T, srv *httptest.Server, cfg Config) *KV {
 }
 
 func ref(path, field string, version int) vault.Ref {
-	return vault.Ref{Resolver: "amp", Path: path, Field: field, Version: version}
+	return vault.Ref{Resolver: "shared", Path: path, Field: field, Version: version}
 }
 
 func TestKV_ReadsLatestAndPinnedVersion(t *testing.T) {
@@ -513,7 +513,7 @@ func TestKV_RejectsWrongResolverAndBadPath(t *testing.T) {
 
 	_, err := kv.Get(context.Background(), vault.Ref{Resolver: "other", Path: "a", Field: "value"})
 	assert.Error(t, err)
-	_, err = kv.Get(context.Background(), vault.Ref{Resolver: "amp", Path: "../sys/seal", Field: "value"})
+	_, err = kv.Get(context.Background(), vault.Ref{Resolver: "shared", Path: "../sys/seal", Field: "value"})
 	assert.Error(t, err)
 	assert.Empty(t, f.requests, "invalid references never reach the server")
 }
@@ -529,7 +529,7 @@ func TestKV_DoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	kv, err := New(Config{Name: "amp", Address: srv.URL, TokenFile: writeFile(t, "token", "tok")}, nil)
+	kv, err := New(Config{Name: "shared", Address: srv.URL, TokenFile: writeFile(t, "token", "tok")}, nil)
 	require.NoError(t, err)
 	_, err = kv.Get(context.Background(), ref("a", "value", 0))
 	assert.Error(t, err)
@@ -578,7 +578,7 @@ func TestKV_UnavailableOnlyForTransientFailures(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	addr := srv.URL
 	srv.Close()
-	kv, err := New(Config{Name: "amp", Address: addr, TokenFile: writeFile(t, "token", "tok")}, nil)
+	kv, err := New(Config{Name: "shared", Address: addr, TokenFile: writeFile(t, "token", "tok")}, nil)
 	require.NoError(t, err)
 	_, err = kv.Get(context.Background(), ref("a", "value", 0))
 	assert.ErrorIs(t, err, vault.ErrUnavailable, "a refused connection is retryable")
@@ -589,24 +589,24 @@ func TestNew_ValidatesConfig(t *testing.T) {
 	jwt := writeFile(t, "jwt", "j")
 	tests := map[string]Config{
 		"bad name":           {Name: "Bad", Address: "http://x:8200", TokenFile: tok},
-		"no address":         {Name: "amp", TokenFile: tok},
-		"bad scheme":         {Name: "amp", Address: "ftp://x", TokenFile: tok},
-		"credentials in url": {Name: "amp", Address: "http://u:p@x:8200", TokenFile: tok},
-		"bad mount":          {Name: "amp", Address: "http://x:8200", Mount: "a/../b", TokenFile: tok},
-		"no auth":            {Name: "amp", Address: "http://x:8200"},
-		"both auths": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
+		"no address":         {Name: "shared", TokenFile: tok},
+		"bad scheme":         {Name: "shared", Address: "ftp://x", TokenFile: tok},
+		"credentials in url": {Name: "shared", Address: "http://u:p@x:8200", TokenFile: tok},
+		"bad mount":          {Name: "shared", Address: "http://x:8200", Mount: "a/../b", TokenFile: tok},
+		"no auth":            {Name: "shared", Address: "http://x:8200"},
+		"both auths": {Name: "shared", Address: "http://x:8200", TokenFile: tok,
 			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt}},
-		"missing ca file": {Name: "amp", Address: "https://x:8200", TokenFile: tok, CAFile: "/nonexistent.pem"},
-		"token and approle": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
+		"missing ca file": {Name: "shared", Address: "https://x:8200", TokenFile: tok, CAFile: "/nonexistent.pem"},
+		"token and approle": {Name: "shared", Address: "http://x:8200", TokenFile: tok,
 			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
-		"kubernetes and approle": {Name: "amp", Address: "http://x:8200",
+		"kubernetes and approle": {Name: "shared", Address: "http://x:8200",
 			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt},
 			AppRole:    &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
-		"approle without secret id file": {Name: "amp", Address: "http://x:8200",
+		"approle without secret id file": {Name: "shared", Address: "http://x:8200",
 			AppRole: &AppRoleAuthConfig{RoleID: "r"}},
-		"approle multi-line role id": {Name: "amp", Address: "http://x:8200",
+		"approle multi-line role id": {Name: "shared", Address: "http://x:8200",
 			AppRole: &AppRoleAuthConfig{RoleID: "r\nx", SecretIDFile: tok}},
-		"approle bad mount path": {Name: "amp", Address: "http://x:8200",
+		"approle bad mount path": {Name: "shared", Address: "http://x:8200",
 			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok, MountPath: "a/../b"}},
 	}
 	for name, cfg := range tests {
@@ -616,7 +616,7 @@ func TestNew_ValidatesConfig(t *testing.T) {
 		})
 	}
 
-	kv, err := New(Config{Name: "amp", Address: "https://openbao:8200", TokenFile: tok}, nil)
+	kv, err := New(Config{Name: "shared", Address: "https://openbao:8200", TokenFile: tok}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, Type, kv.Type())
 	assert.Equal(t, DefaultMount, kv.mount)
