@@ -1059,6 +1059,13 @@ func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.S
 		}
 	}
 
+	// The API may have been undeployed or deleted while the import was running. That pass could not
+	// see the revision this import created (it did not exist when the pass read the row), so the
+	// run that created it removes it again.
+	if c.undeployIfNoLongerWanted(api, apimConfig, &info) {
+		return
+	}
+
 	c.recordSyncSuccess(api, info)
 	c.logger.Info("Bottom-up sync: API synced successfully",
 		slog.String("uuid", api.UUID),
@@ -1068,6 +1075,56 @@ func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.S
 		slog.String("revision", info.Revision),
 		slog.Bool("version_changed", versionChanged),
 	)
+}
+
+// undeployIfNoLongerWanted runs after an import. It re-reads the row: if the API was undeployed or
+// deleted since the run started, the revision the import just created is undeployed again and
+// true is returned (the run is finished). If the API is still wanted, or the row cannot be read,
+// it does nothing and returns false.
+//
+// An undeploy never waits for a run in progress, so this is what keeps a late import from leaving
+// a revision deployed in APIM. A failure to undeploy leaves the row pending with the revision
+// stored, so the next pass undeploys it.
+func (c *Client) undeployIfNoLongerWanted(api *models.StoredConfig, apimConfig *utils.APIMConfig, info *models.CPSyncInfoData) bool {
+	current, err := c.db.GetConfig(api.UUID)
+	gone := false
+	switch {
+	case err == nil:
+		if current.DesiredState != models.StateUndeployed {
+			return false
+		}
+	case storage.IsNotFoundError(err):
+		gone = true
+	default:
+		c.logger.Error("Bottom-up sync: failed to re-read the API after the import",
+			slog.String("uuid", api.UUID), slog.Any("error", err))
+		return false
+	}
+
+	c.logger.Info("Bottom-up sync: the API was undeployed or deleted during the import, undeploying the new revision",
+		slog.String("uuid", api.UUID), slog.Bool("deleted", gone))
+	if info.Revision != "" {
+		err := c.callWithRetry(api, "undeploy after the API was removed", []int{http.StatusNotFound}, func() error {
+			return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, info.ID, info.Revision, c.logger)
+		})
+		if err != nil && !utils.IsAPIMStatus(err, http.StatusNotFound) {
+			c.logger.Error("Bottom-up sync: could not undeploy the revision created during the import",
+				slog.String("uuid", api.UUID), slog.Any("error", err))
+			if !gone {
+				// Unconditional on purpose: the row is undeployed, and pending is what makes the next pass retry.
+				if dbErr := c.db.UpdateCPSyncStatus(api.UUID, info.ID, models.CPSyncStatusPending, info.Encode()); dbErr != nil {
+					c.logger.Error("Bottom-up sync: failed to keep the revision for the next pass",
+						slog.String("uuid", api.UUID), slog.Any("error", dbErr))
+				}
+			}
+			return true
+		}
+		info.Revision = ""
+	}
+	if !gone {
+		c.recordSyncSuccess(api, *info)
+	}
+	return true
 }
 
 // callWithRetry runs fn up to maxBottomUpSyncAttempts times with backoff. Permanent

@@ -20,6 +20,7 @@ package controlplane
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1024,6 +1025,144 @@ func TestSync_PassThatListedAnUndeployTakesTheLockWhenTheAPIIsDeployedAgain(t *t
 	require.NoError(t, <-first)
 	<-second
 	assert.Equal(t, int32(1), imports.Load(), "the API was imported once")
+}
+
+// An undeploy does not wait for a run in progress. If that run's import lands afterwards, the run
+// removes the revision it created, so nothing stays deployed in APIM.
+func TestSync_ImportThatLandsAfterAnUndeployIsUndeployedByTheRun(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first pass never reached the import")
+	}
+
+	// The undeploy runs while the import is stuck, and does not wait for it.
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateUndeployed)
+	runSync(t, c, f)
+	assert.Contains(t, f.opLog(), "undeploy:apim-1")
+
+	// The import now reaches APIM and deploys a new revision.
+	releaseRun()
+	require.NoError(t, <-first)
+
+	f.mu.Lock()
+	for _, a := range f.apis {
+		assert.False(t, a.Deployed, "API %s is still deployed in APIM after the undeploy", a.ID)
+	}
+	f.mu.Unlock()
+	assert.Equal(t, 2, f.count("undeploy:apim-1"), "the run undeployed the revision its own import created")
+	row := readSyncRow(t, db, uuid)
+	assert.Empty(t, row.Info.Revision, "no revision is recorded as deployed")
+	assert.Equal(t, "apim-1", row.Info.ID, "the APIM id is kept")
+}
+
+func TestSync_ImportThatLandsAfterTheAPIWasDeletedIsUndeployed(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	<-entered
+
+	require.NoError(t, db.DeleteConfig(uuid))
+	releaseRun()
+	require.NoError(t, <-first)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.apis {
+		assert.False(t, a.Deployed, "API %s is still deployed in APIM after the delete", a.ID)
+	}
+}
+
+// If the revision created during the import cannot be undeployed, it stays recorded on a pending
+// row, so the next pass undeploys it.
+func TestSync_ImportThatLandsAfterAnUndeployKeepsTheRevisionWhenCleanupFails(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	<-entered
+
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateUndeployed)
+	runSync(t, c, f)
+	f.failAlways("undeploy:apim-1", http.StatusServiceUnavailable)
+	releaseRun()
+	require.NoError(t, <-first)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusPending, row.Status, "left pending so the next pass retries")
+	assert.NotEmpty(t, row.Info.Revision, "the revision that could not be undeployed is still recorded")
+
+	f.clearFailures()
+	runSync(t, c, f)
+	f.mu.Lock()
+	for _, a := range f.apis {
+		assert.False(t, a.Deployed, "API %s is still deployed in APIM", a.ID)
+	}
+	f.mu.Unlock()
+	row = readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Empty(t, row.Info.Revision)
+}
+
+// An API that is still wanted after the import is left alone.
+func TestSync_ImportOfAStillWantedAPIMakesNoExtraUndeploy(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	runSync(t, c, f)
+	assert.Zero(t, f.count("undeploy"), "no undeploy for an API that stays deployed")
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
 }
 
 func TestSync_OverlappingPassesSyncDifferentAPIsIndependently(t *testing.T) {
