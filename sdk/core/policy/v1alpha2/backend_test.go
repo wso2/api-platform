@@ -217,6 +217,24 @@ func TestLookupBackend_UsesTheRevisionClusterTheRecordNames(t *testing.T) {
 	}
 }
 
+// A clusterName that is present but not a string can't be read, so the record is skipped rather
+// than routed to the default cluster.
+func TestLookupBackend_SkipsAClusterNameThatIsNotAString(t *testing.T) {
+	for name, value := range map[string]interface{}{"number": 42, "null": nil, "list": []interface{}{"backend_tenant-a"}} {
+		t.Run(name, func(t *testing.T) {
+			store := NewLazyResourceStore()
+			resource := backendResource("tenant-a", "/v1", nil)
+			resource.Resource[BackendResourceKeyClusterName] = value
+			if err := store.StoreResource(resource); err != nil {
+				t.Fatal(err)
+			}
+			if info, ok := store.LookupBackend("tenant-a"); ok {
+				t.Fatalf("a record whose clusterName is %v must be skipped, got %+v", value, info)
+			}
+		})
+	}
+}
+
 func TestIsValidBackendKey(t *testing.T) {
 	valid := []string{"a", "dev", "gold-plus", "a1", "1", strings.Repeat("a", 63)}
 	invalid := []string{"", "Dev", "-dev", "dev-", "dev.internal", "dev:80", "dev/x", "x@y", "dev_1",
@@ -424,6 +442,18 @@ func TestLookupBackend_ReadsATemplatedBackendsHostRule(t *testing.T) {
 			BackendResourceKeyURLTemplate: "https://bad-{env}.example.com",
 			BackendResourceKeyHostRule:    map[string]interface{}{"mode": "deny", "hostnames": []interface{}{1}},
 		}),
+		record("bad-regex", map[string]interface{}{
+			BackendResourceKeyURLTemplate: "https://bad-{env}.example.com",
+			BackendResourceKeyHostRule:    map[string]interface{}{"mode": "deny", "hostnames": []interface{}{`api-admin\.example\.com`, "["}},
+		}),
+		record("bad-regex-strings", map[string]interface{}{
+			BackendResourceKeyURLTemplate: "https://bad-{env}.example.com",
+			BackendResourceKeyHostRule:    map[string]interface{}{"mode": "allow", "hostnames": []string{"api-(dev|qa"}},
+		}),
+		record("wrapped-regex", map[string]interface{}{
+			BackendResourceKeyURLTemplate: "https://ok-{env}.example.com",
+			BackendResourceKeyHostRule:    map[string]interface{}{"mode": "allow", "hostnames": []string{`ok-dev\.example\.com|ok-qa\.example\.com`}},
+		}),
 		record("plain-one", map[string]interface{}{
 			BackendResourceKeyHostRule: map[string]interface{}{"mode": "deny", "hostnames": []interface{}{"x"}},
 		}),
@@ -441,10 +471,15 @@ func TestLookupBackend_ReadsATemplatedBackendsHostRule(t *testing.T) {
 	if info, ok := store.LookupBackend("env-open"); !ok || info.HostRule != nil {
 		t.Fatalf("a templated Backend without a rule: %+v", info)
 	}
-	for _, id := range []string{"bad-mode", "bad-names"} {
+	// A hostname that isn't a valid RE2 expression would leave a deny rule without the host it
+	// names, so the whole record is dropped, whichever form the list arrives in.
+	for _, id := range []string{"bad-mode", "bad-names", "bad-regex", "bad-regex-strings"} {
 		if _, ok := store.LookupBackend(id); ok {
 			t.Fatalf("%s: a record whose host rule can't be read must be dropped", id)
 		}
+	}
+	if info, ok := store.LookupBackend("wrapped-regex"); !ok || info.HostRule == nil || len(info.HostRule.Hostnames) != 1 {
+		t.Fatalf("an alternation compiles once wrapped as the network access control wraps it: %+v", info)
 	}
 	if info, ok := store.LookupBackend("plain-one"); !ok || info.HostRule != nil {
 		t.Fatalf("a plain Backend never carries a host rule: %+v", info)
