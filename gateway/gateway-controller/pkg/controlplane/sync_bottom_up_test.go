@@ -21,6 +21,7 @@ package controlplane
 import (
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,27 @@ func shopV(version string) gatewayAPI {
 		Name: "TestShop", Version: version, Context: "/testshop", Upstream: "https://backend.example.com",
 		Ops: [][2]string{{"GET", "/items"}},
 	}
+}
+
+// waitUntilBlockedOnAPILock waits until a goroutine running syncBottomUpAPI is blocked waiting for a
+// per-API lock. It is how a test knows a second pass has really reached the lock, instead of
+// assuming it did after a fixed sleep. The timeout is only the failure deadline.
+func waitUntilBlockedOnAPILock(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		buf := make([]byte, 1<<20)
+		dump := string(buf[:runtime.Stack(buf, true)])
+		for _, g := range strings.Split(dump, "\n\n") {
+			if strings.Contains(g, "syncBottomUpAPI") &&
+				(strings.Contains(g, "sync.(*Mutex).Lock") || strings.Contains(g, "sync.(*Mutex).lockSlow")) &&
+				strings.Contains(g, "sync.runtime_SemacquireMutex") {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("no pass is waiting for the per-API lock")
 }
 
 // syncedShop seeds one API at version v2, syncs it once and returns its UUID.
@@ -109,15 +131,20 @@ func TestSync_UpdateKeepsAPIMSwaggerAsItIs(t *testing.T) {
 func TestSync_RemovedOperationStaysInAPIMSwagger(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
-	uuid := syncedShop(t, c, f)
+	two := shopV("v2")
+	two.Ops = [][2]string{{"GET", "/items"}, {"GET", "/more"}}
+	uuid := seedGatewayAPI(t, db, two)
+	runSync(t, c, f)
+	require.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
 	stored := f.get("apim-1").Swagger
+	require.Contains(t, stored, "/more", "APIM starts with both operations")
 
-	g := shopV("v2")
-	g.Ops = g.Ops[:1] // the gateway drops every operation but the first
-	editGatewayAPI(t, db, uuid, g, models.StateDeployed)
+	one := shopV("v2") // the gateway drops /more
+	editGatewayAPI(t, db, uuid, one, models.StateDeployed)
 	runSync(t, c, f)
 
 	assert.Equal(t, stored, f.lastImport().Swagger, "an operation removed on the gateway is not removed from APIM")
+	assert.Contains(t, f.lastImport().Swagger, "/more", "the removed operation is still in APIM's swagger")
 }
 
 func TestSync_SwaggerFetchNotFoundFallsBackToGeneration(t *testing.T) {
@@ -930,10 +957,11 @@ func TestSync_OverlappingPassesNeverSyncTheSameAPIAtTheSameTime(t *testing.T) {
 	// then finds it already synced and skips it.
 	second := make(chan error, 1)
 	go func() { second <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	waitUntilBlockedOnAPILock(t) // the second pass is at the lock while the first import still holds it
 	select {
 	case <-second:
 		t.Fatal("the second pass synced an API the first was still working on")
-	case <-time.After(300 * time.Millisecond):
+	default:
 	}
 
 	releaseRun()
@@ -1015,10 +1043,11 @@ func TestSync_PassThatListedAnUndeployTakesTheLockWhenTheAPIIsDeployedAgain(t *t
 	stale := &models.StoredConfig{UUID: uuid, DesiredState: models.StateUndeployed}
 	second := make(chan struct{})
 	go func() { c.syncBottomUpAPI(f.config(), stale); close(second) }()
+	waitUntilBlockedOnAPILock(t) // the stale pass is at the lock while the first import still holds it
 	select {
 	case <-second:
 		t.Fatal("a deploy started without the lock while another import was running")
-	case <-time.After(300 * time.Millisecond):
+	default:
 	}
 
 	releaseRun()
@@ -1155,6 +1184,46 @@ func TestSync_ImportThatLandsAfterAnUndeployKeepsTheRevisionWhenCleanupFails(t *
 }
 
 // An API that is still wanted after the import is left alone.
+// The API is deleted while a version-change import is running: the new version's revision is not
+// recorded anywhere, so the run removes it.
+func TestSync_ImportOfANewVersionThatLandsAfterTheAPIWasDeletedIsUndeployed(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed) // a version change
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	<-entered
+
+	require.NoError(t, db.DeleteConfig(uuid))
+	releaseRun()
+	require.NoError(t, <-first)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var v3 *fakeAPIMAPI
+	for _, a := range f.apis {
+		if a.Version == "v3" {
+			v3 = a
+		}
+	}
+	require.NotNil(t, v3, "the import created the new version")
+	assert.False(t, v3.Deployed, "the new version is not left deployed after the API was deleted")
+}
+
 func TestSync_ImportOfAStillWantedAPIMakesNoExtraUndeploy(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
