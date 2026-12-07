@@ -82,11 +82,12 @@ type UpstreamRequestHeaderModifications struct {
 	// has one, and otherwise to the global Backend named BackendName. A Backend missing from
 	// the gateway fails closed with a 503.
 	//
-	// A policy that checks a Backend's record before naming it, for example against a label
-	// selector, sets BackendClusterName to the ClusterName of the record it checked. The request
-	// then reaches the Backend only while the Backend is still on that revision. If the Backend
-	// has changed since, the request fails closed with a 503, so the check always holds for the
-	// revision the request reaches.
+	// A policy that checks a Backend's record before naming it, for example its base path or
+	// endpoint template, sets BackendClusterName to the ClusterName of the record it checked. The
+	// request then reaches the Backend only while the Backend keeps the routing configuration that
+	// record described (endpoints, base path, TLS, timeouts); if that has changed since, the
+	// request fails closed with a 503. Labels and the display name aren't part of it: changing
+	// them keeps the ClusterName, so a check against labels isn't pinned.
 	//
 	// A templated Backend (BackendInfo.Templated) has one placeholder, such as {env}, in its
 	// endpoint host. BackendKey fills it, whatever the placeholder is called, and must satisfy
