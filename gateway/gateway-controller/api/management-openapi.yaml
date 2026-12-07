@@ -6538,15 +6538,35 @@ components:
               expression: "'research' in request.Auth.Claims[\"groups\"]"
 
     Budget:
-      allOf:
-        - $ref: '#/components/schemas/BudgetRequest'
-        - type: object
-          properties:
-            status:
-              readOnly: true
-              description: Server-managed fields. Populated on responses.
-              allOf:
-                - $ref: '#/components/schemas/BudgetStatus'
+      type: object
+      additionalProperties: false
+      required:
+        - apiVersion
+        - kind
+        - metadata
+        - spec
+      properties:
+        apiVersion:
+          type: string
+          description: Budget specification version
+          example: ai-control-plane.choreolabs.com/v1
+          enum:
+            - ai-control-plane.choreolabs.com/v1
+        kind:
+          type: string
+          description: Budget kind
+          example: Budget
+          enum:
+            - Budget
+        metadata:
+          $ref: '#/components/schemas/BudgetMetadata'
+        spec:
+          $ref: '#/components/schemas/BudgetSpec'
+        status:
+          readOnly: true
+          description: Server-managed fields. Populated on responses.
+          allOf:
+            - $ref: '#/components/schemas/BudgetStatus'
 
     BudgetStatus:
       type: object
@@ -6659,7 +6679,7 @@ components:
           description: >-
             Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id
             sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one.
-            gateway.api-platform.wso2.com/budget-key sets what the budget's spend is counted under:
+            gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under:
             1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change
             afterwards, and no two budgets of the gateway may count under the same key. Other
             annotations are ignored.

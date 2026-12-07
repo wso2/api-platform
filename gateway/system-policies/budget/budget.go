@@ -67,7 +67,7 @@ const (
 	roleProvider = "provider"
 
 	// headerAdmitted carries the stamp from the proxy route to the provider route.
-	headerAdmitted = "x-wso2-budget-admitted"
+	headerAdmitted = "x-choreolabs-budget-admitted"
 	// authTypeAPIKey is the auth type api-key-auth records.
 	authTypeAPIKey = "apikey"
 )
@@ -82,7 +82,7 @@ const (
 	costStatusCalculated  = "calculated"
 	// metadataUsages carries the usages a request was admitted against to the
 	// response phase.
-	metadataUsages = "x-wso2-budget-usages"
+	metadataUsages = "x-choreolabs-budget-usages"
 	// metadataUsageStatus is published by llm-cost's usage extraction (sdk/ai llmusage):
 	// "extracted" when the response carried token usage, "no_usage" when it carried none.
 	metadataUsageStatus  = "llm:usage:status"

@@ -289,14 +289,15 @@ const (
 	// defaultSystemPolicies entry: the LLM transform places it on every LLM provider
 	// route, after authentication and just before the policy that prices the
 	// response, the way llm-cost-based-ratelimit sits. An LLM proxy call reaches its
-	// provider's route over the internal loopback, so it is counted there, once.
-	BUDGET_SYSTEM_POLICY_NAME    = "wso2_apip_sys_budget"
+	// provider's route over the internal loopback, so it is counted there, once. The
+	// "apip_sys_" prefix keeps it out of the control-plane manifest (pkg/controlplane/client.go).
+	BUDGET_SYSTEM_POLICY_NAME    = "apip_sys_budget"
 	BUDGET_SYSTEM_POLICY_VERSION = "v1"
 
 	// BudgetAdmittedHeader carries an LLM proxy route's stamp to the provider route it
 	// forwards to, so the request is counted once. Never sent to an LLM provider: the
 	// provider route's budget policy removes it, and Envoy drops it there too.
-	BudgetAdmittedHeader = "x-wso2-budget-admitted"
+	BudgetAdmittedHeader = "x-choreolabs-budget-admitted"
 
 	// LLM_COST_POLICY_NAME prices LLM responses for budgets. Every LLM provider
 	// route gets it unless the route already has it or AZURE_LLM_COST_POLICY_NAME.

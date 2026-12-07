@@ -42,7 +42,7 @@ import (
 
 const (
 	// ServiceName is the gRPC service name.
-	ServiceName = "wso2.apip.counters.v1.Counters"
+	ServiceName = "choreo.apip.counters.v1.Counters"
 	// SyncMethod is the bidirectional stream method.
 	SyncMethod = "Sync"
 	// FullSyncMethod is the method path a client opens.

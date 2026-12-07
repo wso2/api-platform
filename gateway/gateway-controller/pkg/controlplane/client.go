@@ -4962,7 +4962,7 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 
 	policies := make([]models.PolicyDefinition, 0, len(c.policyDefinitions))
 	for _, def := range c.policyDefinitions {
-		if strings.HasPrefix(def.Name, "wso2_apip_sys_") {
+		if strings.HasPrefix(def.Name, "wso2_apip_sys_") || strings.HasPrefix(def.Name, "apip_sys_") {
 			// Skip internal system policies
 			continue
 		}

@@ -33,7 +33,7 @@ const (
 	namespaceCost                 = budgetspend.NamespaceCost
 	namespaceCostMissingPrice     = budgetspend.NamespaceCostMissingPrice
 	namespaceCostUsageUnavailable = budgetspend.NamespaceCostUsageUnavailable
-	metadataCostCaller            = "x-wso2-cost-caller"
+	metadataCostCaller            = "x-choreolabs-cost-caller"
 	metadataUsage                 = "llm:usage:v1"
 	maxModelLabel                 = 128 // characters of a model name kept in a cost counter's name
 	costLabelProject              = "project"
