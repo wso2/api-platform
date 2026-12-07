@@ -3002,8 +3002,8 @@
 /* Chips keep their full text: settings-plans.js moves the ones that don't fit into "+N". Only the
    first chip, which always stays, shrinks and ends in "…" when even it is wider than the column. */
 .cfg-cond-chips > .cfg-cond-chip:not(.cfg-cond-chip--more) { flex: 0 0 auto; }
-.cfg-cond-chips > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) { min-width: 0; flex: 0 1 auto; overflow: hidden; }
-.cfg-cond-chips > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) .cfg-cond-chip-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cfg-cond-chips:not(.is-measuring) > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.cfg-cond-chips:not(.is-measuring) > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) .cfg-cond-chip-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cfg-cond-chips > .cfg-cond-chip--more { flex: 0 0 auto; }
 /* While settings-plans.js measures, chips keep their size so an overflow shows. */
 .cfg-cond-chips.is-measuring > .cfg-cond-chip { flex-shrink: 0; }
@@ -3013,7 +3013,7 @@
   background: var(--surface-sunken); border: 1px solid var(--border); border-radius: 8px; padding: 3px 9px;
   font-size: .78rem; white-space: nowrap;
 }
-.cfg-cond-chip--more { cursor: help; }
+.cfg-cond-chip--more { cursor: default; }
 .cfg-cond-chip--more:hover, .cfg-cond-chip--more:focus-visible { border-color: var(--primary-light); outline: none; }
 .cfg-cond-chip-name { font-weight: 600; color: var(--text-strong); }
 .cfg-cond-chip-value { font-family: var(--font-family-mono); color: var(--text); }

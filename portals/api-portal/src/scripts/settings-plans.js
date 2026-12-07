@@ -88,6 +88,10 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchTable);
   else watchTable();
+  // settings-nav.js shows a panel without a hashchange (replaceState) and says so with this event.
+  document.addEventListener('cfg:panel-shown', function(e) {
+    if (e.detail && e.detail.id === 'cfg-plans') fitSoon();
+  });
   window.addEventListener('hashchange', fitSoon);
 
   /* ── deprecate; adding and editing a plan open its own page ── */
