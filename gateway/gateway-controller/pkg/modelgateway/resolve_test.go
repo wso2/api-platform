@@ -393,6 +393,7 @@ func TestAccessControlAllows(t *testing.T) {
 		{Path: "/chat/completions", Methods: []api.RouteExceptionMethods{"POST"}},
 		{Path: "/models/{id}", Methods: []api.RouteExceptionMethods{"GET"}},
 		{Path: "/v2/*", Methods: []api.RouteExceptionMethods{"POST"}},
+		{Path: "/v3/{id}/*", Methods: []api.RouteExceptionMethods{"POST"}},
 	}}
 	assert.True(t, accessControlAllows(deny, "POST", "/chat/completions"))
 	assert.False(t, accessControlAllows(deny, "GET", "/chat/completions"))
@@ -400,11 +401,23 @@ func TestAccessControlAllows(t *testing.T) {
 	assert.True(t, accessControlAllows(deny, "GET", "/models/gpt-4o"))
 	assert.False(t, accessControlAllows(deny, "GET", "/models/a/b"))
 	assert.True(t, accessControlAllows(deny, "POST", "/v2/anything/below"))
+	// A trailing "/*" covers the path itself, as the provider's route does, but not
+	// a sibling that only shares its prefix.
+	assert.True(t, accessControlAllows(deny, "POST", "/v2"))
+	assert.False(t, accessControlAllows(deny, "POST", "/v2-beta/x"))
+	// Before "/*" the route takes a {param} literally, so a real value does not match.
+	assert.False(t, accessControlAllows(deny, "POST", "/v3/example"))
+	assert.False(t, accessControlAllows(deny, "POST", "/v3/example/x"))
+	assert.True(t, accessControlAllows(deny, "POST", "/v3/{id}/x"))
 
 	allow := &api.LLMAccessControl{Mode: api.AllowAll, Exceptions: &[]api.RouteException{
 		{Path: "/admin", Methods: []api.RouteExceptionMethods{"POST"}},
+		{Path: "/internal/*", Methods: []api.RouteExceptionMethods{"POST"}},
 	}}
 	assert.True(t, accessControlAllows(allow, "POST", "/chat/completions"))
 	assert.False(t, accessControlAllows(allow, "POST", "/admin"))
+	assert.False(t, accessControlAllows(allow, "POST", "/internal"))
+	assert.False(t, accessControlAllows(allow, "POST", "/internal/x"))
+	assert.True(t, accessControlAllows(allow, "POST", "/internal-docs"))
 	assert.False(t, accessControlAllows(nil, "POST", "/chat/completions"))
 }
