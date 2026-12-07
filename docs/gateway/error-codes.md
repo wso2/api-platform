@@ -94,6 +94,8 @@ arrived, rather than arrived and failed. Both are opaque 500s to the caller.
 
 `905008` is a `503` with the body
 `{"error":"Service Unavailable","message":"The request could not be processed.","error_id":"<id>"}`.
+That is the default response: fault policies and the error response formatter see the failure as
+`905008`, and can replace it.
 The engine answers it when it would route the request to:
 
 - a fixed `targetUpstream`, or an API's own `upstream.main.ref` or `upstream.sandbox.ref`, that
