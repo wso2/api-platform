@@ -975,13 +975,16 @@ window.addSubscriptionManageActions = function (modal, currentSub, onChanged) {
             var saved = await window.saveSubscriptionName(sub, value);
             saving = false;
             input.disabled = false;
+            // The dialog may have closed meanwhile, or now show another subscription: then the
+            // editor is left alone, and onChanged only redraws the list for this one.
+            var stillEditing = editing === sub;
             if (!saved) {
-                input.focus();
+                if (stillEditing) input.focus();
                 return;
             }
-            stopEditing();
+            if (stillEditing) stopEditing();
             onChanged(saved);
-            pencil.focus();
+            if (stillEditing) pencil.focus();
         }
 
         pencil.addEventListener('click', function () {
@@ -1016,9 +1019,10 @@ window.addSubscriptionManageActions = function (modal, currentSub, onChanged) {
         save.addEventListener('click', function () { finish(true); });
         cancel.addEventListener('click', function () { finish(false); pencil.focus(); });
 
-        // Closing the dialog, or opening it for another subscription, drops an unsaved edit.
+        // Closing the dialog drops the edit, even one being saved: the save still completes for
+        // its own subscription, but the dialog may be opened for another one before it does.
         new MutationObserver(function () {
-            if (modal.style.display === 'none' && editing && !saving) stopEditing();
+            if (modal.style.display === 'none' && editing) stopEditing();
         }).observe(modal, { attributes: true, attributeFilter: ['style'] });
     }
 
@@ -1099,6 +1103,8 @@ function addPlanPicker(modal, body, openBtn, currentSub, onChanged) {
 
     var open = false;
     var busy = false;
+    var pickerSub = null; // the subscription the open picker switches
+    var session = 0; // counts each show and hide, so a late result knows the picker moved on
     var hiddenSiblings = [];
     var radioName = 'subPlanChoice-' + (modal.id || 'manage');
 
@@ -1109,6 +1115,8 @@ function addPlanPicker(modal, body, openBtn, currentSub, onChanged) {
     function show() {
         var sub = currentSub();
         if (!sub) return;
+        pickerSub = sub;
+        session++;
         var current = sub.policyName || '';
         list.textContent = '';
         var first = null;
@@ -1165,26 +1173,36 @@ function addPlanPicker(modal, body, openBtn, currentSub, onChanged) {
     function hide(refocus) {
         if (!open) return;
         open = false;
+        pickerSub = null;
+        session++;
         picker.hidden = true;
         hiddenSiblings.forEach(function (h) { h.el.style.display = h.display; });
         hiddenSiblings = [];
         if (refocus) openBtn.focus();
     }
+    // The picker switches the subscription it was opened for, never whichever one the dialog
+    // shows later. If the dialog closes while a switch is pending, the result still updates that
+    // subscription's row, but the picker, the heading and focus belong to whatever is open now.
     async function submit() {
-        var sub = currentSub();
+        var sub = pickerSub;
         var plan = selected();
         if (busy || !sub || !plan) return;
+        var started = session;
         busy = true;
         confirm.disabled = true;
         back.disabled = true;
         error.hidden = true;
         try {
             await window.switchSubscriptionPlan(sub, plan);
-            hide(true);
+            if (session === started) hide(true);
             onChanged(sub);
         } catch (e) {
-            error.textContent = e.message;
-            error.hidden = false;
+            if (session === started) {
+                error.textContent = e.message;
+                error.hidden = false;
+            } else {
+                await showAlert(e.message, 'error');
+            }
         } finally {
             busy = false;
             confirm.disabled = false;
@@ -1198,8 +1216,8 @@ function addPlanPicker(modal, body, openBtn, currentSub, onChanged) {
     picker.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); hide(true); }
     });
-    // Closing the modal, or opening it for another subscription, leaves the picker.
+    // Closing the modal leaves the picker, even with a switch pending.
     new MutationObserver(function () {
-        if (modal.style.display === 'none' && !busy) hide(false);
+        if (modal.style.display === 'none') hide(false);
     }).observe(modal, { attributes: true, attributeFilter: ['style'] });
 }

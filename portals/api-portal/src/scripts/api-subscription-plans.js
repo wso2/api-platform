@@ -72,6 +72,13 @@
       var _revealed = false;
       var _mCopyTimer = null;
       var _regenerateInFlight = false;
+      // Counts each open and close of the Manage dialog. A request records it when it starts and
+      // touches the dialog only if the same session still shows the same subscription: the user
+      // can close the dialog and open another subscription before the request completes.
+      var _session = 0;
+      function stillShowing(sub, session) {
+        return _sub === sub && _session === session;
+      }
 
       /* Opens one subscription, by ID. Themes from before several subscriptions per plan pass a
          plan name from their per-plan "View subscription" button: that opens the plan's first one. */
@@ -86,6 +93,7 @@
         }
         if (!sub) return;
         _sub = sub;
+        _session++;
         _revealed = false;
 
         showManageTitle(sub);
@@ -113,6 +121,7 @@
       function closeManage() {
         document.getElementById('apiManageModal').style.display = 'none';
         _sub = null;
+        _session++;
         _revealed = false;
       }
 
@@ -175,8 +184,10 @@
           if (ri) ri.className = 'bi bi-eye';
           return;
         }
-        var token = await fetchTokenIfNeeded(_sub.subscriptionId);
-        if (!token) return;
+        var sub = _sub;
+        var session = _session;
+        var token = await fetchTokenIfNeeded(sub.subscriptionId);
+        if (!token || !stillShowing(sub, session)) return;
         _revealed = true;
         document.getElementById('apiManageTokenVal').textContent = token;
         var ri2 = document.getElementById('apiManageRevealIcon');
@@ -216,7 +227,9 @@
       }
       async function confirmRegenerate() {
         if (!_sub || _regenerateInFlight) return;
-        var subId = _sub.subscriptionId;
+        var sub = _sub;
+        var session = _session;
+        var subId = sub.subscriptionId;
         closeRegenerate();
         _regenerateInFlight = true;
         try {
@@ -229,17 +242,21 @@
             var newToken = data.subscriptionToken;
             var meta = (window.__tokenMeta || {})[subId];
             if (meta) { meta._fullToken = newToken || null; }
-            /* Show the new token revealed so the user can copy it before closing. */
-            _revealed = true;
-            document.getElementById('apiManageTokenVal').textContent = newToken || '•'.repeat(28);
-            var ri = document.getElementById('apiManageRevealIcon');
-            if (ri) ri.className = 'bi bi-eye-slash';
-            resetManageCopyBtn();
-            /* Show the new token's masked form in the subscriptions table too. */
+            /* Show the new token's masked form in the subscriptions table. */
             var tokenMeta = (window.__tokenMeta || {})[subId];
             if (tokenMeta && newToken) tokenMeta.maskedToken = newToken.slice(0, 4) + '****' + newToken.slice(-4);
             refreshSubscriptionViews();
-            showAlert('Token regenerated. Copy your new token before closing this window.', 'success');
+            if (stillShowing(sub, session)) {
+              /* Show the new token revealed so the user can copy it before closing. */
+              _revealed = true;
+              document.getElementById('apiManageTokenVal').textContent = newToken || '•'.repeat(28);
+              var ri = document.getElementById('apiManageRevealIcon');
+              if (ri) ri.className = 'bi bi-eye-slash';
+              resetManageCopyBtn();
+              showAlert('Token regenerated. Copy your new token before closing this window.', 'success');
+            } else {
+              showAlert('Token regenerated. Open the subscription\'s Manage dialog to copy the new token.', 'success');
+            }
           } else {
             var err = await resp.json().catch(function () { return {}; });
             showAlert('Failed to regenerate token: ' + (err.description || 'Unknown error'), 'error');
@@ -253,20 +270,21 @@
 
       async function toggleSuspend() {
         if (!_sub) return;
-        var orgId = window.__subscriptionOrgId;
-        var newStatus = _sub.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+        var sub = _sub;
+        var session = _session;
+        var newStatus = sub.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
         try {
-          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)), {
+          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(sub.subscriptionId)), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
             body: JSON.stringify({ status: newStatus }),
           });
           if (resp.ok) {
-            _sub.status = newStatus;
+            sub.status = newStatus;
             (window.existingSubscriptions || []).forEach(function (s) {
-              if (s.subscriptionId === _sub.subscriptionId) s.status = newStatus;
+              if (s.subscriptionId === sub.subscriptionId) s.status = newStatus;
             });
-            updateManageStatus(newStatus);
+            if (stillShowing(sub, session)) updateManageStatus(newStatus);
             refreshSubscriptionViews();
           } else {
             var data = await resp.json().catch(function () { return {}; });
@@ -442,7 +460,8 @@
           document.getElementById('apiManageEndNowBtn').addEventListener('click', askEndNow);
           manageModal.addEventListener('click', function (e) { if (e.target === manageModal) closeManage(); });
           window.addSubscriptionManageActions(manageModal, function () { return _sub; }, function (sub) {
-            showManageTitle(sub);
+            // A rename or switch can complete after the dialog moved on to another subscription.
+            if (_sub === sub) showManageTitle(sub);
             refreshSubscriptionViews();
           });
         }
