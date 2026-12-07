@@ -119,8 +119,9 @@ dynamic-endpoint answers every request it can't route with the same `503` and th
 `{"error":"Service Unavailable","message":"The request could not be processed."}`, and records
 it as the shared policy fault `960006` (`FaultCodeNoBackendAvailable`): no allowed Backend while
 `onNoMatch` is `reject`, an expression that fails or returns something other than a string, and
-a templated Backend without a valid key. The caller can't tell these apart, or tell them from the
-engine's own `905008`, so it can't probe which Backends exist.
+a templated Backend without a valid key. The caller can't tell these apart, so it can't probe
+which Backends exist. The engine's own `905008` has the same status, `error` and `message`, and
+adds an `error_id`.
 
 `905008` covers the decision the policy engine makes. Once it has answered, Envoy routes the
 request to the cluster it named. A Backend update sends Envoy the new revision's cluster, then

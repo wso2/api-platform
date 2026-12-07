@@ -2642,11 +2642,14 @@ paths:
       summary: Create a global backend
       description: >
         Add a gateway-wide Backend. The gateway turns it into an Envoy cluster,
-        `backend_<name>_<revision>`. An API whose upstream or dynamic-endpoint policy
-        names the Backend, or whose `availableBackends` allows its name, routes to it
-        without being edited or redeployed. Each change to the Backend's endpoints,
-        weights, base path, TLS settings or timeout is a new revision with its own
-        cluster.
+        `backend_<name>_<revision>`. An API reaches the Backend without being edited or
+        redeployed when its upstream or the dynamic-endpoint policy's `targetUpstream`
+        names it, or when the policy's `backendExpression` returns its name and
+        `availableBackends` allows that name. An API's own upstream definition comes
+        first: when the API has one of the same name, its upstream and `targetUpstream`
+        name that definition, so creating the Backend doesn't change where the API sends
+        its requests. Each change to the Backend's endpoints, weights, base path, TLS
+        settings or timeout is a new revision with its own cluster.
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
