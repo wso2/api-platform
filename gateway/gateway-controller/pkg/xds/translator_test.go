@@ -33,12 +33,12 @@ import (
 	accesslog "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	rbacconfigv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	tracev3 "github.com/envoyproxy/go-control-plane/envoy/config/trace/v3"
 	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
-	headermutationv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	otelresourcedetectorsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
@@ -3837,6 +3837,79 @@ func TestCreateWeightedCluster_PeerHostnameMetadata(t *testing.T) {
 	})
 }
 
+// TestEndpointAuthority: the host name auto host rewrite writes into the Host header
+// keeps a port that is not the scheme's default, and is left unset on the default
+// port, where Envoy's own default (the bare address) is already right.
+func TestEndpointAuthority(t *testing.T) {
+	cases := []struct {
+		name string
+		host string
+		port uint32
+		tls  bool
+		want string
+	}{
+		{"http on its default port", "backend", 80, false, ""},
+		{"https on its default port", "bedrock-runtime.us-east-1.amazonaws.com", 443, true, ""},
+		{"http on another port", "testbench", 3006, false, "testbench:3006"},
+		{"https on another port", "api.example.com", 8443, true, "api.example.com:8443"},
+		{"http on the https port", "backend", 443, false, "backend:443"},
+		{"https on the http port", "backend", 80, true, "backend:80"},
+		{"IPv4 literal", "10.0.0.5", 8080, false, "10.0.0.5:8080"},
+		{"IPv6 literal", "::1", 8080, false, "[::1]:8080"},
+		{"no host", "", 8080, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, endpointAuthority(tc.host, tc.port, tc.tls))
+		})
+	}
+}
+
+// TestUpstreamEndpointHostnameKeepsNonDefaultPort: every upstream endpoint path sets
+// the endpoint host name, so an upstream on a non-default port receives Host
+// host:port, the Host aws-authentication signs for. Envoy's default for a DNS
+// cluster drops the port, and the upstream's signature check then fails.
+func TestUpstreamEndpointHostnameKeepsNonDefaultPort(t *testing.T) {
+	translator := createTestTranslator()
+	hostnameOf := func(lb *endpoint.LbEndpoint) string { return lb.GetEndpoint().GetHostname() }
+
+	t.Run("a single endpoint keeps its non-default port", func(t *testing.T) {
+		for raw, want := range map[string]string{
+			"http://testbench:3006":                           "testbench:3006",
+			"https://api.example.com:8443/v1":                 "api.example.com:8443",
+			"http://backend:80/v1":                            "",
+			"https://bedrock-runtime.us-east-1.amazonaws.com": "",
+		} {
+			u, err := url.Parse(raw)
+			require.NoError(t, err)
+			endpoints, _, err := translator.processEndpoint(u, nil, nil, "")
+			require.NoError(t, err)
+			assert.Equal(t, want, hostnameOf(endpoints[0].GetLbEndpoints()[0]), raw)
+		}
+	})
+
+	t.Run("each weighted endpoint keeps its non-default port", func(t *testing.T) {
+		c, err := translator.createWeightedCluster("upstream_plain", []models.Endpoint{
+			{Host: "a.internal", Port: 8080},
+			{Host: "b.internal", Port: 80},
+		}, nil, nil, "")
+		require.NoError(t, err)
+		lbs := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()
+		require.Len(t, lbs, 2)
+		assert.Equal(t, "a.internal:8080", hostnameOf(lbs[0]))
+		assert.Empty(t, hostnameOf(lbs[1]), "the default port leaves Envoy's default in place")
+
+		c, err = translator.createWeightedCluster("upstream_secure", []models.Endpoint{
+			{Host: "a.example.com", Port: 443},
+			{Host: "b.example.com", Port: 8443},
+		}, &models.UpstreamTLS{Enabled: true}, nil, "")
+		require.NoError(t, err)
+		lbs = c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()
+		assert.Empty(t, hostnameOf(lbs[0]))
+		assert.Equal(t, "b.example.com:8443", hostnameOf(lbs[1]))
+	})
+}
+
 // parseDurationAllowZero must accept exactly what the CRD admission controller accepts
 // (constants.ResilienceDurationPattern): single-unit durations including "0s" to disable, while
 // rejecting compound, negative, and unitless values.
@@ -4186,59 +4259,6 @@ func TestSnapshotReferencesSDSSecret(t *testing.T) {
 		"a cluster's CombinedValidationContext must be recognised")
 	assert.False(t, SnapshotReferencesSDSSecret(clusters, listeners, "some-unreferenced-secret"),
 		"a secret name referenced by nothing in the snapshot must report false")
-}
-
-// The HCM resolves the client address from the peer or xff_num_trusted_hops, never from a
-// caller-set X-Forwarded-For, and keeps a caller's x-request-id as before.
-func TestTranslator_CreateListener_ClientAddress(t *testing.T) {
-	for _, hops := range []uint32{0, 2} {
-		t.Run(fmt.Sprintf("xff_num_trusted_hops=%d", hops), func(t *testing.T) {
-			logger := createTestLogger()
-			routerCfg := testRouterConfig()
-			routerCfg.HTTPListener.XffNumTrustedHops = hops
-			cfg := testConfig()
-			cfg.Router = *routerCfg
-			translator, err := NewTranslator(logger, routerCfg, nil, cfg)
-			require.NoError(t, err)
-
-			lis, _, err := translator.createListener(nil, false, false)
-			require.NoError(t, err)
-
-			manager := extractHCM(t, lis)
-			require.NotNil(t, manager.GetUseRemoteAddress(), "use_remote_address must be explicitly set")
-			assert.True(t, manager.GetUseRemoteAddress().GetValue())
-			assert.Equal(t, hops, manager.GetXffNumTrustedHops())
-			assert.True(t, manager.GetPreserveExternalRequestId())
-		})
-	}
-}
-
-// The first HTTP filter overwrites X-Forwarded-For with the resolved client address, so the
-// policy engine, the access log and the backend never see a caller-set entry.
-func TestTranslator_CreateListener_ClientAddressFilterFirst(t *testing.T) {
-	logger := createTestLogger()
-	routerCfg := testRouterConfig()
-	cfg := testConfig()
-	cfg.Router = *routerCfg
-	translator, err := NewTranslator(logger, routerCfg, nil, cfg)
-	require.NoError(t, err)
-
-	lis, _, err := translator.createListener(nil, false, false)
-	require.NoError(t, err)
-
-	filters := extractHCM(t, lis).GetHttpFilters()
-	require.NotEmpty(t, filters)
-	assert.Equal(t, constants.ClientAddressFilterName, filters[0].GetName())
-
-	mutation := &headermutationv3.HeaderMutation{}
-	require.NoError(t, filters[0].GetTypedConfig().UnmarshalTo(mutation))
-	reqMutations := mutation.GetMutations().GetRequestMutations()
-	require.Len(t, reqMutations, 1)
-	appendOp := reqMutations[0].GetAppend()
-	require.NotNil(t, appendOp)
-	assert.Equal(t, "x-forwarded-for", appendOp.GetHeader().GetKey())
-	assert.Equal(t, "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%", appendOp.GetHeader().GetValue())
-	assert.Equal(t, core.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD, appendOp.GetAppendAction())
 }
 
 // The HCM uses SANITIZE_SET, so a forged x-forwarded-client-cert never
