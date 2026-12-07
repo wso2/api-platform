@@ -107,6 +107,22 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 	return nil
 }
 
+// RenderString renders one spec string the way RenderSpec renders each string in a spec, with
+// the same functions: a value without "{{" is returned as it is. It serves a caller that needs
+// one field rendered without rendering — and failing on — every other field of the spec.
+func RenderString(value string, secretResolver funcs.SecretResolver, logger *slog.Logger) (string, error) {
+	funcMap := funcs.BuildFuncMap(&funcs.Deps{
+		SecretResolver: secretResolver,
+		Tracker:        redact.NewSecretTracker(),
+		Logger:         logger,
+	})
+	rendered, err := renderValue(value, funcMap)
+	if err != nil {
+		return "", err
+	}
+	return rendered.(string), nil
+}
+
 // renderSpec renders Go template expressions in the "spec" portion of a parsed
 // artifact config. Only spec fields are processed — apiVersion, kind, and
 // metadata are left untouched.

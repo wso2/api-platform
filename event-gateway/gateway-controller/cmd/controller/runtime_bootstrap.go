@@ -119,6 +119,7 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	runtimeStore *storage.RuntimeConfigStore,
 	secretResolver funcs.SecretResolver,
 	transformer models.ConfigTransformer,
+	policyValidator *config.PolicyValidator,
 	log *slog.Logger,
 	skipInvalidDeployments bool,
 	onEnvRefused func(*models.StoredConfig) error,
@@ -161,6 +162,13 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 			}
 		}
 
+		// Rendering leaves templated policy params as strings; restore their schema types as
+		// the core gateway's startup load does, or the policy receives "10" for 10.
+		if soapAPI, ok := apiConfig.Configuration.(api.SoapAPI); ok && policyValidator != nil {
+			policyValidator.CoerceSoapAPIPolicies(&soapAPI)
+			apiConfig.Configuration = soapAPI
+		}
+
 		rdc, err := transformer.Transform(apiConfig)
 		if err != nil {
 			if log != nil {
@@ -196,7 +204,7 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 
 func supportsRuntimeBootstrapKind(kind string) bool {
 	switch kind {
-	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy:
+	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy, models.KindSoapApi:
 		return true
 	default:
 		return false

@@ -225,7 +225,14 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 	// Timestamp-guarded upsert: affected=false means a newer version of this
 	// artifact is already stored, so this request lost a race and must not
 	// publish an event that would make replicas converge backwards.
+	// The route lock and check keep an Agent off routes a deployed SoapApi publishes; the
+	// Agent's keys are worked out by its own transformer.
+	releaseRoutes, err := utils.GuardRoutesForUpsert(s.db, nil, s.secretResolver, storedCfg, log)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.db.UpsertConfig(storedCfg)
+	releaseRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("failed to persist agent configuration: %w", err)
 	}
@@ -397,7 +404,14 @@ func (s *AgentService) Update(params UpdateParams) (*UpdateResult, error) {
 	existing.UpdatedAt = now
 	existing.DeployedAt = &truncatedNow
 
-	if err := s.db.UpdateConfig(existing); err != nil {
+	releaseRoutes, err := utils.GuardRoutes(s.db, nil, s.secretResolver, existing.Kind, existing, existing.UUID,
+		existing.DesiredState == models.StateDeployed, log)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.UpdateConfig(existing)
+	releaseRoutes()
+	if err != nil {
 		log.Error("Failed to update agent config in database", slog.Any("error", err))
 		return nil, fmt.Errorf("failed to persist configuration update: %w", err)
 	}
