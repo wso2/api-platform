@@ -1,8 +1,18 @@
 -- Request transformation Lua filter for HTTP method, path, and host rewriting.
 -- Reads target values from dynamic metadata and replaces the corresponding headers.
 -- This filter runs AFTER routing, so path rewrites here do NOT trigger route re-evaluation.
--- For path rewrites, Lua strips the API context and prepends the upstream base path since
--- Envoy's route-level path rewrite is not re-applied when we modify :path with clear_route_cache=false.
+--
+-- The path is computed here and written to :path: the API context stripped, the target
+-- upstream's base path prepended. When the context is unknown here (the policy engine sends it
+-- only with an upstream directive), the policy's path is written as it is, and the route's own
+-- path rewrite (the context stripped, the API's upstream base path prepended) maps it when the
+-- router forwards the request. A path this script completed must not get that rewrite: it
+-- applies whenever the path still begins with the API context. So a completed path also goes
+-- to dynamic metadata (namespace api_platform.request_transformation, key upstream_path), and
+-- the router's upstream filter writes it back to :path after the route's rewrite.
+
+local UPSTREAM_PATH_NAMESPACE = "api_platform.request_transformation"
+local UPSTREAM_PATH_KEY = "upstream_path"
 
 local allowed_methods = {
   GET = true,
@@ -51,7 +61,9 @@ end
 
 -- Strip API context from path and prepend upstream base path
 -- E.g., context="/weather/v1.0", upstream="/anything", path="/weather/v1.0/api/v2"
--- returns "/anything/api/v2"
+-- returns "/anything/api/v2", true
+-- The second result says whether the context was stripped, so the path is complete: the route's
+-- own rewrite must not apply to it.
 local function compute_upstream_path(handle, target_path, api_context, upstream_base_path)
   if target_path == nil or target_path == "" then
     return nil
@@ -67,6 +79,7 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
 
   -- Strip the context prefix from target_path
   local relative_path = target_path
+  local stripped = false
   if api_context ~= "" and api_context ~= "/" then
     -- Check if target_path starts with api_context
     local prefix = string.sub(target_path, 1, #api_context)
@@ -76,6 +89,7 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
       if relative_path == "" then
         relative_path = "/"
       end
+      stripped = true
       handle:logInfo("compute_upstream_path: stripped to relative_path=" .. tostring(relative_path))
     else
       handle:logInfo("compute_upstream_path: prefix mismatch, not stripping")
@@ -86,16 +100,16 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
 
   -- Prepend upstream base path
   if upstream_base_path == "" or upstream_base_path == "/" then
-    return relative_path
+    return relative_path, stripped
   end
 
   -- Handle trailing slash in upstream_base_path and leading slash in relative_path
   if string.sub(upstream_base_path, -1) == "/" and string.sub(relative_path, 1, 1) == "/" then
-    return upstream_base_path .. string.sub(relative_path, 2)
+    return upstream_base_path .. string.sub(relative_path, 2), stripped
   elseif string.sub(upstream_base_path, -1) ~= "/" and string.sub(relative_path, 1, 1) ~= "/" then
-    return upstream_base_path .. "/" .. relative_path
+    return upstream_base_path .. "/" .. relative_path, stripped
   else
-    return upstream_base_path .. relative_path
+    return upstream_base_path .. relative_path, stripped
   end
 end
 
@@ -147,10 +161,15 @@ function envoy_on_request(handle)
       " upstream_base_path=" .. tostring(upstream_base_path))
 
     -- Compute the final upstream path
-    local final_path = compute_upstream_path(handle, target_path, api_context, upstream_base_path)
+    local final_path, complete = compute_upstream_path(handle, target_path, api_context, upstream_base_path)
     if final_path ~= nil then
-      handle:logInfo("path_rewrite: final_path=" .. tostring(final_path))
+      handle:logInfo("path_rewrite: final_path=" .. tostring(final_path) .. " complete=" .. tostring(complete))
       handle:headers():replace(":path", final_path)
+      if complete then
+        -- Written back to :path by the router's upstream filter, after the route's own path
+        -- rewrite, which would otherwise apply to this completed path a second time.
+        stream_info:dynamicMetadata():set(UPSTREAM_PATH_NAMESPACE, UPSTREAM_PATH_KEY, final_path)
+      end
     end
   end
 

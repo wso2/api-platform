@@ -1,0 +1,63 @@
+# Scenario list: Policy Upstream Path (UPATH).
+#
+# A policy can change the path a request is forwarded with (for example the request-rewrite
+# policy), or send the request to another of the API's upstream definitions (UpstreamName; for
+# example the dynamic-endpoint policy's targetUpstream). Either way the upstream receives its base
+# path followed by the request path after the API context: the path it would receive as the API's
+# own upstream. Up to gateway 1.2.0 the route's own path rewrite was applied again to such a path
+# whenever it still began with the API context, so the upstream received a corrupted path.
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: UPATH
+title: Policy Upstream Path
+scenarios:
+  - id: UPATH-001
+    title: "Deploy an API whose dynamic-endpoint policy sends an operation's requests to an upstream definition whose base path begins with the API context, then call that operation; the upstream receives the definition's base path followed by the request path after the context, and an operation without the policy reaches the API's own upstream the same way."
+    priority: P0
+    ui:
+      status: exempt
+      reason: "Routing a request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected request whose upstream base path begins with the API context reaches that base path once"
+  - id: UPATH-002
+    title: "Deploy an API with an operation whose path begins with the API context, and a dynamic-endpoint policy that sends it to an upstream definition without a base path, then call that operation; the upstream receives the operation's path unchanged."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Routing a request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected request whose operation path begins with the API context reaches that operation path"
+  - id: UPATH-003
+    title: "Deploy an API with an upstream URL and a versioned context, whose request-rewrite policy replaces an operation's path, then call that operation; the upstream receives the URL's base path followed by the rewritten path after the context."
+    priority: P0
+    ui:
+      status: exempt
+      reason: "The path a rewritten request is forwarded with is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A rewritten request reaches the upstream URL's base path followed by the rewritten path"
+  - id: UPATH-004
+    title: "Deploy an API whose upstream definition's base path begins with the API context, and whose request-rewrite policy replaces an operation's path, then call that operation; the upstream receives the definition's base path once, followed by the rewritten path after the context."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "The path a rewritten request is forwarded with is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A rewritten request whose upstream base path begins with the API context reaches that base path once"
