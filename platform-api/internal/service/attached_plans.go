@@ -78,42 +78,60 @@ func logAttachedPlanChanges(slogger *slog.Logger, orgUUID, apiID, apiKind, actor
 		"orgId", orgUUID, "apiId", apiID, "apiKind", apiKind, "attached", attached, "detached", detached, "actor", actor)
 }
 
-// draftPlanRemover takes the plans detached from an API out of its publication drafts
+// draftPlanSync keeps an API's publication drafts in step with the plans attached to it
 // (repository.PublicationRepository).
-type draftPlanRemover interface {
+type draftPlanSync interface {
 	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+	AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error)
 }
 
-// removeDetachedPlansFromDrafts takes the plans a save detached from an API out of the API's publication
-// drafts, on every API Portal, so a draft offers only the API's plans. The live listings keep them until
-// their next publish. A failure is logged rather than returned: the API is already saved, and a draft that
-// still names a detached plan is refused nothing by it.
-func removeDetachedPlansFromDrafts(remover draftPlanRemover, slogger *slog.Logger, orgUUID, apiID string, before, after model.AttachedPlans) {
-	if remover == nil {
+// syncDraftsWithAttachedPlans keeps an API's publication drafts, on every API Portal, in step with a save
+// that attached or detached plans: a detached plan leaves the drafts (a draft offers only the API's plans),
+// and a newly attached one starts selected in a first draft (for an API Portal the API isn't published to),
+// as the API's plans do. A published listing's draft lists it unselected: that draft starts from what the
+// listing offers. A plan unticked in a draft while it stayed attached stays unticked, and nothing else is
+// ticked. The live listings are left as they are, until their next publish. A failure is logged rather than
+// returned: the API is already saved.
+func syncDraftsWithAttachedPlans(sync draftPlanSync, slogger *slog.Logger, orgUUID, apiID, actor string, before, after model.AttachedPlans) {
+	if sync == nil {
 		return
 	}
-	now := after.Handles()
-	var detached []string
-	for _, h := range before.Handles() {
+	was, now := before.Handles(), after.Handles()
+	var attached, detached []string
+	for _, h := range now {
+		if !slices.Contains(was, h) {
+			attached = append(attached, h)
+		}
+	}
+	for _, h := range was {
 		if !slices.Contains(now, h) {
 			detached = append(detached, h)
 		}
 	}
-	if len(detached) == 0 {
-		return
+	if len(detached) > 0 {
+		removed, err := sync.RemovePlansFromDrafts(apiID, orgUUID, detached)
+		logDraftSync(slogger, "Removed detached subscription plans from the API's publication drafts",
+			"Detached subscription plans could not be removed from the API's publication drafts",
+			orgUUID, apiID, detached, removed, err)
 	}
-	removed, err := remover.RemovePlansFromDrafts(apiID, orgUUID, detached)
+	if len(attached) > 0 {
+		added, err := sync.AddPlansToDrafts(apiID, orgUUID, actor, attached)
+		logDraftSync(slogger, "Selected newly attached subscription plans in the API's first publication drafts",
+			"Newly attached subscription plans could not be selected in the API's publication drafts",
+			orgUUID, apiID, attached, added, err)
+	}
+}
+
+func logDraftSync(slogger *slog.Logger, done, failed, orgUUID, apiID string, plans []string, count int64, err error) {
 	if slogger == nil {
 		return
 	}
 	if err != nil {
-		slogger.Warn("Detached subscription plans could not be removed from the API's publication drafts",
-			"orgId", orgUUID, "apiId", apiID, "plans", detached, "error", err)
+		slogger.Warn(failed, "orgId", orgUUID, "apiId", apiID, "plans", plans, "error", err)
 		return
 	}
-	if removed > 0 {
-		slogger.Info("Removed detached subscription plans from the API's publication drafts",
-			"orgId", orgUUID, "apiId", apiID, "plans", detached, "removed", removed)
+	if count > 0 {
+		slogger.Info(done, "orgId", orgUUID, "apiId", apiID, "plans", plans, "changed", count)
 	}
 }
 

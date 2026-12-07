@@ -50,14 +50,14 @@ type GraphQLAPIService struct {
 	subscriptionPlanRepo repository.SubscriptionPlanRepository
 	slogger              *slog.Logger
 	maxSDLFetchBytes     int64
-	// draftPlans takes plans detached from an API out of its publication drafts; nil leaves the drafts.
-	draftPlans draftPlanRemover
+	// draftPlans keeps the API's publication drafts in step with its plans; nil leaves the drafts.
+	draftPlans draftPlanSync
 }
 
-// SetDraftPlanRemover sets what takes the plans detached from a GraphQL API out of its publication
-// drafts (the publication repository), so a draft offers only the API's plans.
-func (s *GraphQLAPIService) SetDraftPlanRemover(remover draftPlanRemover) {
-	s.draftPlans = remover
+// SetDraftPlanSync sets what keeps a GraphQL API's publication drafts in step with the plans attached to
+// it (the publication repository): a detached plan leaves them, a newly attached one starts selected in a first draft.
+func (s *GraphQLAPIService) SetDraftPlanSync(sync draftPlanSync) {
+	s.draftPlans = sync
 }
 
 // NewGraphQLAPIService creates a new GraphQLAPIService instance.
@@ -847,7 +847,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		return nil, fmt.Errorf("failed to update GraphQL API: %w", err)
 	}
 	logAttachedPlanChanges(s.slogger, orgUUID, existing.ID, "graphql", updatedBy, previousPlans, subscriptionPlans)
-	removeDetachedPlansFromDrafts(s.draftPlans, s.slogger, orgUUID, existing.ID, previousPlans, subscriptionPlans)
+	syncDraftsWithAttachedPlans(s.draftPlans, s.slogger, orgUUID, existing.ID, updatedBy, previousPlans, subscriptionPlans)
 
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.ID, "graphql_api", orgUUID, updatedBy)

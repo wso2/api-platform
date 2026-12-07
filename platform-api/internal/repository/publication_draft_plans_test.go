@@ -129,3 +129,75 @@ func TestAttachedPlanHandles(t *testing.T) {
 		t.Error("an unknown kind was accepted")
 	}
 }
+
+// TestAddPlansToDrafts: a newly attached plan starts selected, once, in a first draft (for a portal the API
+// isn't published to), but not in the draft of a published listing, which starts from what the listing offers.
+func TestAddPlansToDrafts(t *testing.T) {
+	tdb := openSchemaDB(t)
+	g := seedOrgGraph(t, tdb)
+	repo := NewPublicationRepo(tdb.db)
+	planHandle := "plan-" + g.plan[:8]
+
+	other := id()
+	tdb.exec(t, `INSERT INTO subscription_plans (uuid, handle, display_name, organization_uuid) VALUES (?, ?, ?, ?)`,
+		other, "other-plan", "Other plan", g.org)
+	secondPortal := id()
+	tdb.exec(t, `INSERT INTO api_portals (uuid, organization_uuid, handle, display_name, status, internal_auth_key, metadata) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		secondPortal, g.org, "portal-"+secondPortal[:8], "second portal", "active", []byte("dummy-key"), []byte("{}"))
+	listing := func(portal string) *model.Publication {
+		return &model.Publication{
+			OrganizationUUID: g.org, ArtifactUUID: g.apiArtifact, APIPortalUUID: portal,
+			DisplayName: "Listing", Version: "1.0.0", AgentVisibility: "VISIBLE",
+		}
+	}
+	first := []model.PublicationSelection{{UUID: g.plan, Handle: planHandle, DisplayName: "Plan"}}
+	// Published on the first portal, then a new draft there; only a first draft on the second.
+	saved, err := repo.SaveDraftDetails(listing(g.apiPortal), first, nil, "actor")
+	if err != nil {
+		t.Fatalf("saving the first draft: %v", err)
+	}
+	if _, _, err := repo.PromoteDraftToPublication(g.apiArtifact, g.apiPortal, g.org, "actor", saved.UpdatedAt, time.Now().UTC(), first, nil); err != nil {
+		t.Fatalf("publishing: %v", err)
+	}
+	if _, err := repo.SaveDraftDetails(listing(g.apiPortal), first, nil, "actor"); err != nil {
+		t.Fatalf("saving the published listing's draft: %v", err)
+	}
+	if _, err := repo.SaveDraftDetails(listing(secondPortal), first, nil, "actor"); err != nil {
+		t.Fatalf("saving the second portal's first draft: %v", err)
+	}
+
+	added, err := repo.AddPlansToDrafts(g.apiArtifact, g.org, "actor", []string{"other-plan", planHandle})
+	if err != nil {
+		t.Fatalf("adding the plan to the drafts: %v", err)
+	}
+	if added != 1 {
+		t.Errorf("added %d draft selections, want 1: only the first draft, and the plan it selects isn't added again", added)
+	}
+	draftHandles := func(portal string) []string {
+		_, plans, _, err := repo.GetDraft(g.apiArtifact, portal, g.org)
+		if err != nil {
+			t.Fatalf("reading the draft: %v", err)
+		}
+		var handles []string
+		for _, p := range plans {
+			handles = append(handles, p.Handle)
+		}
+		return handles
+	}
+	if got := draftHandles(secondPortal); len(got) != 2 {
+		t.Errorf("first draft plans = %v, want both", got)
+	}
+	if got := draftHandles(g.apiPortal); len(got) != 1 || got[0] != planHandle {
+		t.Errorf("published listing's draft plans = %v, want only the one it selected", got)
+	}
+	_, livePlans, _, err := repo.GetPublication(g.apiArtifact, g.apiPortal, g.org)
+	if err != nil {
+		t.Fatalf("reading the publication: %v", err)
+	}
+	if len(livePlans) != 1 {
+		t.Errorf("live plans = %+v, want only the published one", livePlans)
+	}
+	if added, err := repo.AddPlansToDrafts(g.apiArtifact, g.org, "actor", []string{"other-plan"}); err != nil || added != 0 {
+		t.Errorf("adding it again = %d, %v; want 0, nil", added, err)
+	}
+}

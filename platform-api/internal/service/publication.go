@@ -314,7 +314,7 @@ func (s *PublicationService) SaveDraftDetails(apiType, apiId, apiPortalId, orgUU
 	if err := s.checkPlansAttached(apiType, artifactUUID, orgUUID, planHandles); err != nil {
 		return nil, err
 	}
-	kept := func() ([]string, error) { return s.livePlanHandles(artifactUUID, portalUUID, orgUUID) }
+	kept := func() ([]string, error) { return s.keptPlanHandles(artifactUUID, portalUUID, orgUUID) }
 	plans, err := s.resolvePlanSelections(planHandles, orgUUID, kept)
 	if err != nil {
 		return nil, err
@@ -382,6 +382,47 @@ func (s *PublicationService) livePlanHandles(artifactUUID, portalUUID, orgUUID s
 	return handles, nil
 }
 
+// keptPlanHandles returns the plans a draft save may keep although since deactivated or deprecated: once the
+// artifact is published on the portal, those the live publication offers and those the draft already selects.
+// A first draft keeps none: it offers only active plans that are not deprecated. Only such a plan can be newly
+// selected.
+func (s *PublicationService) keptPlanHandles(artifactUUID, portalUUID, orgUUID string) ([]string, error) {
+	handles, err := s.livePlanHandles(artifactUUID, portalUUID, orgUUID)
+	if err != nil || handles == nil {
+		return handles, err
+	}
+	draft, plans, _, err := s.publicationRepo.GetDraft(artifactUUID, portalUUID, orgUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get publication draft: %w", err)
+	}
+	if draft == nil {
+		return handles, nil
+	}
+	for _, p := range plans {
+		if !slices.Contains(handles, p.Handle) {
+			handles = append(handles, p.Handle)
+		}
+	}
+	return handles, nil
+}
+
+// refuseDeprecatedPlans refuses publishing a listing that offers a deprecated plan: a draft may keep one
+// selected, but it has to be cleared before the listing is published again.
+func refuseDeprecatedPlans(plans []*model.SubscriptionPlan) error {
+	var deprecated []string
+	for _, p := range plans {
+		if p != nil && p.Deprecated() {
+			deprecated = append(deprecated, p.Handle)
+		}
+	}
+	if len(deprecated) == 0 {
+		return nil
+	}
+	return apperror.SubscriptionPlanDeprecated.New(
+		"subscriptionPlanIds that are deprecated, which a publish can't offer; clear them from the draft first: " +
+			strings.Join(deprecated, ", "))
+}
+
 // nonNil returns s, or a non-nil empty slice when s is nil, so the field
 // serializes as "[]" rather than "null".
 func nonNil(s []string) []string {
@@ -393,9 +434,10 @@ func nonNil(s []string) []string {
 
 // loadActivePlans loads the plans for handles, keyed by handle, rejecting any handle
 // absent from the organization's catalog and any plan that is not ACTIVE or is deprecated. A
-// handle in kept (a plan the live publication already offers) is only required to exist: a
-// listing keeps a plan since deactivated or deprecated until it is unticked, since the API
-// Portal refuses removing a plan that has subscriptions.
+// handle in kept (a plan the live publication offers or, for a draft save of a published listing, the
+// draft selects) is
+// only required to exist: a selection keeps a plan since deactivated or deprecated until it is
+// unticked. Publish refuses a deprecated one anyway (refuseDeprecatedPlans).
 func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, kept func() ([]string, error)) (map[string]*model.SubscriptionPlan, error) {
 	plans, err := s.subscriptionPlanRepo.GetByHandles(handles, orgUUID)
 	if err != nil {
@@ -771,6 +813,9 @@ func (s *PublicationService) Publish(ctx context.Context, apiType, apiId, apiPor
 	kept := func() ([]string, error) { return s.livePlanHandles(artifactUUID, portal.ID, orgUUID) }
 	plans, err := s.activePlansInOrder(draft.SubscriptionPlanIds, orgUUID, kept)
 	if err != nil {
+		return nil, false, err
+	}
+	if err := refuseDeprecatedPlans(plans); err != nil {
 		return nil, false, err
 	}
 	pushedDocs, err := s.resolveDocSelections(artifactUUID, draft.DocIds, orgUUID)

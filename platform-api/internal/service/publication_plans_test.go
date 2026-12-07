@@ -301,3 +301,74 @@ func TestCheckPlansAttached(t *testing.T) {
 		t.Fatal("a read failure was ignored")
 	}
 }
+
+// keptPlansPublicationRepo is a publication repository whose draft and live listing select the given plans.
+type keptPlansPublicationRepo struct {
+	publishFlowPublicationRepo
+	draft, live []string
+}
+
+func selectionsOf(handles []string) []model.PublicationSelection {
+	sels := make([]model.PublicationSelection, 0, len(handles))
+	for _, h := range handles {
+		sels = append(sels, model.PublicationSelection{UUID: "uuid-" + h, Handle: h})
+	}
+	return sels
+}
+
+func (r keptPlansPublicationRepo) GetDraft(_, _, _ string) (*model.Publication, []model.PublicationSelection, []model.PublicationSelection, error) {
+	if r.draft == nil {
+		return nil, nil, nil, nil
+	}
+	return &model.Publication{UUID: "draft-uuid"}, selectionsOf(r.draft), nil, nil
+}
+
+func (r keptPlansPublicationRepo) GetPublication(_, _, _ string) (*model.Publication, []model.PublicationSelection, []model.PublicationSelection, error) {
+	if r.live == nil {
+		return nil, nil, nil, nil
+	}
+	return &model.Publication{UUID: "live-uuid"}, selectionsOf(r.live), nil, nil
+}
+
+// TestKeptPlanHandles: a draft save of a published listing keeps the plans the live listing offers and the
+// ones the draft selects; a first draft keeps none.
+func TestKeptPlanHandles(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		draft, live []string
+		want        string
+	}{
+		{"nothing saved", nil, nil, ""},
+		{"a first draft keeps none", []string{"gold"}, nil, ""},
+		{"published with no plans, a draft", []string{"gold"}, []string{}, "gold"},
+		{"published, no draft", nil, []string{"silver"}, "silver"},
+		{"both, once each", []string{"gold", "silver"}, []string{"silver"}, "silver,gold"},
+	} {
+		svc := NewPublicationService(nil, nil, nil, publicationTestPlans(),
+			keptPlansPublicationRepo{draft: c.draft, live: c.live}, nil, time.Minute, 0, nil)
+		got, err := svc.keptPlanHandles("artifact", "portal", "org")
+		if err != nil || strings.Join(got, ",") != c.want {
+			t.Errorf("%s: got %v, %v; want %s", c.name, got, err, c.want)
+		}
+	}
+}
+
+// TestPublish_RefusesADeprecatedPlan: a draft may keep a deprecated plan selected, the live listing's too,
+// but publishing it is refused before anything reaches the API Portal.
+func TestPublish_RefusesADeprecatedPlan(t *testing.T) {
+	plans := publicationTestPlans()
+	deprecatedAt := time.Now()
+	plans.plans["gold"].DeprecatedAt = &deprecatedAt
+	pub := &planSyncPublisher{}
+	svc := NewPublicationService(
+		publishFlowArtifactRepo{}, publishFlowPortalRepo{}, nil,
+		plans, keptPlansPublicationRepo{draft: []string{"gold", "silver"}, live: []string{"gold"}}, pub, time.Minute, 0, nil)
+
+	published, _, err := svc.Publish(context.Background(), restAPITypeValue, "my-api", "my-portal", "org", "actor")
+	if !apperror.SubscriptionPlanDeprecated.Is(err) || !strings.Contains(err.Error(), "gold") || published != nil {
+		t.Fatalf("want the deprecated plan refused, got %v, %v", published, err)
+	}
+	if pub.calls != 0 {
+		t.Fatalf("want nothing sent to the API Portal, got %d plan calls", pub.calls)
+	}
+}

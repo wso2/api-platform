@@ -55,14 +55,14 @@ type APIService struct {
 	slogger              *slog.Logger
 	auditRepo            repository.AuditRepository
 	identity             *IdentityService
-	// draftPlans takes plans detached from an API out of its publication drafts; nil leaves the drafts.
-	draftPlans draftPlanRemover
+	// draftPlans keeps the API's publication drafts in step with its plans; nil leaves the drafts.
+	draftPlans draftPlanSync
 }
 
-// SetDraftPlanRemover sets what takes the plans detached from an API out of its publication drafts
-// (the publication repository), so a draft offers only the API's plans.
-func (s *APIService) SetDraftPlanRemover(remover draftPlanRemover) {
-	s.draftPlans = remover
+// SetDraftPlanSync sets what keeps an API's publication drafts in step with the plans attached to it (the
+// publication repository): a detached plan leaves them, a newly attached one starts selected in a first draft.
+func (s *APIService) SetDraftPlanSync(sync draftPlanSync) {
+	s.draftPlans = sync
 }
 
 // NewAPIService creates a new API service
@@ -501,7 +501,7 @@ func (s *APIService) UpdateAPI(apiUUID string, req *api.RESTAPI, orgUUID, update
 	}
 	logAttachedPlanChanges(s.slogger, orgUUID, apiUUID, "rest", updatedBy,
 		existingAPIModel.Configuration.SubscriptionPlans, updatedAPIModel.Configuration.SubscriptionPlans)
-	removeDetachedPlansFromDrafts(s.draftPlans, s.slogger, orgUUID, apiUUID,
+	syncDraftsWithAttachedPlans(s.draftPlans, s.slogger, orgUUID, apiUUID, updatedBy,
 		existingAPIModel.Configuration.SubscriptionPlans, updatedAPIModel.Configuration.SubscriptionPlans)
 
 	// Best-effort: delete secrets rotated away from on Main/Sandbox auth. Must

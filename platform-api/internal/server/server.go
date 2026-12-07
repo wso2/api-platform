@@ -345,9 +345,9 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	mcpProxyService.WithSubscriptionPlanRepository(subscriptionPlanRepo)
 	agentProxyService := service.NewAgentProxyService(agentProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditRepo, cfg, identityService)
 	graphqlAPIService := service.NewGraphQLAPIService(graphqlAPIRepo, projectRepo, auditRepo, deploymentRepo, gatewayRepo, orgRepo, gatewayEventsService, identityService, slogger)
-	// A plan detached from an API leaves its publication drafts too: a draft offers only the API's plans.
-	apiService.SetDraftPlanRemover(publicationRepo)
-	graphqlAPIService.SetDraftPlanRemover(publicationRepo)
+	// An API's publication drafts follow its plans: a detached plan leaves them, a newly attached one starts selected.
+	apiService.SetDraftPlanSync(publicationRepo)
+	graphqlAPIService.SetDraftPlanSync(publicationRepo)
 
 	// The single configured encryption key (APIP_CP_ENCRYPTION_KEY) is used for all encrypted DB
 	// columns (secrets, subscription tokens, WebSub HMAC secrets)

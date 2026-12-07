@@ -174,20 +174,25 @@ func TestLogAttachedPlanChanges_LogsOnlyWhatChanged(t *testing.T) {
 	}
 }
 
-// fakeDraftPlans records the plans it is asked to take out of the drafts.
+// fakeDraftPlans records the plans it is asked to take out of, or select in, the drafts.
 type fakeDraftPlans struct {
-	calls [][]string
-	err   error
+	removed, added [][]string
+	err            error
 }
 
 func (f *fakeDraftPlans) RemovePlansFromDrafts(_, _ string, handles []string) (int64, error) {
-	f.calls = append(f.calls, handles)
+	f.removed = append(f.removed, handles)
 	return int64(len(handles)), f.err
 }
 
-// TestRemoveDetachedPlansFromDrafts: only the plans a save detaches are taken out of the drafts, and a
-// failure is logged, not returned.
-func TestRemoveDetachedPlansFromDrafts(t *testing.T) {
+func (f *fakeDraftPlans) AddPlansToDrafts(_, _, _ string, handles []string) (int64, error) {
+	f.added = append(f.added, handles)
+	return int64(len(handles)), f.err
+}
+
+// TestSyncDraftsWithAttachedPlans: a save's detached plans leave the drafts and its newly attached ones are
+// selected there; plans kept attached aren't touched, and a failure is logged, not returned.
+func TestSyncDraftsWithAttachedPlans(t *testing.T) {
 	plans := func(handles ...string) model.AttachedPlans {
 		out := model.AttachedPlans{}
 		for _, h := range handles {
@@ -199,25 +204,28 @@ func TestRemoveDetachedPlansFromDrafts(t *testing.T) {
 	slogger := slog.New(slog.NewTextHandler(&logs, nil))
 
 	f := &fakeDraftPlans{}
-	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold", "silver", "bronze"), plans("silver", "platinum"))
-	if len(f.calls) != 1 || strings.Join(f.calls[0], ",") != "gold,bronze" {
-		t.Fatalf("removed %v, want [gold bronze]", f.calls)
+	syncDraftsWithAttachedPlans(f, slogger, "org", "api", "actor", plans("gold", "silver", "bronze"), plans("silver", "platinum"))
+	if len(f.removed) != 1 || strings.Join(f.removed[0], ",") != "gold,bronze" {
+		t.Fatalf("removed %v, want [gold bronze]", f.removed)
+	}
+	if len(f.added) != 1 || strings.Join(f.added[0], ",") != "platinum" {
+		t.Fatalf("added %v, want [platinum]", f.added)
 	}
 
-	// Nothing detached: the drafts aren't touched.
+	// Nothing attached or detached: the drafts aren't touched.
 	f = &fakeDraftPlans{}
-	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold"), plans("gold", "silver"))
-	if len(f.calls) != 0 {
-		t.Fatalf("removed %v, want nothing", f.calls)
+	syncDraftsWithAttachedPlans(f, slogger, "org", "api", "actor", plans("gold"), plans("gold"))
+	if len(f.removed) != 0 || len(f.added) != 0 {
+		t.Fatalf("touched the drafts: removed %v, added %v", f.removed, f.added)
 	}
 
 	// A failure is logged.
 	f = &fakeDraftPlans{err: sql.ErrConnDone}
-	removeDetachedPlansFromDrafts(f, slogger, "org", "api", plans("gold"), nil)
-	if !strings.Contains(logs.String(), "could not be removed") {
-		t.Fatalf("no warning logged: %s", logs.String())
+	syncDraftsWithAttachedPlans(f, slogger, "org", "api", "actor", plans("gold"), plans("silver"))
+	if !strings.Contains(logs.String(), "could not be removed") || !strings.Contains(logs.String(), "could not be selected") {
+		t.Fatalf("no warnings logged: %s", logs.String())
 	}
 
-	// No remover: nothing happens.
-	removeDetachedPlansFromDrafts(nil, slogger, "org", "api", plans("gold"), nil)
+	// No sync: nothing happens.
+	syncDraftsWithAttachedPlans(nil, slogger, "org", "api", "actor", plans("gold"), nil)
 }

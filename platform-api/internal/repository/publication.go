@@ -775,6 +775,42 @@ func (r *PublicationRepo) RemovePlansFromDrafts(artifactUUID, orgUUID string, pl
 	return result.RowsAffected()
 }
 
+// AddPlansToDrafts selects the plans named by planHandles in the artifact's first publication drafts (a draft
+// for an API Portal the artifact isn't published to) that don't select them yet: a plan newly attached to an
+// API starts selected there, as the API's plans do in a new first draft. A draft of a published listing starts
+// from what the listing offers, so a plan attached since is listed there but not selected. The live listings
+// are left as they are. Returns how many draft selections were added.
+func (r *PublicationRepo) AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error) {
+	if len(planHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		INSERT INTO api_publication_plan_mappings
+			(organization_uuid, publication_uuid, subscription_plan_uuid, plan_handle, display_name, created_by, created_at)
+		SELECT d.organization_uuid, d.uuid, p.uuid, p.handle, p.display_name, ?, ?
+		FROM api_publications d
+		JOIN subscription_plans p ON p.organization_uuid = d.organization_uuid
+		WHERE d.organization_uuid = ? AND d.artifact_uuid = ? AND d.is_draft = 1
+			AND NOT EXISTS (
+				SELECT 1 FROM api_publications l
+				WHERE l.organization_uuid = d.organization_uuid AND l.artifact_uuid = d.artifact_uuid
+					AND l.api_portal_uuid = d.api_portal_uuid AND l.is_draft = 0)
+			AND p.handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(planHandles)), ",") + `)
+			AND NOT EXISTS (
+				SELECT 1 FROM api_publication_plan_mappings m
+				WHERE m.organization_uuid = d.organization_uuid AND m.publication_uuid = d.uuid
+					AND m.subscription_plan_uuid = p.uuid)`
+	args := []any{actor, time.Now().UTC(), orgUUID, artifactUUID}
+	for _, h := range planHandles {
+		args = append(args, h)
+	}
+	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to add plans to the publication drafts: %w", err)
+	}
+	return result.RowsAffected()
+}
+
 // UnpublishPublication is PromoteDraftToPublication's mirror, called only
 // after PortalPublisher.Unpublish has already succeeded. One transaction:
 //   - No draft exists: the live row (the anchor) is demoted into the draft

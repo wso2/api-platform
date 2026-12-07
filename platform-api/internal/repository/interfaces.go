@@ -277,6 +277,9 @@ type PublicationRepository interface {
 	// artifact, on every API Portal, when they are detached from it: a draft offers only the plans
 	// attached to its API. The live listings keep them until their next publish.
 	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+	// AddPlansToDrafts selects the plans (by handle) in every publication draft of the artifact that
+	// doesn't select them yet, when they are newly attached to it. The live listings are left as they are.
+	AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error)
 	// PromoteDraftToPublication makes the draft row for (artifactUUID,
 	// apiPortalUUID, orgUUID) live. The uuid of whichever row was first
 	// published for this pairing is the durable "anchor" identity and never
