@@ -7444,6 +7444,8 @@ type fakeConsumerAPI struct {
 	// definitionSizes the size of the definition each create sent.
 	portalAPIs      map[string]map[string]any
 	definitionSizes []int
+	// artifactTypes is the Content-Type of each artifact upload.
+	artifactTypes []string
 }
 
 // servePortalAPICreate answers an API create as the portal does: a multipart metadata field and
@@ -7452,6 +7454,32 @@ func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWrit
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		t.Errorf("the API create is not multipart: %v", err)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Bad Request"})
+		return
+	}
+	if artifact, _, err := r.FormFile("artifact"); err == nil {
+		defer artifact.Close()
+		a.artifactTypes = append(a.artifactTypes, r.Header.Get("Content-Type"))
+		content, _ := io.ReadAll(artifact)
+		reader, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "Invalid artifact"})
+			return
+		}
+		for _, entry := range reader.File {
+			if entry.Name != "api.yaml" {
+				continue
+			}
+			opened, _ := entry.Open()
+			metadata, _ := io.ReadAll(opened)
+			name := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(metadata), "\n", 3)[1], "  name:"))
+			if a.portalAPIs == nil {
+				a.portalAPIs = map[string]map[string]any{}
+			}
+			a.portalAPIs[name] = map[string]any{"id": name}
+			writeJSON(w, http.StatusCreated, map[string]any{"id": name})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "Invalid artifact"})
 		return
 	}
 	var metadata map[string]any
@@ -12832,4 +12860,90 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 	require.Equal(t, "Acme", puts[0]["displayName"])
 	require.Equal(t, map[string]any{"theme": "dark"}, puts[0]["configuration"])
 	require.ErrorContains(t, steps.restorePortalOrganizationAfterScenario(ctx, "a/b"), "named by its handle")
+}
+
+func TestPortalArtifactZipBuildsEachVariant(t *testing.T) {
+	entries := func(kind string) map[string]string {
+		archive, err := portalArtifactZip(kind, "syn-handle-1", "syn-labels-1")
+		require.NoError(t, err, kind)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, kind)
+		files := map[string]string{}
+		for _, file := range reader.File {
+			opened, err := file.Open()
+			require.NoError(t, err)
+			content, err := io.ReadAll(opened)
+			require.NoError(t, err)
+			files[file.Name] = string(content)
+		}
+		return files
+	}
+	valid := entries("valid")
+	require.Len(t, valid, 2)
+	require.Contains(t, valid["api.yaml"], "name: syn-handle-1")
+	require.Contains(t, valid["api.yaml"], `displayName: "Artifact API syn-handle-1"`)
+	require.NotContains(t, valid["api.yaml"], "labels:")
+	require.Contains(t, entries("valid-with-label")["api.yaml"], "labels: [syn-labels-1]")
+	require.Contains(t, entries("labels-update-empty")["api.yaml"], "labels: []")
+	require.Contains(t, entries("stable-update")["api.yaml"], "artifact upload updated")
+	require.Contains(t, entries("mcp-type")["api.yaml"], "type: MCP")
+	require.Contains(t, entries("invalid-status")["api.yaml"], "status: BOGUS")
+	require.NotContains(t, entries("missing-metadata"), "api.yaml")
+	require.NotContains(t, entries("missing-definition"), "definition.json")
+	require.Contains(t, entries("zip-slip"), "../outside.txt")
+	require.Contains(t, entries("absolute-path"), "/tmp/apip-absolute-entry.txt")
+	require.Len(t, entries("too-many-entries"), 522)
+	require.Len(t, entries("oversized")["large.bin"], 11*1024*1024)
+	notZip, err := portalArtifactZip("not-a-zip", "syn-handle-1", "")
+	require.NoError(t, err)
+	_, err = zip.NewReader(bytes.NewReader(notZip), int64(len(notZip)))
+	require.Error(t, err)
+	_, err = portalArtifactZip("no-such-variant", "syn-handle-1", "")
+	require.ErrorContains(t, err, "unknown artifact variant")
+	_, err = portalArtifactZip("valid", "", "")
+	require.ErrorContains(t, err, "the API's id")
+}
+
+func TestPortalArtifactUploadRegistersItsAPIBeforeTheCall(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.ErrorContains(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "valid", "/apis"), "apiId")
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "valid", "/apis"))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
+	require.True(t, strings.HasPrefix(site.consumer.artifactTypes[0], "multipart/form-data"), site.consumer.artifactTypes)
+
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-2"))
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource), "a refused upload leaves nothing registered")
+}
+
+func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	portalReportWait, portalReportInterval = 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { portalReportWait, portalReportInterval = time.Minute, 2*time.Second })
+	site.consumer.resources = map[string]map[string]any{"views/v1": {"id": "v1", "labels": []any{"a"}}}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		site.mu.Lock()
+		site.consumer.resources["views/v1"] = map[string]any{"id": "v1", "labels": []any{}}
+		site.mu.Unlock()
+	}()
+	require.NoError(t, steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", "[]"})))
+	require.ErrorContains(t, steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
+		"labels is []")
 }
