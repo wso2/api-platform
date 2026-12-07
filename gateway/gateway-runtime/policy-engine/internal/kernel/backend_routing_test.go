@@ -1088,8 +1088,20 @@ func TestBackendRouting_ATemplatedHostIsCheckedAgainstTheHostnameRule(t *testing
 		assert.True(t, refused.hostRefused)
 	})
 
-	t.Run("a rule that doesn't compile refuses every host", func(t *testing.T) {
+	// The SDK drops a record whose hostname isn't a valid expression, so the Backend is
+	// unavailable before any host is expanded.
+	t.Run("a hostname that isn't a valid expression leaves the Backend unavailable", func(t *testing.T) {
 		publishTemplatedWithHostRule(t, "env-router", "https://api-{env}.example.com", "deny", `api-(`)
+		var unavailable *backendUnavailableError
+		require.True(t, errors.As(route("dev"), &unavailable))
+		assert.Equal(t, "env-router", unavailable.name)
+		assert.False(t, unavailable.hostRefused, "the record is dropped before any host is checked")
+	})
+
+	// A rule that compiles but that the access control refuses (here an empty hostname) reaches
+	// the engine, which refuses every host rather than opening the door.
+	t.Run("a rule the access control refuses refuses every host", func(t *testing.T) {
+		publishTemplatedWithHostRule(t, "env-router", "https://api-{env}.example.com", "deny", "")
 		var refused *backendUnavailableError
 		require.True(t, errors.As(route("dev"), &refused))
 		assert.True(t, refused.hostRefused)
