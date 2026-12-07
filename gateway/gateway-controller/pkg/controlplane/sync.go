@@ -1040,6 +1040,11 @@ func (c *Client) callWithRetry(api *models.StoredConfig, operation string, final
 func (c *Client) recordSyncFailure(api *models.StoredConfig, info models.CPSyncInfoData, err error) {
 	info.Error = err.Error()
 	info.Permanent = utils.IsPermanentAPIMError(err)
+	if info.Permanent && c.editedSince(api) {
+		// The attempt used the older content. The edit made since then may well succeed, so it
+		// must not be skipped as permanently failed: it stays eligible for the next sync.
+		info.Permanent = false
+	}
 	c.logger.Error("Bottom-up sync: API sync failed",
 		slog.String("uuid", api.UUID),
 		slog.String("display_name", api.DisplayName),
@@ -1047,6 +1052,12 @@ func (c *Client) recordSyncFailure(api *models.StoredConfig, info models.CPSyncI
 		slog.Any("error", err),
 	)
 	c.writeSyncStatus(api, info.ID, models.CPSyncStatusFailed, info)
+}
+
+// editedSince reports whether the API was changed after the sync read it.
+func (c *Client) editedSince(api *models.StoredConfig) bool {
+	current, err := c.db.GetConfig(api.UUID)
+	return err == nil && !current.UpdatedAt.Equal(api.UpdatedAt)
 }
 
 func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncInfoData) {

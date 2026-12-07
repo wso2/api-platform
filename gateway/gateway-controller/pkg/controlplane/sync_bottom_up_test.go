@@ -21,7 +21,10 @@ package controlplane
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -883,4 +886,42 @@ func TestSync_StoredAPIGoneWhilePreviousVersionIsPendingStopsBeforeTheImport(t *
 	assert.Contains(t, row.Info.Error, "not found")
 	assert.Equal(t, "apim-2", row.Info.ID)
 	assert.Equal(t, "apim-1", row.Info.PreviousID)
+}
+
+// An import that fails permanently with the older content must not make an edit that was saved
+// meanwhile look permanently failed: the edit is synced by the next pass.
+func TestSync_PermanentFailureOfAnOlderAttemptDoesNotSkipANewerEdit(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	f.failNext("import", 400) // the older content is rejected
+	done := make(chan error, 1)
+	go func() { done <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sync never reached the import")
+	}
+
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed) // the corrected manifest
+	once.Do(func() { close(release) })
+	require.NoError(t, <-done)
+
+	row := readSyncRow(t, db, uuid)
+	assert.False(t, row.Info.Permanent, "an older attempt cannot make the newer edit permanent")
+
+	runSync(t, c, f)
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status, "the edit is synced by the next pass")
 }
