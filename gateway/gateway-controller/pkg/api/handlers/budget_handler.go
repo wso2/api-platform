@@ -258,7 +258,9 @@ func (s *APIServer) GetBudgetUsage(w http.ResponseWriter, r *http.Request, id st
 		writeBudgetError(w, log, "read the usage of", err)
 		return
 	}
-	page := usage.Usages[min(offset, len(usage.Usages)):min(offset+limit, len(usage.Usages))]
+	// Added to the clamped start, so that a huge offset cannot overflow.
+	start := min(offset, len(usage.Usages))
+	page := usage.Usages[start : start+min(limit, len(usage.Usages)-start)]
 	rows := make([]api.BudgetUsageEntry, 0, len(page))
 	for _, a := range page {
 		rows = append(rows, api.BudgetUsageEntry{Usage: a.Usage, Spent: budgetspend.FormatAmount(a.Spent), UnpricedRequests: a.Unpriced})

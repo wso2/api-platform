@@ -232,13 +232,21 @@ func (r *CostReporter) Flush(timeout time.Duration) {
 	if !r.active() || !r.connected() {
 		return
 	}
+	deadline := time.Now().Add(timeout)
 	if seen := r.store.Reports(); seen > 0 {
 		until := time.Now().Add(min(r.settleWait, timeout/2))
 		for time.Now().Before(until) && r.store.Reports() == seen {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	r.stepMu.Lock()
+	// A send under way holds the lock; timeout covers waiting for it too.
+	for !r.stepMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			r.logger.Warn("AI cost could not be sent before shutdown; what was not sent is lost with the process")
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	defer r.stepMu.Unlock()
 	if !r.sendMemory() {
 		r.logger.Warn("AI cost could not be sent before shutdown; what was not sent is lost with the process")

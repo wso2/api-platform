@@ -20,7 +20,8 @@ description: |
 
   When the response ends it charges the cost llm-cost published (x-llm-cost) to every
   usage it matched, in the period the request was admitted in; a request without a
-  calculated cost is charged $0 and counted as unpriced. A request an LLM proxy route
+  calculated cost is charged $0 and counted as unpriced. A response with an error status
+  (400 or above) is neither charged nor counted. A request an LLM proxy route
   evaluated is stamped with the controller's admitted token, and the provider route it is
   forwarded to skips it and removes the stamp, so it is counted once.
 
@@ -40,7 +41,7 @@ parameters:
       description: The controller's secret a proxy route stamps a request with and a provider route checks.
     costStats:
       type: boolean
-      description: When true, the policy also counts every request's cost on this route for the control plane's cost stats, with or without a budget.
+      description: When true, the policy also counts the cost of requests on this route that did not end in an error status for the control plane's cost stats, with or without a budget.
 
 systemParameters:
   type: object

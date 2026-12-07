@@ -56,7 +56,7 @@ type Key struct {
 
 // Service is implemented by the policy engine.
 type Service interface {
-	// Add adds delta to the counter. It never blocks on the network.
+	// Add adds delta, a positive amount, to the counter. It never blocks on the network.
 	Add(key Key, delta float64)
 	// Total returns the shared total plus this engine's adds not yet applied to it.
 	// ok is false while the shared total is not known yet (the first use of a

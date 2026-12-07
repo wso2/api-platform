@@ -510,7 +510,7 @@ func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
 		return nil, fmt.Errorf("budgets request failed with status %d", resp.StatusCode)
 	}
 	var budgets []ControlPlaneBudget
-	if err := json.NewDecoder(resp.Body).Decode(&budgets); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, s.config.MaxResponseBytes)).Decode(&budgets); err != nil {
 		return nil, fmt.Errorf("failed to decode budgets response: %w", DecodeFailure(err))
 	}
 	s.logger.Info("Fetched control-plane budgets", slog.Int("count", len(budgets)))

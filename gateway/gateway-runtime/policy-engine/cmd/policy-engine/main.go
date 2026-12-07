@@ -586,7 +586,7 @@ func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr 
 		Interval:       cfg.Counters.Sync.Interval,
 		ConnectTimeout: xdsConfig.ConnectTimeout,
 		Timeout:        xdsConfig.RequestTimeout,
-		InitialBackoff: xdsConfig.InitialReconnectDelay,
+		InitialBackoff: min(xdsConfig.InitialReconnectDelay, config.MaxCountersSyncReconnectDelay),
 		MaxBackoff:     min(xdsConfig.MaxReconnectDelay, config.MaxCountersSyncReconnectDelay),
 		Logger:         slog.Default(),
 	}
