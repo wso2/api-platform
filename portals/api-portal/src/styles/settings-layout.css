@@ -2977,9 +2977,12 @@
 .cfg-plans-table tbody td { height: 72px; vertical-align: middle; }
 /* Fixed columns, so one-line text and chips are cut at the column edge instead of widening the table. */
 .cfg-plans-table { table-layout: fixed; width: 100%; }
-.cfg-plans-table th:nth-child(1) { width: 30%; }
-.cfg-plans-table th:nth-child(3) { width: 96px; }
+/* Name and Handle get fixed shares; Conditions takes the rest, so its chips show their values. */
+.cfg-plans-table th:nth-child(1) { width: 26%; }
+.cfg-plans-table th:nth-child(2) { width: 18%; }
 .cfg-plans-table th:nth-child(4) { width: 88px; }
+.cfg-plans-table th:nth-child(5) { width: 104px; }
+.cfg-plans-table .cfg-name-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .cfg-plan-name {
   font-size: .875rem; font-weight: 600; color: #1a2433; max-width: 100%;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -2996,9 +2999,11 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .cfg-cond-chips { display: flex; flex-wrap: nowrap; gap: 6px; min-width: 0; }
-/* A chip that does not fit shrinks and ends in "…"; "+N" keeps its size (and its hover card). */
-.cfg-cond-chips > .cfg-cond-chip:not(.cfg-cond-chip--more) { min-width: 0; flex: 0 1 auto; overflow: hidden; }
-.cfg-cond-chips > .cfg-cond-chip:not(.cfg-cond-chip--more) .cfg-cond-chip-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Chips keep their full text: settings-plans.js moves the ones that don't fit into "+N". Only the
+   first chip, which always stays, shrinks and ends in "…" when even it is wider than the column. */
+.cfg-cond-chips > .cfg-cond-chip:not(.cfg-cond-chip--more) { flex: 0 0 auto; }
+.cfg-cond-chips > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.cfg-cond-chips > .cfg-cond-chip:first-child:not(.cfg-cond-chip--more) .cfg-cond-chip-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cfg-cond-chips > .cfg-cond-chip--more { flex: 0 0 auto; }
 /* While settings-plans.js measures, chips keep their size so an overflow shows. */
 .cfg-cond-chips.is-measuring > .cfg-cond-chip { flex-shrink: 0; }
@@ -3241,11 +3246,18 @@
 .cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
 .cfg-subs-type { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
 .cfg-subs-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.875rem; }
-.cfg-subs-table td:nth-child(5) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
+/* Plan filter (settings-subscriptions.js): about ten plans, then the list scrolls. */
+.cfg-subs-plan-combo { position: relative; }
+.cfg-subs-plan-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
+.cfg-subs-plan-combo .cfg-view-combo-menu { left: 0; right: auto; width: max(100%, 320px); }
+.cfg-subs-plan-combo .cfg-view-combo-list { max-height: 356px; }
+.cfg-subs-plan-combo .cfg-view-combo-option[hidden] { display: none; }
+.cfg-subs-table td:nth-child(6) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
 .cfg-subs-table .cfg-row-actions { flex-wrap: nowrap; }
 .cfg-subs-table .cfg-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width: 720px) {
   .cfg-subs-controls .cfg-revenue-search,
   .cfg-subs-controls .cfg-revenue-search .form-control,
-  .cfg-subs-controls .form-select.cfg-subs-filter { width: 100%; max-width: none; }
+  .cfg-subs-controls .form-select.cfg-subs-filter,
+  .cfg-subs-controls .cfg-subs-plan-combo { width: 100%; max-width: none; }
 }

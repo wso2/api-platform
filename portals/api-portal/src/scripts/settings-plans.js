@@ -55,6 +55,8 @@
     more.setAttribute('aria-label', n + ' more conditions');
   }
   function fitChips(box) {
+    // A hidden panel measures 0: fitting then would move nothing. The observer below fits it once shown.
+    if (box.clientWidth === 0) return;
     // Back to what the server rendered, then move chips from the end while the row overflows.
     box.querySelectorAll('.cfg-cond-tip-row[data-moved]').forEach(function(r) { r.remove(); });
     box.querySelectorAll('.cfg-cond-chip[hidden]').forEach(function(c) { c.hidden = false; });
@@ -75,11 +77,18 @@
   }
   function fitAllChips() { document.querySelectorAll('.cfg-plans-table .cfg-cond-chips').forEach(fitChips); }
   var fitTimer;
-  window.addEventListener('resize', function() { clearTimeout(fitTimer); fitTimer = setTimeout(fitAllChips, 100); });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fitAllChips);
-  else fitAllChips();
-  // The plans panel may be shown after load (settings tabs): fit it when it becomes visible.
-  window.addEventListener('hashchange', function() { setTimeout(fitAllChips, 0); });
+  function fitSoon() { clearTimeout(fitTimer); fitTimer = setTimeout(fitAllChips, 50); }
+  function watchTable() {
+    fitAllChips();
+    // The table's size changes when the plans panel is shown (it is hidden behind the other settings
+    // tabs at load) and when the window is resized; hiding chips doesn't change it (fixed layout).
+    var table = document.querySelector('.cfg-plans-table');
+    if (table && 'ResizeObserver' in window) new ResizeObserver(fitSoon).observe(table);
+    else window.addEventListener('resize', fitSoon);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchTable);
+  else watchTable();
+  window.addEventListener('hashchange', fitSoon);
 
   /* ── deprecate; adding and editing a plan open its own page ── */
   // DELETE deprecates the plan: it is kept for its subscriptions and offers, which keep working.

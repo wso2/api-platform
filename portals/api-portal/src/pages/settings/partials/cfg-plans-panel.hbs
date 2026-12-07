@@ -21,7 +21,7 @@
                 <th>Handle</th>
                 <th>Conditions</th>
                 <th>Pricing</th>
-                <th style="width:90px;"></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="cfg-plans-tbody">
@@ -37,7 +37,6 @@
                 <td>
                   <div class="cfg-plan-name-line">
                     <div class="cfg-plan-name">{{displayName}}</div>
-                    {{#if deprecated}}<span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>{{/if}}
                   </div>
                   {{!-- One line; settings-plans.js adds the full text as a hover title only when it is cut. --}}
                   {{#if description}}<div class="cfg-plan-desc">{{description}}</div>{{/if}}
@@ -77,8 +76,12 @@
                   {{/if}}
                 </td>
                 <td>
-                  {{!-- A deprecated plan is read-only: no actions. --}}
-                  {{#unless deprecated}}
+                  {{!-- A deprecated plan is read-only: no actions, only its state. --}}
+                  {{#if deprecated}}
+                  <div class="cfg-row-actions">
+                    <span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>
+                  </div>
+                  {{else}}
                   <div class="cfg-row-actions">
                     <button class="cfg-icon-btn cfg-plan-edit-btn" type="button" data-id="{{planId}}"
                       title="Edit" aria-label="Edit {{displayName}}">
@@ -91,7 +94,7 @@
                       <i class="bi bi-archive"></i>
                     </button>
                   </div>
-                  {{/unless}}
+                  {{/if}}
                 </td>
               </tr>
               {{/orgPlans}}

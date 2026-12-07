@@ -54,6 +54,9 @@
   }
   function artifactLabel(s) { return s.artifactName || s.artifactId || ''; }
   function isMcp(s) { return s.artifactType === MCP_TYPE; }
+  // The Type column, by the subscription's artifactType; any other type is an API.
+  var TYPE_LABELS = { Mcp: 'MCP server' };
+  function typeLabel(s) { return TYPE_LABELS[s.artifactType] || 'API'; }
 
   function matches(s) {
     var q = (search.value || '').trim().toLowerCase();
@@ -100,8 +103,8 @@
       + (s.paid ? ' <span class="cfg-plan-deprecated-badge">Paid</span>' : '');
     return '<tr data-id="' + esc(s.subscriptionId) + '">'
       + '<td><div class="cfg-cell-name">' + esc(s.createdBy || '—') + '</div></td>'
-      + '<td><div class="cfg-cell-name">' + esc(artifactLabel(s)) + '</div>'
-      + '<div class="cfg-subs-type">' + (isMcp(s) ? 'MCP server' : 'API') + '</div></td>'
+      + '<td><div class="cfg-cell-name">' + esc(artifactLabel(s)) + '</div></td>'
+      + '<td><span class="cfg-subs-type">' + esc(typeLabel(s)) + '</span></td>'
       + '<td><div class="cfg-subs-plan">' + plan + '</div></td>'
       + '<td>' + statusCell(s) + '</td>'
       + '<td>' + esc(dateText(s.createdAt)) + '</td>'
@@ -112,9 +115,9 @@
   function render() {
     var shown = subs.filter(matches);
     if (subs.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="cfg-tbl-empty">No subscriptions yet. They appear here when someone subscribes to an API or MCP server.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions yet. They appear here when someone subscribes to an API or MCP server.</td></tr>';
     } else if (shown.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="cfg-tbl-empty">No subscriptions match these filters.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions match these filters.</td></tr>';
     } else {
       tbody.innerHTML = shown.map(row).join('');
     }
@@ -126,6 +129,137 @@
   [search, typeSel, planSel, statusSel].forEach(function (el) {
     el.addEventListener(el === search ? 'input' : 'change', render);
   });
+
+  /*
+   * The plan filter as a menu that shows about ten plans and scrolls, with a box to filter them: a
+   * native select lists every plan of the organization at once, deprecated ones included. The select
+   * stays (hidden) and keeps the value; choosing a plan sets it and sends its change event.
+   */
+  (function planPicker(select) {
+    var combo = document.createElement('div');
+    combo.className = 'cfg-subs-plan-combo';
+    var trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'form-select cfg-subs-filter cfg-subs-plan-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-label', select.getAttribute('aria-label') || 'Filter by plan');
+    var menu = document.createElement('div');
+    menu.className = 'cfg-view-combo-menu';
+    menu.hidden = true;
+    var searchRow = document.createElement('div');
+    searchRow.className = 'cfg-view-combo-search';
+    var icon = document.createElement('i');
+    icon.className = 'bi bi-search';
+    icon.setAttribute('aria-hidden', 'true');
+    var filter = document.createElement('input');
+    filter.type = 'text';
+    filter.className = 'cfg-view-combo-input';
+    filter.placeholder = 'Filter plans…';
+    filter.setAttribute('aria-label', 'Filter plans');
+    filter.autocomplete = 'off';
+    searchRow.append(icon, filter);
+    var list = document.createElement('div');
+    list.className = 'cfg-view-combo-list';
+    list.setAttribute('role', 'listbox');
+    list.id = 'cfg-subs-plan-listbox';
+    trigger.setAttribute('aria-controls', list.id);
+    var empty = document.createElement('div');
+    empty.className = 'cfg-view-combo-empty';
+    empty.textContent = 'No plans match';
+    empty.hidden = true;
+    menu.append(searchRow, list, empty);
+
+    var options = Array.prototype.map.call(select.options, function (o) {
+      var item = document.createElement('div');
+      item.className = 'cfg-view-combo-option';
+      item.setAttribute('role', 'option');
+      item.tabIndex = -1;
+      item.dataset.value = o.value;
+      var check = document.createElement('i');
+      check.className = 'bi bi-check2';
+      check.setAttribute('aria-hidden', 'true');
+      var text = document.createElement('span');
+      text.textContent = o.textContent;
+      item.append(check, text);
+      list.appendChild(item);
+      return { item: item, label: o.textContent, value: o.value };
+    });
+
+    function sync() {
+      var chosen = options.filter(function (o) { return o.value === select.value; })[0] || options[0];
+      trigger.textContent = chosen ? chosen.label : '';
+      options.forEach(function (o) {
+        var on = o === chosen;
+        o.item.classList.toggle('selected', on);
+        o.item.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    function visible() { return options.filter(function (o) { return !o.item.hidden; }); }
+    function applyFilter() {
+      var q = filter.value.trim().toLowerCase();
+      // "All plans" stays, so a filter can always be cleared.
+      options.forEach(function (o) { o.item.hidden = q !== '' && o.value !== '' && o.label.toLowerCase().indexOf(q) === -1; });
+      empty.hidden = visible().length > 1 || q === '';
+    }
+    function open() {
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      filter.value = '';
+      applyFilter();
+      filter.focus();
+      var chosen = list.querySelector('.selected');
+      if (chosen) chosen.scrollIntoView({ block: 'nearest' });
+    }
+    function close(focusTrigger) {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (focusTrigger) trigger.focus();
+    }
+    function choose(value) {
+      close(true);
+      if (select.value === value) return;
+      select.value = value;
+      sync();
+      select.dispatchEvent(new Event('change'));
+    }
+    function move(from, step) {
+      var shown = visible();
+      if (!shown.length) return;
+      var i = shown.findIndex(function (o) { return o.item === from; });
+      shown[i === -1 ? (step > 0 ? 0 : shown.length - 1) : Math.max(0, Math.min(shown.length - 1, i + step))].item.focus();
+    }
+
+    trigger.addEventListener('click', function () { if (menu.hidden) open(); else close(true); });
+    trigger.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(); }
+    });
+    filter.addEventListener('input', applyFilter);
+    filter.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); move(null, 1); }
+      else if (e.key === 'Enter') { e.preventDefault(); var first = visible()[filter.value.trim() ? 1 : 0] || visible()[0]; if (first) choose(first.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(true); }
+    });
+    list.addEventListener('click', function (e) {
+      var item = e.target.closest('[role="option"]');
+      if (item) choose(item.dataset.value);
+    });
+    list.addEventListener('keydown', function (e) {
+      var item = e.target.closest('[role="option"]');
+      if (!item) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(item, e.key === 'ArrowDown' ? 1 : -1); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(item.dataset.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(true); }
+    });
+    combo.addEventListener('keydown', function (e) { if (e.key === 'Tab') close(false); });
+    document.addEventListener('click', function (e) { if (!combo.contains(e.target)) close(false); });
+
+    select.hidden = true;
+    select.parentNode.insertBefore(combo, select);
+    combo.append(trigger, menu, select);
+    sync();
+  })(planSel);
 
   /* ── REST calls: the same endpoints a subscriber uses ── */
   function subUrl(id, suffix) {
