@@ -36,6 +36,7 @@ import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useMetersById } from '@/api/resources/meters';
 import {
   useDeprecateSubscriptionPlan,
+  useSubscriptionPlan,
   useSubscriptionPlans,
   useUpdateSubscriptionPlan,
   type SubscriptionPlan,
@@ -109,6 +110,13 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.message',
     defaultMessage:
       'Deprecating "{name}" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone.',
+  },
+  deprecateAttached: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.attached',
+    defaultMessage:
+      '{count, plural, one {It is attached to # API, which can no longer publish it.} other {It is attached to # APIs, which can no longer publish it.}}',
+    description:
+      'Added to the deprecate message when APIs (REST APIs and MCP proxies) have the plan attached. # is how many.',
   },
   deprecateSucceeded: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.succeeded',
@@ -237,6 +245,9 @@ export function SubscriptionPlansPage() {
 
   const [dialogTarget, setDialogTarget] = useState<'create' | SubscriptionPlan | null>(null);
   const [deprecateTarget, setDeprecateTarget] = useState<SubscriptionPlan | null>(null);
+  // How many APIs have the plan attached: they can no longer publish it once it is deprecated.
+  const deprecateUsage = useSubscriptionPlan(deprecateTarget?.id ?? undefined).data?.usage;
+  const deprecateAttachedCount = (deprecateUsage?.restApis ?? 0) + (deprecateUsage?.mcpProxies ?? 0);
 
   const plans = plansQuery.data?.list ?? [];
   const total = plansQuery.data?.pagination.total ?? 0;
@@ -538,7 +549,14 @@ export function SubscriptionPlansPage() {
         loading={deprecateMutation.isPending}
         message={
           deprecateTarget
-            ? intl.formatMessage(messages.deprecateMessage, { name: deprecateTarget.displayName })
+            ? [
+                intl.formatMessage(messages.deprecateMessage, { name: deprecateTarget.displayName }),
+                deprecateAttachedCount > 0
+                  ? intl.formatMessage(messages.deprecateAttached, { count: deprecateAttachedCount })
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
             : ''
         }
         onCancel={() => setDeprecateTarget(null)}

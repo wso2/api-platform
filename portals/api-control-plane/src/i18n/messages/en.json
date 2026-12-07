@@ -3100,7 +3100,7 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecated": {
     "defaultMessage": "Deprecated",
-    "description": "Chip after the name of an attached plan that was deprecated."
+    "description": "Status chip under the name of an attached plan that was deprecated."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecatedHint": {
     "defaultMessage": "This plan is deprecated. It keeps serving the API’s subscribers, but once detached it can’t be attached again.",
@@ -3114,17 +3114,13 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.inactive": {
     "defaultMessage": "Inactive",
-    "description": "Chip after the name of an attached plan that is no longer active."
+    "description": "Status chip under the name of an attached plan that is no longer active."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.loadError": {
     "defaultMessage": "Unable to load the API."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.loading": {
     "defaultMessage": "Loading API"
-  },
-  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.lockedPlan": {
-    "defaultMessage": "{count, plural, one {The API Portal {portals} selects this plan for the API. To detach it, first remove it from the publication and the draft on that portal.} other {The API Portals {portals} select this plan for the API. To detach it, first remove it from the publications and drafts on those portals.}}",
-    "description": "{portals} is a comma-separated list of API Portal names."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies": {
     "defaultMessage": "You have not yet attached the following required policies:",
@@ -3309,6 +3305,10 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.column.conditions": {
     "defaultMessage": "Conditions"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.attached": {
+    "defaultMessage": "{count, plural, one {It is attached to # API, which can no longer publish it.} other {It is attached to # APIs, which can no longer publish it.}}",
+    "description": "Added to the deprecate message when APIs (REST APIs and MCP proxies) have the plan attached. # is how many."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmAction": {
     "defaultMessage": "Deprecate"
@@ -4698,7 +4698,11 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactive": {
     "defaultMessage": "Inactive",
-    "description": "Chip after the name of a published plan whose subscription plan is inactive."
+    "description": "Status chip after the name of a plan whose subscription plan is inactive."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactiveDraftHint": {
+    "defaultMessage": "Plan is inactive. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again until it is active.",
+    "description": "Tooltip on a draft plan card whose plan is inactive."
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactivePublishedHint": {
     "defaultMessage": "Plan is inactive. Republish to remove it from the listing.",

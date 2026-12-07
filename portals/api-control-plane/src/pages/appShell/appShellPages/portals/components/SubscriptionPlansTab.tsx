@@ -96,15 +96,14 @@ const messages = defineMessages({
 
 export type SubscriptionPlansTabProps = {
   /**
-   * Draft view: the plans attached to the API in Develop › Usage Plans. When given, the draft offers
-   * only these (and any the selection still holds, so they can be unticked); absent, every active
-   * plan of the organization.
+   * Draft view: the plans attached to the API in Develop › Usage Plans. When given, the draft lists
+   * exactly these: the active ones can be ticked, an inactive or deprecated one is greyed and can only
+   * be unticked. Absent, every active plan of the organization, and any the selection holds.
    */
   attachedPlanIds?: readonly string[];
   /**
-   * Draft view: the plans the live listing offers. The draft shows them even when they are not
-   * attached to the API (a listing published before Usage Plans existed), and warns when it does not
-   * select them, since publishing it would take them off the API Portal.
+   * Draft view: the plans the live listing offers. The draft warns when it does not select one, or one
+   * is no longer attached to the API, since publishing it takes them off the API Portal.
    */
   publishedPlanIds?: readonly string[];
   /** Draft view: the API's Usage Plans page, linked from the empty state. */
@@ -132,10 +131,9 @@ type DisplayablePlan = SubscriptionPlan & { id: string };
  * offers. A plan's active/inactive status is set in Settings, not here. The policies the plans need
  * are attached and checked on Develop › Usage Plans, so this tab carries no policy note.
  *
- * The draft offers the active plans only. An inactive or deleted plan never shows there, with no
- * chip or warning: the page drops it from the selection, so the next save or publish leaves it out.
- * A deprecated plan is not offered either, except one the selection already holds, tagged
- * Deprecated, so it can be unticked.
+ * The draft lists the plans attached to the API. An active one can be ticked; an inactive or deprecated
+ * one is greyed and tagged, keeps its tick when the listing already offers it (so republishing keeps it),
+ * and can be unticked but not ticked again. A deleted plan never shows there.
  * The published view lists exactly the plans the live listing holds, under the names stored at the
  * last publish, with deleted plans struck through and inactive or edited ones tagged by an outlined chip.
  */
@@ -163,30 +161,45 @@ export function SubscriptionPlansTab({
   );
   const attachedSet = attachedPlanIds ? new Set(attachedPlanIds) : undefined;
   const liveSet = new Set(readOnly ? [] : publishedPlanIds);
-  // The plans the draft offers: the API's usage plans when known, or a plan the saved selection or
-  // the current one holds although it was detached since, so it can be unticked, and ticked again
-  // until the draft is saved. A deprecated plan can't be newly offered: it is listed only while the
-  // selection (current or saved) holds it, so it can be unticked.
-  const activePlans = allPlans.filter(
-    (plan) =>
-      plan.status === 'ACTIVE' &&
-      (!plan.deprecated || selectedSet.has(plan.id) || savedSet.has(plan.id)) &&
-      (!attachedSet ||
-        attachedSet.has(plan.id) ||
-        selectedSet.has(plan.id) ||
-        savedSet.has(plan.id) ||
-        liveSet.has(plan.id)),
+  // A plan that can be newly ticked: active and not deprecated.
+  const isAvailable = (plan: DisplayablePlan) => plan.status === 'ACTIVE' && !plan.deprecated;
+  // The plans the draft lists: the API's usage plans when known (a draft offers only what the API has),
+  // otherwise every available plan and any the selection, current or saved, holds.
+  const listedPlans = allPlans.filter((plan) =>
+    attachedSet
+      ? attachedSet.has(plan.id)
+      : isAvailable(plan) || selectedSet.has(plan.id) || savedSet.has(plan.id),
   );
+  const availablePlans = listedPlans.filter(isAvailable);
+  // Held but no longer available: ticked until unticked, then not offered again.
+  const heldUnavailable = listedPlans.filter((plan) => !isAvailable(plan) && selectedSet.has(plan.id));
   const shownDeleted = readOnly ? deletedPlans : [];
   const rank = (plan: DisplayablePlan) => {
     if (!readOnly) return savedSet.has(plan.id) ? 0 : 1;
     if (plan.status !== 'ACTIVE') return 0;
     return editedSet.has(plan.id) ? 1 : 2;
   };
-  // The published view lists whatever the listing holds, active or not; the draft offers the active plans.
+  // The published view lists whatever the listing holds, active or not; the draft lists the plans above.
   const shownPlans = (
-    readOnly ? allPlans.filter((plan) => selectedSet.has(plan.id)) : [...activePlans]
+    readOnly ? allPlans.filter((plan) => selectedSet.has(plan.id)) : [...listedPlans]
   ).sort((a, b) => rank(a) - rank(b));
+  // Live plans this draft leaves out, or that are no longer attached to the API: publishing it takes them
+  // off the API Portal.
+  const listedIds = new Set(listedPlans.map((plan) => plan.id));
+  const liveDropped = allPlans.filter(
+    (plan) => liveSet.has(plan.id) && (!listedIds.has(plan.id) || !selectedSet.has(plan.id)),
+  );
+  const liveDroppedAlert = liveDropped.length > 0 && (
+    <Alert severity="warning">
+      <FormattedMessage
+        {...messages.liveNotSelected}
+        values={{
+          count: liveDropped.length,
+          names: intl.formatList(liveDropped.map((plan) => plan.displayName)),
+        }}
+      />
+    </Alert>
+  );
   if (plansQuery.isPending) {
     return <LoadingState label={intl.formatMessage(messages.loading)} />;
   }
@@ -196,6 +209,7 @@ export function SubscriptionPlansTab({
   if (shownPlans.length === 0 && shownDeleted.length === 0 && !readOnly && attachedSet) {
     return (
       <Box component="section" sx={{ p: 3 }}>
+        {liveDroppedAlert}
         <EmptyState
           description={intl.formatMessage(messages.noUsagePlansDescription)}
           title={intl.formatMessage(messages.noUsagePlansTitle)}
@@ -221,21 +235,26 @@ export function SubscriptionPlansTab({
     );
   }
 
-  const selectedActiveCount = activePlans.filter((plan) => selectedSet.has(plan.id)).length;
-  // Live plans this draft leaves out: publishing it takes them off the API Portal.
-  const liveDropped = activePlans.filter(
-    (plan) => liveSet.has(plan.id) && !selectedSet.has(plan.id),
-  );
-  const allActiveSelected = activePlans.length > 0 && selectedActiveCount === activePlans.length;
+  const selectedListedCount = listedPlans.filter((plan) => selectedSet.has(plan.id)).length;
+  const selectableCount = availablePlans.length + heldUnavailable.length;
+  const allActiveSelected =
+    availablePlans.length > 0 && availablePlans.every((plan) => selectedSet.has(plan.id));
 
   const commitSelection = (nextIds: string[]) => {
     onChange?.({ ...values, subscriptionPlanIds: nextIds });
   };
 
-  const toggle = (planId: string) => commitSelection(toggleSelection(selectedIds, planId));
+  const canTick = (plan: DisplayablePlan) => isAvailable(plan) || selectedSet.has(plan.id);
+  const toggle = (plan: DisplayablePlan) => {
+    if (!canTick(plan)) return;
+    commitSelection(toggleSelection(selectedIds, plan.id));
+  };
 
+  // Select all ticks every available plan and keeps the held ones; clear all unticks everything.
   const toggleAll = () =>
-    commitSelection(allActiveSelected ? [] : activePlans.map((plan) => plan.id));
+    commitSelection(
+      allActiveSelected ? [] : [...heldUnavailable, ...availablePlans].map((plan) => plan.id),
+    );
 
   return (
     <Box
@@ -258,15 +277,15 @@ export function SubscriptionPlansTab({
         }}
       >
         <SelectionSummary
-          count={readOnly ? shownPlans.length + shownDeleted.length : selectedActiveCount}
+          count={readOnly ? shownPlans.length + shownDeleted.length : selectedListedCount}
           published={messages.publishedSummary}
           readOnly={readOnly}
           selected={messages.selectedSummary}
-          total={activePlans.length}
+          total={selectableCount}
         />
         {!readOnly && (
           <Button
-            disabled={disabled || activePlans.length === 0}
+            disabled={disabled || availablePlans.length === 0}
             onClick={toggleAll}
             size="small"
             variant="text"
@@ -276,17 +295,7 @@ export function SubscriptionPlansTab({
         )}
       </Box>
 
-      {liveDropped.length > 0 && (
-        <Alert severity="warning">
-          <FormattedMessage
-            {...messages.liveNotSelected}
-            values={{
-              count: liveDropped.length,
-              names: intl.formatList(liveDropped.map((plan) => plan.displayName)),
-            }}
-          />
-        </Alert>
-      )}
+      {liveDroppedAlert}
 
       <Box
         sx={{
@@ -307,13 +316,14 @@ export function SubscriptionPlansTab({
           <PlanCard
             deprecated={plan.deprecated === true}
             description={plan.description}
-            disabled={disabled}
+            // An inactive or deprecated plan can be unticked, never ticked anew.
+            disabled={disabled || (!readOnly && !canTick(plan))}
             displayName={(readOnly && storedNames?.[plan.id]) || plan.displayName}
             edited={editedSet.has(plan.id)}
             expiryTime={plan.expiryTime}
             inactive={plan.status !== 'ACTIVE'}
             key={plan.id}
-            onToggle={() => toggle(plan.id)}
+            onToggle={() => toggle(plan)}
             readOnly={readOnly}
             selected={selectedSet.has(plan.id)}
           />

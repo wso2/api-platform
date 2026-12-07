@@ -17,7 +17,7 @@
  */
 
 import { alpha, Box, Chip, Form, Tooltip, Typography, type Theme } from '@wso2/oxygen-ui';
-import { Check } from '@wso2/oxygen-ui-icons-react';
+import { Check, Circle } from '@wso2/oxygen-ui-icons-react';
 import { useState, type MouseEvent } from 'react';
 import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
@@ -45,7 +45,13 @@ const messages = defineMessages({
   inactive: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactive',
     defaultMessage: 'Inactive',
-    description: 'Chip after the name of a published plan whose subscription plan is inactive.',
+    description: 'Status chip after the name of a plan whose subscription plan is inactive.',
+  },
+  inactiveDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactiveDraftHint',
+    defaultMessage:
+      'Plan is inactive. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again until it is active.',
+    description: 'Tooltip on a draft plan card whose plan is inactive.',
   },
   edited: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.edited',
@@ -93,7 +99,7 @@ type PlanCardProps = {
   displayName: string;
   /** The plan was changed after the listing was published. Only the published view shows it; the draft always reads the live plan. */
   edited?: boolean;
-  /** Published view only: the draft never offers an inactive plan. */
+  /** The plan is inactive: both views tag it. The draft greys it, and lets it be unticked but not ticked. */
   inactive?: boolean;
   /** What the plan offers, as written in Settings. Absent for a deleted plan. */
   description?: string;
@@ -222,19 +228,20 @@ export function PlanCard({
   const intl = useIntl();
   const { shortDate } = useFormatters();
   const accent: Accent = readOnly ? 'success' : 'primary';
-  // A deleted or inactive plan is still held by the listing, but is no longer available.
-  const unavailable = Boolean(readOnly) && (deleted || inactive);
+  // No longer available: a deleted or inactive plan the listing still holds, or, in the draft, an inactive or
+  // deprecated plan. It goes grey; the draft keeps its tick until it is unticked, and can't tick it again.
+  const unavailable = readOnly ? deleted || inactive : inactive || deprecated;
 
   let chip: Chipped | undefined;
   if (!deleted && deprecated) chip = 'deprecated';
-  else if (readOnly && !deleted && inactive) chip = 'inactive';
+  else if (!deleted && inactive) chip = 'inactive';
   else if (readOnly && !deleted && edited) chip = 'edited';
 
   let hint: MessageDescriptor | undefined;
   if (readOnly && deleted) hint = messages.deletedPublishedHint;
   else if (chip === 'deprecated')
     hint = readOnly ? messages.deprecatedPublishedHint : messages.deprecatedDraftHint;
-  else if (chip === 'inactive') hint = messages.inactivePublishedHint;
+  else if (chip === 'inactive') hint = readOnly ? messages.inactivePublishedHint : messages.inactiveDraftHint;
   else if (chip === 'edited') hint = messages.editedPublishedHint;
   const tooltip = hint ? intl.formatMessage(hint) : '';
 
@@ -250,7 +257,7 @@ export function PlanCard({
       <Form.CardButton
         alignItems="flex-start"
         aria-checked={selected}
-        aria-disabled={readOnly}
+        aria-disabled={readOnly || disabled}
         disabled={!readOnly && disabled}
         onClick={readOnly ? undefined : onToggle}
         role="checkbox"
@@ -269,7 +276,9 @@ export function PlanCard({
               <PlanName deleted={Boolean(readOnly) && deleted} name={displayName} unavailable={unavailable} />
               {chip && (
                 <Chip
-                  color={chip === 'edited' ? 'warning' : 'default'}
+                  color="warning"
+                  // Deprecated and inactive are states, so they get the status dot (Pending); Edited is a note.
+                  icon={chip === 'edited' ? undefined : <Circle fill="currentColor" size={8} />}
                   label={<FormattedMessage {...messages[chip]} />}
                   size="small"
                   sx={{ flexShrink: 0 }}

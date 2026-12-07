@@ -138,38 +138,44 @@ describe('UsagePlansPanel', () => {
     });
   });
 
-  describe('a plan an API Portal selects', () => {
-    const portal = (status: string) => ({ apiPortalId: 'default', apiPortalName: 'Default API Portal', status });
-    const draftPath = '/api-portals/:apiPortalId/apis/:apiType/:apiId/draft';
-    const publicationPath = '/api-portals/:apiPortalId/apis/:apiType/:apiId/publication';
+  it('detaches any plan, also one an API Portal’s listing or draft offers', async () => {
+    const portal = { apiPortalId: 'default', apiPortalName: 'Default API Portal', status: 'PUBLISHED' };
+    server.use(
+      collection('/api-publications', [portal]),
+      resource('/api-portals/:apiPortalId/apis/:apiType/:apiId/draft', {
+        subscriptionPlans: [{ displayName: 'Gold', id: 'gold' }],
+      }),
+      resource('/api-portals/:apiPortalId/apis/:apiType/:apiId/publication', {
+        subscriptionPlans: [{ displayName: 'Silver', id: 'silver' }],
+      }),
+    );
+    const { user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }, { id: 'gold' }] });
 
-    it('can’t be detached while the portal’s live listing selects it', async () => {
-      server.use(
-        collection('/api-publications', [portal('PUBLISHED')]),
-        failure('get', draftPath, 404, 'DRAFT_NOT_FOUND'),
-        resource(publicationPath, { subscriptionPlans: [{ displayName: 'Silver', id: 'silver' }] }),
-      );
-      const { user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }, { id: 'gold' }] });
+    expect(await boxOf('Silver')).toBeEnabled();
+    expect(await boxOf('Gold')).toBeEnabled();
+    await user.click(await screen.findByRole('checkbox', { name: 'Detach all plans' }));
+    expect(await boxOf('Silver')).not.toBeChecked();
+    expect(await boxOf('Gold')).not.toBeChecked();
+  });
 
-      await waitFor(async () => expect(await boxOf('Silver')).toBeDisabled());
-      expect(await boxOf('Gold')).toBeEnabled();
+  it('marks an attached plan since deprecated or made inactive with a status chip, and drops it once unticked', async () => {
+    const retired = aSubscriptionPlan({ deprecated: true, displayName: 'Retired', id: 'retired' });
+    const paused = aSubscriptionPlan({ displayName: 'Paused', id: 'paused', status: 'INACTIVE' });
+    server.use(collection('/subscription-plans', [gold, retired, paused]));
+    const { user } = renderPanel({ subscriptionPlans: [{ id: 'retired' }, { id: 'paused' }] });
 
-      // Detaching every plan keeps the one the portal selects.
-      await user.click(await screen.findByRole('checkbox', { name: 'Detach all plans' }));
-      expect(await boxOf('Silver')).toBeChecked();
-      expect(await boxOf('Gold')).not.toBeChecked();
-    });
+    const chipOf = (name: string, label: string) => within(rowOf(name)).getByText(label);
+    await screen.findByText('Retired');
+    expect(chipOf('Retired', 'Deprecated')).toBeInTheDocument();
+    expect(chipOf('Paused', 'Inactive')).toBeInTheDocument();
+    expect(within(rowOf('Gold')).queryByText(/Deprecated|Inactive/)).not.toBeInTheDocument();
 
-    it('can’t be detached while the portal’s draft selects it', async () => {
-      server.use(
-        collection('/api-publications', [portal('NOT_PUBLISHED')]),
-        resource(draftPath, { subscriptionPlans: [{ displayName: 'Gold', id: 'gold' }] }),
-      );
-      renderPanel({ subscriptionPlans: [{ id: 'gold' }] });
-
-      await waitFor(async () => expect(await boxOf('Gold')).toBeDisabled());
-      expect(await boxOf('Silver')).toBeEnabled();
-    });
+    // Unticked, a deprecated or inactive plan leaves the list: it can't be attached again.
+    await user.click(await boxOf('Retired'));
+    const dialog = screen.queryByRole('dialog');
+    if (dialog) await user.click(within(dialog).getByRole('button', { name: /Keep|Skip|Cancel/ }));
+    await waitFor(() => expect(screen.queryByText('Retired')).not.toBeInTheDocument());
+    expect(screen.getByText('Paused')).toBeInTheDocument();
   });
 
   it('lists only the required policies the API has not attached yet', async () => {

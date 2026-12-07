@@ -344,9 +344,14 @@ describe('SubscriptionPlansPage', () => {
     expect(screen.getByText('Edit subscription plan')).toBeInTheDocument();
   });
 
-  it('deprecates a plan once its name is typed to confirm, though it is in use', async () => {
+  it('deprecates a plan once its name is typed to confirm, though it is in use, saying how many APIs it leaves', async () => {
+    const bronzePlan = plans.find((plan) => plan.id === 'bronze');
     server.use(
       collection(PLANS, plans, { record: requests }),
+      resource(`${PLANS}/bronze`, {
+        ...bronzePlan,
+        usage: { drafts: 0, inUse: true, mcpProxies: 1, publications: 1, restApis: 2, subscriptions: 4 },
+      }),
       noContent('delete', `${PLANS}/bronze`, { record: requests }),
     );
     const { user } = renderPage();
@@ -358,7 +363,7 @@ describe('SubscriptionPlansPage', () => {
     expect(within(dialog).getByText('Deprecate plan')).toBeInTheDocument();
     expect(
       within(dialog).getByText(
-        'Deprecating "Bronze" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone.',
+        'Deprecating "Bronze" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone. It is attached to 3 APIs, which can no longer publish it.',
       ),
     ).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Deprecate' })).toBeDisabled();
@@ -370,10 +375,7 @@ describe('SubscriptionPlansPage', () => {
     // refetch's GET can land after the DELETE.
     await waitFor(() => expect(requests.calls.some((call) => call.method === 'DELETE')).toBe(true));
     expect(await screen.findByText('Deprecated plan "Bronze".')).toBeInTheDocument();
-    // Its usage is not read first: deprecating is allowed whatever uses the plan.
-    expect(requests.calls.some((call) => call.url.pathname.endsWith('/bronze') && call.method === 'GET')).toBe(
-      false,
-    );
+    // Deprecating is allowed whatever uses the plan: the usage only fills in the message.
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 

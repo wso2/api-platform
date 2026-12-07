@@ -29,7 +29,7 @@ import {
   Tooltip,
   Typography,
 } from '@wso2/oxygen-ui';
-import { Shield } from '@wso2/oxygen-ui-icons-react';
+import { Circle, Shield } from '@wso2/oxygen-ui-icons-react';
 import { type ReactNode, useMemo, useState } from 'react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useParams } from 'react-router-dom';
@@ -41,7 +41,6 @@ import {
   type GraphQLApiDetail,
 } from '@/api/resources/graphqlApis';
 import { useMetersById } from '@/api/resources/meters';
-import { GRAPHQL_API_TYPE, REST_API_TYPE, usePortalPlanSelections } from '@/api/resources/apiPublications';
 import { useRestApi, useUpdateRestApi, type Policy, type RestApi } from '@/api/resources/restApis';
 import { useAllSubscriptionPlans, type SubscriptionPlan } from '@/api/resources/subscriptionPlans';
 import { AppPage } from '@/components/AppPage';
@@ -143,12 +142,6 @@ const messages = defineMessages({
     defaultMessage: '{count, plural, one {<n>#</n> plan attached} other {<n>#</n> plans attached}}',
     description: '<n> wraps the number, which is styled.',
   },
-  lockedPlan: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.lockedPlan',
-    defaultMessage:
-      '{count, plural, one {The API Portal {portals} selects this plan for the API. To detach it, first remove it from the publication and the draft on that portal.} other {The API Portals {portals} select this plan for the API. To detach it, first remove it from the publications and drafts on those portals.}}',
-    description: '{portals} is a comma-separated list of API Portal names.',
-  },
   missingPolicies: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies',
     defaultMessage: 'You have not yet attached the following required policies:',
@@ -173,7 +166,7 @@ const messages = defineMessages({
   deprecated: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecated',
     defaultMessage: 'Deprecated',
-    description: 'Chip after the name of an attached plan that was deprecated.',
+    description: 'Status chip under the name of an attached plan that was deprecated.',
   },
   deprecatedHint: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecatedHint',
@@ -184,7 +177,7 @@ const messages = defineMessages({
   inactive: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.inactive',
     defaultMessage: 'Inactive',
-    description: 'Chip after the name of an attached plan that is no longer active.',
+    description: 'Status chip under the name of an attached plan that is no longer active.',
   },
   selectAll: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectAll',
@@ -444,10 +437,6 @@ const countChanges = (
 
 /** What the panel needs from an API, whatever its kind. */
 type PlanAttachmentProps = {
-  /** The API's `{apiType}` on the publication endpoints, and its handle: which plans each API
-   * Portal selects for it, in a live listing or a draft. Such a plan can't be detached. */
-  apiType: string;
-  apiHandle?: string;
   /** Plan ids the API offers now (its `subscriptionPlans`). */
   attachedPlanIds: string[];
   /** The attached plans deprecated since (`sourceStatus` DEPRECATED); a plan's own `deprecated`
@@ -479,9 +468,7 @@ type PlanAttachmentProps = {
  * one already attached stays listed, marked Deprecated, until it is detached.
  */
 function PlanAttachmentPanel({
-  apiHandle,
   apiPolicies,
-  apiType,
   attachedPlanIds,
   deprecatedPlanIds = [],
   kind,
@@ -495,10 +482,6 @@ function PlanAttachmentPanel({
   const intl = useIntl();
   const { notify } = useNotifications();
   const plansQuery = useAllSubscriptionPlans();
-  const portalSelections = usePortalPlanSelections(apiType, apiHandle);
-  /** The portals that select a saved plan, which keeps it attached (the server refuses to detach it). */
-  const lockedBy = (id: string) =>
-    attachedPlanIds.includes(id) ? portalSelections.byPlan.get(id) : undefined;
 
   const [planIds, setPlanIds] = useState<string[]>(attachedPlanIds);
   const [policies, setPolicies] = useState<Policy[]>(apiPolicies);
@@ -547,8 +530,9 @@ function PlanAttachmentPanel({
    */
   const handleSelection = (tickedIds: ReadonlySet<string>) => {
     if (readOnly || saving) return;
-    // A plan an API Portal selects stays attached, even when "Detach all plans" is used.
-    const ticked = (id: string) => tickedIds.has(id) || Boolean(lockedBy(id) && planIds.includes(id));
+    // Any plan can be detached, whether or not an API Portal offers it: detaching it takes it out of
+    // the API's publication drafts, and the live listings drop it at their next publish.
+    const ticked = (id: string) => tickedIds.has(id);
     const shownIds = new Set(shownPlans.map((plan) => plan.id));
     // An attached id the list does not show (a deleted plan) is not the grid's to change.
     const next = [
@@ -729,53 +713,37 @@ function PlanAttachmentPanel({
             <ListingTable.Body>
               {rows.map((row) => {
                 const checked = tickedShown.has(row.id);
-                const portals = checked ? lockedBy(row.id) : undefined;
                 const label = intl.formatMessage(checked ? messages.unselectRow : messages.selectRow);
                 return (
                   <ListingTable.Row key={row.id}>
                     <ListingTable.Cell padding="checkbox">
-                      <Tooltip
-                        disableHoverListener={!portals}
-                        slotProps={tipSlotProps}
-                        title={
-                          portals
-                            ? intl.formatMessage(messages.lockedPlan, {
-                                count: portals.length,
-                                portals: portals.join(', '),
-                              })
-                            : ''
-                        }
-                      >
-                        <span>
-                          <Checkbox
-                            checked={checked}
-                            disabled={readOnly || saving || Boolean(portals)}
-                            inputProps={{ 'aria-label': `${label} ${row.name}` }}
-                            onChange={() => toggle(row.id)}
-                          />
-                        </span>
-                      </Tooltip>
+                      <Checkbox
+                        checked={checked}
+                        disabled={readOnly || saving}
+                        inputProps={{ 'aria-label': `${label} ${row.name}` }}
+                        onChange={() => toggle(row.id)}
+                      />
                     </ListingTable.Cell>
                     <ListingTable.Cell sx={{ maxWidth: 240 }}>
-                      <Stack alignItems="center" direction="row" spacing={1} sx={{ minWidth: 0 }}>
-                        <Box sx={{ minWidth: 0 }}>
-                          <TruncatedText primary text={row.name} />
-                        </Box>
-                        {row.deprecated && (
-                          <Tooltip slotProps={tipSlotProps} title={intl.formatMessage(messages.deprecatedHint)}>
-                            <Chip
-                              label={<FormattedMessage {...messages.deprecated} />}
-                              size="small"
-                              sx={{ flexShrink: 0 }}
-                              variant="outlined"
-                            />
-                          </Tooltip>
-                        )}
-                      </Stack>
-                      {row.inactive && (
-                        <Typography color="text.secondary" variant="caption">
-                          <FormattedMessage {...messages.inactive} />
-                        </Typography>
+                      <Box sx={{ minWidth: 0 }}>
+                        <TruncatedText primary text={row.name} />
+                      </Box>
+                      {/* An attached plan since deprecated or made inactive: a status chip under the name. */}
+                      {(row.deprecated || row.inactive) && (
+                        <Tooltip
+                          disableHoverListener={!row.deprecated}
+                          slotProps={tipSlotProps}
+                          title={row.deprecated ? intl.formatMessage(messages.deprecatedHint) : ''}
+                        >
+                          <Chip
+                            color="warning"
+                            icon={<Circle fill="currentColor" size={8} />}
+                            label={<FormattedMessage {...(row.deprecated ? messages.deprecated : messages.inactive)} />}
+                            size="small"
+                            sx={{ mt: 0.5 }}
+                            variant="outlined"
+                          />
+                        </Tooltip>
                       )}
                     </ListingTable.Cell>
                     <ListingTable.Cell sx={{ maxWidth: 320 }}>
@@ -880,9 +848,7 @@ export function UsagePlansPanel({ api }: { api: RestApi }) {
   const operations = useMemo(() => toEditableOperations(api), [api]);
   return (
     <PlanAttachmentPanel
-      apiHandle={api.id}
       apiPolicies={api.policies ?? []}
-      apiType={REST_API_TYPE}
       attachedPlanIds={attachedPlanIdsOf(api)}
       deprecatedPlanIds={deprecatedPlanIdsOf(api)}
       kind="rest"
@@ -941,9 +907,7 @@ export function GraphqlUsagePlansPanel({ api }: { api: GraphQLApiDetail }) {
   const intl = useIntl();
   return (
     <PlanAttachmentPanel
-      apiHandle={api.id}
       apiPolicies={api.policies ?? []}
-      apiType={GRAPHQL_API_TYPE}
       attachedPlanIds={attachedPlanIdsOf(api)}
       deprecatedPlanIds={deprecatedPlanIdsOf(api)}
       kind="graphql"

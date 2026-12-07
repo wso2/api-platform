@@ -99,17 +99,18 @@ beforeEach(() => {
 });
 
 describe('SubscriptionPlansTab', () => {
-  it('lists the active plans only, counting the selected ones, and leaves an inactive plan out with no trace', async () => {
+  it('lists the active plans, and a selected inactive one greyed with its Inactive chip, counting the selected ones', async () => {
     server.use(collection(PLANS_PATH, [legacy, bronze, gold]));
 
     renderTab({ values: values({ subscriptionPlanIds: ['bronze', 'legacy'] }) });
 
     await screen.findByText('Bronze');
-    expect(cardOrder(['Bronze', 'Gold', 'Legacy'])).toEqual(['Bronze', 'Gold']);
+    expect(cardOrder(['Bronze', 'Gold', 'Legacy'])).toEqual(['Legacy', 'Bronze', 'Gold']);
     expect(screen.getByText('For trying the API out.')).toBeInTheDocument();
     expect(screen.getByText('For production traffic.')).toBeInTheDocument();
-    expect(screen.queryByText(/Legacy|Inactive/)).not.toBeInTheDocument();
-    expect(summaryText('1 of 2 plans selected')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveTextContent('Inactive');
+    expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveAttribute('aria-checked', 'true');
+    expect(summaryText('2 of 3 plans selected')).toBeInTheDocument();
   });
 
   it("orders the saved selection first, then the rest, each in the server's order", async () => {
@@ -194,64 +195,80 @@ describe('SubscriptionPlansTab', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
-    it('keeps a selected plan detached since, ticked, so it can be unticked', async () => {
-      server.use(collection(PLANS_PATH, [bronze, gold]));
-
-      renderTab({ attachedPlanIds: ['bronze'], values: values({ subscriptionPlanIds: ['gold'] }) });
-
-      await screen.findByText('Gold');
-      expect(screen.getByRole('checkbox', { name: /Gold/ })).toHaveAttribute(
-        'aria-checked',
-        'true',
-      );
-      expect(screen.getByRole('checkbox', { name: /Bronze/ })).toHaveAttribute(
-        'aria-checked',
-        'false',
-      );
-    });
-
-    it('keeps a saved plan detached since listed after it is unticked, so it can be ticked again', async () => {
+    it('lists only the attached plans: a plan detached since is not offered, even when selected or saved', async () => {
       server.use(collection(PLANS_PATH, [bronze, gold]));
 
       renderTab({
         attachedPlanIds: ['bronze'],
         savedPlanIds: ['gold'],
-        values: values({ subscriptionPlanIds: [] }),
+        values: values({ subscriptionPlanIds: ['gold'] }),
       });
 
-      await screen.findByText('Gold');
-      expect(screen.getByRole('checkbox', { name: /Gold/ })).toHaveAttribute(
-        'aria-checked',
-        'false',
-      );
+      await screen.findByText('Bronze');
+      expect(screen.queryByRole('checkbox', { name: /Gold/ })).not.toBeInTheDocument();
     });
 
-    it('shows the live listing’s plans in a draft that leaves them out, and warns that publishing removes them', async () => {
-      // A listing published before Usage Plans existed: its plans are not attached, and the draft selects none.
+    it('greys an attached plan since made inactive or deprecated: kept ticked when held, never ticked anew', async () => {
+      const retired = aSubscriptionPlan({ deprecated: true, displayName: 'Retired', id: 'retired' });
+      server.use(collection(PLANS_PATH, [bronze, legacy, retired]));
+      const onChange = vi.fn();
+
+      const { user } = renderTab({
+        attachedPlanIds: ['bronze', 'legacy', 'retired'],
+        onChange,
+        publishedPlanIds: ['legacy'],
+        savedPlanIds: ['legacy'],
+        values: values({ subscriptionPlanIds: ['legacy'] }),
+      });
+
+      await screen.findByText('Bronze');
+      const legacyCard = screen.getByRole('checkbox', { name: /Legacy/ });
+      const retiredCard = screen.getByRole('checkbox', { name: /Retired/ });
+      // The published plan, inactive since, keeps its tick and can be unticked.
+      expect(legacyCard).toHaveAttribute('aria-checked', 'true');
+      expect(legacyCard).toHaveTextContent('Inactive');
+      // A deprecated plan not selected is greyed and can't be ticked.
+      expect(retiredCard).toHaveAttribute('aria-checked', 'false');
+      expect(retiredCard).toHaveTextContent('Deprecated');
+      expect(retiredCard).toHaveAttribute('aria-disabled', 'true');
+      expect(legacyCard).not.toHaveAttribute('aria-disabled', 'true');
+      expect(summaryText('1 of 2 plans selected')).toBeInTheDocument();
+
+      await user.click(retiredCard);
+      expect(onChange).not.toHaveBeenCalled();
+      await user.click(legacyCard);
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ subscriptionPlanIds: [] }));
+    });
+
+    it('warns that publishing removes the live listing’s plans the draft leaves out or that are no longer attached', async () => {
       server.use(collection(PLANS_PATH, [bronze, gold, silver]));
 
       renderTab({
-        attachedPlanIds: [],
+        attachedPlanIds: ['silver', 'bronze'],
         publishedPlanIds: ['gold', 'silver'],
         savedPlanIds: [],
         usagePlansPath: '/o/p/apis/a/develop/usage-plans',
-        values: values({ subscriptionPlanIds: ['silver'] }),
+        values: values({ subscriptionPlanIds: ['bronze'] }),
       });
 
-      await screen.findByText('Gold');
-      expect(screen.queryByText('No usage plans attached')).not.toBeInTheDocument();
-      expect(screen.getByRole('checkbox', { name: /Gold/ })).toHaveAttribute(
-        'aria-checked',
-        'false',
-      );
-      expect(screen.getByRole('checkbox', { name: /Silver/ })).toHaveAttribute(
-        'aria-checked',
-        'true',
-      );
-      expect(screen.queryByRole('checkbox', { name: /Bronze/ })).not.toBeInTheDocument();
+      await screen.findByText('Silver');
+      expect(screen.queryByRole('checkbox', { name: /Gold/ })).not.toBeInTheDocument();
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'The live listing offers Gold, which this draft does not select. Publishing the draft removes it from the API Portal',
+        'The live listing offers Gold and Silver, which this draft does not select. Publishing the draft removes them from the API Portal',
       );
+    });
+
+    it('keeps the warning when no plan is attached any more', async () => {
+      server.use(collection(PLANS_PATH, [bronze, gold]));
+
+      renderTab({
+        attachedPlanIds: [],
+        publishedPlanIds: ['gold'],
+        usagePlansPath: '/o/p/apis/a/develop/usage-plans',
+      });
+
+      expect(await screen.findByText('No usage plans attached')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('The live listing offers Gold');
     });
 
     it('points to Usage Plans when no plan is attached', async () => {
@@ -338,18 +355,19 @@ describe('SubscriptionPlansTab', () => {
     expect(summaryText('0 of 2 plans selected')).toBeInTheDocument();
   });
 
-  it('offers no inactive plan, even a selected one, and shows no chip, tooltip or warning for it', async () => {
+  it('offers a selected inactive plan greyed with its chip and a tooltip, and no tooltip on an active one', async () => {
     server.use(collection(PLANS_PATH, plans));
 
     const { user } = renderTab({ values: values({ subscriptionPlanIds: ['bronze', 'legacy'] }) });
 
     await screen.findByText('Bronze');
-    expect(screen.queryByRole('checkbox', { name: /Legacy/ })).not.toBeInTheDocument();
-    expect(screen.queryByText(/inactive/i)).not.toBeInTheDocument();
-    expect(summaryText('1 of 2 plans selected')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveTextContent('Inactive');
+    expect(summaryText('2 of 3 plans selected')).toBeInTheDocument();
 
     await user.hover(screen.getByRole('checkbox', { name: /Bronze/ }));
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.hover(screen.getByRole('checkbox', { name: /Legacy/ }));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Plan is inactive.');
   });
 
   it('Select all selects every active plan; Clear all clears everything', async () => {
@@ -532,7 +550,10 @@ describe('SubscriptionPlansTab', () => {
 
     const card = await screen.findByRole('checkbox', { name: /Bronze/ });
     expect(card.querySelectorAll('.MuiChip-root')).toHaveLength(0);
-    expect(document.querySelectorAll('.MuiChip-root')).toHaveLength(0);
+    // Edited is never shown in the draft; the inactive plan wears only its Inactive chip.
+    const legacyChips = screen.getByRole('checkbox', { name: /Legacy/ }).querySelectorAll('.MuiChip-root');
+    expect(legacyChips).toHaveLength(1);
+    expect(legacyChips[0]).toHaveTextContent('Inactive');
   });
 
   it('explains a deleted, edited or inactive plan in a tooltip in the published view', async () => {

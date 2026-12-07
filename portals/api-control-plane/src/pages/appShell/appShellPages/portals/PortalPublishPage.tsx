@@ -444,26 +444,46 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     [],
   );
 
-  // The draft offers active plans only, so a plan deleted or deactivated elsewhere is dropped quietly
-  // rather than submitted (the server refuses an inactive one).
-  // Not while it is being read again (an older cached list may predate a plan activated since), nor when it was cut short.
+  // The selection holds only plans the server takes, so the others are dropped quietly rather than submitted:
+  // - a plan attached to the API (when it has Usage Plans): a draft offers only what the API has;
+  // - an active, non-deprecated plan, or an inactive or deprecated one the live listing already offers,
+  //   which keeps its published state (the server keeps those and refuses the rest).
+  // A first publish therefore starts with the API's available plans ticked.
+  // Not while the plans are being read again (an older cached list may predate a plan activated since),
+  // nor when the list was cut short.
   const plansCutShort =
     plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
-  const activePlanIds = useMemo(
+  const availablePlanIds = useMemo(
     () =>
       plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort
         ? new Set(
-            plansQuery.data.list.filter((plan) => plan.status === 'ACTIVE').map((plan) => plan.id),
+            plansQuery.data.list
+              .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated)
+              .map((plan) => plan.id),
           )
         : undefined,
     [plansCutShort, plansQuery.data, plansQuery.isFetching, plansQuery.isSuccess],
   );
+  const attachedIds = useMemo(
+    () => (target.usagePlansPath && data.api ? new Set(attachedPlanIdsOf(data.api)) : undefined),
+    [data.api, target.usagePlansPath],
+  );
+  const livePlanIds = useMemo(
+    () => new Set((publication?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))),
+    [publication],
+  );
+  const isOfferablePlan = useCallback(
+    (id: string) =>
+      (!attachedIds || attachedIds.has(id)) &&
+      (availablePlanIds === undefined || availablePlanIds.has(id) || livePlanIds.has(id)),
+    [attachedIds, availablePlanIds, livePlanIds],
+  );
   const unusablePlanSelected =
-    activePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !activePlanIds.has(id));
+    availablePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !isOfferablePlan(id));
   useEffect(() => {
-    if (!initialized || !activePlanIds || !unusablePlanSelected) return;
-    dropFromSelection('subscriptionPlanIds', (id) => activePlanIds.has(id));
-  }, [activePlanIds, dropFromSelection, initialized, unusablePlanSelected]);
+    if (!initialized || !availablePlanIds || !unusablePlanSelected) return;
+    dropFromSelection('subscriptionPlanIds', isOfferablePlan);
+  }, [availablePlanIds, dropFromSelection, initialized, isOfferablePlan, unusablePlanSelected]);
 
   // A document deleted elsewhere is not listed but would still be submitted, so drop it quietly.
   // Read only while a selection is held; the Documentation tab shares this query.

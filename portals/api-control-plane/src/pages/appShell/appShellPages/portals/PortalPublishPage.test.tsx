@@ -591,7 +591,7 @@ describe('PortalPublishPage', () => {
     expect(screen.getByRole('button', { name: 'Save Draft' })).toBeDisabled();
   });
 
-  it('leaves an inactive plan out of the draft, with no chip or warning, and saves and publishes without it', async () => {
+  it('drops an attached plan made inactive that the live listing doesn’t offer, shows it greyed and unticked, and saves and publishes without it', async () => {
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'ACTIVE' });
     const retired = aSubscriptionPlan({ displayName: 'Retired', id: 'retired', status: 'INACTIVE' });
     servePublicationState({
@@ -613,8 +613,10 @@ describe('PortalPublishPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
 
     await screen.findByRole('checkbox', { name: /Gold/ });
-    expect(screen.queryByRole('checkbox', { name: /Retired/ })).not.toBeInTheDocument();
-    expect(screen.queryByText(/inactive/i)).not.toBeInTheDocument();
+    const retiredCard = screen.getByRole('checkbox', { name: /Retired/ });
+    expect(retiredCard).toHaveAttribute('aria-checked', 'false');
+    expect(retiredCard).toHaveAttribute('aria-disabled', 'true');
+    expect(retiredCard).toHaveTextContent('Inactive');
 
     await user.click(screen.getByRole('button', { name: 'Save Draft' }));
     await waitFor(() => expect(draftRequests.count()).toBe(1));
@@ -626,13 +628,18 @@ describe('PortalPublishPage', () => {
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
   });
 
-  it('keeps a deprecated plan the draft offers, tagged, until it is unticked, and offers no other deprecated plan', async () => {
+  it('keeps an attached plan since deprecated that the live listing offers, ticked and tagged, until it is unticked', async () => {
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
-    const copper = aSubscriptionPlan({ deprecated: true, displayName: 'Copper', id: 'copper' });
+    // Attached to the API and offered by the live listing, deprecated since.
+    const silver = aSubscriptionPlan({ deprecated: true, displayName: 'Silver', id: 'silver' });
+    // Attached too, deprecated, but not offered: greyed, and can't be ticked.
+    const bronze = aSubscriptionPlan({ deprecated: true, displayName: 'Bronze', id: 'bronze' });
+    // Deprecated and not attached to the API: not listed.
     const tin = aSubscriptionPlan({ deprecated: true, displayName: 'Tin', id: 'tin' });
     servePublicationState({
-      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'copper') }),
-      plans: [gold, copper, tin],
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'silver') }),
+      plans: [gold, silver, bronze, tin],
+      publication: aPublication({ subscriptionPlans: publicationSelections('gold', 'silver') }),
     });
     const draftRequests = recorder();
     server.use(
@@ -643,16 +650,20 @@ describe('PortalPublishPage', () => {
     const { user } = renderPage();
 
     await screen.findByDisplayValue('Loan Management Service');
+    await showDraft(user);
     await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
 
-    const copperCard = await screen.findByRole('checkbox', { name: /Copper/ });
-    expect(copperCard).toHaveAttribute('aria-checked', 'true');
-    expect(copperCard).toHaveTextContent('Deprecated');
+    const silverCard = await screen.findByRole('checkbox', { name: /Silver/ });
+    expect(silverCard).toHaveAttribute('aria-checked', 'true');
+    expect(silverCard).toHaveTextContent('Deprecated');
+    const bronzeCard = screen.getByRole('checkbox', { name: /Bronze/ });
+    expect(bronzeCard).toHaveAttribute('aria-checked', 'false');
+    expect(bronzeCard).toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByRole('checkbox', { name: /Tin/ })).not.toBeInTheDocument();
-    // Held by the draft, it is not dropped as a plan the draft can't offer.
+    // Offered by the live listing, it is not dropped as a plan the draft can't offer.
     expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
 
-    await user.click(copperCard);
+    await user.click(silverCard);
     await user.click(screen.getByRole('button', { name: 'Save Draft' }));
     await waitFor(() => expect(draftRequests.count()).toBe(1));
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
@@ -1039,7 +1050,8 @@ describe('PortalPublishPage', () => {
     await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
     await screen.findByRole('checkbox', { name: /Gold/ });
 
-    const names = ['Gold', 'Bronze'];
+    // Retired, attached and inactive since, is listed greyed among the saved selection.
+    const names = ['Gold', 'Retired', 'Bronze'];
     const order = () =>
       screen.getAllByRole('checkbox').map((card) => names.find((name) => card.textContent?.startsWith(name)));
     expect(order()).toEqual(names);
