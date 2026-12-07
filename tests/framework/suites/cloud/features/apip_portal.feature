@@ -4112,17 +4112,56 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     When the portal administrator creates the portal API "${CTX:badVisibilityId}" with definition "rest" on the managed API Portal
     Then the cloud API response status code should be 201
-    # A REST API offering a plan that does not exist is refused and stores nothing
+    # A REST API offering a plan that does not exist is refused, naming the plan, and stores nothing
     Given I generate a portal handle stored as "missingPlanApiId"
     And I generate a portal handle stored as "missingPlanId"
     When the portal administrator creates the portal API "${CTX:missingPlanApiId}" with definition "rest" on the managed API Portal with:
       | subscriptionPlans | [{"id":"${CTX:missingPlanId}"}] |
-    Then the cloud API response status code should be 404
+    Then the cloud API response status code should be 400
+    And the cloud API response should report:
+      | code | COMMON_VALIDATION_ERROR |
+    And the cloud API response body should contain "Subscription plans not found: ${CTX:missingPlanId}"
     And the cloud API response body should not contain "stack"
     When the portal administrator sends a "GET" request to "/apis/${CTX:missingPlanApiId}" on the managed API Portal
     Then the cloud API response status code should be 404
     When the portal administrator creates the portal API "${CTX:missingPlanApiId}" with definition "rest" on the managed API Portal
     Then the cloud API response status code should be 201
+    # A REST API offering a plan by its display name is refused: plans are referenced by their ID
+    Given the portal administrator creates a resource at "/subscription-plans" on the managed API Portal stored as "namedPlanId" with:
+      | displayName | Team ${CTX:namedPlanId}                                               |
+      | limits      | [{"limitType":"REQUEST_COUNT","limitCount":1000,"timeUnit":"HOUR"}] |
+    And I generate a portal handle stored as "namedPlanApiId"
+    When the portal administrator creates the portal API "${CTX:namedPlanApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"Team ${CTX:namedPlanId}"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "Subscription plans not found: Team ${CTX:namedPlanId}"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:namedPlanApiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator creates the portal API "${CTX:namedPlanApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:namedPlanId}"}] |
+    Then the cloud API response status code should be 201
+    # Every plan that does not exist is named, and the ones that do are not
+    Given I generate a portal handle stored as "twoMissingApiId"
+    And I generate a portal handle stored as "missingPlanA"
+    And I generate a portal handle stored as "missingPlanB"
+    When the portal administrator creates the portal API "${CTX:twoMissingApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"${CTX:namedPlanId}"},{"id":"${CTX:missingPlanA}"},{"id":"${CTX:missingPlanB}"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "${CTX:missingPlanA}"
+    And the cloud API response body should contain "${CTX:missingPlanB}"
+    And the cloud API response body should not contain "${CTX:namedPlanId}"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:twoMissingApiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    # A control character in an unknown plan ID is shown as a replacement character, never echoed raw
+    # (the message is also logged, where a newline would start a line of its own)
+    Given I generate a portal handle stored as "controlCharApiId"
+    When the portal administrator creates the portal API "${CTX:controlCharApiId}" with definition "rest" on the managed API Portal with:
+      | subscriptionPlans | [{"id":"bad\\nplan"}] |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should contain "Subscription plans not found: bad�plan"
+    And the cloud API response body should not contain "bad\nplan"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:controlCharApiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
     # A REST API with a label that does not exist is refused and stores nothing
     Given I generate a portal handle stored as "missingLabelApiId"
     And I generate a portal handle stored as "missingLabelId"

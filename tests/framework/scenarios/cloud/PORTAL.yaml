@@ -1028,7 +1028,7 @@ scenarios:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Catalogue search matches whole words in a portal API's metadata and definition"
   - id: ID_APIP_PORTAL_110
-    title: "A portal API with an invalid definition, no type, the MCP type, no name, an invalid status or agent visibility, a plan or label that does not exist is refused and stores nothing; an update that drops or changes its type is refused and keeps it; a second API with an existing id or the same name and version is refused; requests for an API that does not exist are not found; and an API listing with an invalid limit, offset or parameter is refused."
+    title: "A portal API with an invalid definition, no type, the MCP type, no name, an invalid status or agent visibility, a plan or label that does not exist, or a plan given by its display name is refused and stores nothing, with every missing plan named and a control character in one never echoed; an update that drops or changes its type is refused and keeps it; a second API with an existing id or the same name and version is refused; requests for an API that does not exist are not found; and an API listing with an invalid limit, offset or parameter is refused."
     priority: P0
     layer: inherited
     cloud:
