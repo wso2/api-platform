@@ -91,6 +91,7 @@ func newStorage(cfg BackendConfig, logger *slog.Logger, connect bool) (Storage, 
 		}
 
 		store := newSQLStore(backend.db, backend.logger, "postgres", cfg.GatewayID)
+		store.lockDB = backend.lockDB
 		store.rebindQuery = func(query string) string { return sqlx.Rebind(sqlx.DOLLAR, query) }
 		store.isUniqueViolation = isPostgresUniqueConstraintError
 		return store, nil
@@ -112,6 +113,7 @@ func newStorage(cfg BackendConfig, logger *slog.Logger, connect bool) (Storage, 
 		}
 
 		store := newSQLStore(backend.db, backend.logger, "sqlserver", cfg.GatewayID)
+		store.lockDB = backend.lockDB
 		store.rebindQuery = func(query string) string { return sqlx.Rebind(sqlx.AT, query) }
 		store.isUniqueViolation = isSQLServerUniqueConstraintError
 		return store, nil

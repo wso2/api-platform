@@ -55,8 +55,11 @@ var (
 	KindSubscription = Kind{Name: "subscription", Order: 10}
 	KindApplication  = Kind{Name: "application", Order: 20}
 	KindAPIKey       = Kind{Name: "api-key", Order: 30}
-	KindAPIProduct   = Kind{Name: "api-product", Order: 40}
-	KindAPI          = Kind{Name: "api", Order: 50}
+	// An API key of a gateway-controller SOAP API ("/soap-apis/{id}/api-keys"), recorded as
+	// "<api>/<key>". It deletes before the SOAP API that owns it.
+	KindSoapAPIKey = Kind{Name: "soap-api-key", Order: 31}
+	KindAPIProduct = Kind{Name: "api-product", Order: 40}
+	KindAPI        = Kind{Name: "api", Order: 50}
 	// gateway-controller's own Mcp resource (the "/mcp-proxies" collection), distinct from
 	// KindMCPServer below (platform-api's separate MCP server registration).
 	KindMCPProxy = Kind{Name: "mcp-proxy", Order: 52}
@@ -66,6 +69,7 @@ var (
 	// also deletes before them.
 	KindAgent      = Kind{Name: "agent", Order: 52}
 	KindGraphQLAPI = Kind{Name: "graphql-api", Order: 53}
+	KindSoapAPI    = Kind{Name: "soap-api", Order: 53}
 	KindMCPServer  = Kind{Name: "mcp-server", Order: 55}
 	// An Agent proxy can hold its upstream credential as a {{ secret "handle" }}
 	// placeholder, so it deletes before KindSecret.

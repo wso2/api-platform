@@ -809,6 +809,8 @@ func (a *AnalyticsPolicy) OnRequestBody(_ context.Context, ctx *policy.RequestCo
 	switch apiKind {
 	case policy.APIKindRestApi:
 		// Collect analytics data for REST API scenario
+	case policy.APIKindSoapApi:
+		// No body analytics for SOAP API
 	case policy.APIKindGraphQL:
 		// Collect analytics data for GraphQL API scenario. A GraphQL API has a
 		// single POST route, so request.path/request.method carry no operation
@@ -977,6 +979,8 @@ func (a *AnalyticsPolicy) OnResponseBody(_ context.Context, ctx *policy.Response
 	switch apiKind {
 	case policy.APIKindRestApi:
 		// Collect analytics data for REST API specific scenario
+	case policy.APIKindSoapApi:
+		// No body analytics for SOAP API
 	case policy.APIKindGraphQL:
 		// A response that arrives whole (Content-Length) comes here; a chunked one goes
 		// through OnResponseBodyChunk, which adds the same properties at the end of the stream.

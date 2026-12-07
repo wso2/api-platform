@@ -548,6 +548,30 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: "/\\1",
 		}
+	} else if isWildcardPath && rdc.Metadata.Kind == string(models.KindSoapApi) && strings.HasSuffix(upstreamPath, "/") {
+		// A SoapApi whose upstream path ends in "/": the slash after the context is
+		// consumed, as for a root upstream, so a sub-path does not reach the backend
+		// as "<base>//<sub>". The SOAP system policy maps WSDL addresses under the base
+		// path onto the context the same way, so those addresses route back to where
+		// they pointed. /context and /context/ still reach the configured "<base>/".
+		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
+			Pattern: &matcher.RegexMatcher{
+				Regex: "^" + escapedContext + "/?(.*)$",
+			},
+			Substitution: upstreamPath + "\\1",
+		}
+	} else if isWildcardPath && rdc.Metadata.Kind == string(models.KindSoapApi) && contextWithVersion == "" {
+		// A SoapApi on the root context, with an upstream path not ending in "/" (that case
+		// is above). The bare root reaches the base path itself — the SOAP system policy
+		// advertises the gateway's root for an address at the base, so that call must arrive
+		// where the address pointed — and a sub-path joins it with one slash.
+		// / → <base>, /soap11 → <base>/soap11, /a/ → <base>/a/
+		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
+			Pattern: &matcher.RegexMatcher{
+				Regex: "^(/.+)?/?$",
+			},
+			Substitution: upstreamPath + "\\1",
+		}
 	} else {
 		r.GetRoute().RegexRewrite = &matcher.RegexMatchAndSubstitute{
 			Pattern: &matcher.RegexMatcher{
@@ -1013,6 +1037,9 @@ func (t *Translator) TranslateConfigs(
 	vhostMap := map[string][]*route.Route{
 		"*": {},
 	}
+	// vhostSpelling is the spelling a virtual host is named and given its domains by: the first
+	// one seen for its case-insensitive key below, so a vhost keeps the case it was written in.
+	vhostSpelling := map[string]string{"*": "*"}
 
 	for _, r := range allRoutes {
 		// Extract vhost from route name: "METHOD|PATH|VHOST" with an optional
@@ -1023,7 +1050,13 @@ func (t *Translator) TranslateConfigs(
 			// Routes without proper naming (e.g., catch-all 404) should be added to all vhosts later
 			continue // or handle error
 		}
-		vhost := parts[2]
+		// Grouped case-insensitively: Envoy matches domains that way and refuses a route
+		// configuration where two virtual hosts list the same domain in different case, which
+		// would stall route updates for every API on the listener. Route names keep their case.
+		vhost := strings.ToLower(parts[2])
+		if _, seen := vhostSpelling[vhost]; !seen {
+			vhostSpelling[vhost] = parts[2]
+		}
 
 		vhostMap[vhost] = append(vhostMap[vhost], r)
 	}
@@ -1078,8 +1111,8 @@ func (t *Translator) TranslateConfigs(
 		}
 		routes = append(routes, notFound)
 		virtualHost := &route.VirtualHost{
-			Name:    vhost,
-			Domains: t.getVHostDomains(vhost),
+			Name:    vhostSpelling[vhost],
+			Domains: t.getVHostDomains(vhostSpelling[vhost]),
 			Routes:  routes,
 			// Strip any client-supplied x-envoy-original-path so it cannot survive to
 			// the collector.ignore_path_prefixes access-log filter (buildIgnorePathsAccessLogFilter):

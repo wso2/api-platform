@@ -453,7 +453,11 @@ func main() {
 	// silently fail to ever deploy; build one exactly the way restTransformer
 	// is built above so it actually can.
 	graphqlTransformer := transform.NewGraphQLAPITransformer(&cfg.Router, cfg, policyDefinitions)
-	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
+	// SoapApi is wired in the same way and for the same reason as GraphQLApi above
+	// (pkg/utils/soap_deployment.go self-registers; /soap-apis is routable here but
+	// absent from this binary's role map).
+	soapTransformer := transform.NewSoapAPITransformer(&cfg.Router, cfg, policyDefinitions)
+	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer, soapTransformer)
 
 	// Derived from the registry rather than hand-listed, for the same reason the
 	// gateway controller derives it: a hand-written map beside the registry's own
@@ -494,6 +498,10 @@ func main() {
 
 	policySnapshotManager := policyxds.NewSnapshotManager(log)
 	runtimeStore := storage.NewRuntimeConfigStore()
+	// The route checks compare an artifact's routes with those other deployed artifacts publish:
+	// what the runtime store serves for them, and a fresh rendering through the transformers.
+	utils.SetArtifactRouteKeys(transform.NewArtifactRouteKeys(configStore, db, &cfg.Router, policyDefinitions,
+		policyVersionResolver, secretsService, transformerRegistry, runtimeStore, log))
 	policySnapshotManager.SetRuntimeStore(runtimeStore)
 	policySnapshotManager.SetConfigStore(configStore)
 
@@ -516,7 +524,10 @@ func main() {
 		envRefusedUndeployed++
 		return persistEnvRefusedUndeploy(c)
 	}
-	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
+	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry,
+		// Coercion needs only the policy definitions; the full validator is built later.
+		coreconfig.NewPolicyValidator(policyDefinitions, nil),
+		log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
 	}
@@ -572,6 +583,11 @@ func main() {
 	validator := coreconfig.NewAPIValidator()
 	policyValidator := coreconfig.NewPolicyValidator(policyDefinitions, nil)
 	validator.SetPolicyValidator(policyValidator)
+	// GraphQLApi and SoapApi self-register their config validators (see the core
+	// gateway's pkg/utils graphql_deployment.go and soap_deployment.go), which check
+	// policy references only once given a validator, as the core gateway's main does.
+	utils.SetGraphQLPolicyValidator(policyValidator)
+	utils.SetSoapPolicyValidator(policyValidator)
 
 	// Build the single shared outbound *http.Client used by every control-plane /
 	// platform-API call this process makes, built once here and injected into every

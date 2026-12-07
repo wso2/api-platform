@@ -125,6 +125,60 @@ func (pv *PolicyValidator) ValidateGraphQLAPIPolicies(apiConfig *api.GraphQLAPI)
 	return errors
 }
 
+// ValidateSoapAPIPolicies validates all policies in a SOAP API configuration. A SoapApi
+// is a single wildcard resource with no operations, so only the API-level lists are
+// validated: spec.policies and spec.faultPolicies.
+func (pv *PolicyValidator) ValidateSoapAPIPolicies(apiConfig *api.SoapAPI) []ValidationError {
+	var errors []ValidationError
+
+	if apiConfig.Spec.Policies != nil {
+		for i, policy := range *apiConfig.Spec.Policies {
+			fieldPath := fmt.Sprintf("spec.policies[%d]", i)
+			if err, refused := refuseMtlsAuthOutsideRestAPI(policy.Name, fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
+			errs := pv.validatePolicy(policy, fieldPath)
+			errors = append(errors, errs...)
+		}
+	}
+
+	// Fault entries are validated exactly like normal policies, as for RestApi. mtls-auth
+	// is refused as it is on every non-REST kind's fault list.
+	if apiConfig.Spec.FaultPolicies != nil {
+		for i, policy := range *apiConfig.Spec.FaultPolicies {
+			fieldPath := fmt.Sprintf("spec.faultPolicies[%d]", i)
+			if err, refused := refuseMtlsAuthOutsideRestAPI(policy.Name, fieldPath); refused {
+				errors = append(errors, err)
+				continue
+			}
+			errs := pv.validatePolicy(policy, fieldPath)
+			errors = append(errors, errs...)
+		}
+	}
+
+	return errors
+}
+
+// systemPolicyPrefix names the gateway's own system policies (wso2_apip_sys_soap,
+// wso2_apip_sys_analytics, ...), which the gateway attaches itself.
+const systemPolicyPrefix = "wso2_apip_sys_"
+
+// refuseSystemPolicy reports the validation error for a system policy an API author
+// attached, on any kind: every author-written policy reference passes through
+// validatePolicyRef, which calls it. The SOAP system policy, for one, takes the gateway path
+// and upstream it advertises as parameters; an author-chosen instance on any API could
+// publish a WSDL that sends clients to another host.
+func refuseSystemPolicy(policyName, fieldPath string) (ValidationError, bool) {
+	if !strings.HasPrefix(policyName, systemPolicyPrefix) {
+		return ValidationError{}, false
+	}
+	return ValidationError{
+		Field:   fieldPath,
+		Message: "system policies are attached by the gateway and cannot be declared on an API",
+	}, true
+}
+
 // ValidateRestAPIPolicies validates all policies in a REST API configuration
 func (pv *PolicyValidator) ValidateRestAPIPolicies(apiConfig *api.RestAPI) []ValidationError {
 	var errors []ValidationError
@@ -443,6 +497,9 @@ func (pv *PolicyValidator) validatePolicy(policy api.Policy, fieldPath string) [
 // - Allow major-only versions (vX) and resolve them to a single matching full version
 // - An empty version resolves to the latest available version for that policy name
 func (pv *PolicyValidator) validatePolicyRef(name, version, fieldPath string) (*models.PolicyDefinition, []ValidationError) {
+	if err, refused := refuseSystemPolicy(name, fieldPath); refused {
+		return nil, []ValidationError{err}
+	}
 	resolvedVersion, err := pv.resolvePolicyVersion(name, version)
 	if err != nil {
 		return nil, []ValidationError{{
@@ -561,6 +618,19 @@ func (pv *PolicyValidator) CoerceRestAPIPolicies(config *api.RestAPI) {
 func (pv *PolicyValidator) CoerceMCPProxyPolicies(config *api.MCPProxyConfiguration) {
 	if config.Spec.Policies != nil {
 		pv.coercePolicySlice(*config.Spec.Policies)
+	}
+}
+
+// CoerceSoapAPIPolicies coerces policy param strings to their schema-declared types for
+// a SoapAPI, across the two lists ValidateSoapAPIPolicies walks: spec.policies and
+// spec.faultPolicies. Must be called after template rendering wherever a rendered
+// configuration reaches the runtime (event listener, startup load).
+func (pv *PolicyValidator) CoerceSoapAPIPolicies(config *api.SoapAPI) {
+	if config.Spec.Policies != nil {
+		pv.coercePolicySlice(*config.Spec.Policies)
+	}
+	if config.Spec.FaultPolicies != nil {
+		pv.coercePolicySlice(*config.Spec.FaultPolicies)
 	}
 }
 
