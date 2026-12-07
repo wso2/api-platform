@@ -787,8 +787,9 @@ gateway:
         interval: 1s
       # Without Redis the counters live in the gateway-controller's memory: shared only by its
       # own policy engines and lost on restart. With Redis (or Valkey), the gateway runtime and
-      # controller both connect, and every gateway sharing it sees the same totals. Unsent AI
-      # cost waits there: keep persistence on and eviction off. Gateways of different
+      # controller both connect, and every gateway sharing it sees the same totals. All gateways
+      # of one organization must use the same one. Unsent AI cost waits there: keep persistence
+      # on and eviction off. Gateways of different
       # organizations must not share a Redis with the same key_prefix: give each its own. The
       # password comes from gateway.controller.redis.passwordSecretRef, never from here.
       redis:
