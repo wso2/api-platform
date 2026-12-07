@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Global Backends are gateway-wide backends (kind: Backend). The gateway controller turns
@@ -225,6 +226,39 @@ type BackendInfo struct {
 type BackendHostRule struct {
 	Mode      string
 	Hostnames []string
+}
+
+// BackendHostCheck reports whether authority, a host or host:port, passes rule.
+type BackendHostCheck func(rule *BackendHostRule, authority string) bool
+
+// backendHostCheck is the check AllowsHost applies; nil until one is registered.
+var backendHostCheck atomic.Pointer[BackendHostCheck]
+
+// SetBackendHostCheck registers the check AllowsHost applies. The policy engine registers the
+// network access control's own check, the one it applies before it routes a request to a
+// templated Backend, so a policy that checks a host first decides as the engine does. A nil
+// check unregisters it.
+func SetBackendHostCheck(check BackendHostCheck) {
+	if check == nil {
+		backendHostCheck.Store(nil)
+		return
+	}
+	backendHostCheck.Store(&check)
+}
+
+// AllowsHost reports whether authority, the host a key expands the Backend's URLTemplate to
+// (BackendURLTemplate.Expand), passes the Backend's HostRule, as the policy engine checks it
+// before routing. Every host passes when the Backend has no host rule. When it has one and no
+// check is registered, as outside the policy engine, no host passes.
+func (e BackendInfo) AllowsHost(authority string) bool {
+	if e.HostRule == nil {
+		return true
+	}
+	check := backendHostCheck.Load()
+	if check == nil {
+		return false
+	}
+	return (*check)(e.HostRule, authority)
 }
 
 // parseBackendHostRule reads a record's hostRule. Anything malformed is refused, which drops
