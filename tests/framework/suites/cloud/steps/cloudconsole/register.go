@@ -107,6 +107,10 @@ const (
 
 	cloudGatewayPinEnv = "CLOUD_GATEWAY_ID"
 
+	// cloudAPIPortalPinEnv names the managed API Portal the suite may use, for an organisation that
+	// has more than one, such as a portal kept for monitors beside the tests' own.
+	cloudAPIPortalPinEnv = "CLOUD_API_PORTAL_ID"
+
 	resourceActor = "apip-console"
 )
 

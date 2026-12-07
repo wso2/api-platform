@@ -5613,20 +5613,38 @@ func TestDraftBody(t *testing.T) {
 
 func TestActiveAPIPortalID(t *testing.T) {
 	id, err := activeAPIPortalID([]map[string]any{
-		{"id": "pending-portal", "status": "pending"},
 		{"id": "", "status": "active"},
 		{"id": "syn-portal-abc-1", "status": "active"},
+		{"id": "going", "status": portalStatusDeleting},
 		{"id": "live-portal", "status": "active"},
-	})
+	}, "")
 	require.NoError(t, err)
-	require.Equal(t, "live-portal", id, "a portal a scenario created is never the one to publish to")
+	require.Equal(t, "live-portal", id, "a portal a scenario created, or one being deleted, is never the one to publish to")
 
-	_, err = activeAPIPortalID(nil)
+	_, err = activeAPIPortalID(nil, "")
 	require.ErrorContains(t, err, "no managed API Portal")
-	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}})
+	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}}, "")
 	require.ErrorContains(t, err, "no managed API Portal that a scenario did not create")
-	_, err = activeAPIPortalID([]map[string]any{{"id": "failed-portal", "status": "failed"}})
-	require.ErrorContains(t, err, "failed-portal: failed")
+	_, err = activeAPIPortalID([]map[string]any{{"id": "failed-portal", "status": "failed"}}, "")
+	require.ErrorContains(t, err, `"failed-portal" is failed`)
+
+	// The suite's portal failed while another team's stays active: no portal is used, with or
+	// without the pin, so a scenario can never reach the other team's portal.
+	twoPortals := []map[string]any{
+		{"id": "apip-test-portal", "status": "failed"},
+		{"id": "apip-monitors-portal", "status": "active"},
+	}
+	_, err = activeAPIPortalID(twoPortals, "")
+	require.ErrorContains(t, err, "has 2 managed API Portals")
+	require.ErrorContains(t, err, cloudAPIPortalPinEnv)
+	_, err = activeAPIPortalID(twoPortals, "apip-test-portal")
+	require.ErrorContains(t, err, `"apip-test-portal" is failed`)
+	_, err = activeAPIPortalID(twoPortals, "no-such-portal")
+	require.ErrorContains(t, err, `names managed API Portal "no-such-portal"`)
+	twoPortals[0]["status"] = "active"
+	id, err = activeAPIPortalID(twoPortals, "apip-test-portal")
+	require.NoError(t, err)
+	require.Equal(t, "apip-test-portal", id, "the pin picks the suite's portal among several")
 }
 
 func TestPublicationTargetPathAndID(t *testing.T) {
@@ -5834,18 +5852,36 @@ func TestStarterSkipsThePortalScenariosAndFailsTheRunInsteadOfCreatingAPortalWhi
 }
 
 func ensurePortalForTest(t *testing.T, platform *starterPlatform) (portalOutcome, error) {
-	return ensureDefaultPortal(context.Background(), platform.api(t), defaultPortalName+"-abcde234", slog.Default())
+	return ensurePinnedPortalForTest(t, platform, "")
+}
+
+func ensurePinnedPortalForTest(t *testing.T, platform *starterPlatform, pin string) (portalOutcome, error) {
+	return ensureDefaultPortal(context.Background(), platform.api(t), defaultPortalName+"-abcde234", pin, slog.Default())
 }
 
 func TestEnsureDefaultPortalLeavesAnActivePortalAlone(t *testing.T) {
-	platform := &starterPlatform{portals: []map[string]any{
-		{"id": "broken", "status": "failed"},
-		{"id": "acme-portal", "status": "active"},
-	}}
+	platform := &starterPlatform{portals: []map[string]any{{"id": "acme-portal", "status": "active"}}}
 	got, err := ensurePortalForTest(t, platform)
 	require.NoError(t, err)
 	require.Equal(t, portalOutcome{ID: "acme-portal"}, got)
 	require.Empty(t, platform.createdPortals, "an organisation with a portal gets no second one")
+}
+
+func TestEnsureDefaultPortalNeverPassesOverTheSuitesPortalForAnother(t *testing.T) {
+	portals := []map[string]any{
+		{"id": "broken", "status": "failed"},
+		{"id": "monitors-portal", "status": "active"},
+	}
+	_, err := ensurePortalForTest(t, &starterPlatform{portals: portals})
+	require.ErrorContains(t, err, "has 2 managed API Portals", "two portals and no pin: the suite cannot tell its own")
+	require.ErrorContains(t, err, cloudAPIPortalPinEnv)
+
+	_, err = ensurePinnedPortalForTest(t, &starterPlatform{portals: portals}, "broken")
+	require.ErrorContains(t, err, `"broken" is failed`, "the pinned portal is failed, and no other is used")
+
+	got, err := ensurePinnedPortalForTest(t, &starterPlatform{portals: portals}, "monitors-portal")
+	require.NoError(t, err)
+	require.Equal(t, portalOutcome{ID: "monitors-portal"}, got, "the pin is taken as named")
 }
 
 func TestEnsureDefaultPortalWaitsForAPortalThatIsBeingBuilt(t *testing.T) {
@@ -5871,16 +5907,14 @@ func TestEnsureDefaultPortalCreatesOneWhenTheOrganisationHasNone(t *testing.T) {
 	require.GreaterOrEqual(t, platform.portalPolls, 2, "the portal is waited for until it is active")
 }
 
-func TestEnsureDefaultPortalIgnoresPortalsThatCannotServe(t *testing.T) {
-	skipWhilePortalCreationIsOff(t)
+func TestEnsureDefaultPortalFailsOnABrokenPortalInsteadOfReplacingIt(t *testing.T) {
 	platform := &starterPlatform{noPortals: true, portalActiveAt: 1, portals: []map[string]any{
 		{"id": "broken", "status": "failed"},
 		{"id": "going", "status": "deleting"},
 	}}
-	got, err := ensurePortalForTest(t, platform)
-	require.NoError(t, err)
-	require.True(t, got.Created, "a failed or deleting portal is no portal to publish to")
-	require.Len(t, platform.createdPortals, 1)
+	_, err := ensurePortalForTest(t, platform)
+	require.ErrorContains(t, err, `"broken" is failed`, "a portal being deleted does not count, a failed one does")
+	require.Empty(t, platform.createdPortals, "a broken portal is reported, never bypassed with a new one")
 }
 
 func TestEnsureDefaultPortalStopsAtOnceWhenThePortalFails(t *testing.T) {
