@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -468,10 +470,17 @@ func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token,
 	return listCollectionPages(ctx, client, base, token, collection, query, nil)
 }
 
-// listCollectionPages is listCollectionQuery that hands each page's answer to onPage, when given, before
-// reading it: a step publishes the pages it asserts on.
+// listCollectionPages is listCollectionQuery that sends each page through funnel when one is given,
+// so a step's own listing is cleared and published like any other request it asserts on. The
+// sweeps pass none and read through client.
 func listCollectionPages(ctx context.Context, client *httpx.Client, base, token, collection string, query url.Values,
-	onPage func(*httpx.Response) error) ([]map[string]any, error) {
+	funnel *httpx.Funnel) ([]map[string]any, error) {
+	send := func(ctx context.Context, req httpx.Request) (*httpx.Response, error) {
+		return client.Do(ctx, req, 0, 0)
+	}
+	if funnel != nil {
+		send = funnel.Send
+	}
 	var all []map[string]any
 	offset, limit := 0, 0
 	for page := 0; page < maxListPages; page++ {
@@ -487,14 +496,9 @@ func listCollectionPages(ctx context.Context, client *httpx.Client, base, token,
 		if len(params) > 0 {
 			target += "?" + params.Encode()
 		}
-		resp, err := getListPage(ctx, client, target, token)
+		resp, err := getListPage(ctx, send, target, token)
 		if err != nil {
 			return all, err
-		}
-		if onPage != nil {
-			if err := onPage(resp); err != nil {
-				return all, err
-			}
 		}
 		if resp.StatusCode == http.StatusNotFound && page == 0 {
 			return nil, errCollectionNotServed
@@ -530,14 +534,15 @@ func listCollectionPages(ctx context.Context, client *httpx.Client, base, token,
 // getListPage reads one page of a list. A transport error, a 5xx or a 429 is retried, since a
 // listing that is missed leaves the run's resources in the organisation for good. Any other answer
 // is returned for the caller to judge.
-func getListPage(ctx context.Context, client *httpx.Client, target, token string) (*httpx.Response, error) {
+func getListPage(ctx context.Context, send func(context.Context, httpx.Request) (*httpx.Response, error),
+	target, token string) (*httpx.Response, error) {
 	return retry.Until(ctx, retry.Options{Fast: true},
 		func(ctx context.Context) (*httpx.Response, error) {
-			resp, err := client.Do(ctx, httpx.Request{
+			resp, err := send(ctx, httpx.Request{
 				Method:  http.MethodGet,
 				URL:     target,
 				Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
-			}, 0, 0)
+			})
 			if err != nil {
 				return nil, retry.Transient(err)
 			}

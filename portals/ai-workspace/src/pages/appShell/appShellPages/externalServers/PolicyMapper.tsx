@@ -42,6 +42,7 @@ import {
 import { getGatewayCustomPolicies } from '../../../../apis/gatewayPolicyApis';
 import type { GatewayCustomPolicy } from '../../../../apis/gatewayPolicyApis';
 import type { PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import PolicyParameterEditor from '../../PolicyParameterEditor/PolicyParameterEditor';
 import type {
   ParameterSchema,
@@ -750,7 +751,7 @@ export default function PolicyMapper({
                                         />
                                       )}
                                       <Chip
-                                        label={policy.version || 'v0'}
+                                        label={toMajorVersionLabel(policy.version)}
                                         size="small"
                                         variant="outlined"
                                         color="default"

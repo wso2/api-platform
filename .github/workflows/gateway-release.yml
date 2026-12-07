@@ -7,6 +7,16 @@ on:
         description: 'Next development version (with -SNAPSHOT suffix, e.g. 1.3.0-SNAPSHOT)'
         required: true
         type: string
+      promote_migrations:
+        description: 'Promote the migration steps and config changelog into this release (names a directory and a changelog file after it, and records it in gateway/migrations/migration.yaml)'
+        required: false
+        default: true
+        type: boolean
+      sync_upstream:
+        description: 'With promote_migrations: also open a promotion PR on the public repo (e.g. wso2/api-platform). Leave blank when running there already.'
+        required: false
+        default: ''
+        type: string
 
 env:
   DOCKER_REGISTRY: ghcr.io/wso2/api-platform
@@ -14,6 +24,8 @@ env:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -114,3 +126,25 @@ jobs:
           labels: |
             automated
             version-bump
+
+  # Names a migrations/storage directory and a config changelog file after the
+  # release just cut, records it in migrations/migration.yaml and resets both
+  # next slots.
+  # Untick promote_migrations to skip it - a release that promoted nothing is
+  # promoted later by dispatching Gateway Migrations Promote by hand.
+  #
+  # A separate job, and last: the release has already shipped by the time it
+  # runs, so a failed promotion leaves the tags and images standing and is rerun
+  # on its own rather than failing the release.
+  promote-migrations:
+    name: Promote migrations
+    needs: release
+    if: ${{ inputs.promote_migrations }}
+    uses: ./.github/workflows/gateway-migrations-promote.yml
+    with:
+      release: ${{ needs.release.outputs.version }}
+      # Where the promotion COMMIT goes. What is promoted comes from the tag
+      # just pushed, which the promote workflow checks this branch against.
+      branch: ${{ github.ref_name }}
+      sync_upstream: ${{ inputs.sync_upstream }}
+    secrets: inherit

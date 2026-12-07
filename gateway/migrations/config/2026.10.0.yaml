@@ -1,0 +1,609 @@
+# Config changes an operator upgrading 1.2.0 -> 2026.10.0 has to make.
+# Schema: ../README.md
+#
+# Nothing in this release changes what an existing gateway does. Every key is
+# new, every one of them is off or set to the behaviour 1.2.0 already had, and
+# no key was removed or renamed. An operator with a working 1.2.0 config can
+# upgrade without touching it.
+version: v1
+spec:
+  release: 2026.10.0
+  previous: 1.2.0
+
+  changes:
+
+    # Keys that did not exist before.
+    added:
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: controller.server.tls.enabled
+              type: boolean
+              default: false
+            - key: controller.server.tls.port
+              type: int
+              default: 9093
+            - key: controller.server.tls.cert_path
+              type: string
+              default: '""'
+            - key: controller.server.tls.key_path
+              type: string
+              default: '""'
+            - key: controller.server.tls.minimum_protocol_version
+              type: string
+              default: '"TLS1_2"'
+            - key: controller.server.tls.maximum_protocol_version
+              type: string
+              default: '"TLS1_3"'
+            - key: controller.server.tls.ciphers
+              type: string
+              default: '""'
+            - key: controller.server.tls.ecdh_curves
+              type: string
+              default: '"X25519,P-256"'
+          action: |
+            none - off, and no certificate is provisioned. Enabling it adds a second,
+            TLS-only management listener on 9093; the plaintext one keeps working.
+        - keys:
+            - key: controller.server.xds_tls.enabled
+              type: boolean
+              default: false
+            - key: controller.server.xds_tls.cert_file
+              type: string
+              default: '""'
+            - key: controller.server.xds_tls.key_file
+              type: string
+              default: '""'
+            - key: controller.server.xds_tls.client_ca_file
+              type: string
+              default: '""'
+            - key: controller.server.xds_tls.allowed_client_identities
+              type: list
+              default: '[]'
+            - key: controller.server.xds_tls.minimum_protocol_version
+              type: string
+              default: '"TLS1_2"'
+            - key: controller.server.xds_tls.maximum_protocol_version
+              type: string
+              default: '"TLS1_3"'
+            - key: controller.server.xds_tls.ciphers
+              type: string
+              default: '""'
+            - key: controller.server.xds_tls.ecdh_curves
+              type: string
+              default: '"X25519,P-256"'
+          action: |
+            none - unlike controller.server.tls this adds no listener, it switches the
+            xDS port to mutual TLS. Give Envoy's xds_cluster a certificate and CA first,
+            and set allowed_client_identities: chaining to the trusted CA is not
+            authorization to read the snapshot.
+        - keys:
+            - key: controller.policy_server.tls.client_ca_file
+              type: string
+              default: '"./certs/xds-client-ca.crt"'
+            - key: controller.policy_server.tls.allowed_client_identities
+              type: list
+              default: '[]'
+            - key: controller.policy_server.tls.minimum_protocol_version
+              type: string
+              default: '"TLS1_2"'
+            - key: controller.policy_server.tls.maximum_protocol_version
+              type: string
+              default: '"TLS1_3"'
+            - key: controller.policy_server.tls.ciphers
+              type: string
+              default: '""'
+            - key: controller.policy_server.tls.ecdh_curves
+              type: string
+              default: '"X25519,P-256"'
+            - key: policy_engine.xds.tls.cert_path
+              type: string
+              default: "'{{ env \"POLICY_ENGINE_XDS_CLIENT_CERT_PATH\" (env \"XDS_CLIENT_CERT_PATH\" \"\") }}'"
+            - key: policy_engine.xds.tls.key_path
+              type: string
+              default: "'{{ env \"POLICY_ENGINE_XDS_CLIENT_KEY_PATH\" (env \"XDS_CLIENT_KEY_PATH\" \"\") }}'"
+            - key: policy_engine.xds.tls.ca_path
+              type: string
+              default: "'{{ env \"POLICY_ENGINE_XDS_CLIENT_CA_PATH\" (env \"XDS_CLIENT_CA_PATH\" \"\") }}'"
+            - key: policy_engine.xds.tls.ciphers
+              type: string
+              default: "'{{ env \"POLICY_ENGINE_XDS_CLIENT_TLS_CIPHERS\" (env \"XDS_CLIENT_TLS_CIPHERS\" \"\") }}'"
+            - key: policy_engine.xds.tls.ecdh_curves
+              type: string
+              default: "'{{ env \"POLICY_ENGINE_XDS_CLIENT_TLS_ECDH_CURVES\" (env \"XDS_CLIENT_TLS_ECDH_CURVES\" \"X25519MLKEM768,X25519,P-256\") }}'"
+          action: |
+            none - the two ends of the controller-to-policy-engine xDS channel.
+            ecdh_curves puts X25519MLKEM768 first with the classical curves after it, so a
+            peer that does not offer the hybrid group still negotiates.
+        - keys:
+            - key: policy_engine.admin.tls.enabled
+              type: boolean
+              default: false
+            - key: policy_engine.admin.tls.port
+              type: int
+              default: 9004
+            - key: policy_engine.admin.tls.cert_path
+              type: string
+              default: '"./listener-certs/default-listener.crt"'
+            - key: policy_engine.admin.tls.key_path
+              type: string
+              default: '"./listener-certs/default-listener.key"'
+            - key: policy_engine.admin.tls.minimum_protocol_version
+              type: string
+              default: '"TLS1_2"'
+            - key: policy_engine.admin.tls.maximum_protocol_version
+              type: string
+              default: '"TLS1_3"'
+            - key: policy_engine.admin.tls.ciphers
+              type: string
+              default: '""'
+            - key: policy_engine.admin.tls.ecdh_curves
+              type: string
+              default: '"X25519MLKEM768,X25519,P-256"'
+          action: none
+        - keys:
+            - key: controller.admin_server.config_dump.enabled
+              type: boolean
+              default: false
+            - key: policy_engine.admin.config_dump.enabled
+              type: boolean
+              default: false
+          action: |
+            none - both off. A config dump returns full runtime configuration, so enable
+            it only behind the admin server's own authentication.
+        - keys:
+            - key: controller.http_client.timeouts.dial
+              type: duration
+              default: '"10s"'
+            - key: controller.http_client.timeouts.overall
+              type: duration
+              default: '"30s"'
+            - key: controller.http_client.timeouts.response_header
+              type: duration
+              default: '"10s"'
+            - key: controller.http_client.timeouts.tls_handshake
+              type: duration
+              default: '"10s"'
+            - key: controller.http_client.timeouts.expect_continue
+              type: duration
+              default: '"1s"'
+            - key: controller.http_client.timeouts.max_response_bytes
+              type: int
+              default: 0
+            - key: controller.http_client.pooling.max_idle_conns
+              type: int
+              default: 100
+            - key: controller.http_client.pooling.max_idle_conns_per_host
+              type: int
+              default: 10
+            - key: controller.http_client.pooling.max_conns_per_host
+              type: int
+              default: 100
+            - key: controller.http_client.pooling.idle_conn_timeout
+              type: duration
+              default: '"90s"'
+            - key: controller.http_client.pooling.keep_alive
+              type: duration
+              default: '"30s"'
+            - key: controller.http_client.pooling.disable_keep_alives
+              type: boolean
+              default: false
+            - key: controller.http_client.pooling.enable_http2
+              type: boolean
+              default: false
+            - key: controller.http_client.tls.min_version
+              type: string
+              default: '"TLS1_2"'
+            - key: controller.http_client.tls.max_version
+              type: string
+              default: '"TLS1_3"'
+            - key: controller.http_client.tls.cipher_suites
+              type: string
+              default: '""'
+            - key: controller.http_client.tls.curve_preferences
+              type: string
+              default: '""'
+            - key: controller.http_client.tls.root_ca_file
+              type: string
+              default: '""'
+            - key: controller.http_client.tls.client_cert_file
+              type: string
+              default: '""'
+            - key: controller.http_client.tls.client_key_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.timeouts.dial
+              type: duration
+              default: '"10s"'
+            - key: policy_engine.http_client.timeouts.overall
+              type: duration
+              default: '"30s"'
+            - key: policy_engine.http_client.timeouts.response_header
+              type: duration
+              default: '"10s"'
+            - key: policy_engine.http_client.timeouts.tls_handshake
+              type: duration
+              default: '"10s"'
+            - key: policy_engine.http_client.timeouts.expect_continue
+              type: duration
+              default: '"1s"'
+            - key: policy_engine.http_client.timeouts.max_response_bytes
+              type: int
+              default: 0
+            - key: policy_engine.http_client.pooling.max_idle_conns
+              type: int
+              default: 100
+            - key: policy_engine.http_client.pooling.max_idle_conns_per_host
+              type: int
+              default: 10
+            - key: policy_engine.http_client.pooling.max_conns_per_host
+              type: int
+              default: 100
+            - key: policy_engine.http_client.pooling.idle_conn_timeout
+              type: duration
+              default: '"90s"'
+            - key: policy_engine.http_client.pooling.keep_alive
+              type: duration
+              default: '"30s"'
+            - key: policy_engine.http_client.pooling.disable_keep_alives
+              type: boolean
+              default: false
+            - key: policy_engine.http_client.pooling.enable_http2
+              type: boolean
+              default: false
+            - key: policy_engine.http_client.tls.min_version
+              type: string
+              default: '"TLS1_2"'
+            - key: policy_engine.http_client.tls.max_version
+              type: string
+              default: '"TLS1_3"'
+            - key: policy_engine.http_client.tls.cipher_suites
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.tls.curve_preferences
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.tls.root_ca_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.tls.client_cert_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.tls.client_key_file
+              type: string
+              default: '""'
+          action: |
+            none - the previously hardcoded outbound HTTP behaviour is now settable, and
+            every default is what both components already did. max_response_bytes = 0 is
+            unbounded, as before.
+        - keys:
+            - key: controller.http_client.proxy.mode
+              type: string
+              default: '"none"'
+            - key: controller.http_client.proxy.url
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.egress
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.no_proxy
+              type: list
+              default: '[]'
+            - key: controller.http_client.proxy.username
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.password
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.tls.root_ca_file
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.tls.client_cert_file
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.tls.client_key_file
+              type: string
+              default: '""'
+            - key: controller.http_client.proxy.tls.insecure_skip_verify
+              type: boolean
+              default: false
+            - key: policy_engine.http_client.proxy.mode
+              type: string
+              default: '"none"'
+            - key: policy_engine.http_client.proxy.url
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.egress
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.no_proxy
+              type: list
+              default: '[]'
+            - key: policy_engine.http_client.proxy.username
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.password
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.tls.root_ca_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.tls.client_cert_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.tls.client_key_file
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.proxy.tls.insecure_skip_verify
+              type: boolean
+              default: false
+          action: >
+            none - no forward proxy is used unless mode is something other than "none".
+        - keys:
+            - key: controller.http_client.ssrf.enabled
+              type: boolean
+              default: false
+            - key: controller.http_client.ssrf.preset
+              type: string
+              default: '""'
+            - key: controller.http_client.ssrf.allowed_schemes
+              type: list
+              default: '[]'
+            - key: controller.http_client.ssrf.max_redirects
+              type: int
+              default: 0
+            - key: policy_engine.http_client.ssrf.enabled
+              type: boolean
+              default: false
+            - key: policy_engine.http_client.ssrf.preset
+              type: string
+              default: '""'
+            - key: policy_engine.http_client.ssrf.allowed_schemes
+              type: list
+              default: '[]'
+            - key: policy_engine.http_client.ssrf.max_redirects
+              type: int
+              default: 0
+          action: |
+            none - off. Renamed to http_client.destination_guard in a later release; a
+            config written with these names keeps loading.
+        - keys:
+            - key: analytics.publishers.otel.endpoint
+              type: string
+              default: '"http://otel-collector:4318/v1/logs"'
+            - key: analytics.publishers.otel.service_name
+              type: string
+              default: '"gateway-runtime"'
+            - key: analytics.publishers.otel.service_version
+              type: string
+              default: "'{{ env \"VERSION\" \"\" }}'"
+            - key: analytics.publishers.otel.compression
+              type: string
+              default: '"none"'
+            - key: analytics.publishers.otel.timeout
+              type: duration
+              default: '"10s"'
+            - key: analytics.publishers.otel.batch_size
+              type: int
+              default: 100
+            - key: analytics.publishers.otel.flush_interval
+              type: duration
+              default: '"5s"'
+            - key: analytics.publishers.otel.queue_capacity
+              type: int
+              default: 10000
+            - key: analytics.publishers.otel.on_queue_full
+              type: string
+              default: '"drop_new"'
+            - key: analytics.publishers.otel.max_retries
+              type: int
+              default: 3
+            - key: analytics.publishers.otel.retry_backoff
+              type: duration
+              default: '"1s"'
+            - key: analytics.publishers.otel.retry_abort_queue_ratio
+              type: float
+              default: 0.5
+            - key: analytics.publishers.otel.allow_insecure_transport
+              type: boolean
+              default: true
+            - key: analytics.publishers.otel.tls.ca_file
+              type: string
+              default: '""'
+            - key: analytics.publishers.otel.tls.cert_file
+              type: string
+              default: '""'
+            - key: analytics.publishers.otel.tls.key_file
+              type: string
+              default: '""'
+            - key: analytics.publishers.otel.tls.insecure_skip_verify
+              type: boolean
+              default: false
+          action: |
+            none - a new publisher, inert until "otel" is in analytics.enabled_publishers.
+            allow_insecure_transport defaults to true for the plaintext default endpoint;
+            set it false once you point at a real collector.
+        - keys:
+            - key: traffic_logging.outputs
+              type: list
+              default: '["stdout"]'
+            - key: traffic_logging.shutdown_timeout
+              type: duration
+              default: '"5s"'
+            - key: traffic_logging.file.path
+              type: string
+              default: '""'
+            - key: traffic_logging.file.max_size_mb
+              type: int
+              default: 100
+            - key: traffic_logging.http.endpoint
+              type: string
+              default: '""'
+            - key: traffic_logging.http.content_type
+              type: string
+              default: '"application/x-ndjson"'
+            - key: traffic_logging.http.batch_max_events
+              type: int
+              default: 100
+            - key: traffic_logging.http.batch_max_bytes
+              type: int
+              default: 1048576
+            - key: traffic_logging.http.flush_interval
+              type: duration
+              default: '"5s"'
+            - key: traffic_logging.http.request_timeout
+              type: duration
+              default: '"10s"'
+            - key: traffic_logging.http.queue_capacity
+              type: int
+              default: 10000
+            - key: traffic_logging.http.on_queue_full
+              type: string
+              default: '"drop_new"'
+            - key: traffic_logging.http.max_retries
+              type: int
+              default: 3
+            - key: traffic_logging.http.retry_backoff
+              type: duration
+              default: '"1s"'
+            - key: traffic_logging.http.retry_abort_queue_ratio
+              type: float
+              default: 0.5
+            - key: traffic_logging.http.allow_insecure_transport
+              type: boolean
+              default: false
+            - key: traffic_logging.http.auth.type
+              type: string
+              default: '"none"'
+            - key: traffic_logging.http.auth.bearer.token
+              type: string
+              default: '""'
+            - key: traffic_logging.http.auth.basic.username
+              type: string
+              default: '""'
+            - key: traffic_logging.http.auth.basic.password
+              type: string
+              default: '""'
+            - key: traffic_logging.http.auth.header.name
+              type: string
+              default: '""'
+            - key: traffic_logging.http.auth.header.value
+              type: string
+              default: '""'
+            - key: traffic_logging.http.tls.ca_file
+              type: string
+              default: '""'
+            - key: traffic_logging.http.tls.cert_file
+              type: string
+              default: '""'
+            - key: traffic_logging.http.tls.key_file
+              type: string
+              default: '""'
+            - key: traffic_logging.http.tls.insecure_skip_verify
+              type: boolean
+              default: false
+          action: >
+            none - traffic_logging.enabled is false, and still defaults to false.
+        - keys:
+            - key: router.downstream_tls.client_certificate_request
+              type: string
+              default: '"mtls_hostnames"'
+            - key: router.downstream_tls.client_certificate_header.name
+              type: string
+              default: '"X-WSO2-CLIENT-CERTIFICATE"'
+            - key: router.downstream_tls.client_certificate_header.trust_any
+              type: boolean
+              default: false
+            - key: router.downstream_tls.mtls_requires_dedicated_hostname
+              type: boolean
+              default: false
+            - key: router.downstream_tls.ecdh_curves
+              type: string
+              default: '"X25519MLKEM768,X25519,P-256"'
+            - key: router.upstream.tls.ecdh_curves
+              type: string
+              default: '"X25519MLKEM768,X25519,P-256"'
+            - key: router.upstream.tls.present_default_identity
+              type: boolean
+              default: true
+          action: |
+            none - trust_any is false, so a client certificate asserted in a header by an
+            untrusted peer is ignored. Think before setting it: it makes
+            X-WSO2-CLIENT-CERTIFICATE spoofable by anything that reaches the listener.
+        - keys:
+            - key: router.http_listener.return_request_id_in_response
+              type: boolean
+              default: true
+            - key: router.access_logs.json_fields.sni
+              type: string
+              default: '"%REQUESTED_SERVER_NAME%"'
+            - key: router.access_logs.json_fields.tlsVer
+              type: string
+              default: '"%DOWNSTREAM_TLS_VERSION%"'
+            - key: router.access_logs.json_fields.peerSubj
+              type: string
+              default: '"%DOWNSTREAM_PEER_SUBJECT%"'
+            - key: router.access_logs.json_fields.peerFp
+              type: string
+              default: '"%DOWNSTREAM_PEER_FINGERPRINT_256%"'
+            - key: router.access_logs.json_fields.upTlsFail
+              type: string
+              default: '"%UPSTREAM_TRANSPORT_FAILURE_REASON%"'
+          action: |
+            none - five new fields in the default access-log set: SNI, negotiated TLS
+            version, peer subject and fingerprint, upstream transport failure. You get
+            them even with your own json_fields: the map merges into the default set, so
+            a name you supply replaces only that field's value and the rest come
+            through.
+        - keys:
+            - key: collector.correlation_store.mode
+              type: string
+              default: '"auto"'
+            - key: collector.correlation_store.capacity
+              type: int
+              default: 20000
+            - key: collector.correlation_store.shards
+              type: int
+              default: 32
+            - key: collector.correlation_store.ttl
+              type: duration
+              default: '"30s"'
+            - key: collector.correlation_store.max_entry_age
+              type: duration
+              default: '"5m"'
+            - key: collector.correlation_store.max_body_bytes
+              type: int
+              default: 16777216
+            - key: collector.correlation_store.max_payload_bytes
+              type: int
+              default: 262144
+          action: |
+            none - "auto" sizes the store from what the collector actually captures,
+            which with body capture off is the 1.2.0 footprint.
+        - keys:
+            - key: policy_engine.fault_policies.handle_upstream_faults
+              type: boolean
+              default: false
+          action: >
+            none - false is the 1.2.0 behaviour: fault policies ignore upstream faults.
+        - keys:
+            - key: policy_configurations.azure_llm_cost_v1.pricing_file
+              type: string
+              default: '"/etc/policy-engine/llm-pricing/model_prices.json"'
+          action: |
+            none - the file ships in the image at that path, and only the
+            azure_llm_cost_v1 policy reads it.
+
+    # Keys that kept their name; the shipped default moved.
+    redefaulted:
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: policy_engine.xds.tls.enabled
+              type: string
+              was: false
+              default: "'{{ env \"POLICY_ENGINE_XDS_TLS_ENABLED\" (env \"XDS_TLS_ENABLED\" \"false\") }}'"
+          action: >
+            none - the effective default is unchanged.
