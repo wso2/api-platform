@@ -346,3 +346,25 @@ func TestExportAPIAsZip_KeepsAPIMSwaggerAsItIs(t *testing.T) {
 	assert.NotContains(t, swagger, "/extra", "an operation added on the gateway is not applied")
 	assert.Contains(t, swagger, "/gone", "an operation removed on the gateway is not applied")
 }
+
+func TestFetchAPIInfoFromAPIM_TruncatedResponseIsAnError(t *testing.T) {
+	f := newFakeAPIMServer(t)
+	f.handle(http.MethodGet, "/api/am/publisher/v4/apis/a1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, "{\"id\"")
+		w.(http.Flusher).Flush()    // the headers and the partial body reach the client first
+		panic(http.ErrAbortHandler) // closes the connection before the declared length
+	})
+	_, err := FetchAPIInfoFromAPIM(f.config(), f.client(), "a1", discardLogger())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read")
+}
+
+func TestPermanentSyncError_UnwrapsToTheCause(t *testing.T) {
+	cause := errors.New("second version change refused")
+	err := &PermanentSyncError{Err: cause}
+	assert.Equal(t, cause.Error(), err.Error())
+	assert.ErrorIs(t, err, cause)
+	assert.True(t, IsPermanentAPIMError(fmt.Errorf("wrapped: %w", err)))
+}
