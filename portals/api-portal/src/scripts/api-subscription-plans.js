@@ -276,8 +276,27 @@
       var _unsubAction = 'unsub';
       var _switchArgs = null;
 
-      function showUnsubDialog(titleHtml, desc, confirmLabel) {
-        document.getElementById('apiUnsubTitle').innerHTML = titleHtml;
+      // Plan names are publisher input. The title is built from text nodes, so a
+      // name is never parsed as HTML in the portal's origin. A title is either
+      // plain text or { before, name, after, tag?, id? }, the name in its own
+      // element (a <span> unless tag says otherwise) between two text runs.
+      function setUnsubTitle(title) {
+        var el = document.getElementById('apiUnsubTitle');
+        el.textContent = '';
+        if (typeof title === 'string') {
+          el.textContent = title;
+          return;
+        }
+        var name = document.createElement(title.tag || 'span');
+        if (title.id) name.id = title.id;
+        name.textContent = title.name == null ? '' : String(title.name);
+        el.appendChild(document.createTextNode(title.before || ''));
+        el.appendChild(name);
+        el.appendChild(document.createTextNode(title.after || ''));
+      }
+
+      function showUnsubDialog(title, desc, confirmLabel) {
+        setUnsubTitle(title);
         document.getElementById('apiUnsubDesc').textContent = desc;
         document.getElementById('apiUnsubConfirmBtn').textContent = confirmLabel;
         document.getElementById('apiUnsubDialog').style.display = 'flex';
@@ -297,7 +316,7 @@
             + 'You can re-subscribe at any time.';
         }
         showUnsubDialog(
-          'Unsubscribe from <span id="apiUnsubPlanName">' + _sub.subscriptionPlanName + '</span> plan?',
+          { before: 'Unsubscribe from ', name: _sub.subscriptionPlanName, after: ' plan?', id: 'apiUnsubPlanName' },
           desc,
           'Unsubscribe'
         );
@@ -416,7 +435,7 @@
             };
             var label = displayName || planName;
             showUnsubDialog(
-              'Switch to <strong>' + label + '</strong> plan?',
+              { before: 'Switch to ', name: label, after: ' plan?', tag: 'strong' },
               'Switching from ' + (currentPlan || 'your current plan') + ' to ' + label + '. Your subscription token will remain the same.',
               'Switch plan'
             );
