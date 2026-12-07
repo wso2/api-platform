@@ -47,6 +47,7 @@ const (
 	keyGatewayID        = "cloudGatewayID"
 	keyGatewayEndpoint  = "cloudGatewayEndpoint"
 	keyGatewayEnv       = "cloudGatewayEnvironment"
+	keyGatewayHost      = "cloudGatewayHost"
 	keyAPIID            = "cloudAPIID"
 	keyDeploymentID     = "cloudDeploymentID"
 	keyEnvironmentName  = "cloudEnvironmentName"
@@ -56,6 +57,13 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
+	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
+	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
+	// and properties a self-hosted gateway was created with.
+	keySelfHostedGatewayEndpoints  = "cloudSelfHostedGatewayEndpoints"
+	keySelfHostedGatewayProperties = "cloudSelfHostedGatewayProperties"
 
 	keyAPIDefinition        = "cloudAPIDefinition"
 	keyAPIKey               = "cloudAPIKey"
@@ -163,6 +171,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^I obtain an APIP cloud console token$`, s.obtainToken)
 	sc.Step(`^I find the APIP test project$`, s.findTestProject)
 	sc.Step(`^I find an active APIP gateway$`, s.findActiveGateway)
+	sc.Step(`^I find an active APIP gateway that lists a public host$`, s.findActiveGatewayWithHost)
 	sc.Step(`^I create a synthetic REST API in the APIP test project$`, s.createDefaultAPI)
 	sc.Step(`^I create a synthetic REST API in the APIP test project with:$`, s.createAPIWithValues)
 	sc.Step(`^I create a new version "([^"]*)" of the synthetic REST API with:$`, s.createNewAPIVersion)
@@ -246,6 +255,10 @@ func (s *Steps) registerDeploymentSteps(sc stepRegistrar) {
 	sc.Step(`^the synthetic REST API deployment should report a status reason code$`, s.assertDeploymentStatusReason)
 	sc.Step(`^an echo backend is available for deployment overrides$`, s.useEchoBackend)
 	sc.Step(`^the deployment response should report the echo backend as the production endpoint$`, s.assertDeploymentReportsEchoEndpoint)
+	sc.Step(`^the deployment response should report the active gateway's public host as the main host, and no sandbox host$`,
+		s.assertDeploymentOnGatewayHost)
+	sc.Step(`^the deployment response should report the main host "([^"]*)" and the sandbox host "([^"]*)"$`,
+		s.assertDeploymentHosts)
 	sc.Step(`^the echo backend should have received a request for "([^"]*)"$`, s.assertEchoBackendReceived)
 }
 
