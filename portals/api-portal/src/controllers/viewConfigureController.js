@@ -144,7 +144,9 @@ const loadSettingsPage = async (req, res) => {
                 businessOwner:       api.business_owner,
                 businessOwnerEmail:  api.business_owner_email,
             },
-            subscriptionPlans: (api.subscription_plans || []).map(p => p.display_name),
+            // planName is the plan's id (handle); display names are not unique, so the editor
+            // must identify plans by handle and use displayName only to show them.
+            subscriptionPlans: (api.subscription_plans || []).map(p => ({ planName: p.handle, displayName: p.display_name })),
             existingDocs: docNamesByApiId[api.uuid] || [],
             thumbnailFileName: thumbnailByApiId[api.uuid] || '',
             thumbnailUrl: thumbnailByApiId[api.uuid]
