@@ -61,6 +61,16 @@ roles:
       - dp:mcp_server_key:update
       - dp:mcp_server_key:manage
       - dp:mcp_server_key:revoke
+      - dp:agent:read
+      - dp:agent:create
+      - dp:agent:update
+      - dp:agent:delete
+      - dp:agent:manage
+      - dp:agent_content:read
+      - dp:agent_content:create
+      - dp:agent_content:update
+      - dp:agent_content:manage
+      - dp:agent_content:delete
       - dp:application:create
       - dp:application:read
       - dp:application:update
@@ -128,6 +138,8 @@ roles:
       - dp:view:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:organization:read
       - dp:organization_content:read
       - dp:application:read
@@ -144,6 +156,8 @@ roles:
       - dp:api_content:read
       - dp:mcp_server:read
       - dp:mcp_server_content:read
+      - dp:agent:read
+      - dp:agent_content:read
       - dp:api_key:create
       - dp:api_key:read
       - dp:api_key:update

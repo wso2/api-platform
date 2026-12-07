@@ -273,7 +273,7 @@ func Register(
 		s.uploadAPIContent)
 	sc.Step(`^I upload API Portal content "([^"]*)" for API "([^"]*)" as "([^"]*)"$`,
 		s.uploadAPIContentVariant)
-	sc.Step(`^I (POST|PUT) API Portal content "([^"]*)" for MCP server "([^"]*)" as "([^"]*)"$`,
+	sc.Step(`^I (POST|PUT) API Portal content "([^"]*)" for (MCP server|agent) "([^"]*)" as "([^"]*)"$`,
 		s.uploadMCPContentMethodVariant)
 	sc.Step(`^I send an API Portal session "([^"]*)" request to "([^"]*)" as "([^"]*)" with JSON values:$`,
 		s.sendCSRFSessionRequestWithValues)
@@ -316,6 +316,7 @@ func Register(
 	sc.Step(`^the subscription "([^"]*)" status is set to "([^"]*)" in the API Portal$`, s.setSubscriptionStatus)
 	sc.Step(`^the subscription "([^"]*)" is removed in the API Portal$`, s.removeSubscription)
 	s.registerAPITemplateSteps(sc)
+	s.registerAgentSteps(sc)
 	s.registerMultiOrganizationSteps(sc)
 	s.registerBillingSteps(sc)
 	s.registerSecuritySteps(sc)
@@ -2452,8 +2453,14 @@ func (s *Steps) uploadAPIContentMethodVariant(ctx context.Context, method, varia
 	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, "/apis", apiID, role)
 }
 
-func (s *Steps) uploadMCPContentMethodVariant(ctx context.Context, method, variant, mcpID, role string) error {
-	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, "/mcp-servers", mcpID, role)
+// uploadMCPContentMethodVariant sends a content archive to an MCP server (/mcp-servers) or an
+// agent (/agents).
+func (s *Steps) uploadMCPContentMethodVariant(ctx context.Context, method, variant, kind, artifactID, role string) error {
+	collection := "/mcp-servers"
+	if kind == "agent" {
+		collection = "/agents"
+	}
+	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, collection, artifactID, role)
 }
 
 // uploadAPIContentRequest sends a content archive to the assets endpoint of an API (/apis) or an
@@ -2526,6 +2533,7 @@ const (
 //	skips                     default plus a nested web/nested/deep.md and an unsupported web/run.sh
 //	no-content-dirs           only bundle/readme.txt, with neither web/ nor docs/
 //	replace-and-add           the alternate icon and docs/HowTo/extra.md, without the landing page
+//	guide                     only docs/Guide.md
 //	near-limit, oversized     default plus a stored web/large.png just under or just over the upload limit
 func contentZip(variant string) ([]byte, error) {
 	icon, err := hex.DecodeString(contentIconPNG)
@@ -2561,6 +2569,8 @@ func contentZip(variant string) ([]byte, error) {
 			{name: "bundle/web/api-icon.png", content: alternate},
 			{name: "bundle/docs/HowTo/extra.md", content: []byte(contentExtraDoc)},
 		}
+	case "guide":
+		entries = []zipEntry{{name: "bundle/docs/Guide.md", content: []byte("# Guide\n")}}
 	case "near-limit":
 		entries = append(base, zipEntry{name: "bundle/web/large.png", content: make([]byte, uploadNearLimitBytes), stored: true})
 	case "oversized":
@@ -2896,6 +2906,8 @@ func portalResourceKind(path string) cleanup.Kind {
 		return portalWebhookKind
 	case strings.HasPrefix(path, "/mcp-servers"):
 		return portalMCPServerKind
+	case strings.HasPrefix(path, "/agents"):
+		return portalAgentKind
 	default:
 		return cleanup.Kind{Name: "api-portal-resource", Order: 40}
 	}

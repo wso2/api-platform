@@ -503,6 +503,7 @@ Fields are returned at the root of ApiMetadataResponse / ApiMetadataCreateRespon
 |type|WS|
 |type|WebSubApi|
 |type|GRAPHQL|
+|type|Agent|
 |agentVisibility|VISIBLE|
 |agentVisibility|HIDDEN|
 
@@ -574,6 +575,115 @@ Fields are returned at the root of ApiMetadataResponse / ApiMetadataCreateRespon
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |**additionalProperties**|string|false|none|none|
+
+## AgentResponse
+
+<a id="schemaagentresponse"></a>
+<a id="schema_AgentResponse"></a>
+<a id="tocSagentresponse"></a>
+<a id="tocsagentresponse"></a>
+
+```json
+{
+  "id": "invoice-agent",
+  "name": "Invoice agent",
+  "version": "1.0.0",
+  "type": "Agent",
+  "status": "PUBLISHED",
+  "agentVisibility": "VISIBLE",
+  "agent": {
+    "types": [
+      "API"
+    ],
+    "interfaces": [
+      {
+        "type": "A2A",
+        "endpoints": {
+          "productionUrl": "https://agents.example.com/invoice"
+        }
+      }
+    ]
+  }
+}
+
+```
+
+An agent, in the MCP server shape plus an `agent` object.
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[ApiMetadataResponse](#schemaapimetadataresponse)|false|none|none|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» agent|[AgentInfo](#schemaagentinfo)|false|none|The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`). Keys with no value are left out.|
+
+## AgentInfo
+
+<a id="schemaagentinfo"></a>
+<a id="schema_AgentInfo"></a>
+<a id="tocSagentinfo"></a>
+<a id="tocsagentinfo"></a>
+
+```json
+{
+  "types": [
+    "API"
+  ],
+  "interfaces": [
+    {
+      "type": "A2A"
+    }
+  ],
+  "skills": [
+    {}
+  ],
+  "models": [
+    {}
+  ],
+  "provider": {},
+  "agentId": "string",
+  "annotations": {
+    "property1": "string",
+    "property2": "string"
+  }
+}
+
+```
+
+The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`). Keys with no value are left out.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|types|[string]|false|none|How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).|
+|interfaces|[object]|false|none|`spec.interfaces`, at most one per type. Read an interface's definition file with `GET /agents/{agentId}/assets?type=AGENT_CARD`, `API_DEFINITION` or `AGENT_EVENT_DEFINITION`.|
+|» type|string|false|none|none|
+|skills|[object]|false|none|none|
+|models|[object]|false|none|none|
+|provider|object|false|none|none|
+|agentId|string|false|none|The agent's own ID in its identity provider (`spec.agentId`). Shown only.|
+|annotations|object|false|none|none|
+|» **additionalProperties**|string|false|none|none|
+
+#### Enumerated Values
+
+|Property|Value|
+|---|---|
+|types|API|
+|types|EVENT|
+|types|LOCAL|
+|type|A2A|
+|type|REST|
+|type|EVENT|
 
 ## SubscriptionPlanResponse
 

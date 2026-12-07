@@ -45,6 +45,8 @@ tags:
   - name: MCP Servers
   - name: MCP Server Content
   - name: MCP Server Keys
+  - name: Agents
+  - name: Agent Content
   - name: Subscription Plans
   - name: Labels
   - name: Applications
@@ -2518,6 +2520,269 @@ paths:
         - OAuth2Security:
             - dp:mcp_server_key:update
             - dp:mcp_server_key:manage
+  /agents:
+    post:
+      tags:
+        - Agents
+      summary: Create an agent
+      description: >-
+        Creates an agent from a `kind: Agent` document (apiVersion
+        `api-portal.api-platform.wso2.com/v1alpha1`), sent as a `metadata` JSON string, a `metadata`
+        file (`agent.yaml`), or an `artifact` ZIP. The `metadata` JSON string may also be the flat form
+        `/mcp-servers` takes, with the agent fields under `agent`. An agent has at most one interface per type (A2A, REST,
+        EVENT). Definition files are uploaded beside the document, one field per kind (see the
+        request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document
+        for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself
+        (required there). Unknown fields are rejected and every problem is listed in
+        `errors`, naming the field. As for APIs and MCP servers, `spec.subscriptionPlans` names the
+        plans the agent is offered with (allowed only when `spec.types` includes API).
+        Responds with the same shape as MCP servers, plus an `agent` object.
+        Answers 404 when agents are not enabled on the portal, once the request has passed the
+        usual checks (sign-in, scopes, request shape), which fail first with 401, 403 or 400.
+      operationId: createAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/AgentCreateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:create
+            - dp:agent:manage
+    get:
+      tags:
+        - Agents
+      summary: List agents
+      description: >-
+        Lists the organization's agents. Mirrors `GET /api-portal/api/v0.9/mcp-servers`; each item
+        also carries an `agent` object.
+      operationId: getAllAgentsForOrganization
+      parameters:
+        - $ref: "#/components/parameters/searchQuery"
+        - $ref: "#/components/parameters/nameQuery"
+        - $ref: "#/components/parameters/versionQuery"
+        - $ref: "#/components/parameters/tagsQuery"
+        - $ref: "#/components/parameters/viewQuery"
+        - $ref: "#/components/parameters/agentTypeQuery"
+        - $ref: "#/components/parameters/agentProtocolQuery"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+  /agents/{agentId}:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    get:
+      tags:
+        - Agents
+      summary: Get an agent
+      description: >-
+        Retrieves an agent, in the same shape as an MCP server plus an `agent` object. The response
+        can be sent back as the `metadata` JSON string of `PUT /agents/{agentId}`.
+      operationId: getAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/TextMessageResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+    put:
+      tags:
+        - Agents
+      summary: Update an agent
+      description: >-
+        Replaces an agent's document, in the same formats as create. `metadata.name` (`id` in the
+        flat form) must be the agent's handle. A definition field not sent keeps the stored file; removing an interface
+        (or LOCAL) removes its file.
+      operationId: updateAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:update
+            - dp:agent:manage
+    delete:
+      tags:
+        - Agents
+      summary: Delete an agent
+      description: Deletes an agent that has no subscriptions or active API keys.
+      operationId: deleteAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/TextMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:delete
+            - dp:agent:manage
+  /agents/{agentId}/assets:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Content
+      summary: Add agent content
+      description: >-
+        Adds new content (documents, landing page, images) to an agent; existing content is never
+        changed or removed, and any clash rejects the whole request with `409`. Mirrors
+        `POST /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
+      operationId: createAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ContentConflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:create
+            - dp:agent_content:manage
+    put:
+      tags:
+        - Agent Content
+      summary: Replace agent content
+      description: >-
+        Replaces all of an agent's content (documents, landing page, images) with the ZIP's. The
+        definition files are never changed. Returns `201` when the agent had no content and the
+        upload adds some, and `200` otherwise. Mirrors the MCP server operation.
+      operationId: replaceAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/MessageResponse"
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:update
+            - dp:agent_content:manage
+    get:
+      tags:
+        - Agent Content
+      summary: Get an agent content file
+      description: >-
+        Retrieves one stored agent content file. Image files (`type=IMAGE`) are publicly readable, as
+        for `GET /apis/{apiId}/assets`; every other type requires a session. The definition files are read by type alone
+        (one per agent): `AGENT_CARD`, `API_DEFINITION` (OpenAPI), `AGENT_EVENT_DEFINITION`
+        (AsyncAPI) and `AGENT_LOCAL_DEFINITION` (Markdown), with `X-Content-Type-Options: nosniff`. Each
+        file is stored exactly as uploaded.
+      operationId: getAgentContentFile
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - name: fileName
+          in: query
+          required: false
+          schema:
+            type: string
+            example: getting-started.md
+          description: The stored file name. Required except for the definition types.
+        - name: orgId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            Organization uuid of the image to read. Used only for `type=IMAGE`. In multi-organization
+            mode, an `orgId` that names an existing organization selects it, even when the session
+            belongs to another organization. An unknown `orgId` falls back to the session's
+            organization, then to this instance's configured one. In single-organization mode it is
+            ignored: the session's organization is used, or the configured one when there is no session.
+      responses:
+        "200":
+          $ref: "#/components/responses/ContentAssetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    delete:
+      tags:
+        - Agent Content
+      summary: Delete agent content files
+      description: >-
+        Deletes stored agent content, matching `type` exactly. Mirrors
+        `DELETE /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
+      operationId: deleteAgentContentFile
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - $ref: "#/components/parameters/fileNameQuery"
+      responses:
+        "204":
+          description: Agent content deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:delete
+            - dp:agent_content:manage
   /applications/{applicationId}/api-keys:
     parameters:
       - $ref: "#/components/parameters/applicationId"
@@ -3676,6 +3941,16 @@ components:
             dp:mcp_server_content:update: Update MCP server content.
             dp:mcp_server_content:delete: Delete MCP server content.
             dp:mcp_server_content:manage: Manage MCP server content.
+            dp:agent:read: Read agent metadata.
+            dp:agent:create: Create agent metadata.
+            dp:agent:update: Update agent metadata.
+            dp:agent:delete: Delete agent metadata.
+            dp:agent:manage: Manage agent metadata.
+            dp:agent_content:read: Read agent content.
+            dp:agent_content:create: Create agent content.
+            dp:agent_content:update: Update agent content.
+            dp:agent_content:delete: Delete agent content.
+            dp:agent_content:manage: Manage agent content.
             dp:mcp_server_key:read: Read MCP server API keys.
             dp:mcp_server_key:create: Generate MCP server API keys.
             dp:mcp_server_key:update: Regenerate MCP server API keys.
@@ -3776,6 +4051,31 @@ components:
         type: string
         example: weather-api-v1
       description: The API's handle (unique per org). Resolves only to REST/SOAP/WS/WebSub/GraphQL APIs — MCP servers are addressed via `/mcp-servers`.
+    agentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 255
+        example: invoice-triage-agent
+      description: The agent's handle (`metadata.name`), unique per org.
+    agentTypeQuery:
+      name: type
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [API, EVENT, LOCAL, A2A, REST]
+      description: Only agents with this use type (API, EVENT, LOCAL) or interface type (A2A, REST; EVENT matches both).
+    agentProtocolQuery:
+      name: protocol
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 64
+      description: Only agents with a REST interface of this protocol label (matched case-insensitively).
     mcpServerId:
       name: mcpServerId
       in: path
@@ -4535,6 +4835,92 @@ components:
                   "status":"PUBLISHED","tags":["weather"],"labels":["default"],"endPoints":{
                   "productionURL":"https://api.example.com/weather",
                   "sandboxURL":"https://sandbox.example.com/weather"},"subscriptionPlans":[{"id":"Gold"}]}
+    AgentMultipartBody:
+      required: true
+      description: >-
+        Agent upload, in exactly one form: a `metadata` JSON string; a `metadata` file (`agent.yaml`,
+        `agent.yml`, `metadata.yaml`); or an `artifact` ZIP holding `agent.yaml`, the definition files
+        at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or
+        `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the
+        first two forms, send each definition file in the field for its kind; every interface needs
+        its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with
+        a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition`
+        (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a
+        field not sent keeps the stored file; removing an interface removes its file.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            properties:
+              artifact:
+                type: string
+                format: binary
+                description: Full agent ZIP artifact.
+              metadata:
+                type: string
+                description: >-
+                  The agent, as either the `kind: Agent` document (a JSON string, or an uploaded YAML or
+                  JSON file) or, as a JSON string, the flat form `/mcp-servers` takes: `id`, `name`,
+                  `version`, `description`, `referenceId` (or `refId`), `status`, `agentVisibility`,
+                  `tags`, `labels`, `owners`, `subscriptionPlans` (plan IDs, or `{ id }` objects), and
+                  `agent` with `types`, `interfaces`, `skills`, `models`, `provider`, `agentId` and
+                  `annotations`. A JSON string with `kind` is read as the document, and `kind` must be
+                  `Agent`. As for MCP servers, in the flat form unknown top-level fields and read-only
+                  response fields (`type`, `title`, `remotes`, `apiImageMetadata`, `endPoints`, audit
+                  fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
+                  `GET /agents/{agentId}` response can be sent back as is; a `type` other than `Agent` is rejected; `id` is optional (on create the
+                  handle is made from `name` and `version`, on update it is the agent's); `docsToRemove`
+                  and `removeThumbnail` may be sent in it; and without `subscriptionPlans` an update keeps
+                  the agent's plans. An unknown field under `agent` is rejected. A name, version,
+                  description or provider that the Agent Card filled and that is sent back unchanged
+                  stays filled from the card. Both forms are checked by the same rules, and errors name
+                  the document field (`spec.*`), except the handle, named `id`.
+              a2aDefinition:
+                type: string
+                format: binary
+                description: The A2A interface's Agent Card (JSON). Required with an A2A interface.
+              restDefinition:
+                type: string
+                format: binary
+                description: The REST interface's OpenAPI document (YAML or JSON). Required with a REST interface.
+              eventDefinition:
+                type: string
+                format: binary
+                description: The EVENT interface's AsyncAPI 2 or 3 document (YAML or JSON).
+              localDefinition:
+                type: string
+                format: binary
+                description: The Markdown file that says how to run the agent yourself (LOCAL).
+              docs:
+                description: >-
+                  Markdown (`.md`) document files to add. Repeat the part for several documents. Each is stored as
+                  a document of category Other; a file with the name of an existing document replaces it. Any other
+                  file is rejected with `400`, naming it, and nothing is saved.
+                oneOf:
+                  - type: string
+                    format: binary
+                  - type: array
+                    items:
+                      type: string
+                      format: binary
+              thumbnail:
+                type: string
+                format: binary
+                description: >-
+                  The agent's thumbnail, PNG or JPEG. The type is read from the file's content; the file name
+                  is not used, and the thumbnail is stored as `api-icon.png` or `api-icon.jpg`. It replaces the
+                  current thumbnail. At most one part; a part with no file name (an empty file input) is
+                  ignored. Cannot be sent with `removeThumbnail: true`.
+              removeThumbnail:
+                type: string
+                description: >-
+                  `true` or `false`. `true` deletes the thumbnail on update and has no effect on create. Sending a `thumbnail`
+                  part together with `removeThumbnail: true` is a `400`.
+              docsToRemove:
+                type: string
+                description: >-
+                  On update, a JSON list of documents to delete: a file name removes it from every category,
+                  `{ "fileName", "type" }` only from that `DOC_<Category>`, e.g. `["overview.md"]`.
     McpServerMultipartBody:
       required: true
       description: >-
@@ -4860,8 +5246,17 @@ components:
     ContentAssetResponse:
       description: >-
         Stored API content asset. The concrete media type depends on the stored file extension or whether the content is
-        an external document link.
+        an external document link. An agent's definition files come as `application/json` (Agent Card, JSON
+        OpenAPI/AsyncAPI), `application/x-yaml` (YAML OpenAPI/AsyncAPI) or `text/markdown` (run-it-yourself guide).
       content:
+        text/markdown:
+          schema:
+            type: string
+          example: "# Run it yourself"
+        application/x-yaml:
+          schema:
+            type: string
+          example: "openapi: 3.1.0"
         text/css:
           schema:
             type: string
@@ -5153,6 +5548,12 @@ components:
               total: 1
               limit: 20
               offset: 0
+    PayloadTooLarge:
+      description: An uploaded file or document is larger than the portal accepts.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     McpServerCreateResponse:
       description: Created MCP server metadata payload returned by the service. Always typed `MCP`.
       headers:
@@ -5245,6 +5646,84 @@ components:
               total: 1
               limit: 20
               offset: 0
+    AgentCreateResponse:
+      description: The created agent, in the MCP server shape plus an `agent` object. Always typed `Agent`.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ApiMetadataCreateResponse"
+              - type: object
+                properties:
+                  agent:
+                    $ref: "#/components/schemas/AgentInfo"
+          example:
+            id: invoice-agent
+            name: Invoice agent
+            version: "1.0.0"
+            status: PUBLISHED
+            description: Sorts invoices.
+            type: Agent
+            agentVisibility: VISIBLE
+            labels:
+              - default
+            agent:
+              types:
+                - API
+              interfaces:
+                - type: A2A
+                  endpoints:
+                    productionUrl: https://agents.example.com/invoice
+              provider:
+                organization: Example Corp
+    AgentResponse:
+      description: An agent, in the MCP server shape plus an `agent` object. Always typed `Agent`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AgentResponse"
+          example:
+            id: invoice-agent
+            refId: null
+            name: Invoice agent
+            title: null
+            remotes: []
+            version: "1.0.0"
+            status: PUBLISHED
+            description: Sorts invoices.
+            type: Agent
+            agentVisibility: VISIBLE
+            labels:
+              - default
+            endPoints:
+              productionURL: https://agents.example.com/invoice
+            subscriptionPlans: []
+            agent:
+              types:
+                - API
+              interfaces:
+                - type: A2A
+                  endpoints:
+                    productionUrl: https://agents.example.com/invoice
+              provider:
+                organization: Example Corp
+    AgentListResponse:
+      description: A page of agents, each in the MCP server shape plus an `agent` object.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AgentResponse"
+              count:
+                type: integer
+                description: Number of items returned in this page.
+                example: 1
+              pagination:
+                $ref: "#/components/schemas/Pagination"
     SubscriptionPlanResponse:
       description: Subscription plan DTO.
       content:
@@ -6139,6 +6618,7 @@ components:
             - WS
             - WebSubApi
             - GRAPHQL
+            - Agent
         referenceId:
           type: string
           nullable: true
@@ -6194,6 +6674,55 @@ components:
       type: object
       additionalProperties:
         type: string
+    AgentResponse:
+      description: An agent, in the MCP server shape plus an `agent` object.
+      allOf:
+        - $ref: "#/components/schemas/ApiMetadataResponse"
+        - type: object
+          properties:
+            agent:
+              $ref: "#/components/schemas/AgentInfo"
+    AgentInfo:
+      type: object
+      description: >-
+        The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`).
+        Keys with no value are left out.
+      properties:
+        types:
+          type: array
+          description: How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).
+          items:
+            type: string
+            enum: [API, EVENT, LOCAL]
+        interfaces:
+          type: array
+          description: >-
+            `spec.interfaces`, at most one per type. Read an interface's definition file with
+            `GET /agents/{agentId}/assets?type=AGENT_CARD`, `API_DEFINITION` or `AGENT_EVENT_DEFINITION`.
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [A2A, REST, EVENT]
+            additionalProperties: true
+        skills:
+          type: array
+          items:
+            type: object
+        models:
+          type: array
+          items:
+            type: object
+        provider:
+          type: object
+        agentId:
+          type: string
+          description: The agent's own ID in its identity provider (`spec.agentId`). Shown only.
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
     SubscriptionPlanResponse:
       type: object
       properties:

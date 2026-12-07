@@ -124,6 +124,23 @@ blocks:
         features:
           - features/apiportal/applications/oauth2_keys.feature
 
+  # Agents are opt-in (api-portal-agents.toml). Other runners use the default artifact
+  # types, so this setting has its own block.
+  - name: api-portal-agents
+    parallel: 1
+    components:
+      - name: platform-api
+        db: postgres
+      - name: api-portal
+        db: postgres
+        dependsOn: [platform-api]
+        overlay: tests/framework/core/catalog/overlays/api-portal-agents.toml
+      - name: testbench
+    runners:
+      - name: agents
+        features:
+          - features/apiportal/ai/agents.feature
+
   # Webhook subscribers are organization-wide. Keep their intentionally failing
   # delivery targets isolated from every other API Portal runner.
   - name: api-portal-webhooks

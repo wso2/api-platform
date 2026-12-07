@@ -1,0 +1,17 @@
+apiVersion: api-portal.api-platform.wso2.com/v1alpha1
+kind: Agent
+metadata:
+  name: contract-clause-checker
+spec:
+  types: [API, LOCAL]
+  # Offered two ways: a hosted A2A endpoint (Agent Card in agent-card.json) and a Docker
+  # image (run-locally.md). Name, version, description and skills come from the card.
+  provider: { organization: Example Legal Tech, url: https://legal.example.com }
+  status: PUBLISHED
+  tags: [legal]
+  subscriptionPlans: [Gold]
+
+  interfaces:
+    - type: A2A
+      endpoints:
+        productionUrl: https://gw.example.com/contract-clause-checker

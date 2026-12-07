@@ -40,7 +40,7 @@ const loadAPIApiKeys = async (req, res, next) => {
         }
         // View-scoped: the per-API keys page hangs off a view URL, so it answers 404 for
         // an artifact that view doesn't include (apiDao.getIdInView).
-        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
         if (!apiId) {
             const err = new Error('API not found');
             err.status = 404;

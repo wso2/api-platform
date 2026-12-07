@@ -86,3 +86,12 @@ Feature: The API Portal answers health checks and unknown paths predictably
     And the response header "Content-Type" should contain "text/html"
     And the response body should contain "Page not found"
     And the response body should not contain "stack"
+
+  @APIP-063 @type:negative
+  Scenario: While agents are not enabled, the /agents API answers not found and MCP servers are still served
+    # This block's portal serves the default artifact types, which leave agents out
+    When I send an authenticated API Portal "GET" request to "/mcp-servers" as "publisher"
+    Then the response status code should be 200
+    When I send an authenticated API Portal "GET" request to "/agents" as "publisher"
+    Then the response status code should be 404
+    And the JSON response field "code" should be "RESOURCE_NOT_FOUND"
