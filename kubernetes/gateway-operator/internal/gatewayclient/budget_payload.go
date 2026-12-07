@@ -25,7 +25,7 @@ import (
 
 // BudgetArtifactAPIVersion is the apiVersion of a Budget sent to the gateway-controller.
 // Unlike ManagementArtifactAPIVersion it is not shared with the other kinds.
-const BudgetArtifactAPIVersion = "ai-control-plane.choreolabs.com/v1"
+const BudgetArtifactAPIVersion = "gateway.api-platform.choreolabs.com/v1"
 
 // BudgetPayloadMetadata is the metadata of a Budget sent to the gateway-controller.
 // Unlike the other kinds, a budget's labels are a list of words, not a map.

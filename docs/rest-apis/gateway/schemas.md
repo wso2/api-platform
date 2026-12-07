@@ -3179,7 +3179,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -3219,7 +3219,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 |Property|Value|
 |---|---|
-|apiVersion|ai-control-plane.choreolabs.com/v1|
+|apiVersion|gateway.api-platform.choreolabs.com/v1|
 |kind|Budget|
 
 ## Budget
@@ -3231,7 +3231,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -3282,7 +3282,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 |Property|Value|
 |---|---|
-|apiVersion|ai-control-plane.choreolabs.com/v1|
+|apiVersion|gateway.api-platform.choreolabs.com/v1|
 |kind|Budget|
 
 ## BudgetStatus

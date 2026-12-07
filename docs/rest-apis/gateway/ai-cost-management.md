@@ -26,7 +26,7 @@ Add a budget (a spend limit on LLM traffic) to the Gateway.
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -73,7 +73,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -156,7 +156,7 @@ Required roles: `admin`
   "count": 1,
   "budgets": [
     {
-      "apiVersion": "ai-control-plane.choreolabs.com/v1",
+      "apiVersion": "gateway.api-platform.choreolabs.com/v1",
       "kind": "Budget",
       "metadata": {
         "name": "research-team-monthly"
@@ -256,7 +256,7 @@ Status Code **200**
 
 |Property|Value|
 |---|---|
-|apiVersion|ai-control-plane.choreolabs.com/v1|
+|apiVersion|gateway.api-platform.choreolabs.com/v1|
 |kind|Budget|
 |status|active|
 |status|inactive|
@@ -318,7 +318,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -386,7 +386,7 @@ Update a budget. Only spec.status, spec.limit.amount, spec.limit.action, spec.li
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -434,7 +434,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "ai-control-plane.choreolabs.com/v1",
+  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
