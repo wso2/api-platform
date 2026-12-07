@@ -90,3 +90,31 @@ for (const kind of ['api', 'mcp']) {
         assert.match(html, /data-view-subscription="gold"/);
     });
 }
+
+// A plan the API no longer offers, which the user is still subscribed to (appendSubscriptionPlanDetails adds it
+// as withdrawn): shown to them with View subscription, never offered.
+const silver = { id: 'silver', displayName: 'Silver', deprecated: false, withdrawn: true };
+const silverSub = [{ subscriptionId: 'sub-2', policyName: 'silver', subscriptionPlanName: 'Silver', status: 'ACTIVE' }];
+
+test('pickerPlans and hasOfferedPlans leave a withdrawn plan out', () => {
+    const helpers = Handlebars.helpers;
+    assert.deepEqual(helpers.pickerPlans([free, silver]).map((p) => p.id), ['free']);
+    assert.equal(helpers.hasOfferedPlans([silver]), false);
+});
+
+for (const kind of ['api', 'mcp']) {
+    test(`${kind} page: a subscriber's plan the API no longer offers has its card, marked No longer offered and Subscribed`, () => {
+        const html = render(`${kind}-landing/partials/${kind}-subscription-plans.hbs`, page([free, silver], silverSub));
+        const silverCard = html.slice(html.indexOf('id="subscriptionCard-silver"'), html.indexOf('existing-subs-data'));
+        assert.match(html, /aov-plan-card--subscribed"\s+id="subscriptionCard-silver"/);
+        assert.match(silverCard, />No longer offered</);
+        assert.match(silverCard, /View subscription/);
+        assert.doesNotMatch(silverCard, /Subscribe<\/button>/);
+    });
+
+    test(`${kind} page: Switch plan leaves the withdrawn plan out; View subscription points at it`, () => {
+        const html = render(`${kind}-landing/partials/${kind}-detail-banner.hbs`, page([free, silver], silverSub));
+        assert.deepEqual(pickerPlans(html), ['free']);
+        assert.match(html, /data-view-subscription="silver"/);
+    });
+}

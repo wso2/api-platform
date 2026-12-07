@@ -596,8 +596,9 @@ const updateAPIMetadata = async (req, res) => {
         apiMetadata.endPoints.productionURL = changeEndpoint(apiMetadata.endPoints.productionURL);
         apiMetadata.endPoints.sandboxURL = changeEndpoint(apiMetadata.endPoints.sandboxURL);
         normalizeGraphQLEndpoints(apiMetadata);
-        // The plans the update lists must exist, the ones it removes from the API must have no
-        // subscriptions to it, and a deprecated plan the API doesn't offer yet can't be added.
+        // The plans the update lists must exist, and a deprecated plan the API doesn't offer yet can't be added.
+        // A plan the update removes leaves the API's offer even while it has subscriptions to it: they stay on
+        // it, and only the plans offered now can be subscribed to or moved onto.
         let removedPlans = [];
         if (Array.isArray(apiMetadata.subscriptionPlans)) {
             await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans);
@@ -607,7 +608,6 @@ const updateAPIMetadata = async (req, res) => {
             await refuseDeprecatedPlansAdded(orgId, apiMetadata.subscriptionPlans, offeredHandles);
             const kept = new Set(apiMetadata.subscriptionPlans.map((plan) => plan && plan.id));
             removedPlans = offered.filter((plan) => !kept.has(plan.handle));
-            await refuseSubscribedPlans(orgId, apiId, removedPlans);
         }
         // Paid plans the update newly enables are created with the billing provider before anything
         // is saved: when any part fails, what was created is removed and the update fails.
@@ -617,7 +617,7 @@ const updateAPIMetadata = async (req, res) => {
             version: apiMetadata.version || (existingRecord && existingRecord.version),
         }), apiMetadata.subscriptionPlans);
         // The removed plans' open checkouts are ended before the update is saved, and their paid plans
-        // taken off sale once it is.
+        // taken off sale once it is, except those with subscriptions to the API: their billing still needs them.
         let removedApiPlans = [];
         if (removedPlans.length > 0) {
             const planUuids = removedPlans.map((plan) => plan.uuid);
@@ -673,8 +673,8 @@ const updateAPIMetadata = async (req, res) => {
             if (apiMetadata.subscriptionPlans) {
                 // Fails (400) naming every unknown plan id; a non-array value is rejected here too.
                 const subscriptionPlans = await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans, t);
-                // Checked again with the plans locked: a subscription may have been made since the first check.
-                await refuseSubscribedPlans(orgId, apiId, removedPlans, t);
+                // Counted with the plans locked, so a subscription made since is counted too.
+                removedApiPlans = await withoutSubscriptions(orgId, apiId, removedApiPlans, t);
                 await subscriptionPlanDao.updateApiMapping(subscriptionPlans, apiId, userId, t);
                 await billingApiPlanDao.deleteApiPlans(orgId,
                     removedApiPlans.map((apiPlan) => ({ apiUuid: apiPlan.api_uuid, planUuid: apiPlan.plan_uuid })), t);
@@ -2085,25 +2085,14 @@ async function endOpenCheckouts(orgId, which) {
 }
 
 /**
- * Refuses (409 ERR_PLAN_SUB_EXIST) removing plans from an API while they have subscriptions to it: a plan stays on the
- * API until its subscriptions have ended. The Platform API turns the code into its own publish message.
+ * The API plans (billing) of plans removed from the API that have no subscriptions to it. A removed plan's
+ * subscriptions stay on it, and their billing still reads its API plan, so that one is kept.
  */
-async function refuseSubscribedPlans(orgId, apiId, plans, t) {
-    if (plans.length === 0) return;
-    const counts = await subscriptionPlanDao.countApiSubscriptions(orgId, apiId, plans.map((plan) => plan.uuid), t);
-    const subscribed = plans.filter((plan) => counts.has(plan.uuid)).map((plan) => plan.display_name || plan.handle);
-    if (subscribed.length > 0) {
-        throw new CustomError(409, constants.ERROR_MESSAGE.ERR_PLAN_SUB_EXIST, planSubscribedMessage(subscribed));
-    }
-}
-
-/** The refusal for removing plans (by name) from an API while they have subscriptions to it. */
-function planSubscribedMessage(names) {
-    if (names.length === 1) {
-        return `The plan ${names[0]} has subscriptions to this API, so it can't be removed from the API until they have ended.`;
-    }
-    return `The plans ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} have subscriptions to this API, `
-        + 'so they can\'t be removed from the API until those subscriptions have ended.';
+async function withoutSubscriptions(orgId, apiId, apiPlans, t) {
+    if (apiPlans.length === 0) return apiPlans;
+    const counts = await subscriptionPlanDao.countApiSubscriptions(orgId, apiId,
+        apiPlans.map((apiPlan) => apiPlan.plan_uuid), t);
+    return apiPlans.filter((apiPlan) => !counts.has(apiPlan.plan_uuid));
 }
 
 /**

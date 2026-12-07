@@ -399,7 +399,6 @@ module.exports = {
         ERR_SUB_EXIST: "ERR_SUB_EXIST",
         ERR_KEY_EXIST: "ERR_KEY_EXIST",
         ERR_BILLING_CATALOG: "ERR_BILLING_CATALOG",
-        ERR_PLAN_SUB_EXIST: "ERR_PLAN_SUB_EXIST",
         ERR_WORKFLOW_EXIST: "ERR_WORKFLOW_EXIST",
         UNAUTHORIZED_ORG: "You are not authorized to access this organization",
         UNAUTHORIZED_API: "You are not authorized to access this API",

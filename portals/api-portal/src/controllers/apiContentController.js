@@ -256,9 +256,9 @@ const loadAPIContent = async (req, res, next) => {
             
             // Load subscriptions for APIs with subscription plans
             let subscriptions = [];
-            // A subscription to a plan the API still offers, deprecated or not, is shown through the plan's card.
-            const hasPlans = (metaData.subscriptionPlans || []).length > 0;
-            if (req.user && hasPlans) {
+            // A subscription is shown through its plan's card: one the API offers, deprecated or not, or one the
+            // API no longer offers (appendSubscriptionPlanDetails adds it), so it is read even when none is offered.
+            if (req.user) {
                 try {
                     const createdBy = req.user && util.resolveActor(req);
                     const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });

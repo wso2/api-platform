@@ -1447,6 +1447,27 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, 
             });
         }
     }
+    // A plan the user is subscribed to that the API no longer offers: the subscription stays on it, so its
+    // card is shown to them (withdrawn), but it can't be picked again.
+    const listed = new Set((subscriptionPlans || []).map((plan) => plan && plan.id));
+    for (const planId of new Set(subscribedPlanIds)) {
+        if (!planId || listed.has(planId)) continue;
+        const planRow = await subscriptionPlanDao.getByName(orgId, planId);
+        if (!planRow) continue;
+        const subscriptionPlan = new subscriptionPlanDTO(planRow);
+        enrichedPlans.push({
+            id: subscriptionPlan.id,
+            displayName: subscriptionPlan.displayName,
+            description: subscriptionPlan.description,
+            limits: planConditions.displayLimits(subscriptionPlan.conditions),
+            limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+            conditions: subscriptionPlan.conditions,
+            paid: subscriptionPlan.paid,
+            pricing: subscriptionPlan.pricing,
+            deprecated: subscriptionPlanDao.isDeprecated(planRow),
+            withdrawn: true,
+        });
+    }
     return enrichedPlans;
 }
 

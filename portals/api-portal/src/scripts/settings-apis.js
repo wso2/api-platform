@@ -46,7 +46,7 @@
   var wizardIsMcp = false;
   var wizardEditType = null;
 
-  /* The reason a refusal gives. A coded refusal, such as ERR_BILLING_CATALOG, ERR_PLAN_SUB_EXIST or ERR_SUB_EXIST,
+  /* The reason a refusal gives. A coded refusal, such as ERR_BILLING_CATALOG or ERR_SUB_EXIST,
      carries only its code as the message, and its reason as the first error. */
   function reasonOf(err, fallback) {
     var first = err && err.errors && err.errors[0];

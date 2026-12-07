@@ -367,7 +367,7 @@ const calls = {
         .run('o'.repeat(50), ${JSON.stringify(ORG)}, offered.portal_id);
     out.oldLongRenamed = await call(plans.putSubscriptionPlans, as({ body: { id: 'o'.repeat(50), displayName: 'Old long renamed' } }));
 
-    // --- a plan stays on an API while it has subscriptions to it ---
+    // --- a plan leaves an API even while it has subscriptions to it; they stay on it ---
     await call(plans.putSubscriptionPlans, as({ body: [{ id: 'kept', displayName: 'Kept' }, { id: 'subscribed', displayName: 'Subscribed' }] }));
     await settled();
     const planUuid = (handle) => db.prepare('SELECT uuid FROM subscription_plans WHERE handle = ?').get(handle).uuid;
@@ -384,10 +384,8 @@ const calls = {
         subscriptionPlans: handles.map((id) => ({ id })) }) } }));
     const offeredOnSubApi = () => db.prepare("SELECT sp.handle FROM api_subscription_plan_mappings m JOIN subscription_plans sp ON sp.uuid = m.plan_uuid WHERE m.api_uuid = 'api-sub' ORDER BY sp.handle").all().map((r) => r.handle);
     out.subscribedTakenOff = await offerOnly(['kept']);
-    out.offeredAfterRefusal = offeredOnSubApi();
-    db.prepare("DELETE FROM subscriptions WHERE uuid = 'sub-1'").run();
-    out.endedTakenOff = await offerOnly(['kept']);
-    out.offeredAfterEnd = offeredOnSubApi();
+    out.offeredAfterRemoval = offeredOnSubApi();
+    out.subscriptionAfterRemoval = db.prepare("SELECT sp.handle FROM subscriptions s JOIN subscription_plans sp ON sp.uuid = s.plan_uuid WHERE s.uuid = 'sub-1'").get();
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
@@ -859,15 +857,11 @@ test('a new plan\'s id cannot be only dots, which URL clients drop; a dot inside
     assert.equal(r.dottedHandle.status, 201, JSON.stringify(r.dottedHandle));
 });
 
-test('a plan is not removed from an API while it has subscriptions to it; once they have ended it is', () => {
+test('a plan is removed from an API while it has subscriptions to it, and they stay on it', () => {
     const r = results();
-    assert.equal(r.subscribedTakenOff.status, 409, JSON.stringify(r.subscribedTakenOff));
-    assert.equal(r.subscribedTakenOff.body.message, 'ERR_PLAN_SUB_EXIST', JSON.stringify(r.subscribedTakenOff.body));
-    assert.equal(r.subscribedTakenOff.body.errors[0].message,
-        'The plan Subscribed has subscriptions to this API, so it can\'t be removed from the API until they have ended.');
-    assert.deepEqual(r.offeredAfterRefusal, ['kept', 'subscribed'], 'nothing changed');
-    assert.equal(r.endedTakenOff.status, 200, JSON.stringify(r.endedTakenOff));
-    assert.deepEqual(r.offeredAfterEnd, ['kept']);
+    assert.equal(r.subscribedTakenOff.status, 200, JSON.stringify(r.subscribedTakenOff));
+    assert.deepEqual(r.offeredAfterRemoval, ['kept']);
+    assert.deepEqual(r.subscriptionAfterRemoval, { handle: 'subscribed' });
 });
 
 test('meter events carry the full meter, and the delete only its handle', () => {
