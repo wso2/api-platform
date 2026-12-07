@@ -485,3 +485,43 @@ func TestLookupBackend_ReadsATemplatedBackendsHostRule(t *testing.T) {
 		t.Fatalf("a plain Backend never carries a host rule: %+v", info)
 	}
 }
+
+// AllowsHost applies the check the policy engine registers, so a policy decides as the engine
+// does. A Backend without a host rule allows every host; one with a rule allows none until a
+// check is registered.
+func TestBackendInfo_AllowsHostAppliesTheRegisteredCheck(t *testing.T) {
+	previous := backendHostCheck.Load()
+	t.Cleanup(func() { backendHostCheck.Store(previous) })
+
+	rule := &BackendHostRule{Mode: "deny", Hostnames: []string{`api-admin\.example\.com`}}
+	restricted := BackendInfo{Name: "env-router", HostRule: rule}
+	open := BackendInfo{Name: "env-router"}
+
+	SetBackendHostCheck(nil)
+	if !open.AllowsHost("api-dev.example.com") {
+		t.Fatal("a Backend without a host rule must allow every host")
+	}
+	if restricted.AllowsHost("api-dev.example.com") {
+		t.Fatal("a host rule without a registered check must allow no host")
+	}
+
+	var gotRule *BackendHostRule
+	var gotAuthority string
+	SetBackendHostCheck(func(r *BackendHostRule, authority string) bool {
+		gotRule, gotAuthority = r, authority
+		return authority != "api-admin.example.com:8443"
+	})
+	if !restricted.AllowsHost("api-dev.example.com:8443") {
+		t.Fatal("AllowsHost must return the registered check's answer")
+	}
+	if gotRule != rule || gotAuthority != "api-dev.example.com:8443" {
+		t.Fatalf("the check got (%v, %q), want the Backend's rule and the authority as given", gotRule, gotAuthority)
+	}
+	if restricted.AllowsHost("api-admin.example.com:8443") {
+		t.Fatal("AllowsHost must return the registered check's refusal")
+	}
+	gotRule = nil
+	if !open.AllowsHost("api-admin.example.com:8443") || gotRule != nil {
+		t.Fatal("a Backend without a host rule must not consult the check")
+	}
+}
