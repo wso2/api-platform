@@ -379,7 +379,7 @@ func TestStartup_ResolvesExistingEncryptedSecretThroughVault(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	const handle = "amp-test-credential-1"
+	const handle = "platform-test-credential-1"
 	const original = "value-before-upgrade"
 	require.NoError(t, secrets.NewSecretsService(db, encryptionManager, logger).UpsertFromPlatform(handle, "Test credential", original))
 	existing, err := db.GetSecret(handle)
@@ -387,7 +387,7 @@ func TestStartup_ResolvesExistingEncryptedSecretThroughVault(t *testing.T) {
 
 	artifact := storedRestAPI("vault-api", "", nil)
 	rest := artifact.Configuration.(api.RestAPI)
-	upstream := `http://backend/{{ secret "amp-test-credential-1" }}`
+	upstream := `http://backend/{{ secret "platform-test-credential-1" }}`
 	rest.Spec.Upstream.Main.Url = &upstream
 	artifact.Configuration, artifact.SourceConfiguration = rest, rest
 	artifact.DisplayName, artifact.Version = "Vault API", "v1.0.0"
