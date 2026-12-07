@@ -1000,6 +1000,11 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	if err := page.Locator("#mcpUnsubConfirmBtn").Click(); err != nil {
 		return err
 	}
+	// The page reloads once the subscription is deleted. Its row is what shows the deletion: the
+	// plan's Subscribe button is there either way, since a user may hold several subscriptions.
+	if err := u.expect.Locator(subscriptionListRow(page, subscription)).ToHaveCount(0); err != nil {
+		return fmt.Errorf("the subscription should be removed: %w", err)
+	}
 	if err := u.expect.Locator(paidSubscribeButton(page, planID)).ToBeVisible(); err != nil {
 		return fmt.Errorf("the plan should be offered again: %w", err)
 	}
