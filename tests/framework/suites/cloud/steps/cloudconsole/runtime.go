@@ -116,6 +116,10 @@ func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value
 // timeoutTolerance is how much sooner than the timeout an answer may arrive and still count as one.
 const timeoutTolerance = 0.05
 
+// timeoutOverhead is how much later than the timeout an answer may arrive: the client's round trip
+// through the cloud edge to the gateway and back.
+const timeoutOverhead = 3 * time.Second
+
 // sendUntilTimedOut sends a data-plane request until the gateway answers with the status after at
 // least the given number of seconds, less timeoutTolerance: a timeout the gateway waited out, not an
 // immediate refusal.
@@ -123,10 +127,18 @@ func (s *Steps) sendUntilTimedOut(ctx context.Context, method, target string, se
 	if seconds <= 0 {
 		return fmt.Errorf("a timeout must be a positive number of seconds, got %d", seconds)
 	}
-	floor := time.Duration(float64(seconds) * (1 - timeoutTolerance) * float64(time.Second))
+	floor, ceiling := timeoutWindow(seconds)
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
-		return response.StatusCode == want && response.Elapsed >= floor
+		return response.StatusCode == want && response.Elapsed >= floor && response.Elapsed <= ceiling
 	}, fmt.Sprintf("to time out after %ds with status %d", seconds, want))
+}
+
+// timeoutWindow is how long a timeout of the given seconds may take to be answered: no sooner than
+// the timeout less timeoutTolerance, and no later than the timeout plus timeoutOverhead for the
+// request's own round trip, so a timeout that doubled does not pass.
+func timeoutWindow(seconds int) (floor, ceiling time.Duration) {
+	timeout := time.Duration(seconds) * time.Second
+	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + timeoutOverhead
 }
 
 // jsonBodyOfSize returns a JSON object of exactly size bytes.

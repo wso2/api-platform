@@ -390,7 +390,11 @@ Feature: APIP cloud route and path matching
     And I find an active APIP gateway
     When I create a synthetic REST API in the APIP test project with:
       | operations | [{"name":"get","request":{"method":"GET","path":"/"}}] |
-    And I request a deployment of the synthetic REST API with:
+    # The route answers through a reachable backend first, so only the unreachable backend makes it time out.
+    And I deploy the synthetic REST API to the active gateway
+    Then the synthetic REST API deployment should become DEPLOYED
+    And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/" until status 200
+    When I request a deployment of the synthetic REST API with:
       | environment | ${CTX:cloudGatewayEnvironment}                  |
       | gatewayId   | ${CTX:cloudGatewayID}                           |
       | parameters  | {"productionEndpoint":"http://192.0.2.1:8080"} |
