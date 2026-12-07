@@ -20,9 +20,9 @@
 
 
 (function () {
-  /* ── a plan's name and description are one line; the full text shows on hover only when cut ── */
+  /* ── a plan's name, description and handle are one line; the full text shows on hover only when cut ── */
   document.addEventListener('mouseover', function(e) {
-    var el = e.target.closest && e.target.closest('.cfg-plan-name, .cfg-plan-desc');
+    var el = e.target.closest && e.target.closest('.cfg-plan-name, .cfg-plan-desc, .cfg-plans-table .cfg-name-chip');
     if (!el) return;
     if (el.scrollWidth > el.clientWidth) el.title = el.textContent.trim();
     else el.removeAttribute('title');

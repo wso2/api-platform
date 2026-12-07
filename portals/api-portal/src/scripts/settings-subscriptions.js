@@ -131,19 +131,20 @@
   });
 
   /*
-   * The plan filter as a menu that shows about ten plans and scrolls, with a box to filter them: a
-   * native select lists every plan of the organization at once, deprecated ones included. The select
-   * stays (hidden) and keeps the value; choosing a plan sets it and sends its change event.
+   * The filters as menus in the settings' own style, alike: a native select draws the browser's menu,
+   * and for plans lists every plan of the organization at once. A menu shows about ten options and
+   * scrolls; the plan one has a box to filter them (`noun`). The select stays (hidden) and keeps the
+   * value; choosing an option sets it and sends its change event.
    */
-  (function planPicker(select) {
+  function filterPicker(select, noun) {
     var combo = document.createElement('div');
-    combo.className = 'cfg-subs-plan-combo';
+    combo.className = 'cfg-subs-filter-combo';
     var trigger = document.createElement('button');
     trigger.type = 'button';
-    trigger.className = 'form-select cfg-subs-filter cfg-subs-plan-trigger';
+    trigger.className = 'form-select cfg-subs-filter cfg-subs-filter-trigger';
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', select.getAttribute('aria-label') || 'Filter by plan');
+    trigger.setAttribute('aria-label', select.getAttribute('aria-label') || 'Filter');
     var menu = document.createElement('div');
     menu.className = 'cfg-view-combo-menu';
     menu.hidden = true;
@@ -155,20 +156,21 @@
     var filter = document.createElement('input');
     filter.type = 'text';
     filter.className = 'cfg-view-combo-input';
-    filter.placeholder = 'Filter plans…';
-    filter.setAttribute('aria-label', 'Filter plans');
+    filter.placeholder = 'Filter ' + noun + '…';
+    filter.setAttribute('aria-label', 'Filter ' + noun);
     filter.autocomplete = 'off';
     searchRow.append(icon, filter);
     var list = document.createElement('div');
     list.className = 'cfg-view-combo-list';
     list.setAttribute('role', 'listbox');
-    list.id = 'cfg-subs-plan-listbox';
+    list.id = select.id + '-listbox';
     trigger.setAttribute('aria-controls', list.id);
     var empty = document.createElement('div');
     empty.className = 'cfg-view-combo-empty';
-    empty.textContent = 'No plans match';
+    empty.textContent = 'No ' + noun + ' match';
     empty.hidden = true;
-    menu.append(searchRow, list, empty);
+    if (noun) menu.append(searchRow, list, empty);
+    else menu.append(list);
 
     var options = Array.prototype.map.call(select.options, function (o) {
       var item = document.createElement('div');
@@ -198,7 +200,7 @@
     function visible() { return options.filter(function (o) { return !o.item.hidden; }); }
     function applyFilter() {
       var q = filter.value.trim().toLowerCase();
-      // "All plans" stays, so a filter can always be cleared.
+      // The first option ("All …") stays, so a filter can always be cleared.
       options.forEach(function (o) { o.item.hidden = q !== '' && o.value !== '' && o.label.toLowerCase().indexOf(q) === -1; });
       empty.hidden = visible().length > 1 || q === '';
     }
@@ -207,9 +209,10 @@
       trigger.setAttribute('aria-expanded', 'true');
       filter.value = '';
       applyFilter();
-      filter.focus();
       var chosen = list.querySelector('.selected');
       if (chosen) chosen.scrollIntoView({ block: 'nearest' });
+      if (noun) filter.focus();
+      else if (chosen) chosen.focus();
     }
     function close(focusTrigger) {
       if (menu.hidden) return;
@@ -259,7 +262,10 @@
     select.parentNode.insertBefore(combo, select);
     combo.append(trigger, menu, select);
     sync();
-  })(planSel);
+  }
+  filterPicker(typeSel);
+  filterPicker(planSel, 'plans');
+  filterPicker(statusSel);
 
   /* ── REST calls: the same endpoints a subscriber uses ── */
   function subUrl(id, suffix) {

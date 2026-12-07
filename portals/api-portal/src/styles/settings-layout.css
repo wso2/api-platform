@@ -3246,18 +3246,20 @@
 .cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
 .cfg-subs-type { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
 .cfg-subs-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.875rem; }
-/* Plan filter (settings-subscriptions.js): about ten plans, then the list scrolls. */
-.cfg-subs-plan-combo { position: relative; }
-.cfg-subs-plan-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
-.cfg-subs-plan-combo .cfg-view-combo-menu { left: 0; right: auto; width: max(100%, 320px); }
-.cfg-subs-plan-combo .cfg-view-combo-list { max-height: 356px; }
-.cfg-subs-plan-combo .cfg-view-combo-option[hidden] { display: none; }
+/* Filters (settings-subscriptions.js): one menu style for all; about ten options, then the list scrolls. */
+.cfg-subs-filter-combo { position: relative; }
+.cfg-subs-filter-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
+.cfg-subs-filter-combo .cfg-view-combo-menu { left: 0; right: auto; width: max(100%, 240px); }
+.cfg-subs-filter-combo .cfg-view-combo-list { max-height: 356px; }
+.cfg-subs-filter-combo .cfg-view-combo-option[hidden] { display: none; }
 .cfg-subs-table td:nth-child(6) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
 .cfg-subs-table .cfg-row-actions { flex-wrap: nowrap; }
+/* The Actions header sits over the right-aligned row buttons. */
+.cfg-subs-table thead th:last-child, .cfg-plans-table thead th:last-child { text-align: right; }
 .cfg-subs-table .cfg-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width: 720px) {
   .cfg-subs-controls .cfg-revenue-search,
   .cfg-subs-controls .cfg-revenue-search .form-control,
   .cfg-subs-controls .form-select.cfg-subs-filter,
-  .cfg-subs-controls .cfg-subs-plan-combo { width: 100%; max-width: none; }
+  .cfg-subs-controls .cfg-subs-filter-combo { width: 100%; max-width: none; }
 }
