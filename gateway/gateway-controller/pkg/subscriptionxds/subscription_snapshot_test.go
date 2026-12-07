@@ -25,6 +25,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +60,11 @@ func (m *MockStorage) GetGatewayOriginArtifactsForSync() ([]*models.StoredConfig
 
 // UpdateCPSyncStatus implements [storage.Storage].
 func (m *MockStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
+	return nil
+}
+
+// UpdateCPSyncStatusIfUnchanged implements [storage.Storage].
+func (m *MockStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) error {
 	return nil
 }
 
