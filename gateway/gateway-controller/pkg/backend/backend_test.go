@@ -400,7 +400,7 @@ func TestService_DeleteIsRefusedWhileADeployedAPINamesTheBackendAsItsFixedTarget
 	var inUse *InUseError
 	require.True(t, errors.As(err, &inUse), "got %v", err)
 	require.Len(t, inUse.References, 1, "expression-mode use cannot be guarded and does not block")
-	assert.Equal(t, Reference{APIHandle: "orders-v1.0", FieldPath: "spec.operations[0].policies[0].params.targetUpstream"}, inUse.References[0])
+	assert.Equal(t, Reference{Kind: models.KindRestApi, APIHandle: "orders-v1.0", FieldPath: "spec.operations[0].policies[0].params.targetUpstream"}, inUse.References[0])
 	assert.Contains(t, inUse.Error(), "orders-v1.0")
 
 	_, ok := f.store.Get("tenant-a")
@@ -433,9 +433,76 @@ func TestService_DeleteIsRefusedWhileADeployedAPIsUpstreamIsTheBackend(t *testin
 	var inUse *InUseError
 	require.True(t, errors.As(err, &inUse), "got %v", err)
 	assert.ElementsMatch(t, []Reference{
-		{APIHandle: "orders-v1.0", FieldPath: "spec.upstream.main.ref"},
-		{APIHandle: "catalog-v1.0", FieldPath: "spec.upstream.sandbox.ref"},
+		{Kind: models.KindRestApi, APIHandle: "orders-v1.0", FieldPath: "spec.upstream.main.ref"},
+		{Kind: models.KindRestApi, APIHandle: "catalog-v1.0", FieldPath: "spec.upstream.sandbox.ref"},
 	}, inUse.References, "billing-v1.0 routes to its own upstream definition of that name")
+}
+
+// An MCP proxy and an LLM proxy are deployed as REST APIs and route to a Backend the same way, so
+// they hold it as firmly as a RestApi does. Their references name the kind; the REST API's field
+// paths are not theirs, so none is given.
+func TestService_DeleteIsRefusedWhileAnAPIDeployedAsARestAPINamesTheBackend(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	fixed := map[string]interface{}{"targetUpstream": "tenant-a"}
+	mcp := restAPIWithPolicies("weather-mcp", []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &fixed}}, nil)
+	mcp.Kind = models.KindMcp
+	llm := restAPIWithPolicies("assistant-proxy", nil, nil)
+	llm.Kind = models.KindLlmProxy
+	cfg := llm.Configuration.(api.RestAPI)
+	cfg.Spec.Upstream.Main = api.Upstream{Ref: api.Ptr("tenant-a")}
+	llm.Configuration = cfg
+	f.deployed = []*models.StoredConfig{mcp, llm}
+
+	_, err = f.svc.Delete("tenant-a", "corr-6")
+	var inUse *InUseError
+	require.True(t, errors.As(err, &inUse), "got %v", err)
+	assert.ElementsMatch(t, []Reference{
+		{Kind: models.KindMcp, APIHandle: "weather-mcp"},
+		{Kind: models.KindLlmProxy, APIHandle: "assistant-proxy"},
+	}, inUse.References)
+	assert.Contains(t, inUse.Error(), "weather-mcp (Mcp)")
+	assert.Contains(t, inUse.Error(), "assistant-proxy (LlmProxy)")
+}
+
+// The guard reads every kind deployed as a REST API, each in that form: a kind stored in its own
+// form is converted on a copy, so the store keeps its own configuration, and one that can't be
+// converted refuses the check rather than letting the delete through.
+func TestDeployedRestAPIsFrom_ReadsEveryKindDeployedAsARestAPI(t *testing.T) {
+	store := storage.NewConfigStore()
+	rest := restAPIWithPolicies("orders-api", nil, nil)
+	rest.DisplayName, rest.Version = "orders-api", "v1.0"
+	require.NoError(t, store.Add(rest))
+	mcp := &models.StoredConfig{
+		UUID: "weather-mcp", Handle: "weather-mcp", Kind: models.KindMcp, DisplayName: "weather-mcp", Version: "v1.0",
+		DesiredState: models.StateDeployed, SourceConfiguration: api.MCPProxyConfiguration{},
+	}
+	require.NoError(t, store.Add(mcp))
+
+	var hydrated []string
+	hydrate := func(c *models.StoredConfig) error {
+		hydrated = append(hydrated, c.Kind+"/"+c.Handle)
+		c.Configuration = api.RestAPI{}
+		return nil
+	}
+	got, err := DeployedRestAPIsFrom(nil, store, hydrate)()
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, []string{"Mcp/weather-mcp"}, hydrated, "a RestApi is already in that form")
+	for _, c := range got {
+		_, ok := c.Configuration.(api.RestAPI)
+		assert.True(t, ok, "%s is read as a REST API", c.Handle)
+	}
+	stored, err := store.Get(mcp.UUID)
+	require.NoError(t, err)
+	assert.Nil(t, stored.Configuration, "the store's own configuration is not changed")
+
+	_, err = DeployedRestAPIsFrom(nil, store, func(*models.StoredConfig) error { return errors.New("no template") })()
+	assert.ErrorContains(t, err, "weather-mcp")
+	_, err = DeployedRestAPIsFrom(nil, store, nil)()
+	assert.Error(t, err, "without a way to convert it, the check can't run")
 }
 
 func TestService_DeleteIsAllowedWhenTheAPIsOwnUpstreamDefinitionHasTheName(t *testing.T) {
@@ -571,11 +638,11 @@ func TestDeployedRestAPIsFrom_ReadsTheDatabaseWhenThereIsOne(t *testing.T) {
 	store := storage.NewConfigStore()
 	require.NoError(t, store.Add(stale))
 
-	withDB, err := DeployedRestAPIsFrom(db, store)()
+	withDB, err := DeployedRestAPIsFrom(db, store, nil)()
 	require.NoError(t, err)
 	assert.Empty(t, withDB, "a deleted API still in memory must not block the delete")
 
-	storeOnly, err := DeployedRestAPIsFrom(nil, store)()
+	storeOnly, err := DeployedRestAPIsFrom(nil, store, nil)()
 	require.NoError(t, err)
 	require.Len(t, storeOnly, 1)
 	assert.Equal(t, "deleted-api", storeOnly[0].Handle)

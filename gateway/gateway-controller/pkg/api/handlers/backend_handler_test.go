@@ -177,3 +177,58 @@ func TestBackendHandlers_OversizedBodyIs413(t *testing.T) {
 	s.GetBackendById(w, backendRequest(http.MethodGet, "/backends/tenant-a", ""), "tenant-a")
 	assert.Equal(t, http.StatusNotFound, w.Code, "nothing was stored")
 }
+
+// A certificate delete is refused once, with every reference: the deployed APIs' and the global
+// Backends' together, so removing everything the 409 lists is enough to delete it.
+func TestMergeCertificateConflict_ListsAPIAndBackendReferencesTogether(t *testing.T) {
+	field := func(path, msg string) api.ValidationError {
+		return api.ValidationError{Field: stringPtr(path), Message: stringPtr(msg)}
+	}
+	apiErrs := []api.ValidationError{field("spec.upstreamDefinitions[0].tls.trustedCAs[0]", "referenced by API 'orders'")}
+	apiConflict := api.ErrorResponse{
+		Status:  "error",
+		Message: "certificate 'billing-ca' is named by 1 deployed API" + certificateReferencesSuffix,
+		Errors:  &apiErrs,
+	}
+	backendErrs := []api.ValidationError{field("spec.tls.trustedCAs[0]", "referenced by global backend 'billing-eu'")}
+
+	t.Run("neither", func(t *testing.T) {
+		_, _, blocked := mergeCertificateConflict("billing-ca", api.ErrorResponse{}, false, nil, nil)
+		assert.False(t, blocked)
+	})
+	t.Run("deployed APIs only", func(t *testing.T) {
+		resp, status, blocked := mergeCertificateConflict("billing-ca", apiConflict, true, nil, nil)
+		require.True(t, blocked)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, apiConflict, resp)
+	})
+	t.Run("global Backends only", func(t *testing.T) {
+		resp, status, blocked := mergeCertificateConflict("billing-ca", api.ErrorResponse{}, false, []string{"billing-eu"}, backendErrs)
+		require.True(t, blocked)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, "certificate 'billing-ca' is named by global backends: billing-eu; remove those references first", resp.Message)
+		assert.Equal(t, backendErrs, *resp.Errors)
+	})
+	t.Run("both", func(t *testing.T) {
+		resp, status, blocked := mergeCertificateConflict("billing-ca", apiConflict, true, []string{"billing-eu"}, backendErrs)
+		require.True(t, blocked)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, "certificate 'billing-ca' is named by 1 deployed API and global backends: billing-eu; remove those references first", resp.Message)
+		require.NotNil(t, resp.Errors)
+		assert.Equal(t, append(append([]api.ValidationError(nil), apiErrs...), backendErrs...), *resp.Errors)
+	})
+}
+
+// A deployed-API check that failed is answered as it is: the Backends are not read, and the
+// delete is not allowed.
+func TestCertificateDeleteConflict_PassesAFailedAPICheckThrough(t *testing.T) {
+	s := newBackendTestServer(t)
+	failed := api.ErrorResponse{Status: "error", Message: "Failed to verify certificate references"}
+	resp, status, blocked := s.certificateDeleteConflict("billing-ca", false, failed, http.StatusInternalServerError, true)
+	require.True(t, blocked)
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Equal(t, failed, resp)
+
+	_, _, blocked = s.certificateDeleteConflict("billing-ca", false, api.ErrorResponse{}, 0, false)
+	assert.False(t, blocked, "no API and no Backend names the certificate")
+}

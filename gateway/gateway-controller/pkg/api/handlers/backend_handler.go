@@ -180,10 +180,14 @@ func (s *APIServer) writeBackendServiceError(w http.ResponseWriter, log *slog.Lo
 	case errors.As(err, &inUse):
 		errs := make([]api.ValidationError, 0, len(inUse.References))
 		for _, ref := range inUse.References {
-			errs = append(errs, api.ValidationError{
-				Field:   stringPtr(ref.FieldPath),
-				Message: stringPtr(fmt.Sprintf("referenced by API '%s'", ref.APIHandle)),
-			})
+			e := api.ValidationError{Message: stringPtr(fmt.Sprintf("referenced by API '%s'", ref.APIHandle))}
+			if ref.Kind != "" && ref.Kind != models.KindRestApi {
+				e.Message = stringPtr(fmt.Sprintf("referenced by %s '%s'", ref.Kind, ref.APIHandle))
+			}
+			if ref.FieldPath != "" {
+				e.Field = stringPtr(ref.FieldPath)
+			}
+			errs = append(errs, e)
 		}
 		writeBackendError(w, http.StatusConflict, inUse.Error(), &errs)
 	case errors.Is(err, backend.ErrNotFound):
@@ -240,20 +244,71 @@ func (s *APIServer) backendResponseWithWarnings(log *slog.Logger, stored *models
 	return resp
 }
 
-// checkBackendCertificateReferences refuses a certificate delete while a global Backend names
-// the certificate in its tls block: as its identity when identity is true, else in trustedCAs.
-// Every revision the gateway still serves counts, not only the stored one: a revision kept after
-// a failed snapshot update still loads its certificates.
-func (s *APIServer) checkBackendCertificateReferences(certName string, identity bool) (api.ErrorResponse, int, bool) {
-	if s.backendService == nil {
+// certificateReferencesSuffix ends every message refusing a certificate delete.
+const certificateReferencesSuffix = "; remove those references first"
+
+// certificateDeleteConflict adds the global Backends that name the certificate in their tls
+// block (as their identity when identity is true, else in trustedCAs) to the answer of the
+// deployed-API check (apiResp, apiStatus, apiBlocked), so one 409 lists every reference. A
+// failed check is answered as it is.
+func (s *APIServer) certificateDeleteConflict(certName string, identity bool,
+	apiResp api.ErrorResponse, apiStatus int, apiBlocked bool) (api.ErrorResponse, int, bool) {
+	if apiBlocked && apiStatus != http.StatusConflict {
+		return apiResp, apiStatus, true
+	}
+	var names []string
+	var errs []api.ValidationError
+	if s.backendService != nil {
+		var err error
+		if names, errs, err = s.backendCertificateReferences(certName, identity); err != nil {
+			s.logger.Error("Failed to read global backends for certificate referential-integrity check",
+				slog.String("certificate", certName), slog.Any("error", err))
+			return api.ErrorResponse{Status: "error", Message: "Failed to verify certificate references"},
+				http.StatusInternalServerError, true
+		}
+	}
+	return mergeCertificateConflict(certName, apiResp, apiBlocked, names, errs)
+}
+
+// mergeCertificateConflict answers a certificate delete from the deployed-API check's 409, if
+// it refused, and the global Backends that name the certificate, with their field paths.
+func mergeCertificateConflict(certName string, apiResp api.ErrorResponse, apiBlocked bool,
+	backendNames []string, backendErrs []api.ValidationError) (api.ErrorResponse, int, bool) {
+	if len(backendNames) == 0 {
+		if apiBlocked {
+			return apiResp, http.StatusConflict, true
+		}
 		return api.ErrorResponse{}, 0, false
 	}
+	backends := "global backends: " + strings.Join(backendNames, ", ")
+	if !apiBlocked {
+		errs := append([]api.ValidationError(nil), backendErrs...)
+		return api.ErrorResponse{
+			Status:  "error",
+			Message: fmt.Sprintf("certificate '%s' is named by %s%s", certName, backends, certificateReferencesSuffix),
+			Errors:  &errs,
+		}, http.StatusConflict, true
+	}
+	var errs []api.ValidationError
+	if apiResp.Errors != nil {
+		errs = append(errs, *apiResp.Errors...)
+	}
+	errs = append(errs, backendErrs...)
+	return api.ErrorResponse{
+		Status:  "error",
+		Message: strings.TrimSuffix(apiResp.Message, certificateReferencesSuffix) + " and " + backends + certificateReferencesSuffix,
+		Errors:  &errs,
+	}, http.StatusConflict, true
+}
+
+// backendCertificateReferences lists the global Backends whose tls block names the certificate:
+// as their identity when identity is true, else in trustedCAs. Every revision the gateway still
+// serves counts, not only the stored one: a revision kept after a failed snapshot update still
+// loads its certificates.
+func (s *APIServer) backendCertificateReferences(certName string, identity bool) ([]string, []api.ValidationError, error) {
 	backends, err := s.backendService.RevisionsInService()
 	if err != nil {
-		s.logger.Error("Failed to read global backends for certificate referential-integrity check",
-			slog.String("certificate", certName), slog.Any("error", err))
-		return api.ErrorResponse{Status: "error", Message: "Failed to verify certificate references"},
-			http.StatusInternalServerError, true
+		return nil, nil, err
 	}
 	var errs []api.ValidationError
 	var names []string
@@ -276,10 +331,5 @@ func (s *APIServer) checkBackendCertificateReferences(certName string, identity 
 			Message: stringPtr(fmt.Sprintf("referenced by global backend '%s'", e.GetHandle())),
 		})
 	}
-	if len(errs) == 0 {
-		return api.ErrorResponse{}, 0, false
-	}
-	message := fmt.Sprintf("certificate '%s' is named by global backends: %s; remove those references first",
-		certName, strings.Join(names, ", "))
-	return api.ErrorResponse{Status: "error", Message: message, Errors: &errs}, http.StatusConflict, true
+	return names, errs, nil
 }

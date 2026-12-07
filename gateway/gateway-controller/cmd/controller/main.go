@@ -840,11 +840,19 @@ func main() {
 		backendValidator := config.NewBackendValidator(upstreamTLSValidator).WithTrustBundleCheck(func() bool {
 			return len(certStore.GetCombinedCertificates()) > 0
 		})
+		// The delete guard reads MCP proxies and LLM artifacts in the REST API form they are
+		// deployed as, by the conversions startup hydration applies.
+		hydrateRestAPI := func(c *models.StoredConfig) error {
+			if c.Kind == models.KindMcp {
+				return utils.HydrateStoredMCPConfig(c, policyVersionResolver)
+			}
+			return utils.HydrateLLMConfig(c, configStore, db, &cfg.Router, policyDefinitions)
+		}
 		backendService = backend.NewService(backend.ServiceConfig{
 			DB:                backendDB,
 			Validator:         backendValidator,
 			PolicyDefinitions: policyDefinitions,
-			DeployedRestAPIs:  backend.DeployedRestAPIsFrom(db, configStore),
+			DeployedRestAPIs:  backend.DeployedRestAPIsFrom(db, configStore, hydrateRestAPI),
 			Syncer:            backendSyncer,
 			Events:            eventHubInstance,
 			GatewayID:         gatewayID,
