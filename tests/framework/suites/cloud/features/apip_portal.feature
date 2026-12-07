@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud
 Feature: APIP cloud managed API Portal and consumer sign-in
@@ -168,6 +168,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | a handle                                  |
 
   # apim-saas: Update and RotateSharedKey return the records 404 unmapped, so the platform answers 500 instead of 404.
+  # https://github.com/wso2-enterprise/apim-saas/issues/3750
   @known-issue
   @ID_APIP_PORTAL_040 @layer:cloud-owned
   Scenario Outline: Changing a portal that does not exist returns not found
@@ -182,6 +183,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | rotate the key of |
 
   # apim-saas: the key-hash PATCH to secret-manager-api is sent as application/json, not application/merge-patch+json, and gets 415.
+  # https://github.com/wso2-enterprise/apim-saas/issues/3749
   @known-issue
   @TC_APIP_PORTAL_005 @ID_APIP_PORTAL_014 @layer:cloud-owned
   Scenario: After the shared key is rotated the control plane still publishes to the portal
