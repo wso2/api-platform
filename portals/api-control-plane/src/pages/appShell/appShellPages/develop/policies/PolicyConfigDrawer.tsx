@@ -16,7 +16,7 @@
  * under the License.
  */
 
-import { Box, Chip, CircularProgress, Drawer, IconButton, Typography } from '@wso2/oxygen-ui';
+import { Box, Button, Chip, CircularProgress, Drawer, IconButton, Typography } from '@wso2/oxygen-ui';
 import { ChevronLeft, SlidersHorizontal, X } from '@wso2/oxygen-ui-icons-react';
 import { useMemo } from 'react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
@@ -239,9 +239,40 @@ export function PolicyConfigDrawer({
               <CircularProgress size={24} />
             </Box>
           ) : !hasParams ? (
-            <Typography color="text.secondary" sx={{ p: 3 }} variant="body2">
-              <FormattedMessage {...messages.noParameters} />
-            </Typography>
+            // Nothing to fill in, but the policy is still attached (or saved) from here.
+            <Box sx={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0 }}>
+              <Typography color="text.secondary" sx={{ flex: 1, p: 3 }} variant="body2">
+                <FormattedMessage {...messages.noParameters} />
+              </Typography>
+              <Box
+                sx={{
+                  borderColor: 'divider',
+                  borderTop: '1px solid',
+                  display: 'flex',
+                  gap: 1,
+                  justifyContent: 'flex-end',
+                  px: 3,
+                  py: 2,
+                }}
+              >
+                <Button
+                  color="secondary"
+                  data-testid="policy-param-cancel"
+                  onClick={onBack ?? onClose}
+                  variant="outlined"
+                >
+                  {intl.formatMessage(onBack ? messages.back : messages.cancel)}
+                </Button>
+                <Button
+                  color="primary"
+                  data-testid="policy-param-submit"
+                  onClick={() => confirm({})}
+                  variant="contained"
+                >
+                  {intl.formatMessage(mode === 'edit' ? messages.savePolicy : messages.attachPolicy)}
+                </Button>
+              </Box>
+            </Box>
           ) : (
             <PolicyParameterEditor
               cancelLabel={intl.formatMessage(onBack ? messages.back : messages.cancel)}
