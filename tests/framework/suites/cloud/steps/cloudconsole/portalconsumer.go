@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -112,8 +114,27 @@ func (s *Steps) registerPortalConsumerSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer's (applications|subscriptions|API keys|API keys for the synthetic REST API|API keys of the synthetic application|OAuth2 keys|OAuth2 keys of the synthetic application) on the managed API Portal should (include|not include) the (synthetic application|synthetic subscription|API key|OAuth2 keys)(?: as (ACTIVE|REVOKED))?$`, s.assertConsumerListing)
 }
 
+// csrfMode is the CSRF header a session write sends: the session's own token, none, or a token no
+// portal session issued.
+type csrfMode int
+
+const (
+	csrfSession csrfMode = iota
+	csrfNone
+	csrfForged
+)
+
+// forgedCSRFToken is a CSRF token no portal session issued.
+const forgedCSRFToken = "forged-csrf-token-0123456789abcdef"
+
 // apiRequest calls the portal's REST API with the browser's session.
 func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, body any) (*httpx.Response, error) {
+	return b.apiRequestCSRF(ctx, method, path, body, csrfSession)
+}
+
+// apiRequestCSRF is apiRequest with the CSRF header csrf chooses. A write still needs a session
+// with a CSRF token of its own, so a refusal can only come from the header.
+func (b *portalBrowser) apiRequestCSRF(ctx context.Context, method, path string, body any, csrf csrfMode) (*httpx.Response, error) {
 	target, err := b.portal.Parse(portalAPIBasePath + path)
 	if err != nil {
 		return nil, fmt.Errorf("the portal API path %q does not parse: %w", path, err)
@@ -127,7 +148,12 @@ func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, bod
 		if token == "" {
 			return nil, errNoConsumerSession
 		}
-		headers[portalCSRFHeader] = token
+		switch csrf {
+		case csrfSession:
+			headers[portalCSRFHeader] = token
+		case csrfForged:
+			headers[portalCSRFHeader] = forgedCSRFToken
+		}
 	}
 	var raw []byte
 	if body != nil {

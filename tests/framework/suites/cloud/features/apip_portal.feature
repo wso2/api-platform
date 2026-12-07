@@ -4669,6 +4669,55 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 200
     And the portal answer should contain "/api/${CTX:restId}/docs/specification"
 
+  # The cloud counterpart of on-premises APIP-031's session and CSRF checks. A managed portal signs
+  # its users in through its identity provider, so the password login checks do not apply here; a
+  # refused sign-in and signing out are covered by the portal's own sign-in scenarios.
+  @ID_APIP_PORTAL_114 @layer:inherited @type:security
+  Scenario: A portal session cookie is protected and replaced at sign-in, and a session write without a valid CSRF token is refused
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # The session cookie is HttpOnly, Secure and scoped to the portal, and is replaced at sign-in
+    Then the consumer's portal session cookie "connect.sid" should be HttpOnly, Secure and scoped to "/api-portal", and replaced at sign-in
+    # A session write with no CSRF token is refused and stores nothing
+    Given I generate a portal handle stored as "labelId"
+    And the portal resource "/labels/${CTX:labelId}" is registered for cleanup
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with no CSRF token with:
+      | id          | ${CTX:labelId} |
+      | displayName | CSRF Label     |
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | CSRF token missing or invalid |
+    When the portal administrator sends a "GET" request to "/labels/${CTX:labelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:labelId} |
+      | displayName | CSRF Label     |
+    Then the cloud API response status code should be 201
+    # A session write with an invalid CSRF token is refused and stores nothing
+    Given I generate a portal handle stored as "forgedLabelId"
+    And the portal resource "/labels/${CTX:forgedLabelId}" is registered for cleanup
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with an invalid CSRF token with:
+      | id          | ${CTX:forgedLabelId} |
+      | displayName | CSRF Label           |
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | CSRF token missing or invalid |
+    When the portal administrator sends a "GET" request to "/labels/${CTX:forgedLabelId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator sends a "POST" request to "/labels" on the managed API Portal with:
+      | id          | ${CTX:forgedLabelId} |
+      | displayName | CSRF Label           |
+    Then the cloud API response status code should be 201
+    # The consumer's own session writes are refused the same way
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with no CSRF token with:
+      | displayName | CSRF Application     |
+      | description | Refused without CSRF |
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | CSRF token missing or invalid |
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of
