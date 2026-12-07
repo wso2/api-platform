@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -584,6 +586,16 @@ func (s *Steps) signUpConsumer(ctx context.Context) error {
 	return nil
 }
 
+// signInRunnerConsumer signs the runner's consumer in, signing one up first when the runner has
+// none yet, so a scenario selected without the sign-up scenario still has its consumer. Cleanup
+// signs in with signInConsumer instead, so it never creates a user.
+func (s *Steps) signInRunnerConsumer(ctx context.Context) error {
+	if _, _, err := consumerCredentials(ctx); err != nil {
+		return s.signUpConsumer(ctx)
+	}
+	return s.signInConsumer(ctx)
+}
+
 // signInConsumer signs the runner's consumer in with its username and password.
 func (s *Steps) signInConsumer(ctx context.Context) error {
 	username, password, err := consumerCredentials(ctx)
@@ -796,7 +808,7 @@ func (s *Steps) registerPortalSignInSteps(sc stepRegistrar) {
 	sc.Step(`^I open the sign-in page of the managed API Portal as a new visitor$`, s.openSignInAsVisitor)
 	sc.Step(`^the visitor should be sent to the portal's identity provider to sign in$`, s.assertSentToIdentityProvider)
 	sc.Step(`^I sign up on the managed API Portal as a new consumer$`, s.signUpConsumer)
-	sc.Step(`^I sign in to the managed API Portal as the consumer$`, s.signInConsumer)
+	sc.Step(`^I sign in to the managed API Portal as the consumer$`, s.signInRunnerConsumer)
 	sc.Step(`^I try to sign in to the managed API Portal as the consumer with a wrong password$`, s.trySignInWithWrongPassword)
 	sc.Step(`^the identity provider should refuse the sign-in$`, s.assertSignInRefused)
 	sc.Step(`^the consumer should be signed in to the managed API Portal$`, s.assertConsumerSignedIn)

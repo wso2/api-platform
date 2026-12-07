@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -30,6 +31,7 @@ import (
 
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
 const (
@@ -42,6 +44,9 @@ const (
 	// name that never resolves, so a call to it fails upstream.
 	portalAPIPublicEndpoint = "https://backend.example.invalid"
 	portalAPISandboxDefault = "https://sandbox.example.invalid"
+	// keyPortalAPIProductionURL is the production endpoint of the portal API a scenario created on
+	// the testbench backend.
+	keyPortalAPIProductionURL = "portalAPIProductionURL"
 
 	portalRESTDefinition = `{"openapi":"3.0.3","info":{"title":"Fixture API","version":"1.0.0"},` +
 		`"paths":{"/ping":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
@@ -51,18 +56,36 @@ const (
 // itself, beside the APIs the platform publishes to it.
 func (s *Steps) registerPortalAPISteps(sc stepRegistrar) {
 	sc.Step(`^the portal administrator creates the portal API "([^"]*)" with definition "([^"]*)"(?: and sandbox endpoint "([^"]*)")? on the managed API Portal$`,
-		s.createPortalAPI)
+		func(ctx context.Context, id, definition, sandbox string) error {
+			return s.createPortalAPI(ctx, id, definition, sandbox, portalAPIPublicEndpoint)
+		})
+	sc.Step(`^the portal administrator creates the portal API "([^"]*)" with definition "([^"]*)", the testbench backend as its production endpoint and sandbox endpoint "([^"]*)" on the managed API Portal$`,
+		s.createPortalAPIOnTestbench)
 	sc.Step(`^the (portal administrator|consumer) (POST|PUT)s API content "([^"]*)" for the portal API "([^"]*)" on the managed API Portal$`,
 		s.uploadPortalAPIContent)
 	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal with header "([^"]*)" set to "([^"]*)"$`,
 		s.consumerRequestsFromPortalWithHeader)
 }
 
+// createPortalAPIOnTestbench creates a portal API whose production endpoint is the testbench
+// backend, which answers any path with the request it received, and keeps that endpoint as
+// keyPortalAPIProductionURL for a call through the portal to name.
+func (s *Steps) createPortalAPIOnTestbench(ctx context.Context, id, definition, sandbox string) error {
+	backend, err := testbenchURL(backendEnv, defaultBackend)
+	if err != nil {
+		return err
+	}
+	if err := tcontext.Set(ctx, keyPortalAPIProductionURL, backend); err != nil {
+		return err
+	}
+	return s.createPortalAPI(ctx, id, definition, sandbox, backend)
+}
+
 // createPortalAPI creates a REST API on the portal as the portal administrator, with the id and
-// name given, the named definition and the given sandbox endpoint, and publishes the answer, which
-// may be a refusal. The id is the scenario's, so the API is registered for cleanup before the call
-// and dropped again when the portal refuses it.
-func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox string) error {
+// name given, the named definition and the given production and sandbox endpoints, and publishes
+// the answer, which may be a refusal. The id is the scenario's, so the API is registered for
+// cleanup before the call and dropped again when the portal refuses it.
+func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox, production string) error {
 	id, err := expandCloudValue(ctx, id)
 	if err != nil {
 		return err
@@ -83,7 +106,7 @@ func (s *Steps) createPortalAPI(ctx context.Context, id, definition, sandbox str
 	}
 	metadata, err := json.Marshal(map[string]any{
 		"id": id, "name": id, "version": "v1.0", "type": "REST", "status": "PUBLISHED",
-		"endPoints": map[string]string{"productionURL": portalAPIPublicEndpoint, "sandboxURL": sandbox},
+		"endPoints": map[string]string{"productionURL": production, "sandboxURL": sandbox},
 	})
 	if err != nil {
 		return err

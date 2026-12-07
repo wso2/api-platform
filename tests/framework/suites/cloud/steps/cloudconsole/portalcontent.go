@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -31,11 +32,11 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
-// Content fixture bytes, the on-premises suite's (suites/it apiportal). contentIconPNG is the
-// default icon; contentAlternateIconPNG differs from it so a replacement can be told apart.
+// Content fixture bytes. contentIconPNG is the default icon and contentAlternateIconPNG a second
+// valid 1x1 PNG of another colour, so a replacement can be told apart.
 const (
-	contentIconPNG          = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
-	contentAlternateIconPNG = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001aabbccdd0000000049454e44ae426082"
+	contentIconPNG          = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63103209fb0f000294019c1d5b465f0000000049454e44ae426082"
+	contentAlternateIconPNG = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63587df6fd7f0007f50367b936ebf30000000049454e44ae426082"
 	contentLandingPage      = "<section>API Portal content</section>"
 	contentHowToDoc         = "# Setup guide\n\nCall the ping operation with your subscription token.\n"
 	contentOverviewDoc      = "# Overview\n\nThis API answers ping requests.\n"
