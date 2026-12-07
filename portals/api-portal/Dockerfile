@@ -31,6 +31,10 @@ FROM node:24-alpine
 
 ARG ENABLE_COVERAGE=false
 
+# Bring the base image's Alpine packages up to date, so fixes released after
+# node:24-alpine was built are in the image.
+RUN apk upgrade --no-cache
+
 # Set the working directory inside the container
 WORKDIR /app
 
