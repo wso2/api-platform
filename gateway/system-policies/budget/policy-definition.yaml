@@ -1,4 +1,4 @@
-name: apip_sys_budget
+name: choreolabs_apip_sys_budget
 version: v1.0.0
 description: |
   Enforces budgets: spend limits on LLM traffic. Placed by the gateway controller, never by

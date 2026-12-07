@@ -290,8 +290,8 @@ const (
 	// route, after authentication and just before the policy that prices the
 	// response, the way llm-cost-based-ratelimit sits. An LLM proxy call reaches its
 	// provider's route over the internal loopback, so it is counted there, once. The
-	// "apip_sys_" prefix keeps it out of the control-plane manifest (pkg/controlplane/client.go).
-	BUDGET_SYSTEM_POLICY_NAME    = "apip_sys_budget"
+	// "choreolabs_apip_sys_" prefix keeps it out of the control-plane manifest (pkg/controlplane/client.go).
+	BUDGET_SYSTEM_POLICY_NAME    = "choreolabs_apip_sys_budget"
 	BUDGET_SYSTEM_POLICY_VERSION = "v1"
 
 	// BudgetAdmittedHeader carries an LLM proxy route's stamp to the provider route it

@@ -6507,9 +6507,9 @@ components:
         apiVersion:
           type: string
           description: Budget specification version
-          example: ai-control-plane.choreolabs.com/v1
+          example: gateway.api-platform.choreolabs.com/v1
           enum:
-            - ai-control-plane.choreolabs.com/v1
+            - gateway.api-platform.choreolabs.com/v1
         kind:
           type: string
           description: Budget kind
@@ -6521,7 +6521,7 @@ components:
         spec:
           $ref: '#/components/schemas/BudgetSpec'
       example:
-        apiVersion: ai-control-plane.choreolabs.com/v1
+        apiVersion: gateway.api-platform.choreolabs.com/v1
         kind: Budget
         metadata:
           name: research-team-monthly
@@ -6549,9 +6549,9 @@ components:
         apiVersion:
           type: string
           description: Budget specification version
-          example: ai-control-plane.choreolabs.com/v1
+          example: gateway.api-platform.choreolabs.com/v1
           enum:
-            - ai-control-plane.choreolabs.com/v1
+            - gateway.api-platform.choreolabs.com/v1
         kind:
           type: string
           description: Budget kind
