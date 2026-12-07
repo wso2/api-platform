@@ -1,0 +1,182 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package utils
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+)
+
+// APIMHTTPError is returned when APIM answers a sync call with a non-success status.
+type APIMHTTPError struct {
+	Operation  string
+	StatusCode int
+	Body       string
+}
+
+func (e *APIMHTTPError) Error() string {
+	return fmt.Sprintf("%s returned status %d: %s", e.Operation, e.StatusCode, e.Body)
+}
+
+func newAPIMHTTPError(operation string, statusCode int, body []byte) *APIMHTTPError {
+	return &APIMHTTPError{Operation: operation, StatusCode: statusCode, Body: string(body)}
+}
+
+// LocalExportError marks a failure found while building the export, before any APIM
+// call. The same manifest produces the same failure every time, so it is permanent.
+type LocalExportError struct {
+	Err error
+}
+
+func (e *LocalExportError) Error() string { return e.Err.Error() }
+func (e *LocalExportError) Unwrap() error { return e.Err }
+
+// PermanentSyncError marks a sync failure decided locally that retrying cannot clear until
+// the API is changed (a second version change while the previous version is not undeployed yet).
+type PermanentSyncError struct {
+	Err error
+}
+
+func (e *PermanentSyncError) Error() string { return e.Err.Error() }
+func (e *PermanentSyncError) Unwrap() error { return e.Err }
+
+// IsPermanentAPIMError reports whether retrying cannot help until the API itself is
+// changed: APIM answered 400, 409 or 422, the export failed locally, or the sync itself rejected the change. Everything else
+// (401, 403, 404, 408, 429, 5xx, network and token errors) may clear by itself and is
+// treated as transient.
+func IsPermanentAPIMError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var local *LocalExportError
+	if errors.As(err, &local) {
+		return true
+	}
+	var permanent *PermanentSyncError
+	if errors.As(err, &permanent) {
+		return true
+	}
+	var httpErr *APIMHTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.StatusCode {
+		case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
+			return true
+		}
+	}
+	return false
+}
+
+// IsAPIMStatus reports whether err is an APIM response with the given status code.
+func IsAPIMStatus(err error, statusCode int) bool {
+	var httpErr *APIMHTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == statusCode
+}
+
+// APIMAPIInfo is the part of an APIM API record the sync needs.
+type APIMAPIInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// apimRequest sends one authenticated request and returns the status and bounded body.
+func apimRequest(apimConfig APIMConfig, httpClient *http.Client, method, url, operation string) (int, []byte, error) {
+	tokenService := NewAPIMTokenService(apimConfig, httpClient)
+	token, err := tokenService.getAccessToken()
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to get access token: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), effectiveAPIMTimeout(apimConfig.Timeout))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to create %s request: %w", operation, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to send %s request: %w", operation, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to read %s response: %w", operation, err)
+	}
+	return resp.StatusCode, respBody, nil
+}
+
+// FetchAPIInfoFromAPIM reads an API record from APIM. The sync uses its version to
+// detect a version change; any failure (404 included) is returned as an error and the
+// caller decides what it means.
+func FetchAPIInfoFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID string, logger *slog.Logger) (*APIMAPIInfo, error) {
+	url := fmt.Sprintf(apimScheme+"%s"+apimAPIInfoPath, apimConfig.Host, apiID)
+	logger.Info("Fetching API info from APIM", slog.String("api_id", apiID))
+
+	status, body, err := apimRequest(apimConfig, httpClient, http.MethodGet, url, "api info")
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, newAPIMHTTPError("api info endpoint", status, body)
+	}
+	var info APIMAPIInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		return nil, fmt.Errorf("failed to parse api info response: %w", err)
+	}
+	return &info, nil
+}
+
+// ExportedNameAndVersion returns the API name and version exactly as the export sends them to APIM.
+func ExportedNameAndVersion(api *models.StoredConfig) (string, string, error) {
+	return extractAPIMetadata(api.Configuration)
+}
+
+// ValidateExportable checks, without calling APIM, that the API can be exported: a
+// name, a version and an upstream URL. Failures are *LocalExportError (permanent).
+func ValidateExportable(api *models.StoredConfig) error {
+	if api == nil {
+		return &LocalExportError{Err: fmt.Errorf("API configuration is missing")}
+	}
+	name, version, err := extractAPIMetadata(api.Configuration)
+	if err != nil {
+		return &LocalExportError{Err: fmt.Errorf("failed to extract API metadata: %w", err)}
+	}
+	if strings.TrimSpace(name) == "" {
+		return &LocalExportError{Err: fmt.Errorf("API name cannot be empty")}
+	}
+	if strings.TrimSpace(version) == "" {
+		return &LocalExportError{Err: fmt.Errorf("API version cannot be empty")}
+	}
+	if extractUpstreamURL(api.Configuration) == "" {
+		return &LocalExportError{Err: fmt.Errorf("no upstream URL configured for endpoint")}
+	}
+	return nil
+}
