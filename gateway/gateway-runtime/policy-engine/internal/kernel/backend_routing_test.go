@@ -1064,6 +1064,30 @@ func publishTemplatedWithHostRule(t *testing.T, name, urlTemplate, mode string, 
 	t.Cleanup(func() { lookupBackend = previous })
 }
 
+// A policy asks BackendInfo.AllowsHost before it names a templated Backend, and gets the engine's
+// own answer: the netguard rule, host:port accepted, and a rule the access control refuses
+// refusing every host (a plain regular expression would let "" through as a deny rule).
+func TestBackendRouting_APolicyChecksAHostAsTheEngineDoes(t *testing.T) {
+	cases := []struct {
+		mode, hostname, authority string
+		allowed                   bool
+	}{
+		{"deny", `api-admin\.example\.com`, "api-dev.example.com:8443", true},
+		{"deny", `api-admin\.example\.com`, "api-admin.example.com:8443", false},
+		{"deny", `api-admin\.example\.com`, "API-ADMIN.example.com", false},
+		{"allow", `api-(dev|prod)\.example\.com`, "api-prod.example.com", true},
+		{"allow", `api-(dev|prod)\.example\.com`, "api-qa.example.com", false},
+		{"deny", "", "api-dev.example.com", false},
+	}
+	for _, c := range cases {
+		publishTemplatedWithHostRule(t, "env-router", "https://api-{env}.example.com", c.mode, c.hostname)
+		backend, found := lookupBackend("env-router")
+		require.True(t, found)
+		assert.Equal(t, c.allowed, backend.AllowsHost(c.authority), "%s %q, host %s", c.mode, c.hostname, c.authority)
+		assert.Equal(t, templatedHostAllowed(backend.HostRule, c.authority), backend.AllowsHost(c.authority))
+	}
+}
+
 // The key chooses the host, so each expanded host passes the access control's hostname rule
 // before the request is routed: a deny rule refuses a host it matches, an allow rule refuses
 // every host it doesn't, and a refused host fails closed without ever being resolved.
