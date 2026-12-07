@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -566,10 +567,12 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlR
 	assert.False(t, ok, "a refused artifact must not get a policy chain")
 }
 
-func TestLoadStartupRuntimeConfigs_ExpiredStartupBudgetDefersExternalSecret(t *testing.T) {
+func TestLoadStartupRuntimeConfigs_ZeroBudgetSkipsExternalSecretIO(t *testing.T) {
 	runtimeStore := storage.NewRuntimeConfigStore()
 	logger := newDiscardLogger()
+	var requests atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		_, _ = w.Write([]byte(`{"data":{"data":{"value":"example"}}}`))
 	}))
 	t.Cleanup(backend.Close)
@@ -577,7 +580,7 @@ func TestLoadStartupRuntimeConfigs_ExpiredStartupBudgetDefersExternalSecret(t *t
 	require.NoError(t, os.WriteFile(tokenFile, []byte("test-token"), 0o600))
 	adapter, err := openbao.New(openbao.Config{Name: "bao", Address: backend.URL, TokenFile: tokenFile}, logger)
 	require.NoError(t, err)
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 	defer cancel()
 	secretResolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, map[string]vault.Adapter{"bao": adapter}, logger)}
 	configs := []*models.StoredConfig{
@@ -594,11 +597,67 @@ func TestLoadStartupRuntimeConfigs_ExpiredStartupBudgetDefersExternalSecret(t *t
 
 	require.NoError(t, err)
 	require.Len(t, deferred, 1)
+	assert.Zero(t, requests.Load(), "zero startup wait sends no OpenBao request")
 	assert.Equal(t, "rest-1", deferred[0].UUID)
 	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "needs-bao"))
 	assert.False(t, ok, "the deferred artifact is not loaded unresolved")
 	_, ok = runtimeStore.Get(storage.Key(models.KindLlmProvider, "provider-a"))
 	assert.True(t, ok, "unrelated artifacts keep loading")
+}
+
+func TestStartupSecretResolver_CancelsInFlightExternalRead(t *testing.T) {
+	logger := newDiscardLogger()
+	requestStarted := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requestStarted)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(backend.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("test-token"), 0o600))
+	adapter, err := openbao.New(openbao.Config{Name: "bao", Address: backend.URL, TokenFile: tokenFile}, logger)
+	require.NoError(t, err)
+	startup, stop := context.WithCancel(context.Background())
+	defer stop()
+	ctx, cancel := context.WithTimeout(startup, time.Minute)
+	defer cancel()
+	resolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, map[string]vault.Adapter{"bao": adapter}, logger)}
+	result := make(chan error, 1)
+	go func() {
+		_, err := resolver.Resolve("kv://bao/backend")
+		result <- err
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(time.Second):
+		t.Fatal("OpenBao request did not start")
+	}
+	stop()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, vault.ErrUnavailable)
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not cancel the OpenBao request")
+	}
+}
+
+func TestLoadStartupRuntimeConfigs_HoldsBackUnknownResolver(t *testing.T) {
+	logger := newDiscardLogger()
+	resolver := vault.New(nil, nil, logger)
+	runtimeStore := storage.NewRuntimeConfigStore()
+	unavailable := deferredRestAPI("removed", "removed", "kv://removed/key")
+	healthy := &models.StoredConfig{UUID: "healthy", Kind: models.KindRestApi, Handle: "healthy"}
+	var heldBack []string
+	deferred, err := loadStartupRuntimeConfigs([]*models.StoredConfig{unavailable, healthy}, runtimeStore, resolver,
+		&fakeRuntimeTransformer{}, &config.RouterConfig{}, false, false, nil,
+		func(cfg *models.StoredConfig) { heldBack = append(heldBack, cfg.UUID) }, logger)
+	require.NoError(t, err)
+	assert.Empty(t, deferred)
+	assert.Equal(t, []string{unavailable.UUID}, heldBack)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, healthy.Handle))
+	assert.True(t, ok)
 }
 
 func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T) {

@@ -36,6 +36,8 @@ var (
 	ErrNotFound = errors.New("secret not found")
 	// ErrAccessDenied means the store refused the gateway's identity.
 	ErrAccessDenied = errors.New("access to secret denied")
+	// ErrResolverNotConfigured means the artifact names an unknown external resolver.
+	ErrResolverNotConfigured = errors.New("secret resolver not configured")
 	// ErrUnavailable means the store could not be reached or answered with a
 	// server-side failure. The same read may succeed later, so callers retry
 	// instead of treating the artifact as invalid.
@@ -103,7 +105,7 @@ func (v *Router) Get(ctx context.Context, reference string) (string, error) {
 
 	adapter, ok := v.resolvers[ref.Resolver]
 	if !ok {
-		return "", fmt.Errorf("secret resolver %q is not configured on this gateway", ref.Resolver)
+		return "", fmt.Errorf("%w: %q is not configured on this gateway", ErrResolverNotConfigured, ref.Resolver)
 	}
 	value, err := adapter.Get(ctx, ref)
 	if err != nil {

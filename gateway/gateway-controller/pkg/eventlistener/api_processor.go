@@ -88,7 +88,7 @@ func (l *EventListener) handleAPICreateOrUpdate(event eventhub.Event) {
 
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
 	// storedConfig.Configuration is set to the resolved version; SourceConfiguration stays unrendered.
-	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
 			return
@@ -198,17 +198,18 @@ func (l *EventListener) handleAPIDelete(event eventhub.Event) {
 		}
 	}
 
-	if existingConfig != nil && l.apiKeyXDSManager != nil {
-		apiName, apiVersion := extractAPINameVersion(existingConfig)
-		if apiName != "" {
-			if err := l.apiKeyXDSManager.RemoveAPIKeysByAPI(entityID, apiName, apiVersion, event.EventID); err != nil {
-				l.logger.Warn("Failed to remove API keys from policy engine after API deletion",
-					slog.String("api_id", entityID),
-					slog.String("api_name", apiName),
-					slog.String("api_version", apiVersion),
-					slog.String("event_id", event.EventID),
-					slog.Any("error", err))
-			}
+	if l.apiKeyXDSManager != nil {
+		var apiName, apiVersion string
+		if existingConfig != nil {
+			apiName, apiVersion = extractAPINameVersion(existingConfig)
+		}
+		if err := l.apiKeyXDSManager.RemoveAPIKeysByAPI(entityID, apiName, apiVersion, event.EventID); err != nil {
+			l.logger.Warn("Failed to remove API keys from policy engine after API deletion",
+				slog.String("api_id", entityID),
+				slog.String("api_name", apiName),
+				slog.String("api_version", apiVersion),
+				slog.String("event_id", event.EventID),
+				slog.Any("error", err))
 		}
 	}
 

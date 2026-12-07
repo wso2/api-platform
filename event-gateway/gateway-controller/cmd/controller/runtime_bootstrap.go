@@ -124,6 +124,9 @@ type startupSecretResolver struct {
 }
 
 func (r startupSecretResolver) Resolve(reference string) (string, error) {
+	if vault.IsExternalRef(reference) && r.ctx.Err() != nil {
+		return "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
+	}
 	return r.vault.Get(r.ctx, reference)
 }
 
@@ -162,9 +165,10 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 				}
 				var secretErr *funcs.SecretError
 				if onHeldBack != nil && errors.As(err, &secretErr) && vault.IsExternalRef(secretErr.Key) &&
-					(errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrAccessDenied)) {
+					(errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrAccessDenied) ||
+						errors.Is(err, vault.ErrResolverNotConfigured)) {
 					if log != nil {
-						log.Warn("An external secret is missing or denied; holding back the artifact",
+						log.Warn("An external secret is missing or unreadable; holding back the artifact",
 							slog.String("api_id", apiConfig.UUID), slog.Any("error", err))
 					}
 					onHeldBack(apiConfig)
@@ -258,6 +262,7 @@ const (
 // recovers. Mirrors the core gateway-controller's wait.
 type deferredStartupWait struct {
 	wait  time.Duration
+	stop  <-chan struct{}
 	log   *slog.Logger
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
@@ -287,7 +292,11 @@ func (w *deferredStartupWait) run(deferred []*models.StoredConfig) ([]*models.St
 			}
 			return deferred, nil
 		}
-		<-w.after(min(interval, remaining))
+		select {
+		case <-w.stop:
+			return deferred, context.Canceled
+		case <-w.after(min(interval, remaining)):
+		}
 		interval = min(interval*2, deferredRetryMax)
 		still, err := w.retry(deferred)
 		if err != nil {

@@ -63,14 +63,14 @@ spec:
               [controller.vault.resolvers.auth]
               token_file = "/var/run/secrets/openbao/token"
 
-            Helm: supply the full gateway config through gateway.config_toml and
+            Helm: supply only the vault TOML fragment through gateway.config_toml and
             mount the token file in the controller.
           detail: >-
             Local handles continue to use the encrypted database. External values
             are read at render time and only the reference is stored. Use a
             reachable active or forwarding endpoint because the gateway refuses
-            redirects. The operator can set startup_wait to zero to skip waiting
-            for recovery before publishing the initial configuration.
+            redirects. Set startup_wait to zero to defer external secret reads
+            until after startup.
         - keys:
             - key: controller.server.network_security.access_control.mode
               type: string

@@ -19,10 +19,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -111,8 +113,8 @@ func TestLoadRuntimeConfigs_OtherRenderErrorsStillFailStartup(t *testing.T) {
 	}
 }
 
-func TestLoadRuntimeConfigs_HoldsBackMissingOrDeniedExternalSecret(t *testing.T) {
-	for _, secretErr := range []error{vault.ErrNotFound, vault.ErrAccessDenied} {
+func TestLoadRuntimeConfigs_HoldsBackMissingOrUnreadableExternalSecret(t *testing.T) {
+	for _, secretErr := range []error{vault.ErrNotFound, vault.ErrAccessDenied, vault.ErrResolverNotConfigured} {
 		t.Run(secretErr.Error(), func(t *testing.T) {
 			configs := []*models.StoredConfig{
 				{
@@ -151,5 +153,17 @@ func TestLoadRuntimeConfigs_LocalMissingSecretRemainsAnError(t *testing.T) {
 		nil, false, nil, nil, func(*models.StoredConfig) { t.Fatal("only external references are held back") })
 	if !errors.Is(err, vault.ErrNotFound) {
 		t.Fatalf("got %v, want missing local secret error", err)
+	}
+}
+
+func TestStartupSecretResolver_DefersExternalReadsAtZeroWait(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	// The resolver is deliberately missing. Zero wait should defer the read
+	// without entering the vault or classifying it as a missing resolver.
+	resolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, nil, nil)}
+	_, err := resolver.Resolve("kv://bao/backend")
+	if !errors.Is(err, vault.ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want a deferred external read", err)
 	}
 }

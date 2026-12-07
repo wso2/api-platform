@@ -82,7 +82,7 @@ func TestValidators_AcceptUndeployedSecretUpstreamURL(t *testing.T) {
 	}
 
 	for kind, k := range kinds {
-		for _, tmpl := range []string{`{{ secret "kv://bao/backend" }}`, `https://{{ secret "kv://bao/host" }}/v1`} {
+		for _, tmpl := range []string{`{{ secret "kv://bao/backend" }}`, `https://{{ secret "kv://bao/host" }}/v1`, `https://backend.example.com:{{ secret "kv://bao/port" }}/v1`} {
 			t.Run(kind+"/"+tmpl, func(t *testing.T) {
 				// Positive control: the fixture itself is valid.
 				if errs := k.validate(k.build("https://backend.example.com")); len(errs) != 0 {

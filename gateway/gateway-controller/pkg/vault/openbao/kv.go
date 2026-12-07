@@ -137,7 +137,7 @@ func New(cfg Config, logger *slog.Logger) (*KV, error) {
 		namespace: namespace,
 		timeout:   timeout,
 		client:    client,
-		auth:      tokenFileAuth{path: tokenFile},
+		auth:      tokenFileAuth{readToken: func() (string, error) { return readCredentialFile(tokenFile) }},
 		logger:    logger,
 	}
 
