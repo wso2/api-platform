@@ -294,18 +294,20 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	}
 	// The last body written is the one the client receives, so it alone is judged. A body an
 	// earlier action wrote was overwritten and lends the failure nothing.
-	var authored policy.ResponseAction
-	for _, r := range results {
+	var last *executor.ResponsePolicyResult
+	for i := range results {
+		r := &results[i]
 		if r.Skipped || r.Error != nil {
 			continue // the translator applies neither
 		}
 		if faultformat.AuthoredBody(r.Action) != nil {
-			authored = r.Action
+			last = r
 		}
 	}
-	if authored == nil {
+	if last == nil {
 		return
 	}
+	authored := last.Action
 	// An encoded body is kept as written, described or not: replacing it would leave its
 	// Content-Encoding describing bytes that are gone.
 	if actionEncoded(authored) {
@@ -320,20 +322,26 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	}
 	// On an OpenAI route the body is reshaped instead. The fault entries have already run, so it
 	// only fills gaps in any re-description of theirs.
-	//
+	fault, ok := ec.openAIPolicyBodyFault(actionBody(authored))
+	if !ok {
+		ec.faultBodyAuthored = true
+		return
+	}
+	// A body lends details only to its own policy's failure. When the phase credits the failure
+	// to a different policy that described it, that description is rendered on its own, so the
+	// envelope and the attribution the fault entries and analytics saw stay one account.
+	if ec.faultDeclared != nil && last.PolicyName != ec.faultPolicyName {
+		return
+	}
 	// On a router failure nothing is declared yet, and the body carries no code or type. The
 	// router's own description fills those, or the envelope would lose them.
-	if fault, ok := ec.openAIPolicyBodyFault(actionBody(authored)); ok {
-		if router := routerErrorFor(ec.resolvedFaultSource(), ec.responseCodeDetails); router != nil {
-			fault = *withFallbackDetails(&fault, *router)
-			if fault.Code == "" { // withFallbackDetails leaves Code alone
-				fault.Code = router.Code
-			}
+	if router := routerErrorFor(ec.resolvedFaultSource(), ec.responseCodeDetails); router != nil {
+		fault = *withFallbackDetails(&fault, *router)
+		if fault.Code == "" { // withFallbackDetails leaves Code alone
+			fault.Code = router.Code
 		}
-		ec.faultDeclared = withFallbackDetails(ec.faultDeclared, fault)
-	} else {
-		ec.faultBodyAuthored = true
 	}
+	ec.faultDeclared = withFallbackDetails(ec.faultDeclared, fault)
 }
 
 // withFallbackDetails returns a copy of declared with its empty fields filled from fallback (the

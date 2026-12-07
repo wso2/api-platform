@@ -198,7 +198,9 @@ func TestLLMOpenAIErrors_ProducerBodyMessageFillsAMessagelessRedescription(t *te
 	withRejectedBody(ec, 422)
 
 	execResult := bodyRejection(422)
-	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+	// Through the phase's own entry, so the failure is credited to the guardrail as in production.
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+	require.Equal(t, "word-count-guardrail", ec.faultPolicyName)
 
 	formatted := formattedResult(execResult)
 	require.NotNil(t, formatted)
@@ -498,7 +500,9 @@ func TestLLMOpenAIErrors_GuardrailBodyFillsARedescriptionWithoutABlock(t *testin
 		StatusCode: execResult.Results[0].Action.(policy.DownstreamResponseModifications).StatusCode,
 		Body:       legacyGuardrailBody("RESPONSE"),
 	}
-	require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+	// Through the phase's own entry, so the failure is credited to the guardrail as in production.
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+	require.Equal(t, "word-count-guardrail", ec.faultPolicyName)
 
 	inner := openAIErrorOf(t, formattedResult(execResult))
 	assert.Equal(t, "Blocked by policy", inner["message"], "the re-description's message stands")
@@ -1127,6 +1131,48 @@ func TestLLMOpenAIErrors_DescribedFallbackBodyLeavesOtherKindsRouterFailureAlone
 		ec.runFaultPoliciesOnResponse(context.Background(), execResult, originUpstream)
 		assert.Nil(t, formattedResult(execResult), "%s: not formatted, as on main", kind)
 	}
+}
+
+// A body lends details only to its own policy's failure. Here the earlier policy writes a
+// guardrail body without setting a status, so the later policy that sets it and describes the
+// failure (writing no body) is credited, and its description is rendered without the earlier
+// guardrail block.
+func TestLLMOpenAIErrors_ABodyLendsNothingToAnotherPolicysFailure(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	withRejectedBody(ec, 422)
+	execResult := describedResponseRejection(nil, nil, false)
+
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+
+	require.Equal(t, "content-check", ec.faultPolicyName, "the policy that set the status is credited")
+	inner := openAIErrorOf(t, formattedResult(execResult))
+	assert.Equal(t, "Blocked by the content check", inner["message"])
+	assert.NotContains(t, inner, "guardrail", "the earlier policy's guardrail block is not merged in")
+	assert.Nil(t, ec.attributedFault().Guardrail, "nor is it recorded against the credited policy")
+}
+
+// The same rule keeps a body another policy rewrote (a transformation, say) from filling the
+// message a credited description left out.
+func TestLLMOpenAIErrors_ARewrittenBodyDoesNotFillAnotherPolicysMessage(t *testing.T) {
+	status := 422
+	ec := llmCtx(t, nil, nil)
+	withRejectedBody(ec, 422)
+	execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{
+		{PolicyName: "rewriter", PolicyVersion: "v1", Action: policy.DownstreamResponseModifications{
+			Body: []byte(`{"message":"rewritten upstream text"}`),
+		}},
+		{PolicyName: "content-check", PolicyVersion: "v1", Action: policy.DownstreamResponseModifications{
+			StatusCode: &status,
+			IsFault:    true,
+			Fault:      &policy.FaultDetails{Code: "906201", Type: policy.FaultTypeValidation},
+		}},
+	}}
+
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, true))
+
+	inner := openAIErrorOf(t, formattedResult(execResult))
+	assert.NotEqual(t, "rewritten upstream text", inner["message"], "another policy's body lends no message")
+	assert.Equal(t, "906201", inner["code"], "the credited description is rendered")
 }
 
 // The same rejection with an encoded last body keeps that body as written.
