@@ -138,3 +138,57 @@ Feature: The path a request reaches its upstream with after a policy rewrites or
     When I send a "GET" request to "${CTX:apiContext}/legacy/orders" until header "X-Upath-Chain" is "applied"
     Then the response status code should be 200
     And the JSON response field "path" should be "${CTX:apiContext}-svc/v2/orders"
+
+  @UPATH-005
+  Scenario: A redirected MCP request reaches the upstream's MCP endpoint path
+    Given I generate a unique value from "upath-mcp" and store it as "mcpName"
+    And I generate a unique API context from "/upath-mcp" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion} |
+      | name                     | ${CTX:mcpName}            |
+      | displayName              | ${CTX:mcpName}            |
+      | version                  | v1.0                      |
+      | context                  | ${CTX:mcpContext}         |
+      | specVersion              | 2025-06-18                |
+      | spec.upstreamDefinitions | [{"name":"main","basePath":"${CTX:mcpContext}","upstreams":[{"url":"http://testbench:3000"}]},{"name":"twin","basePath":"${CTX:mcpContext}","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream            | {"ref":"main"} |
+      | spec.policies            | [{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"twin"}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Upath-Chain","value":"applied"}]}}}] |
+    Then the response should be successful
+
+    # An MCP proxy forwards its endpoint to exactly the upstream's path, without "/mcp", and the
+    # route's own rewrite keeps doing so for a redirected request. The path the request
+    # transformation script computes appends "/mcp"; written back after the route's rewrite, it
+    # forwarded <context>/mcp.
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until header "X-Upath-Chain" is "applied" with body:
+      """
+      {"jsonrpc":"2.0","id":1,"method":"ping"}
+      """
+    Then the response status code should be 200
+    And the JSON response field "path" should be "${CTX:mcpContext}"
+
+  @UPATH-006
+  Scenario: A redirected request to the root operation with a query string reaches the upstream's root path
+    Given I generate a unique value from "upath-root-api" and store it as "apiName"
+    And I generate a unique API context from "/upath-root" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion} |
+      | name                     | ${CTX:apiName}            |
+      | spec.displayName         | ${CTX:apiName}            |
+      | spec.version             | v1.0                      |
+      | spec.context             | ${CTX:apiContext}         |
+      | spec.upstreamDefinitions | [{"name":"default","basePath":"/default","upstreams":[{"url":"http://testbench:3000"}]},{"name":"root","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream            | {"main":{"ref":"default"}} |
+      | spec.operations          | [{"method":"GET","path":"/","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"root"}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Upath-Chain","value":"applied"}]}}}]},{"method":"GET","path":"/plain/{id}"}] |
+    Then the response should be successful
+
+    When I send a "GET" request to "${CTX:apiContext}/plain/7?limit=10" until status 200 and the response body contains "/default/plain/7" with body:
+      """
+      """
+    Then the JSON response field "path" should be "/default/plain/7"
+
+    # Stripping the context from "<context>?limit=10" leaves only the query; the path keeps its
+    # slash (it forwarded "?limit=10", which is no path at all).
+    When I send a "GET" request to "${CTX:apiContext}?limit=10" until header "X-Upath-Chain" is "applied"
+    Then the response status code should be 200
+    And the JSON response field "path" should be "/"
