@@ -550,20 +550,12 @@ func main() {
 	}
 	startupWait := cfg.Controller.Vault.StartupWait
 	startupDeadline := time.Now().Add(startupWait)
-	startupSecretCtx := context.Background()
-	var cancelStartupSecrets context.CancelFunc
-	if startupWait > 0 && len(cfg.Controller.Vault.Resolvers) > 0 {
-		startupSecretCtx, cancelStartupSecrets = context.WithDeadline(startupSecretCtx, startupDeadline)
-		defer cancelStartupSecrets()
-	}
+	startupSignals, stopStartupSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	startupSecretCtx, cancelStartupSecrets := context.WithDeadline(startupSignals, startupDeadline)
 	startupResolver := startupSecretResolver{ctx: startupSecretCtx, vault: secretVault}
 	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, startupResolver, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
 		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
-	if err != nil {
-		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
-		os.Exit(1)
-	}
 	// Before serving xDS, give an unavailable secret store controller.vault.startup_wait
 	// to recover, so a router still holding the deferred routes keeps them meanwhile.
 	deferredWait := &deferredStartupWait{
@@ -581,10 +573,14 @@ func main() {
 			return still, err
 		},
 	}
-	deferredConfigs, err = deferredWait.run(deferredConfigs)
-	if cancelStartupSecrets != nil {
-		cancelStartupSecrets()
+	if err == nil && startupSignals.Err() == nil {
+		deferredConfigs, err = deferredWait.run(deferredConfigs)
 	}
+	if startupSignals.Err() != nil {
+		err = errStartupInterrupted
+	}
+	cancelStartupSecrets()
+	stopStartupSignals()
 	if err != nil {
 		if !errors.Is(err, errStartupInterrupted) {
 			log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))

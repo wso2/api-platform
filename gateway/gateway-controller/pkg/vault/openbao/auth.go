@@ -53,23 +53,24 @@ type authenticator interface {
 // tokenFileAuth caches the token until OpenBao denies a read. The pointer
 // distinguishes the token used for that read from a concurrent refresh.
 type tokenFileAuth struct {
-	path   string
-	cached atomic.Pointer[string]
+	readToken func() (string, error)
+	cached    atomic.Pointer[string]
 }
 
 func (a *tokenFileAuth) token(ctx context.Context) (string, error) {
 	for {
-		if tok := a.cached.Load(); tok != nil {
-			return *tok, nil
+		cached := a.cached.Load()
+		if cached != nil && *cached != "" {
+			return *cached, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		tok, err := readCredentialFile(a.path)
+		tok, err := a.readToken()
 		if err != nil {
 			return "", err
 		}
-		if a.cached.CompareAndSwap(nil, &tok) {
+		if a.cached.CompareAndSwap(cached, &tok) {
 			return tok, nil
 		}
 	}
@@ -77,7 +78,9 @@ func (a *tokenFileAuth) token(ctx context.Context) (string, error) {
 
 func (a *tokenFileAuth) invalidate(_ context.Context, tok string) {
 	if current := a.cached.Load(); current != nil && *current == tok {
-		a.cached.CompareAndSwap(current, nil)
+		// Preserve an invalidation generation even when the cache is empty.
+		empty := ""
+		a.cached.CompareAndSwap(current, &empty)
 	}
 }
 

@@ -88,7 +88,7 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 	// above already populates both Configuration and SourceConfiguration (see
 	// unmarshalSourceConfig). Only rendering stands between the row and the
 	// stores.
-	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Warn("Undeploying Agent: refused by the gateway configuration",
 				slog.String("agent_id", entityID),
@@ -161,6 +161,7 @@ func (l *EventListener) handleAgentUndeployed(storedConfig *models.StoredConfig,
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Agent undeployment event",
 		slog.String("agent_id", entityID),
 		slog.String("event_id", event.EventID))

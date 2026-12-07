@@ -27,7 +27,8 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
@@ -36,80 +37,29 @@ const (
 	retryMaxDelay  = time.Minute
 )
 
-// renderRetries replays create/update events whose render failed because a
-// secret store was unavailable. The event cursor has already moved past such
-// an event, so without a replay the replica keeps its old config until the
-// next change. A replay goes through the normal handler, which re-reads the
-// latest stored revision, so it never applies a stale one. Nothing is applied
-// until the render succeeds, so the artifact is never served unresolved.
-//
-// Replays share the listener loop with live events, so a replay must not wait
-// on a store that is still down. Before a replay is queued, the references
-// that were unavailable are read again off the loop, and the replay goes back
-// on the loop only once they answer.
+// renderRetries replays events that could not render during an outage.
+// The timer reads and renders the latest artifact off the listener loop to
+// avoid blocking live events on a dependency that is still unavailable.
 type renderRetries struct {
 	mu       sync.Mutex
 	attempts map[string]int
-	// queued holds the generation of each entity's pending timer. A timer
-	// whose generation is no longer current was cleared or replaced, and
-	// leaves the entity's state alone.
-	queued  map[string]uint64
-	nextGen uint64
-	// refs holds, per entity, the references that the latest failed render
-	// could not read. The pending timer probes these.
-	refs map[string][]string
-	ch   chan eventhub.Event
-	base time.Duration
-	max  time.Duration
-
-	// unavailable collects the references the event being handled could not
-	// read because their store was unavailable. Only the listener loop renders,
-	// so it belongs to the event in progress.
-	unavailable []string
+	queued   map[string]uint64
+	changes  map[string]uint64
+	nextGen  uint64
+	ch       chan eventhub.Event
+	base     time.Duration
+	max      time.Duration
 }
 
 func newRenderRetries() *renderRetries {
 	return &renderRetries{
 		attempts: map[string]int{},
 		queued:   map[string]uint64{},
-		refs:     map[string][]string{},
+		changes:  map[string]uint64{},
 		ch:       make(chan eventhub.Event, 64),
 		base:     retryBaseDelay,
 		max:      retryMaxDelay,
 	}
-}
-
-// recordingResolver notes each reference whose store was unavailable.
-type recordingResolver struct {
-	inner funcs.SecretResolver
-	r     *renderRetries
-}
-
-func (rr recordingResolver) Resolve(reference string) (string, error) {
-	value, err := rr.inner.Resolve(reference)
-	if errors.Is(err, vault.ErrUnavailable) {
-		rr.r.mu.Lock()
-		rr.r.unavailable = append(rr.r.unavailable, reference)
-		rr.r.mu.Unlock()
-	}
-	return value, err
-}
-
-// renderResolver is the resolver the listener renders artifacts with.
-func (l *EventListener) renderResolver() funcs.SecretResolver {
-	if l.retries == nil || l.secretResolver == nil {
-		return l.secretResolver
-	}
-	return recordingResolver{inner: l.secretResolver, r: l.retries}
-}
-
-// takeUnavailable returns and forgets the references recorded so far.
-func (r *renderRetries) takeUnavailable() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	refs := r.unavailable
-	r.unavailable = nil
-	return refs
 }
 
 func retryKey(event eventhub.Event) string {
@@ -132,7 +82,7 @@ func (l *EventListener) retryIfUnavailable(event eventhub.Event, err error) bool
 	if l.retries == nil || !errors.Is(err, vault.ErrUnavailable) {
 		return false
 	}
-	l.scheduleRetry(event, l.retries.takeUnavailable(), "Secret store unavailable; will retry the event", err)
+	l.scheduleRetry(event, "Secret store unavailable; will retry the event", err)
 	return true
 }
 
@@ -157,22 +107,18 @@ func (l *EventListener) retryIfLoadFailed(event eventhub.Event, err error) bool 
 	if !pending {
 		return false
 	}
-	l.scheduleRetry(event, nil, "Could not read the stored artifact for a replayed event; will retry", err)
+	l.scheduleRetry(event, "Could not read the stored artifact for a replayed event; will retry", err)
 	return true
 }
 
-// scheduleRetry replays event after a backoff, unless a replay for the same
-// entity is already pending. refs are the references the latest render could
-// not read; they replace any recorded earlier, so a pending timer waits on the
-// latest revision's references. nil keeps the recorded ones.
-func (l *EventListener) scheduleRetry(event eventhub.Event, refs []string, msg string, err error) {
+// scheduleRetry coalesces failures for an entity. A failure recorded while
+// the timer checks an older revision invalidates that check.
+func (l *EventListener) scheduleRetry(event eventhub.Event, msg string, err error) {
 	key := retryKey(event)
 	r := l.retries
 	r.mu.Lock()
-	if refs != nil {
-		r.refs[key] = refs
-	}
 	if r.queued[key] != 0 {
+		r.changes[key]++
 		r.mu.Unlock()
 		return
 	}
@@ -183,28 +129,22 @@ func (l *EventListener) scheduleRetry(event eventhub.Event, refs []string, msg s
 	r.queued[key] = gen
 	r.mu.Unlock()
 
-	delay := r.delay(attempt)
+	replay := event
+	replay.Action = "UPDATE"
+	l.queueRetryTimer(key, replay, gen, attempt, msg, err)
+}
+
+func (l *EventListener) queueRetryTimer(key string, replay eventhub.Event, gen uint64, attempt int, msg string, err error) {
+	delay := l.retries.delay(attempt)
 	l.logger.Warn(msg,
-		slog.String("event_type", string(event.EventType)),
-		slog.String("entity_id", event.EntityID),
+		slog.String("event_type", string(replay.EventType)),
+		slog.String("entity_id", replay.EntityID),
 		slog.Int("attempt", attempt),
 		slog.Duration("retry_in", delay),
 		slog.Any("error", err))
-
-	replay := eventhub.Event{
-		EventType: event.EventType,
-		Action:    "UPDATE",
-		EntityID:  event.EntityID,
-		EventID:   event.EventID,
-	}
 	time.AfterFunc(delay, func() { l.fireRetry(key, replay, gen) })
 }
 
-// fireRetry runs on the retry timer, off the listener loop. It queues the
-// replay once the references that were unavailable can be read again, and
-// otherwise backs off again without touching the loop. A replay whose entity
-// was applied or deleted in the meantime is dropped: clearing it retired this
-// timer's generation.
 func (l *EventListener) fireRetry(key string, replay eventhub.Event, gen uint64) {
 	r := l.retries
 	if l.ctx.Err() != nil {
@@ -215,41 +155,70 @@ func (l *EventListener) fireRetry(key string, replay eventhub.Event, gen uint64)
 		r.mu.Unlock()
 		return
 	}
-	refs := r.refs[key]
+	change := r.changes[key]
 	r.mu.Unlock()
 
-	probeErr := l.probeReferences(refs)
+	deleted, err := l.checkReplayDependencies(replay.EntityID)
 
 	r.mu.Lock()
 	if r.queued[key] != gen {
 		r.mu.Unlock()
 		return
 	}
-	delete(r.queued, key)
-	r.mu.Unlock()
-	if probeErr != nil {
-		l.scheduleRetry(replay, nil, "Secret store still unavailable; will retry the event", probeErr)
+	if r.changes[key] != change || err != nil {
+		if err != nil {
+			r.attempts[key]++
+		}
+		attempt := r.attempts[key]
+		r.mu.Unlock()
+		l.queueRetryTimer(key, replay, gen, attempt, "Replay dependencies changed or remain unavailable; will retry", err)
 		return
 	}
-	select {
-	case r.ch <- replay:
-	case <-l.ctx.Done():
+	if !deleted && l.ctx.Err() == nil {
+		// Publish while the check's generation is still current. A full
+		// channel gets another check before its eventual publication.
+		select {
+		case r.ch <- replay:
+		default:
+			attempt := r.attempts[key]
+			r.mu.Unlock()
+			l.queueRetryTimer(key, replay, gen, attempt, "Replay queue full; will retry", nil)
+			return
+		}
 	}
+	delete(r.queued, key)
+	delete(r.changes, key)
+	if deleted {
+		delete(r.attempts, key)
+	}
+	r.mu.Unlock()
 }
 
-// probeReferences reads each reference and returns the first error that says
-// its store is still unavailable. Any other result is left for the replay to
-// report. Each read is bounded by its adapter's request timeout.
-func (l *EventListener) probeReferences(refs []string) error {
-	for _, ref := range refs {
-		if l.ctx.Err() != nil {
-			return l.ctx.Err()
-		}
-		if _, err := l.secretResolver.Resolve(ref); errors.Is(err, vault.ErrUnavailable) {
-			return err
+// checkReplayDependencies uses a fresh row even when an older revision's
+// dependency is still failing. Permanent render errors go to the regular
+// handler, which applies its normal refusal and error handling.
+func (l *EventListener) checkReplayDependencies(entityID string) (deleted bool, err error) {
+	cfg, err := l.db.GetConfig(entityID)
+	if storage.IsNotFoundError(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cfg.Kind == models.KindLlmProvider || cfg.Kind == models.KindLlmProxy {
+		if err := l.hydrateLLMConfig(cfg); err != nil {
+			if errors.Is(err, utils.ErrLLMDependencyRead) {
+				return false, err
+			}
+			return false, nil
 		}
 	}
-	return nil
+	if cfg.DesiredState != models.StateUndeployed {
+		if err := templateengine.RenderSpec(cfg, l.secretResolver, l.logger); errors.Is(err, vault.ErrUnavailable) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // clearRetry forgets the backoff for an entity once its event was applied or
@@ -262,7 +231,7 @@ func (l *EventListener) clearRetry(event eventhub.Event) {
 	l.retries.mu.Lock()
 	delete(l.retries.attempts, key)
 	delete(l.retries.queued, key) // retires the pending timer, if any
-	delete(l.retries.refs, key)
+	delete(l.retries.changes, key)
 	l.retries.mu.Unlock()
 }
 
@@ -279,7 +248,7 @@ func (l *EventListener) RetryDeferred(configs []*models.StoredConfig) {
 			continue
 		}
 		event := eventhub.Event{EventType: eventType, Action: "UPDATE", EntityID: cfg.UUID, EventID: "startup-deferred"}
-		l.scheduleRetry(event, nil, "Secret store unavailable at startup; will apply the artifact once it recovers", vault.ErrUnavailable)
+		l.scheduleRetry(event, "Secret store unavailable at startup; will apply the artifact once it recovers", vault.ErrUnavailable)
 	}
 }
 

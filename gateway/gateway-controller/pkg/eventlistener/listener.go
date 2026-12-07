@@ -234,10 +234,6 @@ func (l *EventListener) processEventSafely(event eventhub.Event) {
 
 // handleEvent dispatches events to the appropriate handler by event type
 func (l *EventListener) handleEvent(event eventhub.Event) {
-	if l.retries != nil {
-		// References recorded for an earlier event must not follow this one.
-		l.retries.takeUnavailable()
-	}
 	l.logger.Info("Processing replica sync event",
 		slog.String("event_type", string(event.EventType)),
 		slog.String("action", event.Action),

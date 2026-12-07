@@ -32,6 +32,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
@@ -49,12 +50,17 @@ func (f *flakyResolver) Resolve(string) (string, error) {
 	return "https://backend.example.com", nil
 }
 
-func newRetryingListener(t *testing.T, store *storage.ConfigStore, db storage.Storage, resolver *flakyResolver) *EventListener {
+func newRetryingListener(t *testing.T, store *storage.ConfigStore, db storage.Storage, resolver funcs.SecretResolver) *EventListener {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	r := newRenderRetries()
 	r.base, r.max = 10*time.Millisecond, 20*time.Millisecond
+	if db == nil {
+		db = retryTestStorage{get: func(string) (*models.StoredConfig, error) {
+			return &models.StoredConfig{Kind: models.KindRestApi}, nil
+		}}
+	}
 	return &EventListener{store: store, db: db, logger: newTestLogger(), secretResolver: resolver,
 		retries: r, ctx: ctx, cancel: cancel}
 }
@@ -132,15 +138,24 @@ func TestRenderRetries_DelayIsBounded(t *testing.T) {
 	assert.Equal(t, retryMaxDelay, r.delay(50))
 }
 
-func TestRetryDeferred_QueuesStartupArtifacts(t *testing.T) {
-	listener := newRetryingListener(t, nil, nil, &flakyResolver{})
+func TestRetryDeferred_WaitsOffLoopForStartupSecret(t *testing.T) {
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := retryRESTConfig("startup-retry", "kv://bao/startup")
+	require.NoError(t, db.SaveConfig(cfg))
+	resolver := &flakyResolver{}
+	listener := newRetryingListener(t, storage.NewConfigStore(), db, resolver)
 	listener.RetryDeferred([]*models.StoredConfig{
-		{UUID: "llm-1", Kind: models.KindLlmProvider},
-		{UUID: "ws-1", Kind: models.KindWebSubApi},
+		cfg, {UUID: "unsupported", Kind: models.KindWebSubApi},
 	})
-	replay := <-listener.retries.ch
-	assert.Equal(t, eventhub.EventTypeLLMProvider, replay.EventType)
-	assert.Equal(t, "llm-1", replay.EntityID)
+
+	require.Eventually(t, func() bool { return resolver.calls.Load() >= 2 }, time.Second, time.Millisecond)
+	select {
+	case <-listener.retries.ch:
+		t.Fatal("a startup replay reached the listener during the outage")
+	default:
+	}
+	resolver.up.Store(true)
+	awaitReplay(t, listener, "the startup replay did not reach the listener after recovery")
 }
 
 func TestRetryIfLoadFailed_ReschedulesOnlyPendingReplays(t *testing.T) {
@@ -182,26 +197,30 @@ func TestFireRetry_DropsReplayOnceEntityWasApplied(t *testing.T) {
 	}
 }
 
-func TestRecordingResolver_OnlyKeepsUnavailableReferences(t *testing.T) {
-	resolver := &flakyResolver{}
-	listener := newRetryingListener(t, nil, nil, resolver)
-	_, _ = listener.renderResolver().Resolve(`kv://bao/a`)
-	assert.Equal(t, []string{`kv://bao/a`}, listener.retries.takeUnavailable())
-	assert.Empty(t, listener.retries.takeUnavailable(), "taking the references forgets them")
-
-	resolver.up.Store(true)
-	_, _ = listener.renderResolver().Resolve(`kv://bao/b`)
-	assert.Empty(t, listener.retries.takeUnavailable())
+type retryTestStorage struct {
+	storage.Storage
+	get         func(string) (*models.StoredConfig, error)
+	providerErr error
 }
 
-// downRefs is unavailable for the references in down and answers for the rest.
-type downRefs map[string]bool
+func (s retryTestStorage) GetConfig(id string) (*models.StoredConfig, error) {
+	return s.get(id)
+}
 
-func (d downRefs) Resolve(ref string) (string, error) {
-	if d[ref] {
-		return "", fmt.Errorf("%w: request to openbao failed", vault.ErrUnavailable)
-	}
-	return "https://backend.example.com", nil
+func (s retryTestStorage) GetConfigByKindAndHandle(string, string) (*models.StoredConfig, error) {
+	return nil, s.providerErr
+}
+
+type retryResolverFunc func(string) (string, error)
+
+func (f retryResolverFunc) Resolve(ref string) (string, error) { return f(ref) }
+
+func retryRESTConfig(id, ref string) *models.StoredConfig {
+	cfg := testRestStoredConfig(id, id, "Retry API", "v1.0.0", models.StateDeployed)
+	apiConfig := cfg.SourceConfiguration.(api.RestAPI)
+	apiConfig.Spec.Upstream.Main.Url = stringPtr(`{{ secret "` + ref + `" }}`)
+	cfg.Configuration, cfg.SourceConfiguration = apiConfig, apiConfig
+	return cfg
 }
 
 func awaitReplay(t *testing.T, l *EventListener, why string) {
@@ -220,22 +239,142 @@ func TestScheduleRetry_ClearedTimerDoesNotSuppressANewRetry(t *testing.T) {
 	listener.retries.base, listener.retries.max = 50*time.Millisecond, 50*time.Millisecond
 	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "a"}
 
-	listener.scheduleRetry(event, nil, "first failure", vault.ErrUnavailable)
+	listener.scheduleRetry(event, "first failure", vault.ErrUnavailable)
 	listener.clearRetry(event) // a live update applied the entity
-	listener.scheduleRetry(event, nil, "a later failure", vault.ErrUnavailable)
+	listener.scheduleRetry(event, "a later failure", vault.ErrUnavailable)
 
 	awaitReplay(t, listener, "the later failure's retry was suppressed by the cleared timer")
 }
 
-// When a newer revision fails on other references, the pending retry must wait
-// on those, not on the earlier revision's.
-func TestScheduleRetry_ProbesTheLatestRevisionsReferences(t *testing.T) {
-	listener := newRetryingListener(t, nil, nil, nil)
-	listener.secretResolver = downRefs{"kv://bao/a": true}
-	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "a"}
+func TestRetry_DatabaseFailureThenLatestRevision(t *testing.T) {
+	var loadAttempts atomic.Int32
+	db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
+		switch loadAttempts.Add(1) {
+		case 1:
+			return retryRESTConfig(id, "kv://bao/old"), nil
+		case 2:
+			return nil, storage.ErrDatabaseUnavailable
+		default:
+			return retryRESTConfig(id, "kv://bao/new"), nil
+		}
+	}}
+	resolver := retryResolverFunc(func(ref string) (string, error) {
+		if ref == "kv://bao/old" {
+			return "", vault.ErrUnavailable
+		}
+		return "https://example.com", nil
+	})
+	listener := newRetryingListener(t, nil, db, resolver)
+	event := eventhub.Event{EventType: eventhub.EventTypeAPI, Action: "UPDATE", EntityID: "latest"}
+	listener.handleEvent(event)
+	awaitReplay(t, listener, "the replay did not load the latest row after the DB recovered")
+	assert.GreaterOrEqual(t, loadAttempts.Load(), int32(3))
+}
 
-	listener.scheduleRetry(event, []string{"kv://bao/a"}, "revision 1 failed", vault.ErrUnavailable)
-	listener.scheduleRetry(event, []string{"kv://bao/b"}, "revision 2 failed", vault.ErrUnavailable)
+func TestRetry_RechecksRevisionChangedDuringProbe(t *testing.T) {
+	const oldRef, newRef = "kv://bao/old", "kv://bao/new"
+	var latest atomic.Bool
+	var newReads atomic.Int32
+	probing, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
+		if latest.Load() {
+			return retryRESTConfig(id, newRef), nil
+		}
+		return retryRESTConfig(id, oldRef), nil
+	}}
+	resolver := retryResolverFunc(func(ref string) (string, error) {
+		if ref == oldRef {
+			close(probing)
+			<-release
+			return "https://example.com", nil
+		}
+		newReads.Add(1)
+		return "", vault.ErrUnavailable
+	})
+	listener := newRetryingListener(t, nil, db, resolver)
+	event := eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: "changing"}
+	listener.scheduleRetry(event, "first revision failed", vault.ErrUnavailable)
+	select {
+	case <-probing:
+	case <-time.After(time.Second):
+		t.Fatal("old revision was not probed")
+	}
+	latest.Store(true)
+	listener.scheduleRetry(event, "new revision failed", vault.ErrUnavailable)
+	close(release)
+	require.Eventually(t, func() bool { return newReads.Load() > 0 }, time.Second, time.Millisecond)
+	select {
+	case <-listener.retries.ch:
+		t.Fatal("the old probe queued the replay")
+	default:
+	}
+}
 
-	awaitReplay(t, listener, "the retry kept probing the earlier revision's reference")
+func TestRetry_LLMProxyHydrationDistinguishesDatabaseErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{"transient", storage.ErrDatabaseUnavailable, true},
+		{"missing provider", storage.ErrNotFound, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testLLMProxyStoredConfig("proxy", "proxy", "provider", nil)
+			db := retryTestStorage{
+				get:         func(string) (*models.StoredConfig, error) { return cfg, nil },
+				providerErr: tc.err,
+			}
+			listener := newRetryingListener(t, storage.NewConfigStore(), db, nil)
+			event := eventhub.Event{EventType: eventhub.EventTypeLLMProxy, Action: "UPDATE", EntityID: cfg.UUID}
+			_, err := listener.checkReplayDependencies(event.EntityID)
+			if tc.retry {
+				require.ErrorIs(t, err, tc.err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			listener.retries.base = time.Hour
+			listener.retries.attempts[retryKey(event)] = 1
+			listener.handleEvent(event)
+			listener.retries.mu.Lock()
+			defer listener.retries.mu.Unlock()
+			assert.Equal(t, tc.retry, listener.retries.queued[retryKey(event)] != 0)
+		})
+	}
+}
+
+func TestRetry_StopsWhenWithheldArtifactIsDeletedOrAgentUndeployed(t *testing.T) {
+	for _, tt := range []struct {
+		eventType eventhub.EventType
+		action    string
+	}{
+		{eventhub.EventTypeAgent, "DELETE"},
+		{eventhub.EventTypeMCPProxy, "DELETE"},
+		{eventhub.EventTypeAgent, "UPDATE"},
+	} {
+		t.Run(string(tt.eventType)+"/"+tt.action, func(t *testing.T) {
+			db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
+				cfg := retryRESTConfig(id, "kv://bao/agent")
+				cfg.Kind, cfg.DesiredState = models.KindAgent, models.StateUndeployed
+				return cfg, nil
+			}}
+			listener := newRetryingListener(t, storage.NewConfigStore(), db, nil)
+			listener.retries.base = time.Hour
+			event := eventhub.Event{EventType: tt.eventType, EntityID: "withheld", Action: tt.action}
+			listener.scheduleRetry(event, "secret unavailable", vault.ErrUnavailable)
+			listener.handleEvent(event)
+			listener.retries.mu.Lock()
+			defer listener.retries.mu.Unlock()
+			assert.Empty(t, listener.retries.attempts)
+			assert.Empty(t, listener.retries.queued)
+		})
+	}
 }

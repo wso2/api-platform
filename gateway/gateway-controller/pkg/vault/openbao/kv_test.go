@@ -651,3 +651,54 @@ func TestKV_KubernetesFailedLoginPastLeaseEndIsUnavailable(t *testing.T) {
 	assert.Error(t, err, "the expired token is not handed out")
 	assert.Empty(t, tok)
 }
+
+func TestTokenFileAuth_DiscardsReadStartedBeforeInvalidation(t *testing.T) {
+	var reads atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	auth := tokenFileAuth{readToken: func() (string, error) {
+		switch reads.Add(1) {
+		case 1:
+			close(started)
+			<-release
+			return "old", nil
+		case 2:
+			return "old", nil
+		default:
+			return "new", nil
+		}
+	}}
+	type result struct {
+		token string
+		err   error
+	}
+	first := make(chan result, 1)
+	go func() {
+		token, err := auth.token(context.Background())
+		first <- result{token, err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("first token read did not start")
+	}
+	previous, err := auth.token(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "old", previous)
+	auth.invalidate(context.Background(), previous)
+	close(release)
+
+	select {
+	case got := <-first:
+		require.NoError(t, got.err)
+		require.Equal(t, "new", got.token)
+	case <-time.After(time.Second):
+		t.Fatal("first token read did not finish")
+	}
+}

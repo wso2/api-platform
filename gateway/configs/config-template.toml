@@ -441,8 +441,8 @@ conn_max_idle_time = "5m"
 # to "value". Use a scoped read token and an active or forwarding endpoint over HTTPS.
 [controller.vault]
 # Maximum startup window for external secret reads and recovery. When it expires,
-# affected artifacts are held back and retried in the background. Zero disables
-# startup retries and still allows the initial reads.
+# affected artifacts are held back and retried in the background. Zero defers
+# external secret reads to the background immediately.
 startup_wait = "60s"
 
 # [[controller.vault.resolvers]]
