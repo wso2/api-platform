@@ -641,3 +641,13 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/multi-organization/webhooks.feature
           scenario: "Webhooks and rows stay within their organization and portal_id"
+  - id: APIP-056
+    title: "Several named subscriptions per API and plan: each has its own token, and is renamed or cleared by its owner only"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/subscriptions/subscriptions.feature
+          scenario: "A developer holds several named subscriptions to one API and plan, and renames them"

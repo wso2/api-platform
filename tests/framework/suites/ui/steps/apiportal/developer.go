@@ -353,8 +353,8 @@ func (u *Steps) subscribeNeedsLogin(ctx context.Context) error {
 	return u.signInThroughLocalFormAs(ctx, "developer")
 }
 
-// subscribeOnAPIPage subscribes to the Bronze plan from its card and checks the token dialog,
-// then registers the subscription for cleanup.
+// subscribeOnAPIPage subscribes to the Bronze plan from its card, accepting the name the dialog
+// suggests (the plan's), and checks the token dialog, then registers the subscription for cleanup.
 func (u *Steps) subscribeOnAPIPage(ctx context.Context) error {
 	api, err := developerAPI(ctx)
 	if err != nil {
@@ -364,8 +364,17 @@ func (u *Steps) subscribeOnAPIPage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	nameDialog := page.Locator(".sub-form-dialog")
 	subscription, err := createdBy(page, http.MethodPost, portalPath("/subscriptions"), "subscriptionId",
-		func() error { return page.Locator("#subscribe-btn-Bronze").Click() })
+		func() error {
+			return wizardAll(
+				wizardClick(page, "#subscribe-btn-Bronze"),
+				func() error { return u.expect.Locator(nameDialog.Locator("input")).ToHaveValue("Bronze") },
+				func() error {
+					return nameDialog.Locator("button", playwright.LocatorLocatorOptions{HasText: "Subscribe"}).Click()
+				},
+			)
+		})
 	if err != nil {
 		return fmt.Errorf("subscribing to Bronze: %w", err)
 	}
@@ -402,7 +411,29 @@ func (u *Steps) subscribeOnAPIPage(ctx context.Context) error {
 	if err := tcontext.Set(ctx, keySubscriptionToken, stored); err != nil {
 		return err
 	}
-	return page.Locator("#apiTokenModalDone").Click()
+	if err := page.Locator("#apiTokenModalDone").Click(); err != nil {
+		return err
+	}
+	// The API page lists it under the name it was given.
+	return u.expect.Locator(subscriptionListRow(page, subscription)).ToContainText("Bronze")
+}
+
+// subscriptionListRow is the row of a subscription in the API or MCP page's list of the user's
+// subscriptions.
+func subscriptionListRow(page playwright.Page, subscription string) playwright.Locator {
+	return page.Locator(`#subscriptionList tr[data-subscription-id="` + subscription + `"]`)
+}
+
+// subscriptionManageButton is the Manage button of a subscription in the API or MCP page's list
+// of the user's subscriptions.
+func subscriptionManageButton(page playwright.Page, subscription string) playwright.Locator {
+	return page.Locator(`#subscriptionList .sub-list-manage[data-subscription-id="` + subscription + `"]`)
+}
+
+// openListedSubscription opens the Manage dialog of a subscription from the API or MCP page's
+// list of the user's subscriptions.
+func openListedSubscription(page playwright.Page, subscription string) error {
+	return subscriptionManageButton(page, subscription).Click()
 }
 
 // currentSubscription reads the signed-in developer's subscription to an API and its token.
@@ -444,9 +475,14 @@ func (u *Steps) currentSubscription(page playwright.Page, apiID string) (string,
 	return id, one.SubscriptionToken, nil
 }
 
-// offersSwitchPlan checks that, with a Bronze subscription, the Silver card offers Switch plan.
+// offersSwitchPlan checks that, with a Bronze subscription, the Bronze card is marked subscribed
+// and the subscription's Manage dialog offers Switch plan with Silver as an option.
 func (u *Steps) offersSwitchPlan(ctx context.Context) error {
 	api, err := developerAPI(ctx)
+	if err != nil {
+		return err
+	}
+	subscription, err := contextString(ctx, keySubscription)
 	if err != nil {
 		return err
 	}
@@ -454,10 +490,26 @@ func (u *Steps) offersSwitchPlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator(`.aov-plan-card[data-policy-name="Bronze"] .api-view-sub-btn`)).ToContainText("View subscription"); err != nil {
+	if err := u.expect.Locator(page.Locator(`.aov-plan-card[data-policy-name="Bronze"]`)).ToHaveClass(regexp.MustCompile(`aov-plan-card--subscribed`)); err != nil {
 		return err
 	}
-	return u.expect.Locator(page.Locator("#subscribe-btn-Silver")).ToContainText("Switch plan")
+	if err := u.expect.Locator(page.Locator(`.aov-plan-card[data-policy-name="Silver"]`)).Not().ToHaveClass(regexp.MustCompile(`aov-plan-card--subscribed`)); err != nil {
+		return err
+	}
+	return wizardAll(
+		func() error { return openListedSubscription(page, subscription) },
+		u.wizardVisible(page, "#apiManageModal"),
+		wizardClick(page, "#apiManageModal .sub-manage-action-btn"),
+		u.wizardVisible(page, "#apiManageModal .sub-plan-picker"),
+		func() error {
+			return u.expect.Locator(page.Locator("#apiManageModal .sub-plan-option", playwright.PageLocatorOptions{HasText: "Silver"}).Locator("input")).ToBeEnabled()
+		},
+		func() error {
+			return u.expect.Locator(page.Locator("#apiManageModal .sub-plan-option", playwright.PageLocatorOptions{HasText: "Bronze"}).Locator("input")).ToBeDisabled()
+		},
+		wizardClick(page, "#apiManageClose"),
+		u.wizardHidden(page, "#apiManageModal"),
+	)
 }
 
 // openSubscriptionManage opens the Manage dialog of the subscription on the Subscriptions page.
@@ -496,7 +548,7 @@ func (u *Steps) manageSubscription(ctx context.Context) error {
 	}
 	if err := wizardAll(
 		u.wizardHasText(page, "#subManageApiName", api.Name),
-		u.wizardHasText(page, "#subManagePlanName", "Bronze"),
+		u.wizardHasText(page, "#subManagePlanName", "Bronze plan, Bronze"), // plan, then the name the Subscribe dialog prefilled
 		u.wizardHasText(page, "#subManageStatusBadge", "Active"),
 		wizardClick(page, "#subManageRevealBtn"),
 		u.wizardHasText(page, "#subManageTokenVal", old),
@@ -577,26 +629,35 @@ func (u *Steps) switchPlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	subscription, err := contextString(ctx, keySubscription)
+	if err != nil {
+		return err
+	}
+	picker := "#apiManageModal .sub-plan-picker"
 	if err := wizardAll(
-		wizardClick(page, "#subscribe-btn-Silver"),
-		u.wizardVisible(page, "#apiUnsubDialog"),
-		u.wizardContains(page, "#apiUnsubTitle", "Switch to Silver plan?"),
-		u.wizardContains(page, "#apiUnsubDesc", "Your subscription token will remain the same."),
-		wizardClick(page, "#apiUnsubConfirmBtn"),
-		u.wizardHidden(page, "#apiUnsubDialog"),
-		// The page refreshes the plans after the switch; wait for it to settle on Silver.
-		u.wizardContains(page, `.aov-plan-card[data-policy-name="Silver"] .api-view-sub-btn`, "View subscription"),
+		func() error { return openListedSubscription(page, subscription) },
+		u.wizardVisible(page, "#apiManageModal"),
+		wizardClick(page, "#apiManageModal .sub-manage-action-btn"),
+		u.wizardVisible(page, picker),
+		u.wizardContains(page, picker, "Its token stays the same."),
 		func() error {
-			return page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{State: playwright.LoadStateLoad})
+			return page.Locator(picker+" .sub-plan-option", playwright.PageLocatorOptions{HasText: "Silver"}).Locator("input").Check()
+		},
+		wizardClick(page, picker+" .sub-plan-picker-actions .dp-btn--primary"),
+		u.wizardHidden(page, picker),
+		wizardClick(page, "#apiManageClose"),
+		u.wizardHidden(page, "#apiManageModal"),
+		// The page refreshes its list after the switch; wait for it to settle on Silver.
+		func() error {
+			return u.expect.Locator(subscriptionListRow(page, subscription).Locator("td").Nth(1)).ToContainText("Silver")
+		},
+		func() error {
+			return u.expect.Locator(page.Locator(`.aov-plan-card[data-policy-name="Silver"]`)).ToHaveClass(regexp.MustCompile(`aov-plan-card--subscribed`))
 		},
 	); err != nil {
 		return err
 	}
 	if err := u.openPortalPage(ctx, "/subscriptions"); err != nil {
-		return err
-	}
-	subscription, err := contextString(ctx, keySubscription)
-	if err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#sub-row-"+subscription)).ToHaveAttribute("data-plan-name", "Silver"); err != nil {

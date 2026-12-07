@@ -20,8 +20,8 @@
 @APIPORTAL @apiportal-subscription
 Feature: Developers subscribe to APIs through the API Portal REST API
   As an API developer
-  I want to subscribe to an API under one of its plans, switch, suspend, rotate and end it
-  So that I hold exactly one working subscription token per API
+  I want to subscribe to an API under one of its plans, switch, suspend, rotate, name and end it
+  So that I hold a working subscription token for each use of the API, told apart by name
 
   # Scenarios APIPORTAL (scenarios/on-prem/APIPORTAL.yaml) at the API
   # level. The fixture API offers the Gold and Silver plans. Every refused change is followed by a
@@ -113,10 +113,11 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     Then the response status code should be 404
     When a developer subscription for API "${CTX:apiId}" using plan "Gold" is created and stored as "subscriptionId"
     Then the response status code should be 201
-    When I send an authenticated API Portal "POST" request to "/subscriptions" as "developer" with JSON values:
-      | artifactId         | ${CTX:apiId} |
-      | subscriptionPlanId | Silver       |
-    Then the response status code should be 409
+    # Holding one subscription does not stop another to the same API
+    When a developer subscription for API "${CTX:apiId}" using plan "Silver" is created and stored as "silverSubscriptionId"
+    Then the response status code should be 201
+    And the JSON response field "subscriptionPlanName" should be "Silver"
+    And the JSON response field "subscriptionId" should not equal "${CTX:subscriptionId}"
 
     # A subscription without a plan or to an API without plans is refused, and a plan change without a plan changes nothing
     Given a REST API is created in the API Portal and stored as "apiId"
@@ -220,3 +221,84 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/regenerate-token" as "developer"
     Then the response status code should be 200
     And the JSON response field "subscriptionToken" should not equal "${CTX:originalToken}"
+
+  @APIP-056 @type:negative @type:security
+  Scenario: A developer holds several named subscriptions to one API and plan, and renames them
+    # Each subscription to the same API and plan has its own token and name
+    Given a REST API is created in the API Portal and stored as "apiId"
+    When a developer subscription for API "${CTX:apiId}" using plan "Gold" named "Mobile app" is created and stored as "firstSubscriptionId"
+    Then the response status code should be 201
+    And the JSON response field "name" should be "Mobile app"
+    And I store the JSON response field "subscriptionToken" as "firstToken"
+    When a developer subscription for API "${CTX:apiId}" using plan "Gold" named "Mobile app" is created and stored as "secondSubscriptionId"
+    Then the response status code should be 201
+    And the JSON response field "name" should be "Mobile app"
+    And the JSON response field "subscriptionPlanName" should be "Gold"
+    And the JSON response field "subscriptionId" should not equal "${CTX:firstSubscriptionId}"
+    And the JSON response field "subscriptionToken" should not equal "${CTX:firstToken}"
+    And I store the JSON response field "subscriptionToken" as "secondToken"
+    When a developer subscription for API "${CTX:apiId}" using plan "Gold" is created and stored as "unnamedSubscriptionId"
+    Then the response status code should be 201
+    And the JSON response field "name" should be null
+    When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response array field "list" should have 3 items
+    And the JSON response array "list" item with "subscriptionId" equal to "${CTX:firstSubscriptionId}" should have "name" equal to "Mobile app"
+    And the JSON response array "list" item with "subscriptionId" equal to "${CTX:secondSubscriptionId}" should have "name" equal to "Mobile app"
+
+    # Renaming changes only that subscription's name, and a null name removes it
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:firstSubscriptionId}" as "developer" with JSON values:
+      | name | Web app |
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Web app"
+    And the JSON response field "status" should be "ACTIVE"
+    And the JSON response field "subscriptionPlanName" should be "Gold"
+    And the JSON response field "subscriptionToken" should be "${CTX:firstToken}"
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer"
+    Then the JSON response field "name" should be "Mobile app"
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:firstSubscriptionId}" as "developer" with JSON body:
+      """
+      {"name": null}
+      """
+    Then the response status code should be 200
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:firstSubscriptionId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "name" should be null
+    And the JSON response field "status" should be "ACTIVE"
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer" with JSON values:
+      | status | INACTIVE           |
+      | name   | Mobile app (paused) |
+    Then the response status code should be 200
+    And the JSON response field "status" should be "INACTIVE"
+    And the JSON response field "name" should be "Mobile app (paused)"
+
+    # An invalid name is refused and changes nothing
+    When I send an authenticated API Portal "POST" request to "/subscriptions" as "developer" with JSON body:
+      """
+      {"artifactId": "${CTX:apiId}", "subscriptionPlanId": "Gold", "name": ""}
+      """
+    Then the response status code should be 400
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer" with JSON body:
+      """
+      {"name": "   "}
+      """
+    Then the response status code should be 400
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer" with JSON body:
+      """
+      {}
+      """
+    Then the response status code should be 400
+    When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "developer"
+    Then the JSON response array field "list" should have 3 items
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer"
+    Then the JSON response field "name" should be "Mobile app (paused)"
+    And the JSON response field "status" should be "INACTIVE"
+    And the JSON response field "subscriptionToken" should be "${CTX:secondToken}"
+
+    # Another user cannot rename a developer's subscription
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:secondSubscriptionId}" as "admin" with JSON values:
+      | name | Taken over |
+    Then the response status code should be 404
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Mobile app (paused)"

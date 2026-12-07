@@ -287,6 +287,8 @@ func Register(
 		s.uploadTheme)
 	sc.Step(`^a developer subscription for API "([^"]*)" using plan "([^"]*)" is created and stored as "([^"]*)"$`,
 		s.createSubscription)
+	sc.Step(`^a developer subscription for API "([^"]*)" using plan "([^"]*)" named "([^"]*)" is created and stored as "([^"]*)"$`,
+		s.createNamedSubscription)
 	sc.Step(`^a publisher API key for API "([^"]*)" is generated and stored as "([^"]*)"$`,
 		s.createAPIKey)
 	sc.Step(`^a "([^"]*)" API key for API "([^"]*)" is generated and stored as "([^"]*)"$`,
@@ -2726,11 +2728,21 @@ func themeZip(variant string) ([]byte, error) {
 // createSubscription subscribes the developer to the API on the plan and registers the subscription
 // for cleanup.
 func (s *Steps) createSubscription(ctx context.Context, apiID, plan, storeAs string) error {
+	return s.createNamedSubscription(ctx, apiID, plan, "", storeAs)
+}
+
+// createNamedSubscription creates a developer subscription with the given name; an empty name
+// sends none.
+func (s *Steps) createNamedSubscription(ctx context.Context, apiID, plan, name, storeAs string) error {
 	apiID, err := stepscommon.Expand(ctx, apiID)
 	if err != nil {
 		return err
 	}
 	plan, err = stepscommon.Expand(ctx, plan)
+	if err != nil {
+		return err
+	}
+	name, err = stepscommon.Expand(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -2742,9 +2754,11 @@ func (s *Steps) createSubscription(ctx context.Context, apiID, plan, storeAs str
 		ID    string `json:"subscriptionId"`
 		Token string `json:"subscriptionToken"`
 	}
-	response, err := s.doJSON(ctx, base, token, http.MethodPost, "/subscriptions", map[string]any{
-		"artifactId": apiID, "subscriptionPlanId": plan,
-	})
+	body := map[string]any{"artifactId": apiID, "subscriptionPlanId": plan}
+	if name != "" {
+		body["name"] = name
+	}
+	response, err := s.doJSON(ctx, base, token, http.MethodPost, "/subscriptions", body)
 	if err != nil {
 		return err
 	}
