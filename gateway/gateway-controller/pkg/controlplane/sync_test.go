@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,10 +19,15 @@
 package controlplane
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
@@ -134,6 +139,26 @@ func TestComputeSyncDiff_DeployedAtMismatch(t *testing.T) {
 	diff := computeSyncDiff(remote, local)
 
 	assert.Len(t, diff.toFetch, 1, "same deployment ID and state but different deployed_at should re-fetch")
+	assert.Empty(t, diff.toUpdateStatus)
+	assert.Empty(t, diff.toDelete)
+}
+
+// On-prem APIM can list a deployed time a few ms earlier than the event time stored locally;
+// the upsert would drop it as stale, so re-fetching it would repeat on every start.
+func TestComputeSyncDiff_RemoteDeployedAtOlder_NoRefetch(t *testing.T) {
+	localTime := time.Date(2026, 11, 26, 22, 45, 25, 172_000_000, time.UTC)
+	remoteTime := localTime.Add(-1 * time.Millisecond)
+
+	remote := []models.ControlPlaneDeployment{
+		{ArtifactID: "api-1", DeploymentID: "dep-1", Kind: models.KindRestApi, State: "deployed", DeployedAt: remoteTime},
+	}
+	local := []*models.StoredConfig{
+		{UUID: "api-1", DeploymentID: "dep-1", Kind: models.KindRestApi, DesiredState: models.StateDeployed, Origin: models.OriginControlPlane, DeployedAt: &localTime},
+	}
+
+	diff := computeSyncDiff(remote, local)
+
+	assert.Empty(t, diff.toFetch, "an older remote deployed_at for the same deployment must not re-fetch")
 	assert.Empty(t, diff.toUpdateStatus)
 	assert.Empty(t, diff.toDelete)
 }
@@ -279,4 +304,81 @@ func TestSyncEventType(t *testing.T) {
 			assert.Equal(t, tt.expected, string(result))
 		})
 	}
+}
+
+// --- syncDeployments against an on-prem APIM control plane ---
+
+// newOnPremSyncTestClient returns a client in on-prem mode whose control plane lists
+// remote from GET /deployments and fails every fetch-batch call (counted in fetches).
+func newOnPremSyncTestClient(t *testing.T, remote []models.ControlPlaneDeployment) (*Client, *mockStorageForDeletion, *int32) {
+	t.Helper()
+	var fetches int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/deployments" {
+			_ = json.NewEncoder(w).Encode(models.ControlPlaneDeploymentsResponse{Deployments: remote})
+			return
+		}
+		atomic.AddInt32(&fetches, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, _, db, _ := createDeletionTestClient()
+	client.state = &ConnectionState{}
+	client.gatewayPath = "/internal/data/v1"
+	client.apiUtilsService = utils.NewAPIUtilsService(utils.PlatformAPIConfig{BaseURL: srv.URL, Token: "t"}, srv.Client(), client.logger)
+	return client, db, &fetches
+}
+
+func TestSyncDeployments_OnPrem_OrphanIsUndeployedNotDeleted(t *testing.T) {
+	deployedAt := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	client, db, _ := newOnPremSyncTestClient(t, nil)
+	db.configs["api-1"] = &models.StoredConfig{
+		UUID: "api-1", Handle: "orders", DisplayName: "Orders", Version: "1.0.0", Kind: models.KindRestApi,
+		DesiredState: models.StateDeployed, DeploymentID: "dep-1", DeployedAt: &deployedAt, Origin: models.OriginControlPlane,
+	}
+
+	client.syncDeployments("test-gateway")
+
+	got := db.configs["api-1"]
+	require.NotNil(t, got, "the row (and its API keys) must be kept")
+	assert.Equal(t, models.StateUndeployed, got.DesiredState)
+	assert.Equal(t, "dep-1", got.DeploymentID)
+	assert.Equal(t, deployedAt.Add(time.Millisecond), *got.DeployedAt,
+		"stamped from the control-plane deploy time, not the gateway clock")
+	assert.Zero(t, db.deleteCallCount)
+}
+
+// A gateway-created API that APIM later deployed (live handler updated the row in place, so
+// origin is control_plane) is listed by APIM under its own UUID, stored as cp_artifact_id.
+func TestSyncDeployments_OnPrem_BottomUpArtifactMatchedByCPArtifactID(t *testing.T) {
+	deployedAt := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+	client, db, fetches := newOnPremSyncTestClient(t, []models.ControlPlaneDeployment{
+		{ArtifactID: "apim-1", DeploymentID: "dep-2", Kind: models.KindRestApi, State: "deployed", DeployedAt: deployedAt},
+	})
+	db.configs["local-1"] = &models.StoredConfig{
+		UUID: "local-1", CPArtifactID: "apim-1", Handle: "petstore", DisplayName: "Petstore", Version: "1.0.0",
+		Kind: models.KindRestApi, DesiredState: models.StateDeployed, DeploymentID: "dep-2", DeployedAt: &deployedAt,
+		Origin: models.OriginControlPlane,
+	}
+
+	client.syncDeployments("test-gateway")
+
+	assert.Equal(t, models.StateDeployed, db.configs["local-1"].DesiredState, "must not be treated as an orphan")
+	assert.Zero(t, atomic.LoadInt32(fetches), "must not be fetched again under the APIM UUID")
+	assert.Zero(t, db.upsertCallCount)
+}
+
+func TestResolveSyncArtifactIDs_MapsBothOrigins(t *testing.T) {
+	client, _, db, _ := createDeletionTestClient()
+	cpRow := &models.StoredConfig{UUID: "local-cp", CPArtifactID: "apim-cp", Origin: models.OriginControlPlane}
+	db.configs["local-gw"] = &models.StoredConfig{UUID: "local-gw", CPArtifactID: "apim-gw", Origin: models.OriginGatewayAPI}
+
+	remote := client.resolveSyncArtifactIDs([]models.ControlPlaneDeployment{
+		{ArtifactID: "apim-cp"}, {ArtifactID: "apim-gw"}, {ArtifactID: "plain"},
+	}, []*models.StoredConfig{cpRow})
+
+	assert.Equal(t, "local-cp", remote[0].ArtifactID)
+	assert.Equal(t, "local-gw", remote[1].ArtifactID)
+	assert.Equal(t, "plain", remote[2].ArtifactID)
 }
