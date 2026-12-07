@@ -361,7 +361,11 @@ func (s *Steps) assertSelfHostedGatewayListed(ctx context.Context) error {
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	items, err := listCollection(ctx, s.client, base, token, selfHostedGatewaysPath)
+	var publish func(*httpx.Response) error
+	if s.funnel != nil {
+		publish = func(resp *httpx.Response) error { return s.funnel.Publish(ctx, resp) }
+	}
+	items, err := listCollectionPages(ctx, s.client, base, token, selfHostedGatewaysPath, nil, publish)
 	if err != nil {
 		return fmt.Errorf("listing self-hosted gateways: %w", err)
 	}

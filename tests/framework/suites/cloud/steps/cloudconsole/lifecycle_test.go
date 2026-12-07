@@ -7207,6 +7207,7 @@ func TestSelfHostedGatewayListedReadsEveryPage(t *testing.T) {
 	}
 	platform.pageSize = 2
 	require.NoError(t, steps.assertSelfHostedGatewayListed(ctx), "the scenario's gateway is on the second page")
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the list is read through the funnel, which publishes it")
 	delete(platform.gateways, id)
 	require.ErrorContains(t, steps.assertSelfHostedGatewayListed(ctx), "is not among the 3 listed")
 
@@ -10667,6 +10668,9 @@ type serviceAccountPlatform struct {
 	tokenBody    string
 	tokenForm    url.Values
 	tokenAuth    string
+	// listSuffix, when set, makes the account list name the last created account with this suffix
+	// on its id, as the platform does when the id its name gives is taken.
+	listSuffix string
 }
 
 func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
@@ -10684,6 +10688,12 @@ func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
 			name, _ := p.created["displayName"].(string)
 			w.WriteHeader(p.createStatus)
 			_, _ = w.Write([]byte(strings.ReplaceAll(p.createBody, "{{name}}", name)))
+		case r.Method == http.MethodGet && r.URL.Path == "/service-accounts" && p.listSuffix != "":
+			name, _ := p.created["displayName"].(string)
+			writeJSON(w, http.StatusOK, map[string]any{"list": []map[string]any{
+				{"id": "someone-elses", "displayName": "someone else"},
+				{"id": name + p.listSuffix, "displayName": name},
+			}})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/service-accounts/"):
 			p.deleted = append(p.deleted, strings.TrimPrefix(r.URL.Path, "/service-accounts/"))
 			w.WriteHeader(http.StatusNoContent)
@@ -11199,6 +11209,7 @@ func TestDefaultGatewaysFirstKeepsTheListingOrderOtherwise(t *testing.T) {
 
 func TestFindActiveGatewayPrefersTheDefaultGateway(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	t.Setenv(cloudGatewayPinEnv, "")
 	topo := cloudAPIStub(t, func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{
 			{"id": "development-syn-gw-qr8cz8", "isActive": true, "endpoints": []string{"https://syn.example.com"}},
@@ -11264,4 +11275,57 @@ func TestSendUntilHeaderRemovalWaitsForASuccessfulAnswer(t *testing.T) {
 	require.NoError(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Policy-Applied", ""))
 	require.GreaterOrEqual(t, calls.Load(), int32(3), "a 404 without the header does not end the wait")
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+}
+
+func TestServiceAccountWhoseAnswerNamesNoIdIsFoundByItsName(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix = `{"clientSecret":"apsa_leak"}`, "-x7k2"
+	err := steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.NotContains(t, err.Error(), "apsa_leak")
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.ElementsMatch(t, []string{name, name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
+		"the suffixed id the platform gave is registered, not only the name")
+
+	// When the account cannot be found, the step says it may be left behind.
+	platform.listSuffix = ""
+	err = steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.ErrorContains(t, err, "may be left behind")
+}
+
+func TestEachScenarioNamesItsOwnPlans(t *testing.T) {
+	steps, ctx, registry, _ := planSteps(t, map[string]any{"name": "Randil", "sub": "user-1"})
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	first := optionalValue(ctx, keyPlanWord)
+	require.NotEmpty(t, first)
+
+	forgetScenarioPlans(ctx) // what the scenario Before hook does
+	require.Empty(t, optionalValue(ctx, keyPlanWord))
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})),
+		"a later scenario of the runner may name its own plan A")
+	require.NotEqual(t, first, optionalValue(ctx, keyPlanWord), "and searches its own word")
+	require.Len(t, pendingOf(registry, cleanup.KindSubscriptionPlan), 2, "the earlier plan stays registered")
+}
+
+func TestDuplicatePlanAfterARefusedCreateIsRegistered(t *testing.T) {
+	steps, ctx, registry, platform := planSteps(t, map[string]any{"name": "Randil", "sub": "user-1"})
+	platform.createStatus = http.StatusBadRequest
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	require.Empty(t, pendingOf(registry, cleanup.KindSubscriptionPlan), "a refused create stores nothing")
+
+	platform.createStatus = http.StatusCreated
+	require.NoError(t, steps.submitDuplicatePlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	id, err := planID(ctx, "A")
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, pendingOf(registry, cleanup.KindSubscriptionPlan), "the duplicate may be the create that stored it")
+	require.NoError(t, steps.submitDuplicatePlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	require.Equal(t, []string{id}, pendingOf(registry, cleanup.KindSubscriptionPlan), "a repeated registration is one")
+}
+
+func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
+	floor, ceiling := timeoutWindow(5)
+	require.Equal(t, 4750*time.Millisecond, floor)
+	require.Equal(t, 8*time.Second, ceiling)
+	require.Less(t, ceiling, 10*time.Second, "an answer after twice the timeout does not count")
 }
