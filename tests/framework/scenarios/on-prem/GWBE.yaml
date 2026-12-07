@@ -104,7 +104,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A templated Backend reaches the host each request's key expands to"
   - id: GWBE-009
-    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message before any DNS lookup, a request whose key expands it to env-missing.testbench, which doesn't resolve, gets the router's 503 DNS resolution failure with no address counted as dropped, and a request whose key expands it to env-dev.testbench gets the same 503 without reaching the backend, with the router counting the private address its DNS cache dropped (dns_address_filter_out); on a gateway that allows private networks, the same Backend, API and request reach env-dev.testbench with 200."
+    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message and an error_id before any DNS lookup, a request whose key expands it to env-missing.testbench, which doesn't resolve, gets the router's 503 DNS resolution failure with no address counted as dropped, and a request whose key expands it to env-dev.testbench gets the same 503 without reaching the backend, with the router counting the private address its DNS cache dropped (dns_address_filter_out); on a gateway that allows private networks, the same Backend, API and request reach env-dev.testbench with 200."
     priority: P0
     ui:
       status: exempt
@@ -127,3 +127,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "An API whose own upstream refers to a Backend routes to it, and holds it"
+  - id: GWBE-011
+    title: "With network access control refusing the host env-admin.testbench, an API whose dynamic-endpoint backendExpression chooses the templated Backend env-{key}.testbench: a request whose key expands it to env-missing.testbench is routed to it and gets the router's 503 DNS resolution failure; a request whose key expands it to env-admin.testbench gets the policy's 503 with the generic message, no error_id in the body and no x-error-id header, the same answer as a Backend name the API doesn't allow."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/backend_templated_access_control.feature
+          scenario: "A templated Backend chosen by backendExpression gets the policy's answer for a key whose host is refused"

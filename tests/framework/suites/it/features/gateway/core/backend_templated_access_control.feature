@@ -76,11 +76,13 @@ Feature: Network access control for templated Backends
 
     # The template is permitted, but the key "admin" expands it to a host denied by name: the
     # policy engine routes the request to the Backend, expands the key and refuses the host before
-    # any DNS lookup, with its generic 503.
+    # any DNS lookup, with its generic 503, which carries the engine's error id.
     When I set header "env" to "admin"
     And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "The request could not be processed." with body:
       """
       """
+    Then the response body should contain "error_id"
+    And the response header "x-error-id" should exist
 
     # The key "missing" expands it to a permitted name that doesn't resolve. The router answers
     # with its own DNS failure, the answer only the templated Backend's cluster gives: a request
@@ -108,6 +110,63 @@ Feature: Network access control for templated Backends
     When I send a "GET" request to the "envoy-admin" service at "/stats?filter=dns_address_filter_out&usedonly"
     Then the response status code should be 200
     And the response body should contain "dns_address_filter_out: "
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
+  @GWBE-011 @type:negative
+  Scenario: A templated Backend chosen by backendExpression gets the policy's answer for a key whose host is refused
+    Given I generate a unique resource name from "ep-chosen" and store it as "backendName"
+    And I generate a unique value from "backend-chosen-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-chosen" and store it as "apiContext"
+
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                     |
+      | name                 | ${CTX:backendName}                           |
+      | spec.endpoints       | [{"url":"http://env-{key}.testbench:3000"}]   |
+    Then the response status code should be 201
+
+    # backendExpression chooses the Backend, so the policy checks the host each key expands to
+    # before it names the Backend, as the policy engine would check it.
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName}                      |
+      | spec.displayName       | ${CTX:apiName}                      |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext}/$version          |
+      | spec.upstream.main.url | http://unused.invalid:3000          |
+      | spec.policies          | [{"name":"dynamic-endpoint","version":"v1","params":{"backendExpression":"request.Headers['x-backend'][0]","availableBackends":["${CTX:backendName}"],"backendKeyExpression":"request.Headers['env'][0]"}}] |
+      | spec.operations        | [{"method":"GET","path":"/items"}]  |
+    Then the response should be successful
+
+    # Control: the key "missing" expands to a permitted name that doesn't resolve, so the policy
+    # names the Backend and the router answers with its own DNS failure.
+    When I set header "x-backend" to "${CTX:backendName}"
+    And I set header "env" to "missing"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "DNS resolution failure" with body:
+      """
+      """
+
+    # The key "admin" expands to env-admin.testbench, which access control denies by name. The
+    # policy refuses it with its own answer, the one an unknown Backend gets: no error id.
+    When I set header "env" to "admin"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "The request could not be processed." with body:
+      """
+      """
+    Then the response body should not contain "error_id"
+    And the response header "x-error-id" should not exist
+
+    # A Backend name the API doesn't allow gets exactly the same answer.
+    When I set header "x-backend" to "${CTX:backendName}-other"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 503 and the response body contains "The request could not be processed." with body:
+      """
+      """
+    Then the response body should not contain "error_id"
+    And the response header "x-error-id" should not exist
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
