@@ -228,7 +228,9 @@ type BackendHostRule struct {
 }
 
 // parseBackendHostRule reads a record's hostRule. Anything malformed is refused, which drops
-// the record: a templated Backend whose host rule can't be read is never reached.
+// the record: a templated Backend whose host rule can't be read is never reached. That includes
+// a hostname that doesn't compile the way the network access control compiles it, as an RE2
+// expression matched case-insensitively against the whole hostname.
 func parseBackendHostRule(raw interface{}) (*BackendHostRule, bool) {
 	fields, ok := raw.(map[string]interface{})
 	if !ok {
@@ -252,6 +254,11 @@ func parseBackendHostRule(raw interface{}) (*BackendHostRule, bool) {
 		}
 	default:
 		return nil, false
+	}
+	for _, h := range rule.Hostnames {
+		if _, err := regexp.Compile("(?i)^(?:" + h + ")$"); err != nil {
+			return nil, false
+		}
 	}
 	return rule, true
 }
@@ -317,20 +324,27 @@ func (lrs *LazyResourceStore) LookupBackend(name string) (BackendInfo, bool) {
 }
 
 // parseBackendResource turns a published Backend lazy resource into a BackendInfo. A record
-// whose id is not a valid Backend name, whose clusterName is not a cluster of that Backend, or
-// whose urlTemplate does not parse, is skipped, so the cluster a record names can never be
-// anything other than one of that Backend's own clusters, and a templated Backend is never
-// mistaken for a plain one. A record without a clusterName names BackendClusterPrefix+id.
+// whose id is not a valid Backend name, whose clusterName is not a string naming a cluster of
+// that Backend, or whose urlTemplate does not parse, is skipped, so the cluster a record names
+// can never be anything other than one of that Backend's own clusters, and a templated Backend
+// is never mistaken for a plain one. A record without a clusterName, or with an empty one, names
+// BackendClusterPrefix+id.
 func parseBackendResource(id string, resource *LazyResource) (BackendInfo, bool) {
 	if resource == nil || !IsValidBackendName(id) {
 		return BackendInfo{}, false
 	}
 	info := BackendInfo{Name: id, ClusterName: BackendClusterPrefix + id}
-	if cluster, ok := resource.Resource[BackendResourceKeyClusterName].(string); ok && cluster != "" {
-		if !isClusterOfBackend(id, cluster) {
+	if raw, present := resource.Resource[BackendResourceKeyClusterName]; present {
+		cluster, ok := raw.(string)
+		if !ok {
 			return BackendInfo{}, false
 		}
-		info.ClusterName = cluster
+		if cluster != "" {
+			if !isClusterOfBackend(id, cluster) {
+				return BackendInfo{}, false
+			}
+			info.ClusterName = cluster
+		}
 	}
 	if basePath, ok := resource.Resource[BackendResourceKeyBasePath].(string); ok {
 		info.BasePath = basePath
