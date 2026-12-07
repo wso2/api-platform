@@ -645,7 +645,10 @@ scenarios:
     title: "Several named subscriptions per API and plan: each has its own token, and is renamed or cleared by its owner only"
     priority: P1
     ui:
-      status: planned
+      status: automated
+      refs:
+        - feature: suites/ui/features/apiportal/applications.feature
+          scenario: "Journey: a developer holds several named subscriptions to one plan, and renames them or clears their names"
     it:
       status: automated
       refs:
