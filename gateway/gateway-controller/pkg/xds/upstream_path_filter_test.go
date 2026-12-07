@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	luav3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
 	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
 	upstreamcodec "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
@@ -33,6 +34,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/certstore"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
 // requireUpstreamPathRouter checks that f is the router, with the upstream filter that writes the
@@ -101,12 +104,88 @@ func TestTranslator_CreateRouterFilter_CarriesTheUpstreamPathFilter(t *testing.T
 	requireUpstreamPathRouter(t, f)
 }
 
+// routeMapsAFixedPath reports whether route r carries the marker the request transformation
+// script reads, under the script's filter name, to leave the route's own rewrite in charge.
+func routeMapsAFixedPath(r *route.Route) bool {
+	return r.GetMetadata().GetFilterMetadata()[wellknown.Lua].GetFields()[fixedUpstreamPathRouteKey].GetBoolValue()
+}
+
+// A route whose rewrite maps its whole path to one fixed upstream path is marked for the request
+// transformation script. The script completes a path by stripping the API context and prepending
+// the upstream's base path, which is not where such a route sends a request: written back after
+// the route's rewrite, that path would override the route's mapping (an MCP proxy whose context
+// equals its upstream's path would reach <path>/mcp instead of <path>). Every other route keeps the
+// write-back.
+func TestTranslator_RoutesThatMapAFixedPathAreMarkedForTheScript(t *testing.T) {
+	newTranslator := func(appendMCPResourcePath bool) *Translator {
+		cfg := testConfig()
+		cfg.MCP.AppendResourcePathToBackend = appendMCPResourcePath
+		translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+		require.NoError(t, err)
+		return translator
+	}
+	translator, appending := newTranslator(false), newTranslator(true)
+
+	// The marker is read under the script's filter name.
+	lua, err := translator.createLuaFilter()
+	require.NoError(t, err)
+	require.Equal(t, wellknown.Lua, lua.GetName())
+
+	fromRDC := func(tr *Translator, kind models.ArtifactKind, method, fullPath, operationPath, override string) *route.Route {
+		rdc := &models.RuntimeDeployConfig{
+			Metadata: models.Metadata{Kind: string(kind)},
+			UpstreamClusters: map[string]*models.UpstreamCluster{
+				"main": {BasePath: "/api", Endpoints: []models.Endpoint{{Host: "echo", Port: 80}}},
+			},
+		}
+		r := tr.createRouteFromRDC(method+"|"+fullPath+"|", &models.Route{
+			Method:               method,
+			Path:                 fullPath,
+			OperationPath:        operationPath,
+			UpstreamPathOverride: override,
+			AutoHostRewrite:      true,
+			Upstream:             models.RouteUpstream{ClusterKey: "main"},
+		}, rdc)
+		require.NotNil(t, r)
+		return r
+	}
+	legacy := func(tr *Translator, kind models.ArtifactKind, method, path string) *route.Route {
+		r := tr.createRoute("test-id", "Test", "v1.0", "/api", method, path, "test-cluster", "/api",
+			"localhost", string(kind), "", "", nil, "", nil, false, nil)
+		require.NotNil(t, r)
+		return r
+	}
+	mcp := constants.MCP_RESOURCE_PATH
+
+	tests := []struct {
+		name  string
+		route *route.Route
+		fixed bool
+	}{
+		{"MCP endpoint", fromRDC(translator, models.KindMcp, "POST", "/api"+mcp, mcp, ""), true},
+		{"MCP endpoint, legacy route builder", legacy(translator, models.KindMcp, "POST", mcp), true},
+		{"GraphQL API", fromRDC(translator, models.KindGraphQLApi, "POST", "/countries/v1.0/graphql", "graphql", ""), true},
+		{"agent card", fromRDC(translator, models.KindAgent, "GET", "/weather/card", "/card", "/.well-known/agent-card.json"), true},
+		{"MCP endpoint appending /mcp", fromRDC(appending, models.KindMcp, "POST", "/api"+mcp, mcp, ""), false},
+		{"MCP endpoint appending /mcp, legacy route builder", legacy(appending, models.KindMcp, "POST", mcp), false},
+		{"MCP protected resource metadata", fromRDC(translator, models.KindMcp, "GET", "/api"+constants.MCP_PRM_RESOURCE_PATH, constants.MCP_PRM_RESOURCE_PATH, ""), false},
+		{"REST operation", fromRDC(translator, models.KindRestApi, "GET", "/api/v1.0/items", "/items", ""), false},
+		{"REST operation, legacy route builder", legacy(translator, models.KindRestApi, "GET", "/items"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.fixed, routeMapsAFixedPath(tt.route))
+		})
+	}
+}
+
 // The shipped request transformation script writes the path it computes to :path, as before, so
 // a path it could not complete (the policy engine sent no context) is still mapped by the route's
 // own rewrite. A path it completed (the API context stripped, the target upstream's base path
 // prepended) also goes to the router's upstream filter, under the namespace and key that filter
 // reads, so the filter can write it back after the route's rewrite: the route would rewrite it
-// again whenever it still began with the API context.
+// again whenever it still began with the API context. A route marked as mapping a fixed path
+// keeps its own rewrite.
 func TestRequestTransformationScript_HandsACompletedPathToTheUpstreamFilter(t *testing.T) {
 	script, err := os.ReadFile("../../lua/request_transformation.lua")
 	require.NoError(t, err)
@@ -121,14 +200,25 @@ func TestRequestTransformationScript_HandsACompletedPathToTheUpstreamFilter(t *t
 
 	assert.Contains(t, s, `local UPSTREAM_PATH_NAMESPACE = "`+upstreamPathMetadataNamespace+`"`)
 	assert.Contains(t, s, `local UPSTREAM_PATH_KEY = "`+upstreamPathMetadataKey+`"`)
+	assert.Contains(t, s, `local FIXED_UPSTREAM_PATH_KEY = "`+fixedUpstreamPathRouteKey+`"`)
+
+	// A root operation's request with a query string keeps the slash before the query once the
+	// context is stripped ("/orders?limit=10" reaches the upstream as "/?limit=10", not "?limit=10").
+	assert.Contains(t, s, `if relative_path == "" then relative_path = "/" `+
+		`elseif string.sub(relative_path, 1, 1) == "?" then relative_path = "/" .. relative_path end`)
 
 	// compute_upstream_path says whether it stripped the context, on every path it returns.
 	assert.Equal(t, 1, strings.Count(s, "stripped = true"), "only stripping the context completes a path")
 	assert.Equal(t, 4, strings.Count(s, ", stripped"), "every computed path is returned with its flag")
 	assert.Contains(t, s, `local final_path, complete = compute_upstream_path(`)
 
+	// The route's metadata under this filter's name says whether it maps a fixed path.
+	assert.Contains(t, s, `local function route_maps_a_fixed_path(handle) `+
+		`local route_metadata = handle:metadata() `+
+		`return route_metadata ~= nil and route_metadata:get(FIXED_UPSTREAM_PATH_KEY) == true end`)
+
 	assert.Contains(t, s, `handle:headers():replace(":path", final_path) `+
-		`if complete then `+
+		`if complete and not route_maps_a_fixed_path(handle) then `+
 		`stream_info:dynamicMetadata():set(UPSTREAM_PATH_NAMESPACE, UPSTREAM_PATH_KEY, final_path) end`)
 	assert.Equal(t, 1, strings.Count(s, `":path"`), "the script writes :path in one place")
 	assert.Equal(t, 1, strings.Count(s, "dynamicMetadata():set("), "only a completed path goes to the upstream filter")

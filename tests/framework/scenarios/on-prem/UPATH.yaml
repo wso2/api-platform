@@ -61,3 +61,25 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
           scenario: "A rewritten request whose upstream base path begins with the API context reaches that base path once"
+  - id: UPATH-005
+    title: "Deploy an MCP proxy whose context equals its upstream definitions' base path, with a dynamic-endpoint policy that sends its requests to another of those definitions, then call the MCP endpoint; the upstream receives exactly that base path, without /mcp appended."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Routing an MCP request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected MCP request reaches the upstream's MCP endpoint path"
+  - id: UPATH-006
+    title: "Deploy an API whose dynamic-endpoint policy sends its root operation's requests to an upstream definition without a base path, then call the API context with a query string; the upstream receives the root path with the query."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Routing a request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected request to the root operation with a query string reaches the upstream's root path"
