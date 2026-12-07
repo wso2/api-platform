@@ -50,7 +50,7 @@ func waitUntilBlockedOnAPILock(t *testing.T) {
 		buf := make([]byte, 1<<20)
 		dump := string(buf[:runtime.Stack(buf, true)])
 		for _, g := range strings.Split(dump, "\n\n") {
-			if strings.Contains(g, "syncBottomUpAPI") &&
+			if strings.Contains(g, "syncBottomUpAPI") && strings.Contains(g, "lockBottomUpAPI") &&
 				(strings.Contains(g, "sync.(*Mutex).Lock") || strings.Contains(g, "sync.(*Mutex).lockSlow")) &&
 				strings.Contains(g, "sync.runtime_SemacquireMutex") {
 				return
@@ -138,6 +138,7 @@ func TestSync_RemovedOperationStaysInAPIMSwagger(t *testing.T) {
 	require.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
 	stored := f.get("apim-1").Swagger
 	require.Contains(t, stored, "/more", "APIM starts with both operations")
+	f.resetLog() // so lastImport below can only be the import of the second sync
 
 	one := shopV("v2") // the gateway drops /more
 	editGatewayAPI(t, db, uuid, one, models.StateDeployed)
@@ -1222,6 +1223,52 @@ func TestSync_ImportOfANewVersionThatLandsAfterTheAPIWasDeletedIsUndeployed(t *t
 	}
 	require.NotNil(t, v3, "the import created the new version")
 	assert.False(t, v3.Deployed, "the new version is not left deployed after the API was deleted")
+}
+
+// A version-change import lands after an undeploy, and retiring the previous version fails: the new
+// revision is still removed, and the previous version is left to the next pass.
+func TestSync_NewVersionImportedAfterAnUndeployIsRemovedEvenWhenRetiringThePreviousVersionFails(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var imports atomic.Int32
+	f.onImport = func() {
+		if imports.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed) // a version change
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	<-entered
+
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateUndeployed)
+	runSync(t, c, f) // undeploys v2 (apim-1) and records success
+	f.failAlways("undeploy:apim-1", http.StatusServiceUnavailable)
+	releaseRun()
+	require.NoError(t, <-first)
+
+	f.mu.Lock()
+	for _, a := range f.apis {
+		if a.Version == "v3" {
+			assert.False(t, a.Deployed, "the new version is not left deployed after the undeploy")
+		}
+	}
+	f.mu.Unlock()
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusPending, row.Status, "left pending: the previous version is still to be cleaned up")
+	assert.NotEmpty(t, row.Info.PreviousID, "the previous version is still recorded")
+
+	f.clearFailures()
+	runSync(t, c, f)
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
 }
 
 func TestSync_ImportOfAStillWantedAPIMakesNoExtraUndeploy(t *testing.T) {

@@ -1062,7 +1062,10 @@ func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.S
 		}
 
 		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+			// The import still landed: record it, and let the check below remove the new
+			// revision if the API was undeployed or deleted in the meantime.
 			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
+			c.undeployIfNoLongerWanted(api, apimConfig, &info)
 			return
 		}
 	}
@@ -1130,6 +1133,11 @@ func (c *Client) undeployIfNoLongerWanted(api *models.StoredConfig, apimConfig *
 			return true
 		}
 		info.Revision = ""
+	}
+	if info.PreviousID != "" {
+		// The previous version still has to be cleaned up: keep the row pending so the next pass does it.
+		c.keepPending(api, info)
+		return true
 	}
 	c.recordSyncSuccess(api, *info)
 	return true
