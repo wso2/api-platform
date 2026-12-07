@@ -278,14 +278,14 @@ describe('custom policies synced from a gateway', () => {
     await waitFor(() => expect(screen.getByText('Tenant Guard')).toBeInTheDocument());
   });
 
-  it('shows the version as major.minor, matching the hub ones', async () => {
+  it('shows the major version, matching the hub ones', async () => {
     vi.mocked(getGatewayCustomPolicies).mockResolvedValue({ list: [customPolicy] } as never);
     const { user } = renderMapper();
 
     await user.click(screen.getByRole('button', { name: 'Add Policy' }));
 
-    // Custom policies arrive as full semver with a "v" prefix; the drawer shows 2.3.
-    await waitFor(() => expect(screen.getByText(/2\.3/)).toBeInTheDocument());
+    // Custom policies arrive as full semver with a "v" prefix; the drawer shows only the major version.
+    await waitFor(() => expect(screen.getByText('v2')).toBeInTheDocument());
   });
 
   it('opens its inline definition without a hub lookup', async () => {
