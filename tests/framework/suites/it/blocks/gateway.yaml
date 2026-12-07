@@ -131,6 +131,12 @@ blocks:
         tags: "gateway-version>=1.2.0"
         features:
           - features/gateway/routes/header_routing.feature
+      # Up to 1.2.0 the route's path rewrite applied again to a path a policy rewrote or redirected
+      # when it began with the API context.
+      - name: policy-upstream-path
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/routes/policy_upstream_path.feature
       - name: sandbox-routing
         tags: "~@known-issue"
         features:

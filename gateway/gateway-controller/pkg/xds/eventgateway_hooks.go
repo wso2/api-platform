@@ -129,6 +129,13 @@ func (t *Translator) CreateLuaFilter() (*hcm.HttpFilter, error) {
 	return t.createLuaFilter()
 }
 
+// CreateRouterFilter exposes createRouterFilter for use by EventGatewayXDSHooks implementations.
+// A filter chain that includes the Lua filter must end with this router, which applies the
+// path the Lua filter computed.
+func (t *Translator) CreateRouterFilter() (*hcm.HttpFilter, error) {
+	return createRouterFilter()
+}
+
 // CreateAccessLogConfig exposes createAccessLogConfig for use by EventGatewayXDSHooks implementations.
 func (t *Translator) CreateAccessLogConfig() ([]*accesslog.AccessLog, error) {
 	return t.createAccessLogConfig()

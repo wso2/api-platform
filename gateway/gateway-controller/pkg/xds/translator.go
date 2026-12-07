@@ -55,6 +55,7 @@ import (
 	luav3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
+	upstreamcodec "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
 	tlsinspectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/listener/tls_inspector/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	otelresourcedetectorsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
@@ -1607,11 +1608,9 @@ func (t *Translator) createListener(virtualHosts []*route.VirtualHost, isHTTPS b
 func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.VirtualHost, isHTTPS bool, certRequest clientCertRequest) (*listener.Listener, *route.RouteConfiguration, error) {
 	routeConfig := t.createRouteConfiguration(virtualHosts)
 
-	// Create router filter with typed config
-	routerConfig := &router.Router{}
-	routerAny, err := anypb.New(routerConfig)
+	routerFilter, err := createRouterFilter()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create router config: %w", err)
+		return nil, nil, err
 	}
 
 	// Build HTTP filters chain
@@ -1640,12 +1639,7 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	httpFilters = append(httpFilters, luaFilter)
 
 	// Add router filter (must be last)
-	httpFilters = append(httpFilters, &hcm.HttpFilter{
-		Name: wellknown.Router,
-		ConfigType: &hcm.HttpFilter_TypedConfig{
-			TypedConfig: routerAny,
-		},
-	})
+	httpFilters = append(httpFilters, routerFilter)
 
 	// Create HTTP connection manager with RDS (Route Discovery Service)
 	// This allows route configuration to be shared between HTTP and HTTPS listeners
@@ -3902,6 +3896,72 @@ func (t *Translator) createLuaFilter() (*hcm.HttpFilter, error) {
 		ConfigType: &hcm.HttpFilter_TypedConfig{
 			TypedConfig: luaAny,
 		},
+	}, nil
+}
+
+const (
+	// upstreamPathMetadataNamespace and upstreamPathMetadataKey name the dynamic metadata where
+	// the request transformation script (lua/request_transformation.lua) leaves a path it
+	// completed (the API context stripped, the target upstream's base path prepended), besides
+	// writing it to :path. The policy engine can't write this namespace: ext_proc accepts
+	// metadata only in its own.
+	upstreamPathMetadataNamespace = "api_platform.request_transformation"
+	upstreamPathMetadataKey       = "upstream_path"
+
+	// upstreamPathFilterName names the router's upstream filter that applies that path.
+	upstreamPathFilterName = "api_platform.upstream_path"
+
+	// upstreamCodecFilterName is the codec filter every upstream filter chain ends with.
+	upstreamCodecFilterName = "envoy.filters.http.upstream_codec"
+
+	// upstreamPathLuaCode writes the path the request transformation script completed back to
+	// :path. It runs as a router upstream filter, after the router has applied the route's own
+	// path rewrite, which rewrites a completed path again whenever it still begins with the API
+	// context. Any other request keeps the route's rewrite.
+	upstreamPathLuaCode = `function envoy_on_request(handle)
+  local md = handle:streamInfo():dynamicMetadata():get("` + upstreamPathMetadataNamespace + `")
+  if md == nil then
+    return
+  end
+  local path = md["` + upstreamPathMetadataKey + `"]
+  if type(path) == "string" and path ~= "" then
+    handle:headers():replace(":path", path)
+  end
+end
+`
+)
+
+// createRouterFilter returns the router filter, with the upstream filter that writes back the
+// path the request transformation script completed. The router applies the route's path
+// rewrite to the path it forwards, so a completed path the script wrote to :path was rewritten
+// again whenever it still began with the API context; the upstream filter runs after that
+// rewrite.
+func createRouterFilter() (*hcm.HttpFilter, error) {
+	upstreamPathAny, err := anypb.New(&luav3.Lua{
+		DefaultSourceCode: &core.DataSource{
+			Specifier: &core.DataSource_InlineString{InlineString: upstreamPathLuaCode},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal the upstream path filter config: %w", err)
+	}
+	codecAny, err := anypb.New(&upstreamcodec.UpstreamCodec{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal the upstream codec config: %w", err)
+	}
+	routerAny, err := anypb.New(&router.Router{
+		UpstreamHttpFilters: []*hcm.HttpFilter{
+			{Name: upstreamPathFilterName, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: upstreamPathAny}},
+			// The upstream filter chain must end with the codec filter.
+			{Name: upstreamCodecFilterName, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: codecAny}},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create router config: %w", err)
+	}
+	return &hcm.HttpFilter{
+		Name:       wellknown.Router,
+		ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: routerAny},
 	}, nil
 }
 

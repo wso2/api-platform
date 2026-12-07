@@ -37,7 +37,6 @@ import (
 	common_dfp "github.com/envoyproxy/go-control-plane/envoy/extensions/common/dynamic_forward_proxy/v3"
 	dfpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_forward_proxy/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
-	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -189,10 +188,10 @@ func (h *Hooks) createInternalListenerForWebSubHub(t *xds.Translator, isHTTPS bo
 		}},
 	}
 
-	routerCfg := &router.Router{}
-	routerAny, err := anypb.New(routerCfg)
+	// The router applies the path the Lua filter computes, after the route's own rewrite.
+	routerFilter, err := t.CreateRouterFilter()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create router config: %w", err)
+		return nil, fmt.Errorf("failed to create router filter: %w", err)
 	}
 
 	httpFilters := make([]*hcm.HttpFilter, 0)
@@ -209,12 +208,7 @@ func (h *Hooks) createInternalListenerForWebSubHub(t *xds.Translator, isHTTPS bo
 	}
 	httpFilters = append(httpFilters, luaFilter)
 
-	httpFilters = append(httpFilters, &hcm.HttpFilter{
-		Name: wellknown.Router,
-		ConfigType: &hcm.HttpFilter_TypedConfig{
-			TypedConfig: routerAny,
-		},
-	})
+	httpFilters = append(httpFilters, routerFilter)
 
 	manager := &hcm.HttpConnectionManager{
 		CodecType:         hcm.HttpConnectionManager_AUTO,
@@ -359,10 +353,10 @@ func (h *Hooks) createDynamicFwdListenerForWebSubHub(t *xds.Translator, isHTTPS 
 		return nil, fmt.Errorf("failed to marshal dynamic forward proxy config: %w", err)
 	}
 
-	routerCfg := &router.Router{}
-	routerAny, err := anypb.New(routerCfg)
+	// The router applies the path the Lua filter computes, after the route's own rewrite.
+	routerFilter, err := t.CreateRouterFilter()
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal router config: %w", err)
+		return nil, fmt.Errorf("failed to create router filter: %w", err)
 	}
 
 	httpFilters = append(httpFilters, &hcm.HttpFilter{
@@ -372,12 +366,7 @@ func (h *Hooks) createDynamicFwdListenerForWebSubHub(t *xds.Translator, isHTTPS 
 		},
 	})
 
-	httpFilters = append(httpFilters, &hcm.HttpFilter{
-		Name: wellknown.Router,
-		ConfigType: &hcm.HttpFilter_TypedConfig{
-			TypedConfig: routerAny,
-		},
-	})
+	httpFilters = append(httpFilters, routerFilter)
 
 	httpConnManager := &hcm.HttpConnectionManager{
 		CodecType:         hcm.HttpConnectionManager_AUTO,
