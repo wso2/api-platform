@@ -2983,6 +2983,8 @@
 .cfg-plans-table th:nth-child(4) { width: 88px; }
 .cfg-plans-table th:nth-child(5) { width: 104px; }
 .cfg-plans-table .cfg-name-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+/* A border, as the condition chips have, so the chip stays visible on a hovered row (the same grey). */
+.cfg-plans-table .cfg-name-chip { border: 1px solid var(--border); }
 .cfg-plan-name {
   font-size: .875rem; font-weight: 600; color: #1a2433; max-width: 100%;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
