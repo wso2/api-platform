@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 // recorder captures the order in which the router's clusters and the policy engine's records
@@ -225,12 +226,16 @@ func (e *events) PublishEvent(_ string, event eventhub.Event) error {
 }
 
 type fixture struct {
-	svc      *Service
-	db       storage.BackendStorage
+	svc *Service
+	db  storage.BackendStorage
+	// configs is the same database, as the store of the APIs the gateway deploys.
+	configs  storage.Storage
 	store    *storage.BackendStore
 	rec      *recorder
 	events   *events
 	deployed []*models.StoredConfig
+	// readDeployed, when set, is how the delete guard reads the deployed APIs instead of deployed.
+	readDeployed DeployedRestAPIs
 }
 
 func dynamicEndpointDefinitions() map[string]models.PolicyDefinition {
@@ -252,7 +257,7 @@ func newFixture(t *testing.T) *fixture {
 	es, ok := storage.AsBackendStorage(db)
 	require.True(t, ok)
 
-	f := &fixture{db: es, store: storage.NewBackendStore(), events: &events{}}
+	f := &fixture{db: es, configs: db, store: storage.NewBackendStore(), events: &events{}}
 	f.rec = newRecorder(f.store)
 	syncer := NewSyncer(es, f.store, f.rec, NewPublisher(f.store, f.rec), logger)
 	f.rec.wire(syncer)
@@ -262,11 +267,16 @@ func newFixture(t *testing.T) *fixture {
 	f.svc = NewService(ServiceConfig{
 		DB:                es,
 		PolicyDefinitions: dynamicEndpointDefinitions(),
-		DeployedRestAPIs:  func() ([]*models.StoredConfig, error) { return f.deployed, nil },
-		Syncer:            syncer,
-		Events:            f.events,
-		GatewayID:         "gw",
-		Logger:            logger,
+		DeployedRestAPIs: func() ([]*models.StoredConfig, error) {
+			if f.readDeployed != nil {
+				return f.readDeployed()
+			}
+			return f.deployed, nil
+		},
+		Syncer:    syncer,
+		Events:    f.events,
+		GatewayID: "gw",
+		Logger:    logger,
 	})
 	return f
 }
@@ -465,6 +475,62 @@ func TestService_DeleteIsRefusedWhileAnAPIDeployedAsARestAPINamesTheBackend(t *t
 	}, inUse.References)
 	assert.Contains(t, inUse.Error(), "weather-mcp (Mcp)")
 	assert.Contains(t, inUse.Error(), "assistant-proxy (LlmProxy)")
+}
+
+// An LLM proxy is stored in its own form: its global policies become the REST API's policies only
+// when it is converted. The guard reads it through the conversion startup applies, so a proxy whose
+// global dynamic-endpoint policy names the Backend as its fixed target holds it.
+func TestService_DeleteIsRefusedWhileAnLLMProxysGlobalPolicyNamesTheBackend(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	require.NoError(t, f.configs.SaveLLMProviderTemplate(&models.StoredLLMProviderTemplate{
+		UUID:          "0000-template-1-0000-000000000000",
+		Configuration: api.LLMProviderTemplate{Metadata: api.Metadata{Name: "openai"}},
+	}))
+	providerURL := "https://api.openai.com"
+	require.NoError(t, f.configs.SaveConfig(&models.StoredConfig{
+		UUID: "0000-provider-1-0000-000000000000", Kind: models.KindLlmProvider, Handle: "openai-provider",
+		DisplayName: "OpenAI", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		SourceConfiguration: api.LLMProviderConfiguration{
+			Metadata: api.Metadata{Name: "openai-provider"},
+			Spec: api.LLMProviderConfigData{
+				DisplayName: "OpenAI", Version: "v1.0", Template: "openai",
+				Upstream:      api.LLMProviderConfigData_Upstream{Url: &providerURL},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
+			},
+		},
+	}))
+	fixed := map[string]interface{}{"targetUpstream": "tenant-a"}
+	require.NoError(t, f.configs.SaveConfig(&models.StoredConfig{
+		UUID: "0000-proxy-1-0000-000000000000", Kind: models.KindLlmProxy, Handle: "assistant-proxy",
+		DisplayName: "Assistant", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		SourceConfiguration: api.LLMProxyConfiguration{
+			Metadata: api.Metadata{Name: "assistant-proxy"},
+			Spec: api.LLMProxyConfigData{
+				DisplayName: "Assistant", Version: "v1.0",
+				Provider:       &api.LLMProxyProvider{Id: "openai-provider"},
+				GlobalPolicies: &[]api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &fixed}},
+			},
+		},
+	}))
+
+	// The policies the gateway image loads: the proxy's conversion adds set-headers of its own.
+	definitions := dynamicEndpointDefinitions()
+	definitions["set-headers|v1.0.0"] = models.PolicyDefinition{Name: "set-headers", Version: "v1.0.0"}
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, func(c *models.StoredConfig) error {
+		return utils.HydrateLLMConfig(c, storage.NewConfigStore(), f.configs, &config.RouterConfig{}, definitions)
+	})
+
+	_, err = f.svc.Delete("tenant-a", "corr-7")
+	var inUse *InUseError
+	require.True(t, errors.As(err, &inUse), "got %v", err)
+	assert.Equal(t, []Reference{{Kind: models.KindLlmProxy, APIHandle: "assistant-proxy"}}, inUse.References,
+		"the provider names no Backend")
+
+	_, ok := f.store.Get("tenant-a")
+	assert.True(t, ok, "a refused delete changes nothing")
 }
 
 // The guard reads every kind deployed as a REST API, each in that form: a kind stored in its own
