@@ -118,7 +118,7 @@ func (r *SubscriptionRepo) Create(sub *model.Subscription) error {
 		sub.CreatedAt, sub.UpdatedAt,
 	)
 	if err != nil {
-		if isSubscriptionUniqueViolation(err) || IsUniqueViolation(err) {
+		if isSubscriptionUniqueViolation(err) {
 			return apperror.SubscriptionExists.New()
 		}
 		return fmt.Errorf("failed to insert subscription: %w", err)
@@ -146,7 +146,11 @@ func isSubscriptionUniqueViolation(err error) bool {
 	if strings.Contains(s, "Duplicate entry") || strings.Contains(s, "1062") {
 		return true
 	}
-	return false
+	// SQL Server: error 2627 (PRIMARY KEY or UNIQUE KEY) or 2601 (unique index), as for a
+	// subscription ID that is already stored.
+	return strings.Contains(s, "Violation of PRIMARY KEY constraint") ||
+		strings.Contains(s, "Violation of UNIQUE KEY constraint") ||
+		strings.Contains(s, "Cannot insert duplicate key")
 }
 
 // GetByID retrieves a subscription by ID and organization.
@@ -412,10 +416,7 @@ func (r *SubscriptionRepo) ListSyncedByAPISubscriberAndApplication(apiUUID, subs
 		sub.SubscriptionToken = r.decryptSubscriptionToken(storedToken)
 		subs = append(subs, sub)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to list subscriptions: %w", err)
-	}
-	return subs, nil
+	return subs, rows.Err()
 }
 
 // ExistsByAPIAndSubscriber returns true if a subscription exists for the given API and subscriber.

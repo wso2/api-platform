@@ -18,6 +18,8 @@
 package repository
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/internal/database"
@@ -129,5 +131,52 @@ func TestSubscriptionRepo_SeveralPortalSubscriptionsToOneAPI(t *testing.T) {
 	}
 	if len(synced) != 0 {
 		t.Fatalf("synced = %v, want none", subscriptionUUIDs(synced))
+	}
+}
+
+// A failed query or an unreadable row is an error, not an empty list.
+func TestSubscriptionRepo_ListSynced_ReportsAReadFailure(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	orgUUID := "org-synced-fail"
+	projectUUID := "project-synced-fail"
+	createTestOrganizationAndProject(t, db, orgUUID, projectUUID)
+	artifactUUID := createTestArtifactAPI(t, db, orgUUID, projectUUID)
+	insertSubscriptionRow(t, db, "legacy-alice", artifactUUID, orgUUID, "alice", nil, "")
+	if _, err := db.Exec(`UPDATE subscriptions SET created_at = x'00' WHERE uuid = 'legacy-alice'`); err != nil {
+		t.Fatal(err)
+	}
+	repo := &SubscriptionRepo{db: db}
+
+	if _, err := repo.ListSyncedByAPISubscriberAndApplication(artifactUUID, "alice", nil, orgUUID, 2); err == nil || !strings.Contains(err.Error(), "failed to scan subscription") {
+		t.Errorf("an unreadable row: err = %v, want a scan failure", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ListSyncedByAPISubscriberAndApplication(artifactUUID, "alice", nil, orgUUID, 2); err == nil {
+		t.Error("a closed database: want an error")
+	}
+}
+
+// Every engine's duplicate-key error is a subscription that already exists.
+func TestIsSubscriptionUniqueViolation(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"UNIQUE constraint failed: subscriptions.uuid":                                                  true,
+		"ERROR: duplicate key value violates unique constraint \"subscriptions_pkey\" (SQLSTATE 23505)": true,
+		"Error 1062 (23000): Duplicate entry 'x' for key 'PRIMARY'":                                     true,
+		"mssql: Violation of PRIMARY KEY constraint 'PK_subscriptions'.":                                true,
+		"mssql: Violation of UNIQUE KEY constraint 'UQ_subscriptions_token'.":                           true,
+		"mssql: Cannot insert duplicate key row in object 'dbo.subscriptions'":                          true,
+		"UNIQUE constraint failed: applications.uuid":                                                   false,
+		"connection refused": false,
+	} {
+		if got := isSubscriptionUniqueViolation(errors.New(msg)); got != want {
+			t.Errorf("isSubscriptionUniqueViolation(%q) = %v, want %v", msg, got, want)
+		}
+	}
+	if isSubscriptionUniqueViolation(nil) {
+		t.Error("isSubscriptionUniqueViolation(nil) = true")
 	}
 }

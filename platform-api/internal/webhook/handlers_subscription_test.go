@@ -172,3 +172,41 @@ func TestHandleSubscriptionEvents_SeveralSubscriptionsOnOnePlan(t *testing.T) {
 		t.Fatalf("deleted %v, want [portal-sub-2]", subs.deleted)
 	}
 }
+
+// failingLookup fails every subscription lookup.
+type failingLookup struct {
+	fakeSubscriptions
+	err error
+}
+
+func (f *failingLookup) FindSyncedSubscription(_, _, _, _, _ string, _ *string) (*model.Subscription, error) {
+	return nil, f.err
+}
+
+// A failed lookup is returned for every event that acts on an existing subscription, and nothing
+// is changed.
+func TestHandleSubscriptionEvents_ReturnALookupFailure(t *testing.T) {
+	const secret = "shared-secret"
+	dec, err := NewDecryptor(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupErr := errors.New("database unavailable")
+	r := &Receiver{subs: &failingLookup{err: lookupErr}, decryptor: dec}
+	data := map[string]any{"subscription_id": "portal-sub-1", "subscriber_id": "alice", "status": "INACTIVE",
+		"subscription_plan": map[string]any{"ref_id": "gold"},
+		"api":               map[string]any{"ref_id": "orders", "type": "RestApi"},
+		"token":             encryptFieldForTest(t, secret, "new-token")}
+
+	for eventType, handle := range map[string]func(context.Context, *Envelope) error{
+		EventSubscriptionUpdated:          r.handleSubscriptionUpdated,
+		EventSubscriptionPlanChanged:      r.handleSubscriptionPlanChanged,
+		EventSubscriptionTokenRegenerated: r.handleSubscriptionTokenRegenerated,
+	} {
+		env := subscriptionCreatedEnvelope(t, data)
+		env.EventType = eventType
+		if err := handle(context.Background(), env); !errors.Is(err, lookupErr) {
+			t.Errorf("%s: err = %v, want the lookup failure", eventType, err)
+		}
+	}
+}

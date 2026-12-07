@@ -17,6 +17,7 @@
 package service
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
@@ -48,9 +49,13 @@ type syncedSubscriptions struct {
 	rows    []*model.Subscription
 	raceID  string
 	inserts int
+	err     error // when set, every read fails with it
 }
 
 func (f *syncedSubscriptions) GetByID(id, orgUUID string) (*model.Subscription, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	for _, s := range f.rows {
 		if s.UUID == id && s.OrganizationUUID == orgUUID {
 			return s, nil
@@ -155,6 +160,9 @@ func (f *syncedSubscriptions) Create(sub *model.Subscription) error {
 }
 
 func (f *syncedSubscriptions) ExistsByAPIAndSubscriber(apiUUID, subscriberID, orgUUID string) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
 	for _, s := range f.rows {
 		if s.ArtifactUUID == apiUUID && s.SubscriberID == subscriberID && s.OrganizationUUID == orgUUID {
 			return true, nil
@@ -238,5 +246,53 @@ func TestCreateSyncedSubscription_ConcurrentDelivery(t *testing.T) {
 	sub, err := s.CreateSyncedSubscription("portal-1", "orders", "RestApi", "org-1", "alice", nil, nil, "tok", "", nil)
 	if err != nil || sub == nil || sub.UUID != "portal-1" {
 		t.Fatalf("sub = %+v, err = %v", sub, err)
+	}
+}
+
+// A blank application ID is no application, and an event that matches no subscription finds none.
+func TestFindSyncedSubscription_BlankApplicationAndNoMatch(t *testing.T) {
+	subs := &syncedSubscriptions{rows: []*model.Subscription{
+		syncedRow("legacy-gold", "api-orders", "alice", "gold", ""),
+	}}
+	s := &SubscriptionService{artifactRepo: syncedArtifacts{}, subscriptionRepo: subs, slogger: newTestLogger()}
+
+	blank := "  "
+	got, err := s.FindSyncedSubscription("org-1", "unknown-portal-id", "orders", "RestApi", "alice", &blank)
+	if err != nil || got == nil || got.UUID != "legacy-gold" {
+		t.Fatalf("blank application: got %+v, err %v; want legacy-gold", got, err)
+	}
+	got, err = s.FindSyncedSubscription("org-1", "unknown-portal-id", "orders", "RestApi", "bob", nil)
+	if err != nil || got != nil {
+		t.Fatalf("no subscription of bob: got %+v, err %v; want none", got, err)
+	}
+}
+
+// A failed read is returned, never taken as "no such subscription".
+func TestSyncedSubscriptions_ReturnAReadFailure(t *testing.T) {
+	readErr := errors.New("database unavailable")
+	s, _ := newSyncedCreateService(&syncedSubscriptions{err: readErr})
+
+	if _, err := s.FindSyncedSubscription("org-1", "portal-1", "orders", "RestApi", "alice", nil); !errors.Is(err, readErr) {
+		t.Errorf("FindSyncedSubscription: err = %v, want the read failure", err)
+	}
+	if _, err := s.CreateSyncedSubscription("portal-1", "orders", "RestApi", "org-1", "alice", nil, nil, "tok", "", nil); !errors.Is(err, readErr) {
+		t.Errorf("CreateSyncedSubscription: err = %v, want the read failure", err)
+	}
+	if _, err := s.CreateSubscription("orders", "RestApi", "org-1", "alice", nil, nil, "", "", "user-1"); !errors.Is(err, readErr) {
+		t.Errorf("CreateSubscription: err = %v, want the read failure", err)
+	}
+}
+
+// A repeated delivery for an API that no longer resolves is refused, and the subscription is kept.
+func TestCreateSyncedSubscription_UnknownAPI(t *testing.T) {
+	subs := &syncedSubscriptions{rows: []*model.Subscription{
+		syncedRow("portal-1", "api-orders", "alice", "gold", model.SubscriptionCreatedByAPIPortal),
+	}}
+	s, _ := newSyncedCreateService(subs)
+	if _, err := s.CreateSyncedSubscription("portal-1", "retired", "RestApi", "org-1", "alice", nil, nil, "tok", "", nil); !apperror.ArtifactNotFound.Is(err) {
+		t.Fatalf("err = %v, want ArtifactNotFound", err)
+	}
+	if len(subs.rows) != 1 || subs.inserts != 0 {
+		t.Fatalf("rows = %d, inserts = %d; want the one row and no insert", len(subs.rows), subs.inserts)
 	}
 }

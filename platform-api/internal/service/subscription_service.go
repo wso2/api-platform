@@ -244,9 +244,6 @@ func (s *SubscriptionService) existingSyncedSubscription(subscriptionID, apiHand
 		}
 		return nil, err
 	}
-	if existing == nil {
-		return nil, nil
-	}
 	apiUUID, err := s.resolveArtifactUUIDByKind(apiHandle, kind, orgUUID)
 	if err != nil {
 		return nil, err
