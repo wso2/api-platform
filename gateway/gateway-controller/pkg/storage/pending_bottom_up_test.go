@@ -20,6 +20,7 @@ package storage
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,4 +116,53 @@ func TestGetPendingBottomUpAPIs_UnreadableRowIsAnError(t *testing.T) {
 	_, err = s.GetPendingBottomUpAPIs()
 
 	require.Error(t, err)
+}
+
+// An edit that reaches the store through UpsertConfig carries no cp_sync_info. The stored
+// record (APIM id, revision, a previous version still to be undeployed) must survive it, and
+// the API must be picked up again.
+func TestUpsertConfig_UpdateKeepsTheStoredSyncInfo(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+	info := models.CPSyncInfoData{ID: "apim-2", Revision: "rev-1", PreviousID: "apim-1", PreviousRevision: "rev-0", Error: "boom", Permanent: true}
+	require.NoError(t, s.UpdateCPSyncStatus(cfg.UUID, info.ID, models.CPSyncStatusFailed, info.Encode()))
+	require.Empty(t, pendingUUIDs(t, s))
+
+	edit := createTestStoredConfig()
+	edit.UUID = cfg.UUID
+	edit.Handle = cfg.Handle
+	edit.Origin = models.OriginGatewayAPI
+	edit.CPSyncStatus = models.CPSyncStatusPending
+	deployedAt := time.Now().Add(time.Hour)
+	edit.DeployedAt = &deployedAt
+	applied, err := s.UpsertConfig(edit)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	got, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CPSyncStatusPending, got.CPSyncStatus)
+	assert.Equal(t, info, models.ParseCPSyncInfo(got.CPSyncInfo), "the previous version is not forgotten")
+	assert.Equal(t, []string{cfg.UUID}, pendingUUIDs(t, s), "the edited API is picked up again")
+}
+
+// When the incoming config does carry sync info, it is stored as given.
+func TestUpsertConfig_UpdateStoresGivenSyncInfo(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+
+	edit := createTestStoredConfig()
+	edit.UUID = cfg.UUID
+	edit.Handle = cfg.Handle
+	edit.Origin = models.OriginGatewayAPI
+	edit.CPSyncStatus = models.CPSyncStatusPending
+	edit.CPSyncInfo = models.CPSyncInfoData{ID: "apim-9"}.Encode()
+	deployedAt := time.Now().Add(time.Hour)
+	edit.DeployedAt = &deployedAt
+	_, err := s.UpsertConfig(edit)
+	require.NoError(t, err)
+
+	got, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, "apim-9", models.ParseCPSyncInfo(got.CPSyncInfo).ID)
 }
