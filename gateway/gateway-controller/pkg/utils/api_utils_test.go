@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -428,6 +428,40 @@ func TestAPIUtilsService_PushArtifact(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "project")
 		assert.False(t, hit, "no request should be sent when the project annotation is missing")
+	})
+
+	t.Run("MCP proxy without a project annotation is pushed as organization-level", func(t *testing.T) {
+		server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs := readPushedArtifacts(t, r)
+			require.Len(t, reqs, 1)
+			md, _ := reqs[0].Configuration["metadata"].(map[string]interface{})
+			anns, _ := md["annotations"].(map[string]interface{})
+			_, hasProject := anns[commonconstants.AnnotationProjectID]
+			assert.False(t, hasProject, "no project is defaulted for an organization-level MCP proxy")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"total":1,"success":1,"failed":0,"artifacts":{"0000-test-mcp-0000-000000000000":{"id":"cp-mcp-1","origin":"gateway_api","status":"deployed"}}}`))
+		}))
+		defer server.Close()
+
+		mcp := api.MCPProxyConfiguration{
+			ApiVersion: api.MCPProxyConfigurationApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.MCPProxyConfigurationKindMcp,
+			Metadata:   api.Metadata{Name: "org-mcp"}, // no project annotation
+			Spec:       api.MCPProxyConfigData{DisplayName: "Org MCP", Version: "v1.0"},
+		}
+		cfg := &models.StoredConfig{
+			UUID:                "0000-test-mcp-0000-000000000000",
+			Kind:                models.KindMcp,
+			DesiredState:        models.StateDeployed,
+			Origin:              models.OriginGatewayAPI,
+			Configuration:       mcp,
+			SourceConfiguration: mcp,
+		}
+
+		svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}, testHTTPClient(), logger)
+		cpArtifactID, err := svc.PushArtifact(cfg.UUID, cfg, "")
+		require.NoError(t, err)
+		assert.Equal(t, "cp-mcp-1", cpArtifactID)
 	})
 }
 
