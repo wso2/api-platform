@@ -36,6 +36,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
 
 const PAYLOAD = '<img src="x" onerror="window.__planNameCanary=1">';
 
@@ -143,7 +144,9 @@ function loadPage(script, prefix, planName, subs) {
         console,
     });
     for (const file of ['subscription.js', script]) {
-        vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), context, { filename: file });
+        // A file URL as the name, so the test runner counts the script's coverage.
+        const abs = path.join(__dirname, file);
+        vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: pathToFileURL(abs).href });
     }
     return { el, window, viewBtn, title: el(prefix + 'UnsubTitle') };
 }

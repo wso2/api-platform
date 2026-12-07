@@ -1167,8 +1167,7 @@ function addPlanPicker(modal, body, openBtn, currentSub, onChanged) {
             el.style.display = 'none';
         });
         picker.hidden = false;
-        if (first) first.focus();
-        else back.focus();
+        (first || back).focus();
     }
     function hide(refocus) {
         if (!open) return;
