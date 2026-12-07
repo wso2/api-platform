@@ -125,7 +125,8 @@ const (
 	codeDetailsUpstreamResetPrefix = "upstream_reset"
 	// The dynamic forward proxy that serves a templated Backend answers these itself: the host
 	// a key expanded to did not resolve (or resolved only to addresses the gateway refuses), or
-	// the DNS cache or its pending lookups are full.
+	// the DNS cache or its pending lookups are full. Envoy may append the resolver's details to a
+	// resolution failure in braces, as in dns_resolution_failure{resolve_timeout}.
 	codeDetailsDNSResolutionFailure = "dns_resolution_failure"
 	codeDetailsDNSCacheOverflow     = "dns_cache_overflow"
 	codeDetailsDNSPendingOverflow   = "dynamic_forward_proxy_pending_request_overflow"
@@ -206,7 +207,8 @@ func routerErrorFor(src faultSource, codeDetails string) *policy.FaultDetails {
 	case codeDetails == codeDetailsResponseTimeout:
 		code, message = codeUpstreamTimeout, "The upstream service did not respond in time."
 	case strings.HasPrefix(codeDetails, codeDetailsUpstreamResetPrefix),
-		codeDetails == codeDetailsDNSResolutionFailure:
+		codeDetails == codeDetailsDNSResolutionFailure,
+		strings.HasPrefix(codeDetails, codeDetailsDNSResolutionFailure+"{"):
 		code, message = codeUpstreamUnreachable, "The upstream service could not be reached."
 	case codeDetails == codeDetailsDNSCacheOverflow, codeDetails == codeDetailsDNSPendingOverflow:
 		code, message = codeUpstreamUnavailable, "The upstream service is unavailable."

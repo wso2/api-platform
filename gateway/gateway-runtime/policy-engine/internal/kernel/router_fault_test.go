@@ -49,6 +49,8 @@ func TestRouterErrorFor_DescribesEachKnownFailure(t *testing.T) {
 			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
 		{"templated Backend host did not resolve", sourceRouter, "dns_resolution_failure",
 			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
+		{"templated Backend host did not resolve, with the resolver's details", sourceRouter, "dns_resolution_failure{resolve_timeout}",
+			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
 		{"templated Backend DNS cache full", sourceRouter, "dns_cache_overflow",
 			codeUpstreamUnavailable, policy.FaultTypeUpstream, "The upstream service is unavailable."},
 		{"templated Backend lookups pending", sourceRouter, "dynamic_forward_proxy_pending_request_overflow",
