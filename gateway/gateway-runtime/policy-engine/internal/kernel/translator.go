@@ -170,9 +170,11 @@ type upstreamRedirect struct {
 }
 
 // resolveUpstreamRedirect resolves a directive into a concrete route. ok=false with a nil error
-// means an upstream-definition directive could not be resolved — callers must leave routing
-// untouched and fall back to the route's default, exactly as if no directive had been set. A
-// non-nil error (an *backendUnavailableError) means the request must fail closed.
+// means the directive names no target: callers leave routing to the route's default, exactly as
+// if no directive had been set. An upstream-definition name always resolves, to that
+// definition's cluster, even when the API has no definition of that name; the router then
+// answers 503, as it does for such a name on any route. A non-nil error (a
+// *backendUnavailableError) means the request must fail closed.
 func resolveUpstreamRedirect(execCtx *PolicyExecutionContext, d upstreamRedirectDirective) (r upstreamRedirect, ok bool, err error) {
 	d = d.settle(execCtx)
 	if d.backend != nil {
