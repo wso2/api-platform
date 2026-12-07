@@ -18,7 +18,7 @@
 
 // Package openbao implements a read-only gateway vault adapter for the KV v2
 // secrets engine of OpenBao or HashiCorp Vault. The gateway reads an entry
-// that its owner (AMP or the customer) has already written; it never writes,
+// that its owner has already written; it never writes,
 // rotates or deletes it. The identity it uses needs only "read" on
 // {mount}/data/<paths it is assigned>.
 package openbao

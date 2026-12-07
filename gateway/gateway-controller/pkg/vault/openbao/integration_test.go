@@ -75,7 +75,7 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	run := time.Now().Format("150405.000")
 	base := "gateways/it-" + strings.ReplaceAll(run, ".", "")
 
-	// AMP (the owner) writes two versions of gw1's credential and one for gw2.
+	// The secret owner writes two versions of gw1's credential and one for gw2.
 	write := func(path string, data map[string]any) {
 		status, _ := bao(t, addr, root, http.MethodPost, "secret/data/"+path, map[string]any{"data": data})
 		require.Equal(t, http.StatusOK, status, "write %s", path)
@@ -105,11 +105,11 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(gwToken), 0o600))
 
-	kv, err := openbao.New(openbao.Config{Name: "amp-shared", Address: addr, TokenFile: tokenFile}, nil)
+	kv, err := openbao.New(openbao.Config{Name: "shared-vault", Address: addr, TokenFile: tokenFile}, nil)
 	require.NoError(t, err)
-	v := vault.New(nil, map[string]vault.Adapter{"amp-shared": kv}, nil)
+	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
 
-	ref := func(s string) string { return "kv://amp-shared/" + base + s }
+	ref := func(s string) string { return "kv://shared-vault/" + base + s }
 
 	got, err := v.Resolve(ref("/gw1/openai#api_key"))
 	require.NoError(t, err)

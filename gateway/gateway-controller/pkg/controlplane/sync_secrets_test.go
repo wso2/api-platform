@@ -525,16 +525,16 @@ func TestSyncSecretRefsFromYAML_SkipsExternalRefs(t *testing.T) {
 	yaml := []byte(`
 upstream:
   auth:
-    value: '{{ secret "amp-abc-1" }}'
+    value: '{{ secret "platform-abc-1" }}'
 headers:
-  - value: '{{ secret "kv://amp-shared/gateways/gw1/openai?version=2#api_key" }}'
+  - value: '{{ secret "kv://shared-vault/gateways/gw1/openai?version=2#api_key" }}'
   - value: "{{ secret \"kv://customer/llm/key\" }}"
 `)
 	c.syncSecretRefsFromYAML(yaml, "corr-1")
 
-	assert.Equal(t, []string{"/secrets/amp-abc-1/value"}, requested,
+	assert.Equal(t, []string{"/secrets/platform-abc-1/value"}, requested,
 		"only the local handle is fetched from the control plane")
-	assert.Equal(t, map[string]string{"amp-abc-1": "sk-local"}, syncer.upserted)
+	assert.Equal(t, map[string]string{"platform-abc-1": "sk-local"}, syncer.upserted)
 	_, cached := c.secretHashCache.Load("kv://customer/llm/key")
 	assert.False(t, cached)
 }
