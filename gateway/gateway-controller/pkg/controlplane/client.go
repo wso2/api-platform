@@ -108,8 +108,6 @@ type ControlPlaneClient interface {
 	SubmitAPIMSync(task func())
 	SubmitAPIMSyncAndWait(task func())
 	SubmitArtifactPush(task func())
-	PushResource(cfg *models.StoredConfig)
-	PushResourceDeletion(cfg *models.StoredConfig)
 	SetBudgetApplier(applier utils.ControlPlaneBudgetApplier)
 }
 
@@ -596,8 +594,6 @@ func (c *Client) Connect() error {
 			}
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
-			// And the gateway's own resources of every synced kind (budgets).
-			c.SubmitArtifactPush(c.PushGatewayResourcesToControlPlane)
 			c.syncSubscriptionPlans(gwID)
 			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
@@ -626,8 +622,6 @@ func (c *Client) Connect() error {
 			c.syncSecrets()
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
-			// And the gateway's own resources of every synced kind (budgets).
-			c.SubmitArtifactPush(c.PushGatewayResourcesToControlPlane)
 			c.syncSubscriptionPlans(gwID)
 			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
@@ -4805,8 +4799,7 @@ func (c *Client) pushArtifactsWithRetry(configs []*models.StoredConfig) (*utils.
 	return resp, lastErr
 }
 
-// retryPush runs a DP->CP push other than an artifact push (budget resources, pricing
-// catalog) with the same retry policy as pushArtifactWithRetry: up to pushArtifactMaxAttempts
+// retryPush runs a DP->CP push other than an artifact push (the pricing catalog) with the same retry policy as pushArtifactWithRetry: up to pushArtifactMaxAttempts
 // attempts, exponential backoff from pushArtifactRetryBaseWait capped at
 // pushArtifactRetryMaxWait, abandoned early if the client is shutting down. what names the
 // push in logs; attrs are added to its log lines.

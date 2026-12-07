@@ -706,8 +706,8 @@ func (c *Client) pushGatewayArtifacts() {
 	// The query returns metadata only; load each full config to push.
 	full := make([]*models.StoredConfig, 0, len(configs))
 	for _, meta := range configs {
-		if models.IsSyncedResourceKind(meta.Kind) {
-			continue // not deployable: pushed by PushGatewayResourcesToControlPlane
+		if meta.Kind == models.KindBudget {
+			continue // not an artifact: a budget made here stays on this gateway
 		}
 		cfg, err := c.db.GetConfig(meta.UUID)
 		if err != nil || cfg == nil {

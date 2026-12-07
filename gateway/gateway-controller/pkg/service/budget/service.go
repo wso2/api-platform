@@ -50,15 +50,11 @@ type Publisher interface {
 // Service stores budgets in the gateway database, publishes them to this
 // replica's policy engine and tells the other replicas through the event hub.
 type Service struct {
-	db          storage.Storage
-	publisher   Publisher
-	eventHub    eventhub.EventHub
-	gatewayID   string
-	logger      *slog.Logger
-	pushEnabled bool
-	// pusher pushes this gateway's own budgets to the control plane; nil until
-	// SetResourcePusher.
-	pusher utils.ResourcePusher
+	db        storage.Storage
+	publisher Publisher
+	eventHub  eventhub.EventHub
+	gatewayID string
+	logger    *slog.Logger
 	// counters hold budget spend; nil until SetSpend (budgets off). reported sends usage
 	// totals to the control plane; nil when none are.
 	counters CounterStore
@@ -199,21 +195,8 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 	return usage
 }
 
-// SetResourcePusher wires the push of gateway-created budgets to the control plane, the
-// way gateway-created artifacts are pushed: each budget after it is created or updated,
-// and a deletion when one is deleted. pushEnabled is deployment_sync_enabled.
-func (s *Service) SetResourcePusher(pusher utils.ResourcePusher, pushEnabled bool) {
-	s.pusher = pusher
-	s.pushEnabled = pushEnabled
-}
-
-func (s *Service) canPush() bool {
-	return s.pushEnabled && s.pusher != nil
-}
-
-// NewService returns a Service. pushEnabled is the gateway's deployment-sync
-// setting: when true, gateway-created budgets start as pending push-up.
-func NewService(db storage.Storage, publisher Publisher, eventHub eventhub.EventHub, gatewayID string, logger *slog.Logger, pushEnabled bool) *Service {
+// NewService returns a Service.
+func NewService(db storage.Storage, publisher Publisher, eventHub eventhub.EventHub, gatewayID string, logger *slog.Logger) *Service {
 	if db == nil {
 		panic("budget.Service requires non-nil storage")
 	}
@@ -229,7 +212,7 @@ func NewService(db storage.Storage, publisher Publisher, eventHub eventhub.Event
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{db: db, publisher: publisher, eventHub: eventHub, gatewayID: strings.TrimSpace(gatewayID), logger: logger, pushEnabled: pushEnabled}
+	return &Service{db: db, publisher: publisher, eventHub: eventHub, gatewayID: strings.TrimSpace(gatewayID), logger: logger}
 }
 
 // CreateParams holds the request for Create. Body is JSON or YAML, as ContentType says.
@@ -277,9 +260,6 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
-	if s.pushEnabled {
-		cfg.CPSyncStatus = models.CPSyncStatusPending
-	}
 	if artifactID(budget.Metadata) != "" {
 		if err := s.checkIDFree(id); err != nil {
 			return nil, err
@@ -298,9 +278,6 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 	}
 
 	log.Info("Budget created", slog.String("uuid", cfg.UUID), slog.String("handle", cfg.Handle))
-	if s.canPush() {
-		s.pusher.PushResource(cfg)
-	}
 	err = s.publish("CREATE", cfg.Handle, params.CorrelationID, log)
 	s.resendUsage(cfg.Handle) // after publish: usage is reported with the published budgets
 	return cfg, err
@@ -374,18 +351,11 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 	updated.Configuration = *budget
 	updated.SourceConfiguration = *budget
 	updated.UpdatedAt = time.Now()
-	if s.pushEnabled {
-		updated.CPSyncStatus = models.CPSyncStatusPending
-		updated.CPSyncInfo = ""
-	}
 	if err := s.db.UpdateConfig(&updated); err != nil {
 		return nil, fmt.Errorf("failed to update budget: %w", err)
 	}
 
 	log.Info("Budget updated", slog.String("uuid", updated.UUID), slog.String("handle", updated.Handle))
-	if s.canPush() {
-		s.pusher.PushResource(&updated)
-	}
 	return &updated, s.publish("UPDATE", updated.Handle, params.CorrelationID, log)
 }
 
@@ -410,9 +380,6 @@ func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 	}
 
 	log.Info("Budget deleted", slog.String("uuid", existing.UUID), slog.String("handle", name))
-	if s.canPush() {
-		s.pusher.PushResourceDeletion(existing)
-	}
 	return s.publish("DELETE", name, correlationID, log)
 }
 
@@ -567,8 +534,8 @@ func (s *Service) checkProviderExists(spec api.BudgetSpec) error {
 }
 
 // ApplyControlPlaneBudget stores a budget the control plane sent (budget.created,
-// budget.updated, or the sync on connect) as a control-plane budget: read-only here and
-// never pushed back. One whose updatedAt is not newer than the stored copy's (kept in
+// budget.updated, or the sync on connect) as a control-plane budget: read-only here.
+// One whose updatedAt is not newer than the stored copy's (kept in
 // DeployedAt) is ignored, so a late or replayed event never undoes a newer change.
 func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlationID string, log *slog.Logger) error {
 	if log == nil {
@@ -629,8 +596,7 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 	}
 	if err := s.db.SaveConfig(cfg); err != nil {
 		if storage.IsConflictError(err) {
-			// The gateway has its own budget of that name: the control plane refused it
-			// (BUDGET_ALREADY_EXISTS), so the two cannot both be here.
+			// The gateway has its own budget of that name, and a name exists once here.
 			return fmt.Errorf("%w: this gateway already has a budget named %q", storage.ErrConflict, cfg.Handle)
 		}
 		return fmt.Errorf("failed to save control-plane budget: %w", err)
