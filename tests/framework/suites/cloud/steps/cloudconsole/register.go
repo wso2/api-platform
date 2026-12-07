@@ -223,6 +223,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalThemeSteps(sc)
 	s.registerPortalAPISteps(sc)
 	s.registerPortalApplicationSteps(sc)
+	s.registerPortalOrganizationSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)
@@ -399,6 +400,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 		return err
 	}
 	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalOrganization, portalOrganizationDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {

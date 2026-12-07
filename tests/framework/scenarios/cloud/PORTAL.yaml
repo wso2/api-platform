@@ -1093,3 +1093,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Portal pages follow sign-in and the administrator role"
+  - id: ID_APIP_PORTAL_116
+    title: "The portal administrator updates the organization's name and contacts and refuses changes to its identity, and the view index is titled with the organization's name; required fields, another organization and the consumer's update are refused; an Organization YAML upserts the organization's labels and views by id, and malformed or mismatched YAML and the consumer's upload are refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-028 without its publisher blocks: a managed
+      # portal has no publisher role. The organization's settings are restored after the scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator updates the organization directly and by YAML, and its identity and access stay protected"

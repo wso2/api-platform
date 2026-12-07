@@ -4753,6 +4753,292 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator requests "/api-portal/${CTX:cloudPortalOrg}/settings" from the managed API Portal
     Then the cloud API response status code should be 200
 
+  # The cloud counterpart of on-premises APIP-028, with the portal administrator for the administrator
+  # and the consumer for the developer. A managed portal has no publisher role, so the publisher's two
+  # blocks are not here. A managed portal keeps its organization under its own portal_id, so this
+  # changes only the suite's portal, and every setting it changes is put back after the scenario.
+  @ID_APIP_PORTAL_116 @layer:inherited @type:negative @type:security
+  Scenario: The portal administrator updates the organization directly and by YAML, and its identity and access stay protected
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I follow the front door of the managed API Portal to its view
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    And the managed API Portal's organization "${CTX:cloudPortalOrg}" is restored to its current settings after the scenario
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:cloudPortalOrg}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And I store the response field "id" as "orgId"
+    And I store the response field "idpRefId" as "orgIdp"
+    And I store the response field "cpRefId" as "orgCp"
+    # The portal administrator updates the organization's name and contacts, and its identity cannot change
+    Given I generate a portal handle stored as "organizationName"
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "orgViewId" with:
+      | displayName | Organization View |
+    When the portal administrator sends a "PUT" request to "/organizations/${CTX:orgId}" on the managed API Portal with:
+      | id                   | ${CTX:orgId}            |
+      | idpRefId             | ${CTX:orgIdp}           |
+      | displayName          | ${CTX:organizationName} |
+      | businessOwner        | Organization Owner      |
+      | businessOwnerContact | +94 11 000 0000         |
+      | businessOwnerEmail   | owner@example.com       |
+      | cpRefId              | ${CTX:orgCp}            |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | ${CTX:organizationName} |
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName          | ${CTX:organizationName} |
+      | businessOwner        | Organization Owner      |
+      | businessOwnerContact | +94 11 000 0000         |
+      | businessOwnerEmail   | owner@example.com       |
+      | cpRefId              | ${CTX:orgCp}            |
+    # A view with no llms.txt settings of its own titles its index with the organization's name.
+    When I request "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:orgViewId}/llms.txt" from the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal answer should contain "# ${CTX:organizationName} API Portal"
+    When the portal administrator sends a "PUT" request to "/organizations/${CTX:orgId}" on the managed API Portal with:
+      | id          | renamed-org             |
+      | idpRefId    | ${CTX:orgIdp}           |
+      | displayName | ${CTX:organizationName} |
+      | cpRefId     | ${CTX:orgCp}            |
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "PUT" request to "/organizations/${CTX:orgId}" on the managed API Portal with:
+      | id          | ${CTX:orgId}            |
+      | idpRefId    | foreign-idp             |
+      | displayName | ${CTX:organizationName} |
+      | cpRefId     | ${CTX:orgCp}            |
+    Then the cloud API response status code should be 400
+    When the portal administrator sends a "DELETE" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 405
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id            | ${CTX:orgId}       |
+      | idpRefId      | ${CTX:orgIdp}      |
+      | businessOwner | Organization Owner |
+    # An organization update without its required fields is refused
+    When the portal administrator sends a "PUT" request to "/organizations/${CTX:orgId}" on the managed API Portal with:
+      | displayName | Incomplete Organization |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "Incomplete Organization"
+    # The organization collection cannot be listed or added to
+    When the portal administrator sends a "GET" request to "/organizations" on the managed API Portal
+    Then the cloud API response status code should be 405
+    And the cloud API response should report:
+      | code | METHOD_NOT_ALLOWED |
+    When the portal administrator sends a "POST" request to "/organizations" on the managed API Portal with:
+      | id          | new-org          |
+      | displayName | New Organization |
+      | idpRefId    | new-org          |
+    Then the cloud API response status code should be 405
+    And the cloud API response should report:
+      | code | METHOD_NOT_ALLOWED |
+    When the consumer sends a "POST" request to "/organizations" on the managed API Portal with:
+      | id          | developer-org          |
+      | displayName | Developer Organization |
+      | idpRefId    | developer-org          |
+    Then the cloud API response status code should be 403
+    When I request "/api-portal/api/v0.9/organizations" from the managed API Portal
+    Then the cloud API response status code should be 401
+    # Another organization cannot be read or changed
+    When the portal administrator sends a "GET" request to "/organizations/foreign-org" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "PUT" request to "/organizations/foreign-org" on the managed API Portal with:
+      | id          | foreign-org |
+      | idpRefId    | foreign-org |
+      | displayName | Hijacked    |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "Hijacked"
+    # The consumer can read the organization but not change it
+    When the consumer sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    When the consumer sends a "PUT" request to "/organizations/${CTX:orgId}" on the managed API Portal with:
+      | id          | ${CTX:orgId}         |
+      | idpRefId    | ${CTX:orgIdp}        |
+      | displayName | Changed by developer |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response body should not contain "Changed by developer"
+    # An Organization YAML file updates the organization and upserts its labels by id and views by id
+    Given I generate a portal handle stored as "manifestName"
+    And the portal administrator creates a resource at "/labels" on the managed API Portal stored as "existingLabel" with:
+      | displayName | Original Label |
+    And the portal administrator creates a resource at "/views" on the managed API Portal stored as "manifestViewId" with:
+      | displayName | Original View            |
+      | labels      | ["${CTX:existingLabel}"] |
+    And I generate a portal handle stored as "newLabel"
+    And the portal resource "/labels/${CTX:newLabel}" is registered for cleanup
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | name                    | ${CTX:orgId}               |
+      | displayName             | ${CTX:manifestName}        |
+      | spec.idpRefId           | ${CTX:orgIdp}              |
+      | spec.cpRefId            | ${CTX:orgCp}               |
+      | spec.businessOwner      | Manifest Owner             |
+      | spec.businessOwnerEmail | manifest-owner@example.com |
+      | spec.configuration      | {}                         |
+      | spec.labels             | [{"id": "${CTX:existingLabel}", "displayName": "Renamed Label"}, {"id": "${CTX:newLabel}", "displayName": "New Label"}] |
+      | spec.views              | [{"id": "${CTX:manifestViewId}", "displayName": "Renamed View", "labels": ["${CTX:existingLabel}", "${CTX:newLabel}"]}] |
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | ${CTX:manifestName} |
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id                 | ${CTX:orgId}               |
+      | displayName        | ${CTX:manifestName}        |
+      | businessOwner      | Manifest Owner             |
+      | businessOwnerEmail | manifest-owner@example.com |
+      | cpRefId            | ${CTX:orgCp}               |
+    # The existing label is updated in place, the new one is created.
+    When the portal administrator sends a "GET" request to "/labels/${CTX:existingLabel}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Renamed Label |
+    When the portal administrator sends a "GET" request to "/labels/${CTX:newLabel}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | New Label |
+    # The view keeps its id, takes the new name, and its labels are replaced by the manifest's.
+    When the portal administrator sends a "GET" request to "/views/${CTX:manifestViewId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | displayName | Renamed View |
+    And the cloud API response's "labels" should hold 2 items
+    And the cloud API response body should contain "${CTX:existingLabel}"
+    And the cloud API response body should contain "${CTX:newLabel}"
+    # An Organization YAML file with another kind is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Application             |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "${CTX:orgIdp}", "cpRefId": "${CTX:orgCp}"} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with another handle is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | renamed-org             |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "${CTX:orgIdp}", "cpRefId": "${CTX:orgCp}"} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with another IDP reference is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "foreign-idp", "cpRefId": "${CTX:orgCp}"} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with no display name is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"idpRefId": "${CTX:orgIdp}", "cpRefId": "${CTX:orgCp}", "businessOwner": "${CTX:refusedName}"} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with a spec that is no map is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | "${CTX:refusedName}"    |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with a label without an id is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "${CTX:orgIdp}", "labels": [{"displayName": "L"}]} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with labels that are no list is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "${CTX:orgIdp}", "labels": "label"} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # An Organization YAML file with a view without an id is refused and changes nothing
+    Given I generate a portal handle stored as "refusedName"
+    When the portal administrator updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | kind        | Organization            |
+      | name        | ${CTX:orgId}            |
+      | displayName | ${CTX:refusedName}      |
+      | spec        | {"displayName": "${CTX:refusedName}", "idpRefId": "${CTX:orgIdp}", "views": [{"displayName": "V"}]} |
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:orgId} |
+    And the cloud API response body should not contain "${CTX:refusedName}"
+    # The consumer cannot update the organization with a YAML file
+    When the consumer updates the organization "${CTX:orgId}" with an Organization YAML on the managed API Portal with:
+      | name          | ${CTX:orgId}         |
+      | displayName   | Changed by developer |
+      | spec.idpRefId | ${CTX:orgIdp}        |
+      | spec.cpRefId  | ${CTX:orgCp}         |
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/organizations/${CTX:orgId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response body should not contain "Changed by developer"
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

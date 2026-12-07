@@ -69,6 +69,7 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 	"github.com/wso2/api-platform/tests/framework/suites/cloud/setup/finalizer"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/specs"
+	"gopkg.in/yaml.v3"
 )
 
 func TestBearerTokenReadsAndCachesEnvironmentToken(t *testing.T) {
@@ -12746,4 +12747,89 @@ func TestEachActorRequestsPortalPagesWithTheirOwnSession(t *testing.T) {
 	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Location", "undefined"))
 	require.ErrorContains(t, steps.assertPortalAnswerHeaderOmits(ctx, "Location", "/LOGIN"), "want it to not contain", "case is ignored")
 	require.ErrorContains(t, steps.actorRequestsFromPortal(ctx, "consumer", "https://elsewhere.example.test/x"), "would leave the portal")
+}
+
+func TestOrganizationDocumentFollowsTheOrganizationTemplate(t *testing.T) {
+	read := func(values map[string]any) map[string]any {
+		t.Helper()
+		raw, err := organizationDocument(values)
+		require.NoError(t, err)
+		var doc map[string]any
+		require.NoError(t, yaml.Unmarshal(raw, &doc))
+		return doc
+	}
+	doc := read(map[string]any{"name": "acme", "displayName": "Acme", "spec.idpRefId": "idp-1", "spec.labels": []any{map[string]any{"id": "l1"}}})
+	require.Equal(t, "api-portal.api-platform.wso2.com/v1", doc["apiVersion"])
+	require.Equal(t, "Organization", doc["kind"])
+	require.Equal(t, map[string]any{"name": "acme"}, doc["metadata"])
+	spec := doc["spec"].(map[string]any)
+	require.Equal(t, "Acme", spec["displayName"])
+	require.Equal(t, "idp-1", spec["idpRefId"])
+	require.Equal(t, []any{map[string]any{"id": "l1"}}, spec["labels"])
+
+	doc = read(map[string]any{"kind": "Application", "name": "acme", "displayName": "Acme", "spec": map[string]any{"labels": "label"}})
+	require.Equal(t, "Application", doc["kind"])
+	require.Equal(t, map[string]any{"labels": "label"}, doc["spec"], "a whole spec replaces the built one")
+
+	_, err := organizationDocument(map[string]any{"name": "acme", "colour": "red"})
+	require.ErrorContains(t, err, `not "colour"`)
+}
+
+func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *testing.T) {
+	var puts []map[string]any
+	var uploads []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == portalAPIBasePath+"/organizations/acme":
+			writeJSON(w, http.StatusOK, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1",
+				"businessOwner": "", "configuration": map[string]any{"theme": "dark"}, "createdAt": "2026-12-07"})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data"):
+			file, header, err := r.FormFile("organization")
+			if assert.NoError(t, err) {
+				raw, _ := io.ReadAll(file)
+				uploads = append(uploads, header.Filename+" "+header.Header.Get("Content-Type")+" "+string(raw))
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "refused"})
+		case r.Method == http.MethodPut:
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			puts = append(puts, body)
+			writeJSON(w, http.StatusOK, body)
+		default:
+			writeJSON(w, http.StatusNotFound, map[string]any{})
+		}
+	}))
+	defer server.Close()
+	steps, ctx, local, registry := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	admin, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	admin.jar.SetCookies(portal, []*http.Cookie{{Name: portalCSRFCookie, Value: "t", Path: "/"}})
+	local.Set(keyPortalAdminBrowser, admin)
+	local.Set("org", "acme")
+
+	require.NoError(t, steps.restorePortalOrganizationAfterScenario(ctx, "${CTX:org}"))
+	require.NoError(t, steps.restorePortalOrganizationAfterScenario(ctx, "acme"), "a second record is not taken")
+	records := pendingOf(registry, kindPortalOrganization)
+	require.Len(t, records, 1)
+	var record portalOrganizationRestore
+	require.NoError(t, json.Unmarshal([]byte(records[0]), &record))
+	require.Equal(t, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1",
+		"configuration": map[string]any{"theme": "dark"}}, record.Settings, "empty fields and read-only ones are left out")
+
+	require.NoError(t, steps.uploadOrganizationYAML(ctx, "portal administrator", "acme", valuesTable(t, []string{"name", "acme"}, []string{"displayName", "Renamed"})))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusBadRequest), "the answer is published")
+	require.Len(t, uploads, 1)
+	require.Contains(t, uploads[0], "api-portal-organization.yaml application/yaml")
+	require.Contains(t, uploads[0], "displayName: Renamed")
+
+	deleter := portalOrganizationDeleter(func(context.Context) (*portalBrowser, error) { return nil, errors.New("not needed") })
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindPortalOrganization, ID: records[0]}))
+	require.Len(t, puts, 1)
+	require.Equal(t, "Acme", puts[0]["displayName"])
+	require.Equal(t, map[string]any{"theme": "dark"}, puts[0]["configuration"])
+	require.ErrorContains(t, steps.restorePortalOrganizationAfterScenario(ctx, "a/b"), "named by its handle")
 }
