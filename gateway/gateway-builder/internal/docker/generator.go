@@ -56,15 +56,19 @@ func (sg *DockerfileGenerator) GenerateAll() (*GenerateResult, error) {
 	slog.Info("Starting Dockerfile generation", "phase", "dockerfile-generation")
 
 	// 1. Generate Gateway Runtime Dockerfile
+	hasPythonPolicies := types.HasPythonPolicies(sg.Policies)
+
 	slog.Info("Generating gateway runtime Dockerfile",
 		"outputDir", sg.OutputDir,
-		"baseImage", sg.GatewayRuntimeBaseImage)
+		"baseImage", sg.GatewayRuntimeBaseImage,
+		"hasPythonPolicies", hasPythonPolicies)
 
 	runtimeGenerator := NewGatewayRuntimeGenerator(
 		sg.OutputDir,
 		sg.PolicyEngineBin,
 		sg.GatewayRuntimeBaseImage,
 		sg.BuilderVersion,
+		hasPythonPolicies,
 	)
 
 	dockerfilePath, err := runtimeGenerator.Generate()
