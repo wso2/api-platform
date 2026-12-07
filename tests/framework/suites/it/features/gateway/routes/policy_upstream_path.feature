@@ -186,9 +186,11 @@ Feature: The path a request reaches its upstream with after a policy rewrites or
       """
       """
     Then the JSON response field "path" should be "/default/plain/7"
+    And the JSON response field "query" should be "limit=10"
 
     # Stripping the context from "<context>?limit=10" leaves only the query; the path keeps its
-    # slash (it forwarded "?limit=10", which is no path at all).
+    # slash (it forwarded "?limit=10", which is no path at all), and the query reaches the upstream.
     When I send a "GET" request to "${CTX:apiContext}?limit=10" until header "X-Upath-Chain" is "applied"
     Then the response status code should be 200
     And the JSON response field "path" should be "/"
+    And the JSON response field "query" should be "limit=10"
