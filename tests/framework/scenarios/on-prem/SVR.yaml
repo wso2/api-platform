@@ -298,7 +298,7 @@ scenarios:
         - feature: suites/it/features/gateway/routes/sandbox_routing.feature
           scenario: "Policy effects should apply for main ref and sandbox ref routes"
   - id: SVR-025
-    title: "Deploy APIs with a main ref to a missing definition, a sandbox ref to a missing definition, and two upstream definitions with the same name. On a gateway up to 1.2.0 each deployment fails with a validation error. On a later gateway a ref that names no definition refers to a gateway-wide Backend: the deployment succeeds with a BACKEND_NOT_FOUND warning for that ref and its route answers 503 with the generic message while main still routes; the duplicate names still fail."
+    title: "Deploy APIs with a main ref to a missing definition, a sandbox ref to a missing definition, and two upstream definitions with the same name. On a gateway up to 1.2.0 each deployment fails with a validation error. On a later gateway a ref that names no definition refers to a gateway-wide Backend: the deployment succeeds with a BACKEND_NOT_FOUND warning for that ref and its route answers 503 with the generic message while main still routes, and once a Backend of that name is created the same request reaches it with no change to the API; the duplicate names still fail."
     priority: P1
     ui:
       status: exempt
