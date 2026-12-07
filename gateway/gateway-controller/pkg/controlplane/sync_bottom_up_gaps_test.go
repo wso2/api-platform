@@ -156,67 +156,6 @@ func TestSync_CheckpointWriteFailureStopsBeforeTheUndeploy(t *testing.T) {
 	assert.Equal(t, 0, f.count("undeploy"), "the old version is not undeployed until the new id is stored")
 }
 
-func TestSync_PanicDoesNotLeaveTheRunGuardStuck(t *testing.T) {
-	c, db := newSyncTestClient(t)
-	f := newFakeAPIM(t)
-	d := useFaultyDB(c)
-	d.pending = func() ([]*models.StoredConfig, error) { panic("boom") }
-
-	assert.Panics(t, func() { _ = c.SyncArtifactsToOnPremAPIM(f.config()) })
-
-	c.bottomUpMu.Lock()
-	running := c.bottomUpRunning
-	c.bottomUpMu.Unlock()
-	assert.False(t, running, "the guard is released")
-
-	d.pending = nil
-	uuid := seedGatewayAPI(t, db, shopV("v2"))
-	runSync(t, c, f)
-	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status, "the next run works")
-}
-
-func TestWaitBottomUpIdle_ReturnsAtOnceWhenNothingRuns(t *testing.T) {
-	c, _ := newSyncTestClient(t)
-	done := make(chan struct{})
-	go func() {
-		c.waitBottomUpIdle()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("waitBottomUpIdle blocked with no run in progress")
-	}
-}
-
-func TestWaitBottomUpIdle_GivesUpAfterTheCap(t *testing.T) {
-	c, _ := newSyncTestClient(t)
-	old := bottomUpIdleWaitCap
-	bottomUpIdleWaitCap = 50 * time.Millisecond
-	t.Cleanup(func() { bottomUpIdleWaitCap = old })
-
-	c.bottomUpMu.Lock()
-	c.bottomUpRunning = true
-	c.bottomUpDone = make(chan struct{}) // never closed: the run does not finish
-	c.bottomUpMu.Unlock()
-
-	start := time.Now()
-	assert.False(t, c.waitBottomUpIdle(), "gives up while the run is still going")
-	assert.Less(t, time.Since(start), 2*time.Second)
-}
-
-func TestWaitBottomUpIdle_ReturnsTrueWhenTheRunEndsInTime(t *testing.T) {
-	c, _ := newSyncTestClient(t)
-	done := make(chan struct{})
-	c.bottomUpMu.Lock()
-	c.bottomUpRunning = true
-	c.bottomUpDone = done
-	c.bottomUpMu.Unlock()
-	go func() { time.Sleep(20 * time.Millisecond); close(done) }()
-
-	assert.True(t, c.waitBottomUpIdle())
-}
-
 func TestSubmitAPIMSyncAndWait_RunsOnThePoolAndWaits(t *testing.T) {
 	c, _ := newSyncTestClient(t)
 	c.apimSyncPool = workerpool.New("apim-sync-test", 1, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))

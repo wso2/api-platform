@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
@@ -753,9 +754,9 @@ var syncRetryBackoff = func(attempt int) time.Duration {
 // control plane (APIM). It is called on connect/reconnect (when IsOnPrem() is true) and
 // right after a gateway-initiated create/update/undeploy when the gateway is connected.
 //
-// Only one run executes at a time. A trigger that arrives during a run returns at once
-// and makes the running goroutine do one more pass when it finishes, so the change that
-// caused the trigger is not lost and two runs never work on the same API together.
+// Passes may overlap (each trigger runs its own), but a per-API lock stops two of them
+// working on the same API together: the second one re-reads the row and skips it if the
+// first has already synced it.
 //
 // For each API with cp_sync_status IN ('pending', 'failed') (failed rows with a
 // permanent error excluded, see GetPendingBottomUpAPIs):
@@ -779,74 +780,7 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
 	}
 
-	c.bottomUpMu.Lock()
-	if c.bottomUpRunning {
-		c.bottomUpRerun = true
-		c.bottomUpMu.Unlock()
-		c.logger.Info("Bottom-up sync: a run is already in progress, it will run again when it finishes")
-		return nil
-	}
-	c.bottomUpRunning = true
-	c.bottomUpDone = make(chan struct{})
-	c.bottomUpMu.Unlock()
-
-	finished := false
-	defer func() {
-		if finished {
-			return
-		}
-		// Only reached on panic: do not leave the guard stuck.
-		c.bottomUpMu.Lock()
-		c.bottomUpRunning = false
-		c.bottomUpRerun = false
-		close(c.bottomUpDone)
-		c.bottomUpMu.Unlock()
-	}()
-
-	for {
-		err := c.runBottomUpSync(apimConfig)
-
-		// Deciding to stop and clearing the running flag happen in one critical section, so a trigger
-		// cannot slip in between and be lost.
-		c.bottomUpMu.Lock()
-		if !c.bottomUpRerun {
-			c.bottomUpRunning = false
-			close(c.bottomUpDone)
-			finished = true
-			c.bottomUpMu.Unlock()
-			return err
-		}
-		c.bottomUpRerun = false
-		c.bottomUpMu.Unlock()
-	}
-}
-
-// bottomUpIdleWaitCap bounds how long a blocking caller (such as an API delete) waits for a run
-// that is already in progress, so an unhealthy APIM cannot hold the caller for long. A variable so
-// tests can shorten it.
-var bottomUpIdleWaitCap = 10 * time.Second
-
-// waitBottomUpIdle blocks until no bottom-up run is in progress, including any rerun queued behind it,
-// or until bottomUpIdleWaitCap has passed. It returns false when it gave up waiting.
-func (c *Client) waitBottomUpIdle() bool {
-	c.bottomUpMu.Lock()
-	if !c.bottomUpRunning {
-		c.bottomUpMu.Unlock()
-		return true
-	}
-	done := c.bottomUpDone
-	c.bottomUpMu.Unlock()
-
-	timer := time.NewTimer(bottomUpIdleWaitCap)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-timer.C:
-		c.logger.Warn("Bottom-up sync: still running after the wait limit, not waiting any longer",
-			slog.Duration("limit", bottomUpIdleWaitCap))
-		return false
-	}
+	return c.runBottomUpSync(apimConfig)
 }
 
 // runBottomUpSync does one pass over the pending APIs.
@@ -864,217 +798,254 @@ func (c *Client) runBottomUpSync(apimConfig *utils.APIMConfig) error {
 
 	c.logger.Info("Bottom-up sync: starting", slog.Int("pending", len(apis)))
 
-	for _, api := range apis {
-		info := models.ParseCPSyncInfo(api.CPSyncInfo)
-		if info.ID == "" {
-			// Rows written before cp_sync_info carried the id on failure still have it here.
-			info.ID = api.CPArtifactID
-		}
-
-		// --- Undeploy flow ---
-		// The APIM id stays stored (only the revision is cleared) so a later redeploy can
-		// still detect a version change.
-		if api.DesiredState == models.StateUndeployed {
-			if info.ID == "" {
-				// Never synced to APIM: nothing to undeploy.
-				c.logger.Info("Bottom-up sync: API was never synced to APIM, skipping undeploy",
-					slog.String("uuid", api.UUID),
-					slog.String("display_name", api.DisplayName),
-				)
-				if dbErr := c.writeSyncStatus(api, "", models.CPSyncStatusSuccess, ""); dbErr != nil {
-					c.logger.Error("Bottom-up sync: failed to record success status",
-						slog.String("uuid", api.UUID),
-						slog.Any("error", dbErr),
-					)
-				}
-				continue
-			}
-
-			// An empty revision means nothing is deployed (already undeployed); calling APIM with
-			// an empty revisionId would only fail.
-			if info.Revision != "" {
-				err := c.callWithRetry(api, "undeploy", []int{http.StatusNotFound}, func() error {
-					return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, info.ID, info.Revision, c.logger)
-				})
-				// 404: the revision is already gone, which is what was asked for.
-				if err != nil && !utils.IsAPIMStatus(err, http.StatusNotFound) {
-					c.recordSyncFailure(api, info, err)
-					continue
-				}
-			}
-
-			info.Revision = ""
-
-			// A version change whose previous version was not undeployed yet still has it deployed.
-			// Clean it up too, and keep the checkpoint if that fails so the cleanup can be retried.
-			if info.PreviousID != "" {
-				if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
-					c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
-					continue
-				}
-			}
-
-			c.recordSyncSuccess(api, info)
-			c.logger.Info("Bottom-up sync: API undeployed successfully",
-				slog.String("uuid", api.UUID),
-				slog.String("display_name", api.DisplayName),
-			)
-			continue
-		}
-
-		// --- Deploy / update flow ---
-		// An undeploy of the previous version that was checkpointed by an earlier run is resumed
-		// first, independently of the import below: it must not depend on the manifest being
-		// exportable or on APIM accepting the next import. If it still fails the checkpoint stays
-		// and is retried.
-		if info.PreviousID != "" {
-			if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
-				continue
-			}
-		}
-
-		// When the manifest version differs from the version of the stored APIM API, the
-		// import creates the new version and the previous one is undeployed afterwards.
-		// Local validation first: nothing may be sent to APIM for an API that cannot be exported.
-		_, manifestVersion, err := utils.ExportedNameAndVersion(api)
-		if err != nil {
-			c.recordSyncFailure(api, info, &utils.LocalExportError{Err: fmt.Errorf("failed to extract API metadata: %w", err)})
-			continue
-		}
-		if err := utils.ValidateExportable(api); err != nil {
-			c.recordSyncFailure(api, info, err)
-			continue
-		}
-
-		// Compare the manifest version with the version of the API we synced before.
-		versionChanged := false
-		storedKnown := false // the stored APIM API exists and can be read
-		if info.ID != "" {
-			var apimInfo *utils.APIMAPIInfo
-			err := c.callWithRetry(api, "fetch API info", []int{http.StatusNotFound}, func() error {
-				var e error
-				apimInfo, e = utils.FetchAPIInfoFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
-				return e
-			})
-			switch {
-			case err == nil:
-				storedKnown = true
-				versionChanged = apimInfo.Version != manifestVersion
-			case utils.IsAPIMStatus(err, http.StatusNotFound):
-				// The stored API no longer exists in APIM: there is nothing to compare or to
-				// merge with. The import matches by name+version and stores the id it returns.
-				c.logger.Warn("Bottom-up sync: stored APIM API not found, importing without it",
-					slog.String("uuid", api.UUID),
-					slog.String("apim_api_id", info.ID),
-				)
-			default:
-				// Never skip the version check on a failed read: the import would create a duplicate API.
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to read the stored APIM API: %w", err))
-				continue
-			}
-		}
-
-		if versionChanged && info.PreviousID != "" {
-			// Only reached when the undeploy above failed permanently: a transient failure stops the run earlier.
-			c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
-				"the version changed to %q while the previous version could not be undeployed (previous APIM API %s: %s); "+
-					"undeploy it in APIM, then update the API again", manifestVersion, info.PreviousID, info.PreviousError)})
-			continue
-		}
-
-		// Keep APIM's swagger and rebuild only its paths. A new version has no APIM swagger
-		// yet, so it is generated locally. Only 404 falls back to local generation; any other
-		// read error fails the run rather than silently replacing APIM's swagger.
-		swaggerOverride := ""
-		if storedKnown && !versionChanged {
-			var swagger string
-			err := c.callWithRetry(api, "fetch swagger", []int{http.StatusNotFound}, func() error {
-				var e error
-				swagger, e = utils.FetchSwaggerFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
-				return e
-			})
-			switch {
-			case err == nil:
-				swaggerOverride = swagger
-			case utils.IsAPIMStatus(err, http.StatusNotFound):
-				c.logger.Warn("Bottom-up sync: swagger not found in APIM, generating it locally",
-					slog.String("uuid", api.UUID),
-					slog.String("apim_api_id", info.ID),
-				)
-			default:
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to read the APIM swagger: %w", err))
-				continue
-			}
-		}
-
-		zipBuffer, err := utils.ExportAPIAsZip(api, apimConfig.GatewayName, swaggerOverride)
-		if err != nil {
-			c.recordSyncFailure(api, info, err)
-			continue
-		}
-		zipBytes := zipBuffer.Bytes()
-
-		var importResp *utils.OnPremAPIMImportResponse
-		err = c.callWithRetry(api, "import", nil, func() error {
-			var e error
-			importResp, e = utils.ImportAPIToAPIMWithConfig(*apimConfig, c.httpClient, c.logger, api.UUID+".zip", bytes.NewBuffer(zipBytes))
-			return e
-		})
-		if err == nil && (importResp == nil || importResp.ID == "") {
-			err = fmt.Errorf("APIM import response did not contain an API id")
-		}
-		if err != nil {
-			c.recordSyncFailure(api, info, err)
-			continue
-		}
-
-		oldID, oldRevision := info.ID, info.Revision
-		info.ID = importResp.ID
-		info.Revision = importResp.Revision
-		undeployNow := false // only a version change made by this import is undeployed here
-		if versionChanged && oldID != "" && oldID != importResp.ID {
-			info.PreviousID = oldID
-			info.PreviousRevision = oldRevision
-			undeployNow = true
-		}
-		if info.PreviousID == info.ID {
-			// The import landed on the API that was meant to be undeployed (a version set back).
-			info.PreviousID, info.PreviousRevision, info.PreviousError = "", "", ""
-			undeployNow = false
-		}
-
-		if undeployNow {
-			// Store the new id and the previous id before retiring, so a crash or a failed
-			// the undeploy resumes from here instead of repeating the version change.
-			info.Error, info.Permanent = "", false
-			if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info.Encode()); dbErr != nil {
-				c.logger.Error("Bottom-up sync: failed to store the new APIM id; the next run repeats the import",
-					slog.String("uuid", api.UUID),
-					slog.Any("error", dbErr),
-				)
-				continue
-			}
-
-			if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
-				c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
-				continue
-			}
-		}
-
-		c.recordSyncSuccess(api, info)
-		c.logger.Info("Bottom-up sync: API synced successfully",
-			slog.String("uuid", api.UUID),
-			slog.String("display_name", api.DisplayName),
-			slog.String("desired_state", string(api.DesiredState)),
-			slog.String("api_id", info.ID),
-			slog.String("revision", info.Revision),
-			slog.Bool("version_changed", versionChanged),
-		)
+	for _, pending := range apis {
+		c.syncBottomUpAPI(apimConfig, pending)
 	}
 
 	c.logger.Info("Bottom-up API sync completed successfully", slog.Int("processed", len(apis)))
 	return nil
+}
+
+// lockBottomUpAPI serialises work on one API, so two sync passes that overlap (event triggers,
+// or a delete's own pass) never sync the same API at the same moment. It returns the unlock
+// function.
+func (c *Client) lockBottomUpAPI(uuid string) func() {
+	m, _ := c.bottomUpAPILocks.LoadOrStore(uuid, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// syncBottomUpAPI syncs one API. A deploy or update holds the API's lock and works on a fresh copy of the row,
+// so an API that another caller has just synced or deleted is skipped, never synced twice.
+func (c *Client) syncBottomUpAPI(apimConfig *utils.APIMConfig, pending *models.StoredConfig) {
+	// An undeploy (including the one a delete triggers) does not wait for the lock: as before,
+	// it must not queue behind a run that is stuck on a slow APIM, or a delete would take the
+	// time of both runs added together.
+	if pending.DesiredState != models.StateUndeployed {
+		unlock := c.lockBottomUpAPI(pending.UUID)
+		defer unlock()
+	}
+
+	api, err := c.db.GetConfig(pending.UUID)
+	if err != nil {
+		if !storage.IsNotFoundError(err) {
+			c.logger.Error("Bottom-up sync: failed to re-read the API, skipping it",
+				slog.String("uuid", pending.UUID), slog.Any("error", err))
+		}
+		return
+	}
+	if api.CPSyncStatus != models.CPSyncStatusPending &&
+		!(api.CPSyncStatus == models.CPSyncStatusFailed && !models.ParseCPSyncInfo(api.CPSyncInfo).Permanent) {
+		return // already synced by another caller, or failed permanently
+	}
+
+	info := models.ParseCPSyncInfo(api.CPSyncInfo)
+	if info.ID == "" {
+		// Rows written before cp_sync_info carried the id on failure still have it here.
+		info.ID = api.CPArtifactID
+	}
+
+	// --- Undeploy flow ---
+	// The APIM id stays stored (only the revision is cleared) so a later redeploy can
+	// still detect a version change.
+	if api.DesiredState == models.StateUndeployed {
+		if info.ID == "" {
+			// Never synced to APIM: nothing to undeploy.
+			c.logger.Info("Bottom-up sync: API was never synced to APIM, skipping undeploy",
+				slog.String("uuid", api.UUID),
+				slog.String("display_name", api.DisplayName),
+			)
+			if dbErr := c.writeSyncStatus(api, "", models.CPSyncStatusSuccess, ""); dbErr != nil {
+				c.logger.Error("Bottom-up sync: failed to record success status",
+					slog.String("uuid", api.UUID),
+					slog.Any("error", dbErr),
+				)
+			}
+			return
+		}
+
+		// An empty revision means nothing is deployed (already undeployed); calling APIM with
+		// an empty revisionId would only fail.
+		if info.Revision != "" {
+			err := c.callWithRetry(api, "undeploy", []int{http.StatusNotFound}, func() error {
+				return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, info.ID, info.Revision, c.logger)
+			})
+			// 404: the revision is already gone, which is what was asked for.
+			if err != nil && !utils.IsAPIMStatus(err, http.StatusNotFound) {
+				c.recordSyncFailure(api, info, err)
+				return
+			}
+		}
+
+		info.Revision = ""
+
+		// A version change whose previous version was not undeployed yet still has it deployed.
+		// Clean it up too, and keep the checkpoint if that fails so the cleanup can be retried.
+		if info.PreviousID != "" {
+			if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+				c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
+				return
+			}
+		}
+
+		c.recordSyncSuccess(api, info)
+		c.logger.Info("Bottom-up sync: API undeployed successfully",
+			slog.String("uuid", api.UUID),
+			slog.String("display_name", api.DisplayName),
+		)
+		return
+	}
+
+	// --- Deploy / update flow ---
+	// An undeploy of the previous version that was checkpointed by an earlier run is resumed
+	// first, independently of the import below: it must not depend on the manifest being
+	// exportable or on APIM accepting the next import. If it still fails the checkpoint stays
+	// and is retried.
+	if info.PreviousID != "" {
+		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
+			return
+		}
+	}
+
+	// When the manifest version differs from the version of the stored APIM API, the
+	// import creates the new version and the previous one is undeployed afterwards.
+	// Local validation first: nothing may be sent to APIM for an API that cannot be exported.
+	_, manifestVersion, err := utils.ExportedNameAndVersion(api)
+	if err != nil {
+		c.recordSyncFailure(api, info, &utils.LocalExportError{Err: fmt.Errorf("failed to extract API metadata: %w", err)})
+		return
+	}
+	if err := utils.ValidateExportable(api); err != nil {
+		c.recordSyncFailure(api, info, err)
+		return
+	}
+
+	// Compare the manifest version with the version of the API we synced before.
+	versionChanged := false
+	storedKnown := false // the stored APIM API exists and can be read
+	if info.ID != "" {
+		var apimInfo *utils.APIMAPIInfo
+		err := c.callWithRetry(api, "fetch API info", []int{http.StatusNotFound}, func() error {
+			var e error
+			apimInfo, e = utils.FetchAPIInfoFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
+			return e
+		})
+		switch {
+		case err == nil:
+			storedKnown = true
+			versionChanged = apimInfo.Version != manifestVersion
+		case utils.IsAPIMStatus(err, http.StatusNotFound):
+			// The stored API no longer exists in APIM: there is nothing to compare or to
+			// merge with. The import matches by name+version and stores the id it returns.
+			c.logger.Warn("Bottom-up sync: stored APIM API not found, importing without it",
+				slog.String("uuid", api.UUID),
+				slog.String("apim_api_id", info.ID),
+			)
+		default:
+			// Never skip the version check on a failed read: the import would create a duplicate API.
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to read the stored APIM API: %w", err))
+			return
+		}
+	}
+
+	if versionChanged && info.PreviousID != "" {
+		// Only reached when the undeploy above failed permanently: a transient failure stops the run earlier.
+		c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
+			"the version changed to %q while the previous version could not be undeployed (previous APIM API %s: %s); "+
+				"undeploy it in APIM, then update the API again", manifestVersion, info.PreviousID, info.PreviousError)})
+		return
+	}
+
+	// Keep APIM's swagger and rebuild only its paths. A new version has no APIM swagger
+	// yet, so it is generated locally. Only 404 falls back to local generation; any other
+	// read error fails the run rather than silently replacing APIM's swagger.
+	swaggerOverride := ""
+	if storedKnown && !versionChanged {
+		var swagger string
+		err := c.callWithRetry(api, "fetch swagger", []int{http.StatusNotFound}, func() error {
+			var e error
+			swagger, e = utils.FetchSwaggerFromAPIM(*apimConfig, c.httpClient, info.ID, c.logger)
+			return e
+		})
+		switch {
+		case err == nil:
+			swaggerOverride = swagger
+		case utils.IsAPIMStatus(err, http.StatusNotFound):
+			c.logger.Warn("Bottom-up sync: swagger not found in APIM, generating it locally",
+				slog.String("uuid", api.UUID),
+				slog.String("apim_api_id", info.ID),
+			)
+		default:
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to read the APIM swagger: %w", err))
+			return
+		}
+	}
+
+	zipBuffer, err := utils.ExportAPIAsZip(api, apimConfig.GatewayName, swaggerOverride)
+	if err != nil {
+		c.recordSyncFailure(api, info, err)
+		return
+	}
+	zipBytes := zipBuffer.Bytes()
+
+	var importResp *utils.OnPremAPIMImportResponse
+	err = c.callWithRetry(api, "import", nil, func() error {
+		var e error
+		importResp, e = utils.ImportAPIToAPIMWithConfig(*apimConfig, c.httpClient, c.logger, api.UUID+".zip", bytes.NewBuffer(zipBytes))
+		return e
+	})
+	if err == nil && (importResp == nil || importResp.ID == "") {
+		err = fmt.Errorf("APIM import response did not contain an API id")
+	}
+	if err != nil {
+		c.recordSyncFailure(api, info, err)
+		return
+	}
+
+	oldID, oldRevision := info.ID, info.Revision
+	info.ID = importResp.ID
+	info.Revision = importResp.Revision
+	undeployNow := false // only a version change made by this import is undeployed here
+	if versionChanged && oldID != "" && oldID != importResp.ID {
+		info.PreviousID = oldID
+		info.PreviousRevision = oldRevision
+		undeployNow = true
+	}
+	if info.PreviousID == info.ID {
+		// The import landed on the API that was meant to be undeployed (a version set back).
+		info.PreviousID, info.PreviousRevision, info.PreviousError = "", "", ""
+		undeployNow = false
+	}
+
+	if undeployNow {
+		// Store the new id and the previous id before retiring, so a crash or a failed
+		// the undeploy resumes from here instead of repeating the version change.
+		info.Error, info.Permanent = "", false
+		if dbErr := c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info.Encode()); dbErr != nil {
+			c.logger.Error("Bottom-up sync: failed to store the new APIM id; the next run repeats the import",
+				slog.String("uuid", api.UUID),
+				slog.Any("error", dbErr),
+			)
+			return
+		}
+
+		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
+			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
+			return
+		}
+	}
+
+	c.recordSyncSuccess(api, info)
+	c.logger.Info("Bottom-up sync: API synced successfully",
+		slog.String("uuid", api.UUID),
+		slog.String("display_name", api.DisplayName),
+		slog.String("desired_state", string(api.DesiredState)),
+		slog.String("api_id", info.ID),
+		slog.String("revision", info.Revision),
+		slog.Bool("version_changed", versionChanged),
+	)
 }
 
 // callWithRetry runs fn up to maxBottomUpSyncAttempts times with backoff. Permanent

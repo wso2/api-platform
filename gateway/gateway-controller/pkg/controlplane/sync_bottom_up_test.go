@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -866,120 +867,131 @@ func TestSync_RedeployAfterUndeployKeepsAPIMSwagger(t *testing.T) {
 	assert.Contains(t, f.lastImport().Swagger, "Edited in APIM", "the id survived the undeploy, so the swagger is still merged")
 }
 
-// --- run guard ---
+// --- overlapping passes ---
 
-func TestSync_OneRunAtATimeAndTriggerIsNotLost(t *testing.T) {
+func TestSync_OverlappingPassesNeverSyncTheSameAPIAtTheSameTime(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
-	first := seedGatewayAPI(t, db, shopV("v2"))
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
 
+	var imports atomic.Int32
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseRun) // a failing assertion must not leave the blocked import hanging the fake server
-	var once sync.Once
+	t.Cleanup(releaseRun)
 	f.onImport = func() {
-		once.Do(func() {
+		if imports.Add(1) == 1 {
 			close(entered)
 			<-release
-		})
+		}
 	}
-
-	done := make(chan error, 1)
-	go func() { done <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("the first run never reached the import")
+		t.Fatal("the first pass never reached the import")
 	}
 
-	// While run 1 is inside its import, another API is created and triggers a sync.
-	second := seedGatewayAPI(t, db, gatewayAPI{Name: "SecondAPI", Version: "v1", Context: "/second", Upstream: "https://backend.example.com", Ops: [][2]string{{"GET", "/y"}}})
-	triggered := make(chan error, 1)
-	go func() { triggered <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	// A second pass sees the same pending API but waits for the first pass's lock on it,
+	// then finds it already synced and skips it.
+	second := make(chan error, 1)
+	go func() { second <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
 	select {
-	case err := <-triggered:
-		assert.NoError(t, err, "a trigger during a run returns without starting a second run")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the trigger blocked instead of returning")
-	}
-	assert.Equal(t, models.CPSyncStatusPending, readSyncRow(t, db, second).Status, "the second API is not synced while run 1 is busy")
-
-	releaseRun()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first run never finished")
-	}
-
-	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, first).Status)
-	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, second).Status, "the trigger made the running goroutine do another pass")
-	f.mu.Lock()
-	maxConcurrent := f.maxInImport
-	f.mu.Unlock()
-	assert.Equal(t, 1, maxConcurrent, "imports never overlapped")
-}
-
-func TestSync_BlockingCallerWaitsForTheRunAndItsRerun(t *testing.T) {
-	c, db := newSyncTestClient(t)
-	f := newFakeAPIM(t)
-	seedGatewayAPI(t, db, shopV("v2"))
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseRun) // a failing assertion must not leave the blocked import hanging the fake server
-	var once sync.Once
-	f.onImport = func() {
-		once.Do(func() {
-			close(entered)
-			<-release
-		})
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first run never reached the import")
-	}
-
-	// A change is made while run 1 is busy, then the caller blocks for it (as the delete flow does).
-	second := seedGatewayAPI(t, db, gatewayAPI{Name: "SecondAPI", Version: "v1", Context: "/second", Upstream: "https://backend.example.com", Ops: [][2]string{{"GET", "/y"}}})
-	returned := make(chan struct{})
-	go func() {
-		c.SubmitAPIMSyncAndWait(func() { _ = c.SyncArtifactsToOnPremAPIM(f.config()) })
-		close(returned)
-	}()
-	select {
-	case <-returned:
-		t.Fatal("the blocking caller returned while the run it depends on was still going")
+	case <-second:
+		t.Fatal("the second pass synced an API the first was still working on")
 	case <-time.After(300 * time.Millisecond):
 	}
 
 	releaseRun()
-	select {
-	case <-returned:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the blocking caller never returned")
-	}
-	require.NoError(t, <-done)
-	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, second).Status, "the change was synced before the caller returned")
+	require.NoError(t, <-first)
+	require.NoError(t, <-second)
+	assert.Equal(t, int32(1), imports.Load(), "the API was imported once")
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
 }
 
-func TestSync_GuardIsReleasedAfterARun(t *testing.T) {
+func TestSync_UndeployPassDoesNotWaitForARunStuckOnTheSameAPI(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var blocked atomic.Bool
+	f.onImport = func() {
+		if blocked.CompareAndSwap(false, true) { // only the first pass's import blocks
+			close(entered)
+			<-release
+		}
+	}
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateDeployed)
+	first := make(chan error, 1)
+	go func() { first <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first pass never reached the import")
+	}
+
+	// The API is now undeployed (or deleted). Its pass must not queue behind the stuck run.
+	editGatewayAPI(t, db, uuid, shopV("v2"), models.StateUndeployed)
+	second := make(chan error, 1)
+	go func() { second <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case err := <-second:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the undeploy pass waited for the run that is stuck on the same API")
+	}
+	assert.Contains(t, f.opLog(), "undeploy:apim-1", "the undeploy was sent while the other run was stuck")
+
+	releaseRun()
+	require.NoError(t, <-first)
+}
+
+func TestSync_OverlappingPassesSyncDifferentAPIsIndependently(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	seedGatewayAPI(t, db, shopV("v2"))
-	runSync(t, c, f)
 
-	later := seedGatewayAPI(t, db, gatewayAPI{Name: "LaterAPI", Version: "v1", Context: "/later", Upstream: "https://backend.example.com", Ops: [][2]string{{"GET", "/z"}}})
-	runSync(t, c, f)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRun := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseRun)
+	var first atomic.Bool
+	f.onImport = func() {
+		if first.CompareAndSwap(false, true) { // only the first pass's import blocks
+			close(entered)
+			<-release
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first pass never reached the import")
+	}
 
-	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, later).Status)
+	// A delete's pass while the first pass is stuck on another API must not wait for it.
+	other := seedGatewayAPI(t, db, gatewayAPI{Name: "SecondAPI", Version: "v1", Context: "/second", Upstream: "https://backend.example.com", Ops: [][2]string{{"GET", "/y"}}})
+	returned := make(chan error, 1)
+	go func() { returned <- c.SyncArtifactsToOnPremAPIM(f.config()) }()
+	select {
+	case err := <-returned:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a pass waited for an unrelated API's sync")
+	}
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, other).Status)
+
+	releaseRun()
+	require.NoError(t, <-done)
 }
 
 func TestSync_PreconditionErrors(t *testing.T) {
