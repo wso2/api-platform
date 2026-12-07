@@ -388,7 +388,13 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 
 	// Save or update using timestamp-guarded upsert.
 	// affected=false means a newer version already exists (stale event — no-op).
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		params.Logger.Error("Failed to save or update LLM provider configuration",
 			slog.String("handle", storedCfg.Handle),
@@ -575,7 +581,13 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Save or update using timestamp-guarded upsert.
 	// Policy resolution happens in the EventListener after all replicas consume the
 	// published event, immediately before UpsertAPIConfig is called.
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		return nil, fmt.Errorf("failed to save or update LLM proxy configuration: %w", err)
 	}

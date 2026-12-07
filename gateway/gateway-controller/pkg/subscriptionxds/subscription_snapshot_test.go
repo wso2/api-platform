@@ -674,3 +674,29 @@ func TestSnapshotManager_UpdateSnapshot_DPToCPSyncedAPI(t *testing.T) {
 func TestSubscriptionStateTypeURL(t *testing.T) {
 	assert.Equal(t, "api-platform.wso2.org/v1.SubscriptionState", SubscriptionStateTypeURL)
 }
+
+// A SoapApi's subscriptions reach the policy engine, keyed by its local UUID, as a
+// RestApi's do; an MCP proxy's are still left out.
+func TestSnapshotManager_UpdateSnapshot_SoapAPI(t *testing.T) {
+	store := &MockStorage{
+		configs: []*models.StoredConfig{
+			{UUID: "soap-uuid-1", CPArtifactID: "soap-cp-1", Kind: models.KindSoapApi},
+			{UUID: "mcp-uuid-1", Kind: models.KindMcp},
+		},
+		subscriptionPlans: []*models.SubscriptionPlan{},
+		subscriptions: []*models.Subscription{
+			{ID: "sub-1", APIID: "soap-uuid-1", SubscriptionTokenHash: "hash-1", Status: models.SubscriptionStatusActive},
+			{ID: "sub-2", APIID: "soap-cp-1", SubscriptionTokenHash: "hash-2", Status: models.SubscriptionStatusActive},
+			{ID: "sub-3", APIID: "mcp-uuid-1", SubscriptionTokenHash: "hash-3", Status: models.SubscriptionStatusActive},
+		},
+	}
+	sm := NewSnapshotManager(store, nil)
+
+	require.NoError(t, sm.UpdateSnapshot(context.Background()))
+
+	subs := snapshotSubscriptions(t, sm)
+	require.Len(t, subs, 2)
+	for _, sub := range subs {
+		assert.Equal(t, "soap-uuid-1", sub.APIId)
+	}
+}

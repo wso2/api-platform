@@ -9,3 +9,5 @@ policies:
     filePath: ./jwks
   - name: wso2_apip_sys_model
     filePath: ./model
+  - name: wso2_apip_sys_soap
+    filePath: ./soap

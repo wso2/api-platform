@@ -46,6 +46,11 @@ func hashSubscriptionToken(token string) string {
 type sqlStore struct {
 	db *sql.DB
 
+	// lockDB, when set, is the pool the route lock takes its connection from (route_lock.go):
+	// a separate one, so holding the lock never starves the work it protects of a connection
+	// from db, as it would with max_open_conns = 1.
+	lockDB *sql.DB
+
 	logger *slog.Logger
 
 	gatewayId string
@@ -291,6 +296,8 @@ func kindToResourceTable(kind string) (string, error) {
 		return agentsResourceTable, nil
 	case "GraphQLApi":
 		return "graphql_apis", nil
+	case "SoapApi":
+		return "soap_apis", nil
 	default:
 		if table, ok := extraResourceTables[kind]; ok {
 			return table, nil
@@ -310,7 +317,7 @@ var extraResourceTables = map[string]string{}
 // builtinResourceTables lists the per-kind tables core defines natively.
 // GetAllConfigs unions these with every table in extraResourceTables so
 // cross-kind listing also covers kinds registered by an external module.
-var builtinResourceTables = []string{"rest_apis", "llm_providers", "llm_proxies", "mcp_proxies", agentsResourceTable, "graphql_apis"}
+var builtinResourceTables = []string{"rest_apis", "llm_providers", "llm_proxies", "mcp_proxies", agentsResourceTable, "graphql_apis", "soap_apis"}
 
 // agentsResourceTable holds Agent artifacts. Like llm_proxies, it carries
 // columns beyond (uuid, gateway_id, configuration) — here the signed Agent Card
@@ -398,6 +405,14 @@ func unmarshalSourceConfig(cfg *models.StoredConfig, jsonData string) error {
 		// stored payload is already the deployable shape (see graphql.go's Transform,
 		// which type-asserts cfg.Configuration.(api.GraphQLAPI) directly).
 		var config api.GraphQLAPI
+		if err := json.Unmarshal([]byte(jsonData), &config); err != nil {
+			return fmt.Errorf("failed to unmarshal configuration: %w", err)
+		}
+		cfg.SourceConfiguration = config
+		cfg.Configuration = config
+	case "SoapApi":
+		// Like GraphQLApi, the stored SoapApi payload is already the deployable shape.
+		var config api.SoapAPI
 		if err := json.Unmarshal([]byte(jsonData), &config); err != nil {
 			return fmt.Errorf("failed to unmarshal configuration: %w", err)
 		}
@@ -2992,6 +3007,9 @@ func (s *sqlStore) Close() error {
 	// interrupted instead of blocking the underlying db.Close().
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.lockDB != nil {
+		_ = s.lockDB.Close()
 	}
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("failed to close database: %w", err)

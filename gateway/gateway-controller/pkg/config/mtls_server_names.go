@@ -81,7 +81,9 @@ func RestAPIVhosts(spec api.APIConfigData, vhosts VHostsConfig) (main []string, 
 // any, otherwise vhost itself.
 func (v VHostsConfig) Domains(vhost string) []string {
 	for _, entry := range []VHostEntry{v.Main, v.Sandbox} {
-		if vhost != entry.Default {
+		// Case-insensitive, as Envoy matches domains: the translator groups virtual hosts by the
+		// lower-cased vhost, which must still find a default written in another case.
+		if !strings.EqualFold(vhost, entry.Default) {
 			continue
 		}
 		var out []string
