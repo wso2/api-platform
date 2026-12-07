@@ -550,6 +550,9 @@ func TestBackendRouting_TheBodyPhaseHoldsAPinnedBackendToThePolicysRevision(t *t
 		require.NoError(t, err)
 		assert.Equal(t, "backend_tenant-a_bbbbbbbbbbbb",
 			out.DynamicMetadata[constants.ExtProcFilterName][constants.CurrentUpstreamKey].(map[string]interface{})["cluster_name"])
+		target, ok := headerSet(out.HeaderMutation, constants.TargetUpstreamHeader)
+		assert.True(t, ok, "the body phase routes the request to the current revision")
+		assert.Equal(t, "backend_tenant-a_bbbbbbbbbbbb", target)
 	})
 
 	t.Run("pinned to a revision that changed before the header phase resolved it, decided in the body phase", func(t *testing.T) {
