@@ -256,3 +256,11 @@ func TestMapRenderError_DeniedSecretReadIs400(t *testing.T) {
 	assert.Empty(t, w.Header().Get("Retry-After"))
 	assert.Contains(t, w.Body.String(), "access to secret denied")
 }
+
+func TestMapRenderError_RejectedVaultLoginIs400(t *testing.T) {
+	err := &templateengine.RenderError{Cause: fmt.Errorf("openbao login: %w", vault.ErrAuthRejected)}
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
+}

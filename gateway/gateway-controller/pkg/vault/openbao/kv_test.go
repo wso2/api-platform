@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,7 @@ type fakeKV struct {
 	mu        sync.Mutex
 	token     string
 	namespace string
+	jwt       string
 	// entries[path][version] = data; version 0 is never used.
 	entries map[string]map[int]map[string]any
 	deleted map[string]bool // "path@version"
@@ -50,13 +52,29 @@ type fakeKV struct {
 	// with delete_version_after set.
 	scheduled map[string]bool // "path@version"
 	requests  []*http.Request
+	logins    atomic.Int32
+	// loginDown makes kubernetes and approle login answer 503.
+	loginDown atomic.Bool
+	// renewDown makes renew-self answer 503.
+	renewDown atomic.Bool
+	renewals  atomic.Int32
+	lookups   atomic.Int32
+	// lookupDown makes lookup-self answer 503.
+	lookupDown atomic.Bool
+	// stallLogin makes login hang until the request is canceled.
+	stallLogin atomic.Bool
+	// secretID is the AppRole secret ID login accepts for role ID "gw-role".
+	secretID string
+	// lease is the lease login gives; renewLease, when set, the one renewal gives.
+	lease      int
+	renewLease int
 	// denied paths answer 403 even to the valid token, like a policy denial.
 	denied map[string]bool
 }
 
 func newFakeKV(token string) *fakeKV {
-	return &fakeKV{token: token, entries: map[string]map[int]map[string]any{}, deleted: map[string]bool{},
-		scheduled: map[string]bool{}, denied: map[string]bool{}}
+	return &fakeKV{token: token, jwt: "sa-jwt", entries: map[string]map[int]map[string]any{}, deleted: map[string]bool{},
+		scheduled: map[string]bool{}, secretID: "sid", lease: 100, denied: map[string]bool{}}
 }
 
 // set changes the fake's state under its lock.
@@ -96,9 +114,47 @@ func (f *fakeKV) setToken(tok string) {
 }
 
 func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.stallLogin.Load() && strings.HasSuffix(r.URL.Path, "/login") {
+		// Drain the body so the server notices when the client gives up.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Clone(context.Background()))
+
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/kubernetes/login" {
+		f.logins.Add(1)
+		if f.loginDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["role"] != "gw" || body["jwt"] != f.jwt {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": f.token, "lease_duration": 100}})
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/approle/login" {
+		f.logins.Add(1)
+		if f.loginDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["role_id"] != "gw-role" || body["secret_id"] != f.secretID {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{
+			"client_token": f.token, "lease_duration": f.lease, "renewable": true}})
+		return
+	}
 
 	if r.Header.Get("X-Vault-Token") != f.token {
 		w.WriteHeader(http.StatusForbidden)
@@ -107,6 +163,29 @@ func (f *fakeKV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.namespace != "" && r.Header.Get("X-Vault-Namespace") != f.namespace {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/auth/token/lookup-self":
+		f.lookups.Add(1)
+		if f.lookupDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ttl": f.lease}})
+		return
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/auth/token/renew-self":
+		f.renewals.Add(1)
+		if f.renewDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		lease := f.lease
+		if f.renewLease > 0 {
+			lease = f.renewLease
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{
+			"client_token": f.token, "lease_duration": lease, "renewable": true}})
 		return
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/v1/secret/data/")
@@ -273,6 +352,146 @@ func TestKV_AccessDenied(t *testing.T) {
 	assert.Len(t, f.requests, 2, "one retry after re-reading the token")
 }
 
+func TestKV_KubernetesAuthCachesToken(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+
+	for i := 0; i < 3; i++ {
+		got, err := kv.Get(context.Background(), ref("a", "value", 0))
+		require.NoError(t, err)
+		assert.Equal(t, "sk", got)
+	}
+	assert.Equal(t, int32(1), f.logins.Load())
+}
+
+func TestKV_KubernetesRereadsRotatedJWTOnLogin(t *testing.T) {
+	f := newFakeKV("old-token")
+	f.put("a", map[string]any{"value": "example"})
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	jwtFile := writeFile(t, "jwt", "sa-jwt")
+	kv := newTestKV(t, server, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: jwtFile}})
+
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(jwtFile, []byte("rotated-jwt"), 0o600))
+	f.set(func(f *fakeKV) {
+		f.jwt = "rotated-jwt"
+		f.token = "new-token"
+	})
+
+	value, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	assert.Equal(t, "example", value)
+	assert.Equal(t, int32(2), f.logins.Load())
+}
+
+func TestKV_KubernetesKeepsValidTokenWhenRefreshFails(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+	start := time.Now()
+	clock := start
+	auth.now = func() time.Time { return clock }
+
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+
+	// Second 81 of a 100-second lease: the early refresh fails, the token is still valid.
+	f.loginDown.Store(true)
+	clock = start.Add(81 * time.Second)
+	got, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err, "a still-valid token keeps serving while login is down")
+	assert.Equal(t, "sk", got)
+	assert.Equal(t, int32(2), f.logins.Load(), "the refresh was attempted")
+
+	// The refresh is not retried on every read.
+	clock = start.Add(85 * time.Second)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), f.logins.Load(), "no retry inside the backoff")
+
+	clock = start.Add(92 * time.Second)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), f.logins.Load(), "retried after the backoff")
+
+	// Once the lease has ended there is no valid token to fall back to.
+	clock = start.Add(101 * time.Second)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	assert.ErrorIs(t, err, vault.ErrUnavailable)
+
+	// Login recovers.
+	f.loginDown.Store(false)
+	_, err = kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+}
+
+func TestKV_KubernetesStalledRefreshLeavesTimeForTheRead(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+	start := time.Now()
+	clock := start
+	auth.now = func() time.Time { return clock }
+
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+
+	f.stallLogin.Store(true)
+	clock = start.Add(81 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	got, err := kv.Get(ctx, ref("a", "value", 0))
+	require.NoError(t, err, "a stalled refresh must not use up the deadline of the read")
+	assert.Equal(t, "sk", got)
+}
+
+func TestKV_KubernetesInvalidateWaitHonorsDeadline(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+
+	auth.lock <- struct{}{} // another caller is mid-login
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	auth.invalidate(ctx, "k8s-token")
+	<-auth.lock
+	assert.Equal(t, "k8s-token", auth.cached, "a canceled invalidation drops nothing")
+}
+
+func TestKV_KubernetesLoginWaitHonorsDeadline(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+
+	auth.lock <- struct{}{} // another caller is mid-login
+	defer func() { <-auth.lock }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := auth.token(ctx)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 500*time.Millisecond, "a waiter gives up at its own deadline")
+}
+
 func TestKV_SendsNamespaceAndCustomMount(t *testing.T) {
 	f := newFakeKV("tok")
 	f.namespace = "team-a"
@@ -367,6 +586,7 @@ func TestKV_UnavailableOnlyForTransientFailures(t *testing.T) {
 
 func TestNew_ValidatesConfig(t *testing.T) {
 	tok := writeFile(t, "token", "tok")
+	jwt := writeFile(t, "jwt", "j")
 	tests := map[string]Config{
 		"bad name":           {Name: "Bad", Address: "http://x:8200", TokenFile: tok},
 		"no address":         {Name: "amp", TokenFile: tok},
@@ -374,7 +594,20 @@ func TestNew_ValidatesConfig(t *testing.T) {
 		"credentials in url": {Name: "amp", Address: "http://u:p@x:8200", TokenFile: tok},
 		"bad mount":          {Name: "amp", Address: "http://x:8200", Mount: "a/../b", TokenFile: tok},
 		"no auth":            {Name: "amp", Address: "http://x:8200"},
-		"missing ca file":    {Name: "amp", Address: "https://x:8200", TokenFile: tok, CAFile: "/nonexistent.pem"},
+		"both auths": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
+			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt}},
+		"missing ca file": {Name: "amp", Address: "https://x:8200", TokenFile: tok, CAFile: "/nonexistent.pem"},
+		"token and approle": {Name: "amp", Address: "http://x:8200", TokenFile: tok,
+			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
+		"kubernetes and approle": {Name: "amp", Address: "http://x:8200",
+			Kubernetes: &KubernetesAuthConfig{Role: "r", JWTFile: jwt},
+			AppRole:    &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok}},
+		"approle without secret id file": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r"}},
+		"approle multi-line role id": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r\nx", SecretIDFile: tok}},
+		"approle bad mount path": {Name: "amp", Address: "http://x:8200",
+			AppRole: &AppRoleAuthConfig{RoleID: "r", SecretIDFile: tok, MountPath: "a/../b"}},
 	}
 	for name, cfg := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -388,4 +621,33 @@ func TestNew_ValidatesConfig(t *testing.T) {
 	assert.Equal(t, Type, kv.Type())
 	assert.Equal(t, DefaultMount, kv.mount)
 	assert.Equal(t, DefaultRequestTimeout, kv.timeout)
+}
+
+// A login that fails after the lease ended must not hand out the expired token,
+// even though the lease was still valid when the refresh began.
+func TestKV_KubernetesFailedLoginPastLeaseEndIsUnavailable(t *testing.T) {
+	f := newFakeKV("k8s-token")
+	f.put("a", map[string]any{"value": "sk"})
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	kv := newTestKV(t, srv, Config{Kubernetes: &KubernetesAuthConfig{Role: "gw", JWTFile: writeFile(t, "jwt", "sa-jwt")}})
+	auth := kv.auth.(*kubernetesAuth)
+	start := time.Now()
+	auth.now = func() time.Time { return start }
+	_, err := kv.Get(context.Background(), ref("a", "value", 0))
+	require.NoError(t, err)
+
+	// The refresh starts at second 81 and fails at second 101, after the lease.
+	f.loginDown.Store(true)
+	calls := 0
+	auth.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return start.Add(81 * time.Second)
+		}
+		return start.Add(101 * time.Second)
+	}
+	tok, err := auth.token(context.Background())
+	assert.Error(t, err, "the expired token is not handed out")
+	assert.Empty(t, tok)
 }

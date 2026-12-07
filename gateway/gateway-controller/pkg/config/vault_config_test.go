@@ -44,11 +44,16 @@ func TestValidateVaultConfig_NoResolversIsValid(t *testing.T) {
 
 func TestValidateVaultConfig_Valid(t *testing.T) {
 	cfg := validConfig()
-	customer := validResolver()
-	customer.Name = "customer"
-	customer.Mount = "kv"
-	customer.Namespace = "team-a"
-	cfg.Controller.Vault.Resolvers = []VaultResolverConfig{validResolver(), customer}
+	kube := validResolver()
+	kube.Name = "customer"
+	kube.Auth = VaultAuthConfig{Kubernetes: VaultKubernetesAuthConfig{Role: "gw", MountPath: "k8s"}}
+	kube.Mount = "kv"
+	kube.Namespace = "team-a"
+	appRole := validResolver()
+	appRole.Name = "compose"
+	appRole.Auth = VaultAuthConfig{AppRole: VaultAppRoleAuthConfig{
+		RoleID: "role", SecretIDFile: "/run/secrets/openbao-secret-id", MountPath: "gw-approle"}}
+	cfg.Controller.Vault.Resolvers = []VaultResolverConfig{validResolver(), kube, appRole}
 	assert.NoError(t, cfg.validateVaultConfig())
 }
 
@@ -65,6 +70,24 @@ func TestValidateVaultConfig_Invalid(t *testing.T) {
 		"bad namespace":      func(r *VaultResolverConfig) { r.Namespace = "a//b" },
 		"negative timeout":   func(r *VaultResolverConfig) { r.RequestTimeout = -time.Second },
 		"no auth":            func(r *VaultResolverConfig) { r.Auth = VaultAuthConfig{} },
+		"bad kube mount path": func(r *VaultResolverConfig) {
+			r.Auth = VaultAuthConfig{Kubernetes: VaultKubernetesAuthConfig{Role: "r", MountPath: ".."}}
+		},
+		"both auth methods": func(r *VaultResolverConfig) {
+			r.Auth.Kubernetes = VaultKubernetesAuthConfig{Role: "r"}
+		},
+		"token and approle": func(r *VaultResolverConfig) {
+			r.Auth.AppRole = VaultAppRoleAuthConfig{RoleID: "r", SecretIDFile: "/s"}
+		},
+		"approle without secret id file": func(r *VaultResolverConfig) {
+			r.Auth = VaultAuthConfig{AppRole: VaultAppRoleAuthConfig{RoleID: "r"}}
+		},
+		"approle multi-line role id": func(r *VaultResolverConfig) {
+			r.Auth = VaultAuthConfig{AppRole: VaultAppRoleAuthConfig{RoleID: "r\nx", SecretIDFile: "/s"}}
+		},
+		"bad approle mount path": func(r *VaultResolverConfig) {
+			r.Auth = VaultAuthConfig{AppRole: VaultAppRoleAuthConfig{RoleID: "r", SecretIDFile: "/s", MountPath: "a/../b"}}
+		},
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -110,6 +133,31 @@ token_file = "/var/run/secrets/openbao/token"
 	assert.Equal(t, "https://openbao.amp.svc:8200", r.Address)
 	assert.Equal(t, 5*time.Second, r.RequestTimeout)
 	assert.Equal(t, "/var/run/secrets/openbao/token", r.Auth.TokenFile)
+}
+
+func TestLoadConfig_VaultResolverWithAppRole(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	contents := `
+[[controller.vault.resolvers]]
+name = "amp-shared"
+type = "openbao"
+address = "http://openbao:8200"
+
+[controller.vault.resolvers.auth.approle]
+role_id = '{{ env "APIP_GW_CONTROLLER_VAULT_ROLE_ID" }}'
+secret_id_file = "/run/secrets/openbao-secret-id"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o644))
+	t.Setenv("APIP_GW_CONTROLLER_VAULT_ROLE_ID", "3f1c-role")
+
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	require.Len(t, cfg.Controller.Vault.Resolvers, 1)
+	a := cfg.Controller.Vault.Resolvers[0].Auth
+	assert.Empty(t, a.TokenFile)
+	assert.Equal(t, "3f1c-role", a.AppRole.RoleID)
+	assert.Equal(t, "/run/secrets/openbao-secret-id", a.AppRole.SecretIDFile)
+	assert.Empty(t, a.AppRole.MountPath, "the adapter applies the default mount path")
 }
 
 func TestLoadConfig_InvalidVaultResolverFails(t *testing.T) {

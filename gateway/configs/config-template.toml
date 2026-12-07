@@ -457,6 +457,18 @@ startup_wait = "60s"
 #
 # [controller.vault.resolvers.auth]
 # token_file = "/var/run/secrets/openbao/token"
+#
+# Each resolver uses one auth method. Use one of the login blocks below instead
+# of token_file and mount its credential file into the controller.
+# [controller.vault.resolvers.auth.approle]
+# role_id = '{{ env "APIP_GW_CONTROLLER_VAULT_ROLE_ID" }}'
+# secret_id_file = "/run/secrets/openbao-secret-id"
+# mount_path = "approle"
+#
+# [controller.vault.resolvers.auth.kubernetes]
+# role = "gateway-controller"
+# mount_path = "kubernetes"
+# jwt_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
 # =============================================================================
 # ROUTER CONFIGURATION

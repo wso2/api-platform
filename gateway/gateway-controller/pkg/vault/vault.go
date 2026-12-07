@@ -40,6 +40,11 @@ var (
 	// server-side failure. The same read may succeed later, so callers retry
 	// instead of treating the artifact as invalid.
 	ErrUnavailable = errors.New("secret store unavailable")
+	// ErrAuthRejected means the store rejected the gateway's credentials when
+	// it logged in: a wrong role, role ID, secret ID, JWT or auth mount. It is
+	// a configuration error, not an outage, so it does not wrap ErrUnavailable
+	// and callers report it instead of retrying.
+	ErrAuthRejected = errors.New("secret store rejected the gateway's credentials")
 )
 
 // Adapter is one backing store of the gateway vault.

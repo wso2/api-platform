@@ -1130,9 +1130,26 @@ type VaultResolverConfig struct {
 	Auth           VaultAuthConfig `koanf:"auth"`
 }
 
-// VaultAuthConfig specifies the file holding the resolver's scoped token.
+// VaultAuthConfig selects how a resolver authenticates. Exactly one of
+// TokenFile, Kubernetes.Role and AppRole.RoleID must be set.
 type VaultAuthConfig struct {
-	TokenFile string `koanf:"token_file"` // re-read after a 403
+	TokenFile  string                    `koanf:"token_file"` // file holding a token, re-read after a 403
+	Kubernetes VaultKubernetesAuthConfig `koanf:"kubernetes"`
+	AppRole    VaultAppRoleAuthConfig    `koanf:"approle"`
+}
+
+// VaultAppRoleAuthConfig configures login through the AppRole auth method.
+type VaultAppRoleAuthConfig struct {
+	RoleID       string `koanf:"role_id"`
+	SecretIDFile string `koanf:"secret_id_file"` // re-read on every login, so it can be rotated in place
+	MountPath    string `koanf:"mount_path"`     // default "approle"
+}
+
+// VaultKubernetesAuthConfig configures login through the Kubernetes auth method.
+type VaultKubernetesAuthConfig struct {
+	Role      string `koanf:"role"`
+	MountPath string `koanf:"mount_path"` // default "kubernetes"
+	JWTFile   string `koanf:"jwt_file"`   // default the pod's service account token
 }
 
 // EncryptionKeyConfig defines a single encryption key
@@ -2243,8 +2260,38 @@ func (c *Config) validateVaultConfig() error {
 			return fmt.Errorf("%s.request_timeout must not be negative", field)
 		}
 
-		if strings.TrimSpace(r.Auth.TokenFile) == "" {
-			return fmt.Errorf("%s.auth.token_file is required", field)
+		hasToken := strings.TrimSpace(r.Auth.TokenFile) != ""
+		hasKube := strings.TrimSpace(r.Auth.Kubernetes.Role) != ""
+		hasAppRole := strings.TrimSpace(r.Auth.AppRole.RoleID) != ""
+		set := 0
+		for _, b := range []bool{hasToken, hasKube, hasAppRole} {
+			if b {
+				set++
+			}
+		}
+		switch {
+		case set > 1:
+			return fmt.Errorf("%s.auth must set exactly one of token_file, kubernetes.role and approle.role_id", field)
+		case set == 0:
+			return fmt.Errorf("%s.auth requires token_file, kubernetes.role or approle.role_id", field)
+		}
+		if hasAppRole {
+			if strings.ContainsAny(r.Auth.AppRole.RoleID, "\r\n") {
+				return fmt.Errorf("%s.auth.approle.role_id must be a single line", field)
+			}
+			if strings.TrimSpace(r.Auth.AppRole.SecretIDFile) == "" {
+				return fmt.Errorf("%s.auth.approle.secret_id_file is required", field)
+			}
+			if mp := strings.Trim(strings.TrimSpace(r.Auth.AppRole.MountPath), "/"); mp != "" {
+				if err := vault.ValidatePath(mp); err != nil {
+					return fmt.Errorf("%s.auth.approle.mount_path: %w", field, err)
+				}
+			}
+		}
+		if mp := strings.Trim(strings.TrimSpace(r.Auth.Kubernetes.MountPath), "/"); hasKube && mp != "" {
+			if err := vault.ValidatePath(mp); err != nil {
+				return fmt.Errorf("%s.auth.kubernetes.mount_path: %w", field, err)
+			}
 		}
 	}
 	return nil
