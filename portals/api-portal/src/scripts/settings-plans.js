@@ -24,9 +24,21 @@
   document.addEventListener('mouseover', function(e) {
     var el = e.target.closest && e.target.closest('.cfg-plan-name, .cfg-plan-desc, .cfg-plans-table .cfg-name-chip');
     if (!el) return;
-    if (el.scrollWidth > el.clientWidth) el.title = el.textContent.trim();
+    if (isCut(el)) el.title = el.textContent.trim();
     else el.removeAttribute('title');
   });
+  // Whether the text is cut with "…". scrollWidth and clientWidth are whole pixels, so a text cut by
+  // less than one pixel looks whole to them; the text's own width is compared with the box's instead.
+  function isCut(el) {
+    if (el.scrollWidth > el.clientWidth) return true;
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var style = getComputedStyle(el);
+    var inner = el.getBoundingClientRect().width
+      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+    return range.getBoundingClientRect().width > inner + 0.01;
+  }
 
   /* ── condition chips: the first two fit, or the ones that do not move into "+N" ── */
   function tipRow(title, details) {
