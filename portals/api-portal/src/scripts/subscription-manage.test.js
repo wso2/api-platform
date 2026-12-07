@@ -552,6 +552,24 @@ for (const kind of ['api', 'mcp']) {
         assert.strictEqual(page.el('ManageStatusBadge').textContent, 'Active');
     });
 
+    test(`${kind}: a suspend that completes after the dialog reopened on the same subscription updates it`, async () => {
+        const page = loadPage({ kind });
+        const pending = deferred();
+        page.respond = () => pending.promise;
+        page.open('sub-1');
+        page.el('ManageSuspendBtn').click();
+        await page.close();
+        page.open('sub-1');
+        pending.resolve(json(200, {}));
+        await flush();
+        assert.strictEqual(page.el('ManageStatusBadge').textContent, 'Suspended');
+        page.respond = async () => json(200, {});
+        page.el('ManageSuspendBtn').click();
+        await flush();
+        assert.deepStrictEqual(JSON.parse(page.requests[1].options.body), { status: 'ACTIVE' }, 'the button resumes, not suspends again');
+        assert.strictEqual(page.sub('sub-1').status, 'ACTIVE');
+    });
+
     test(`${kind}: a failed suspend is reported`, async () => {
         const page = loadPage({ kind });
         page.respond = async () => json(409, { description: 'Paid plan' });
@@ -877,6 +895,19 @@ test('refresh: the landing page redraws its subscriptions with their names', asy
     const card = page.doc.querySelector('.aov-plan-card[data-policy-name="gold"]');
     assert.strictEqual(card.classList.contains('aov-plan-card--subscribed'), true);
     assert.strictEqual(page.reloads, 0);
+});
+
+test('refresh: a redrawn subscription keeps its plan ID, so a plan named apart from its ID keeps its ribbon', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    page.respond = async () => json(200, {
+        list: [{ subscriptionId: 'sub-5', policyName: 'gold', subscriptionPlanName: 'Gold Tier', status: 'ACTIVE', maskedToken: 'tok5****' }],
+    });
+    await page.window.refreshLandingPageSubscriptions();
+    assert.strictEqual(page.window.existingSubscriptions[0].policyName, 'gold');
+    assert.strictEqual(page.window.__tokenMeta['sub-5'].policyName, 'gold');
+    const card = page.doc.querySelector('.aov-plan-card[data-policy-name="gold"]');
+    assert.strictEqual(card.classList.contains('aov-plan-card--subscribed'), true);
 });
 
 /* ── The subscription dialog of other pages ────────────────────────────────── */

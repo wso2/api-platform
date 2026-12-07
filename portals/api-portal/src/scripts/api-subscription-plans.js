@@ -271,7 +271,6 @@
       async function toggleSuspend() {
         if (!_sub) return;
         var sub = _sub;
-        var session = _session;
         var newStatus = sub.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
         try {
           var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(sub.subscriptionId)), {
@@ -284,7 +283,9 @@
             (window.existingSubscriptions || []).forEach(function (s) {
               if (s.subscriptionId === sub.subscriptionId) s.status = newStatus;
             });
-            if (stillShowing(sub, session)) updateManageStatus(newStatus);
+            // Also when the dialog was closed and reopened on this subscription meanwhile:
+            // it would otherwise keep the old status, and its button would send it back.
+            if (_sub && _sub.subscriptionId === sub.subscriptionId) updateManageStatus(newStatus);
             refreshSubscriptionViews();
           } else {
             var data = await resp.json().catch(function () { return {}; });
