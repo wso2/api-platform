@@ -380,7 +380,7 @@ curl -X PUT http://localhost:9090/api/management/v1/budgets/{id} \
 
 ```
 
-Update a budget. Only spec.status, spec.limit.amount, spec.limit.action, spec.limit.blockAt and spec.exemptions can change; every other field must match the stored budget. To change the period, splitBy or filters, create a new budget. Budgets from the control plane cannot be changed here.
+Update a budget. The artifact-id annotation, the budget key, spec.limit.period, spec.limit.splitBy and spec.filters cannot change and must match the stored budget; to change the period, splitBy or filters, create a new budget. Budgets from the control plane cannot be changed here.
 
 > Payload
 
