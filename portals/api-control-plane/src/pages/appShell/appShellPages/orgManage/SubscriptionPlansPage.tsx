@@ -129,7 +129,7 @@ const messages = defineMessages({
   deprecatedChip: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecated',
     defaultMessage: 'Deprecated',
-    description: 'Chip after the name of a deprecated plan.',
+    description: 'Status chip, in the Status column, of a deprecated plan.',
   },
   editAction: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.action.edit',
@@ -381,7 +381,7 @@ export function SubscriptionPlansPage() {
                       <ListingTable.Cell>
                         <FormattedMessage {...messages.columnPricing} />
                       </ListingTable.Cell>
-                      <ListingTable.Cell align="center" sx={{ width: 96 }}>
+                      <ListingTable.Cell align="center" sx={{ width: 128 }}>
                         <FormattedMessage {...messages.columnStatus} />
                       </ListingTable.Cell>
                       <ListingTable.Cell align="center" sx={{ width: 112 }}>
@@ -397,14 +397,6 @@ export function SubscriptionPlansPage() {
                             <Typography noWrap sx={{ fontWeight: 600 }} title={plan.displayName} variant="body2">
                               {plan.displayName}
                             </Typography>
-                            {plan.deprecated && (
-                              <Chip
-                                label={<FormattedMessage {...messages.deprecatedChip} />}
-                                size="small"
-                                sx={{ flexShrink: 0 }}
-                                variant="outlined"
-                              />
-                            )}
                           </Stack>
                         </ListingTable.Cell>
                         <ListingTable.Cell>
@@ -421,8 +413,15 @@ export function SubscriptionPlansPage() {
                           </Typography>
                         </ListingTable.Cell>
                         <ListingTable.Cell align="center">
-                          {/* A deprecated plan can't change, its status included. */}
-                          {!plan.deprecated && (
+                          {/* A deprecated plan can't change, its status included: its status is the chip. */}
+                          {plan.deprecated ? (
+                            <Chip
+                              color="warning"
+                              label={<FormattedMessage {...messages.deprecatedChip} />}
+                              size="small"
+                              variant="outlined"
+                            />
+                          ) : (
                             <Can do="UpdateSubscriptionPlan" denied="disable">
                               <Switch
                                 checked={plan.status === 'ACTIVE'}

@@ -187,6 +187,12 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.published',
     defaultMessage: 'Published to {portalName}.',
   },
+  unpublishablePlansSelected: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected',
+    defaultMessage:
+      '{count, plural, one {{names} is deprecated or inactive. Clear it in Subscription Plans to publish.} other {{names} are deprecated or inactive. Clear them in Subscription Plans to publish.}}',
+    description: 'Publish refused. {names} is a comma-separated list of plan names.',
+  },
   unpublished: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublished',
     defaultMessage: 'Unpublished from {portalName}.',
@@ -446,23 +452,29 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
   // The selection holds only plans the server takes, so the others are dropped quietly rather than submitted:
   // - a plan attached to the API (when it has Usage Plans): a draft offers only what the API has;
-  // - an active, non-deprecated plan, or an inactive or deprecated one the live listing already offers,
-  //   which keeps its published state (the server keeps those and refuses the rest).
+  // - an active, non-deprecated plan, or an inactive or deprecated one the live listing offers or, once the
+  //   API is published there, the draft already selects: it stays ticked until it is cleared (the server
+  //   keeps those and refuses the rest).
   // A first publish therefore starts with the API's available plans ticked.
   // Not while the plans are being read again (an older cached list may predate a plan activated since),
   // nor when the list was cut short.
   const plansCutShort =
     plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
+  const plansListed = plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort;
   const availablePlanIds = useMemo(
     () =>
-      plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort
+      plansListed
         ? new Set(
             plansQuery.data.list
               .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated)
               .map((plan) => plan.id),
           )
         : undefined,
-    [plansCutShort, plansQuery.data, plansQuery.isFetching, plansQuery.isSuccess],
+    [plansListed, plansQuery.data],
+  );
+  const knownPlanIds = useMemo(
+    () => new Set(plansListed ? plansQuery.data.list.map((plan) => plan.id) : []),
+    [plansListed, plansQuery.data],
   );
   const attachedIds = useMemo(
     () => (target.usagePlansPath && data.api ? new Set(attachedPlanIdsOf(data.api)) : undefined),
@@ -472,12 +484,35 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     () => new Set((publication?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))),
     [publication],
   );
+  // Once the API is published on the portal, the draft keeps what it selects; a first draft keeps nothing.
+  const draftPlanIds = useMemo(
+    () =>
+      new Set(
+        publication
+          ? (draft?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))
+          : [],
+      ),
+    [draft, publication],
+  );
   const isOfferablePlan = useCallback(
     (id: string) =>
       (!attachedIds || attachedIds.has(id)) &&
-      (availablePlanIds === undefined || availablePlanIds.has(id) || livePlanIds.has(id)),
-    [attachedIds, availablePlanIds, livePlanIds],
+      (availablePlanIds === undefined ||
+        availablePlanIds.has(id) ||
+        livePlanIds.has(id) ||
+        (draftPlanIds.has(id) && knownPlanIds.has(id))),
+    [attachedIds, availablePlanIds, draftPlanIds, knownPlanIds, livePlanIds],
   );
+  // A deprecated plan, or an inactive one the live listing doesn't offer, may stay ticked in the draft, but
+  // the listing can't be published with it (the server refuses it too).
+  const unpublishableSelectedNames = (plansQuery.data?.list ?? [])
+    .filter(
+      (plan) =>
+        plan.id &&
+        values.subscriptionPlanIds.includes(plan.id) &&
+        (plan.deprecated || (plan.status !== 'ACTIVE' && !livePlanIds.has(plan.id))),
+    )
+    .map((plan) => plan.displayName);
   const unusablePlanSelected =
     availablePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !isOfferablePlan(id));
   useEffect(() => {
@@ -808,6 +843,19 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       // there rather than what the user is looking at.
       if (!(await saveDefinition())) return;
       await saveAssets();
+      // Saved, but not published: the selection holds a plan a listing can't offer.
+      if (unpublishableSelectedNames.length > 0) {
+        setChosenView('draft');
+        setTab('subscriptionPlans');
+        notify(
+          intl.formatMessage(messages.unpublishablePlansSelected, {
+            count: unpublishableSelectedNames.length,
+            names: intl.formatList(unpublishableSelectedNames),
+          }),
+          'error',
+        );
+        return;
+      }
       try {
         await publishMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler });
       } catch (error) {

@@ -67,9 +67,9 @@ describe('PlanCard', () => {
     expect(card).toHaveTextContent(description);
     expect(chips).toHaveLength(1);
     expect(chips[0]).toHaveTextContent('Inactive');
-    // A state, so the status chip: outlined, the Pending (warning) colour, with a dot.
+    // A state, so the status chip: outlined, in the Pending (warning) colour, with no dot.
     expect(chips[0]).toHaveClass('MuiChip-outlined', 'MuiChip-colorWarning');
-    expect(chips[0].querySelector('svg')).not.toBeNull();
+    expect(chips[0].querySelector('svg')).toBeNull();
     expect(card).not.toHaveTextContent('since last publish');
   });
 

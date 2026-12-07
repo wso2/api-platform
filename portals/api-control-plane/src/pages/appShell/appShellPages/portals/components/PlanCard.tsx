@@ -17,7 +17,7 @@
  */
 
 import { alpha, Box, Chip, Form, Tooltip, Typography, type Theme } from '@wso2/oxygen-ui';
-import { Check, Circle } from '@wso2/oxygen-ui-icons-react';
+import { Check } from '@wso2/oxygen-ui-icons-react';
 import { useState, type MouseEvent } from 'react';
 import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
@@ -277,8 +277,6 @@ export function PlanCard({
               {chip && (
                 <Chip
                   color="warning"
-                  // Deprecated and inactive are states, so they get the status dot (Pending); Edited is a note.
-                  icon={chip === 'edited' ? undefined : <Circle fill="currentColor" size={8} />}
                   label={<FormattedMessage {...messages[chip]} />}
                   size="small"
                   sx={{ flexShrink: 0 }}

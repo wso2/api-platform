@@ -628,6 +628,62 @@ describe('PortalPublishPage', () => {
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
   });
 
+  it('keeps an attached plan made inactive that the draft of a published listing selects ticked, and republishes only once it is cleared', async () => {
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'ACTIVE' });
+    const retired = aSubscriptionPlan({ displayName: 'Retired', id: 'retired', status: 'INACTIVE' });
+    servePublicationState({
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'retired') }),
+      plans: [gold, retired],
+      // Published with Gold only; the draft selected Retired before it was made inactive.
+      publication: aPublication({ subscriptionPlans: publicationSelections('gold') }),
+    });
+    const draftRequests = recorder();
+    const publishRequests = recorder();
+    server.use(
+      // The server keeps the plan the draft already selects.
+      accepts(
+        'put',
+        DRAFT_PATH,
+        aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'retired') }),
+        { record: draftRequests },
+      ),
+      accepts('put', DRAFT_DEFINITION_PATH, undefined),
+      accepts('post', PUBLISH_PATH, aPublication(), { record: publishRequests }),
+    );
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await showDraft(user);
+    await makeEdit(user);
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+
+    await screen.findByRole('checkbox', { name: /Gold/ });
+    const retiredCard = screen.getByRole('checkbox', { name: /Retired/ });
+    expect(retiredCard).toHaveAttribute('aria-checked', 'true');
+    expect(retiredCard).toHaveTextContent('Inactive');
+    expect(screen.getByText(/The draft keeps it selected/)).toBeInTheDocument();
+
+    // Saved with it ticked, but not published.
+    await user.click(screen.getByRole('button', { name: 'Save Draft' }));
+    await waitFor(() => expect(draftRequests.count()).toBe(1));
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold', 'retired'] });
+    expect(await screen.findByText('Draft saved.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Republish' }));
+    expect(await screen.findByText(/Clear it in Subscription Plans to publish/)).toBeInTheDocument();
+    expect(publishRequests.count()).toBe(0);
+
+    // Cleared, it is greyed and can't be ticked again.
+    await user.click(retiredCard);
+    expect(retiredCard).toHaveAttribute('aria-checked', 'false');
+    expect(retiredCard).toHaveAttribute('aria-disabled', 'true');
+    await user.click(retiredCard);
+    expect(retiredCard).toHaveAttribute('aria-checked', 'false');
+    await user.click(screen.getByRole('button', { name: 'Republish' }));
+    await waitFor(() => expect(publishRequests.count()).toBe(1));
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
+  });
+
   it('keeps an attached plan since deprecated that the live listing offers, ticked and tagged, until it is unticked', async () => {
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold' });
     // Attached to the API and offered by the live listing, deprecated since.
@@ -662,10 +718,16 @@ describe('PortalPublishPage', () => {
     expect(screen.queryByRole('checkbox', { name: /Tin/ })).not.toBeInTheDocument();
     // Offered by the live listing, it is not dropped as a plan the draft can't offer.
     expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+    // But the listing can't be published with it.
+    expect(screen.getByText(/The draft keeps it selected/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Republish' }));
+    // Saved as it is, but not published.
+    expect(await screen.findByText(/Clear it in Subscription Plans to publish/)).toBeInTheDocument();
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold', 'silver'] });
 
-    await user.click(silverCard);
+    await user.click(screen.getByRole('checkbox', { name: /Silver/ }));
     await user.click(screen.getByRole('button', { name: 'Save Draft' }));
-    await waitFor(() => expect(draftRequests.count()).toBe(1));
+    await waitFor(() => expect(draftRequests.count()).toBe(2));
     expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
   });
 

@@ -3049,6 +3049,10 @@
     "defaultMessage": "{count, plural, one {{plan} needs} other {{plan} need}} these policies, which this API does not have yet.",
     "description": "{plan} is a plan name (or \"The selected plans\"); the list of policies follows."
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachMissing": {
+    "defaultMessage": "Attach",
+    "description": "Button in the missing-policies warning: opens the dialog that attaches them."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachMoved": {
     "defaultMessage": "Moved from the API’s resources to the API",
     "description": "Under subscription-validation in the attach dialog: it moves rather than being added."
@@ -3330,7 +3334,7 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecated": {
     "defaultMessage": "Deprecated",
-    "description": "Chip after the name of a deprecated plan."
+    "description": "Status chip, in the Status column, of a deprecated plan."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.allowed": {
     "defaultMessage": "Allowed past the limit",
@@ -4485,6 +4489,10 @@
   "apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishConfirmTitle": {
     "defaultMessage": "Unpublish this API?"
   },
+  "apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected": {
+    "defaultMessage": "{count, plural, one {{names} is deprecated or inactive. Clear it in Subscription Plans to publish.} other {{names} are deprecated or inactive. Clear them in Subscription Plans to publish.}}",
+    "description": "Publish refused. {names} is a comma-separated list of plan names."
+  },
   "apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublished": {
     "defaultMessage": "Unpublished from {portalName}."
   },
@@ -4872,6 +4880,10 @@
   "apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.selectedSummary": {
     "defaultMessage": "{count} of {total} plans selected",
     "description": "{count} is a styled number rendered as a React element, not plain text; {total} is a plain number."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.unpublishableSelected": {
+    "defaultMessage": "{count, plural, one {{names} is deprecated or inactive. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated or inactive. The draft keeps them selected, but they must be cleared before the listing can be published.}}",
+    "description": "Draft view error. {names} is a comma-separated list of plan names."
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.utils.publicationDisplay.deprecated": {
     "defaultMessage": "Deprecated",

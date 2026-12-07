@@ -84,6 +84,12 @@ const messages = defineMessages({
       '{count, plural, one {The live listing offers {names}, which this draft does not select. Publishing the draft removes it from the API Portal, and developers can no longer subscribe to it.} other {The live listing offers {names}, which this draft does not select. Publishing the draft removes them from the API Portal, and developers can no longer subscribe to them.}}',
     description: 'Draft view warning. {names} is a comma-separated list of plan names.',
   },
+  unpublishableSelected: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.unpublishableSelected',
+    defaultMessage:
+      '{count, plural, one {{names} is deprecated or inactive. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated or inactive. The draft keeps them selected, but they must be cleared before the listing can be published.}}',
+    description: 'Draft view error. {names} is a comma-separated list of plan names.',
+  },
   selectAll: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.selectAll',
     defaultMessage: 'Select all',
@@ -200,6 +206,22 @@ export function SubscriptionPlansTab({
       />
     </Alert>
   );
+  // Ticked although deprecated, or inactive and not offered by the live listing: kept until cleared,
+  // which a publish needs.
+  const unpublishableHeld = readOnly
+    ? []
+    : heldUnavailable.filter((plan) => plan.deprecated || !liveSet.has(plan.id));
+  const unpublishableAlert = unpublishableHeld.length > 0 && (
+    <Alert severity="error">
+      <FormattedMessage
+        {...messages.unpublishableSelected}
+        values={{
+          count: unpublishableHeld.length,
+          names: intl.formatList(unpublishableHeld.map((plan) => plan.displayName)),
+        }}
+      />
+    </Alert>
+  );
   if (plansQuery.isPending) {
     return <LoadingState label={intl.formatMessage(messages.loading)} />;
   }
@@ -295,6 +317,7 @@ export function SubscriptionPlansTab({
         )}
       </Box>
 
+      {unpublishableAlert}
       {liveDroppedAlert}
 
       <Box

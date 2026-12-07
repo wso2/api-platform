@@ -29,7 +29,7 @@ import {
   Tooltip,
   Typography,
 } from '@wso2/oxygen-ui';
-import { Circle, Shield } from '@wso2/oxygen-ui-icons-react';
+import { Shield } from '@wso2/oxygen-ui-icons-react';
 import { type ReactNode, useMemo, useState } from 'react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useParams } from 'react-router-dom';
@@ -194,6 +194,11 @@ const messages = defineMessages({
   unselectRow: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.unselectRow',
     defaultMessage: 'Detach plan',
+  },
+  attachMissing: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachMissing',
+    defaultMessage: 'Attach',
+    description: 'Button in the missing-policies warning: opens the dialog that attaches them.',
   },
   selectedPlans: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectedPlans',
@@ -524,6 +529,42 @@ function PlanAttachmentPanel({
   );
 
   /**
+   * The dialog that attaches the policies `needed` for `count` plans named `plan`, or null when there are none:
+   * blocked when they rely on a subscription-validation on only some resources, or configured differently on
+   * them, since they can't go to API level then.
+   */
+  const attachPrompt = (needed: string[], count: number, plan: string): PolicyPrompt => {
+    const move = validationMove(policies, ops, needed);
+    if (move && move.kind !== 'move') {
+      const dependents = needed.filter((key) => parsePolicyKey(key).name !== SUBSCRIPTION_VALIDATION);
+      return { action: 'blocked', count, names: dependents, plan, reason: move.kind };
+    }
+    // subscription-validation that moves from the resources to API level is listed, marked moved.
+    const names =
+      move && !needed.includes(SUBSCRIPTION_VALIDATION) ? [SUBSCRIPTION_VALIDATION, ...needed] : needed;
+    if (names.length === 0) return null;
+    return {
+      action: 'attach',
+      count,
+      names,
+      plan,
+      moved: move ? labelOf(SUBSCRIPTION_VALIDATION) : undefined,
+    };
+  };
+
+  // The warning's Attach: the same dialog, for every attached plan's missing policies.
+  const attachMissingPolicies = () => {
+    const attached = planIds.flatMap((id) => plansById.get(id) ?? []);
+    setPrompt(
+      attachPrompt(
+        policiesToAttach(attached, kind, attachment, policies, attached),
+        attached.length,
+        attached.length === 1 ? attached[0].displayName : intl.formatMessage(messages.selectedPlans),
+      ),
+    );
+  };
+
+  /**
    * Applies the grid's new selection. A single tick (or a select-all) attaches plans and offers the
    * policies they need; an untick (or clearing all) detaches them and offers to remove the policies
    * no remaining plan needs. The grid reports a select-all as "every row but these".
@@ -546,33 +587,12 @@ function PlanAttachmentPanel({
       plans.length === 1 ? plans[0].displayName : intl.formatMessage(messages.selectedPlans);
     if (added.length > 0) {
       const tickedPlans = next.flatMap((id) => plansById.get(id) ?? []);
-      const needed = policiesToAttach(added, kind, attachment, policies, tickedPlans);
-      const move = validationMove(policies, ops, needed);
-      if (move && move.kind !== 'move') {
-        // subscription-validation is on only some resources, or configured differently on them: the
-        // policies that rely on it can't go to API level, so nothing is attached here.
-        const dependents = needed.filter((key) => parsePolicyKey(key).name !== SUBSCRIPTION_VALIDATION);
-        setPrompt({
-          action: 'blocked',
-          count: added.length,
-          names: dependents,
-          plan: nameOf(added),
-          reason: move.kind,
-        });
-        return;
-      }
-      // subscription-validation that moves from the resources to API level is listed, marked moved.
-      const names =
-        move && !needed.includes(SUBSCRIPTION_VALIDATION) ? [SUBSCRIPTION_VALIDATION, ...needed] : needed;
-      if (names.length > 0) {
-        setPrompt({
-          action: 'attach',
-          count: added.length,
-          names,
-          plan: nameOf(added),
-          moved: move ? labelOf(SUBSCRIPTION_VALIDATION) : undefined,
-        });
-      }
+      const prompt = attachPrompt(
+        policiesToAttach(added, kind, attachment, policies, tickedPlans),
+        added.length,
+        nameOf(added),
+      );
+      if (prompt) setPrompt(prompt);
     } else if (removed.length > 0) {
       const remaining = next.flatMap((id) => plansById.get(id) ?? []);
       const names = policiesToRemove(
@@ -737,7 +757,6 @@ function PlanAttachmentPanel({
                         >
                           <Chip
                             color="warning"
-                            icon={<Circle fill="currentColor" size={8} />}
                             label={<FormattedMessage {...(row.deprecated ? messages.deprecated : messages.inactive)} />}
                             size="small"
                             sx={{ mt: 0.5 }}
@@ -793,8 +812,18 @@ function PlanAttachmentPanel({
         )}
       </Stack>
 
-      {plansQuery.data && missing.length > 0 && (
-        <Alert severity="warning">
+      {/* Hidden while the attach dialog is open; shown once it is skipped. */}
+      {plansQuery.data && missing.length > 0 && prompt === null && (
+        <Alert
+          action={
+            readOnly ? undefined : (
+              <Button color="inherit" disabled={saving} onClick={attachMissingPolicies} size="small">
+                <FormattedMessage {...messages.attachMissing} />
+              </Button>
+            )
+          }
+          severity="warning"
+        >
           <FormattedMessage {...messages.missingPolicies} />
           <PolicyBullets labels={missing.map(labelOf)} />
         </Alert>

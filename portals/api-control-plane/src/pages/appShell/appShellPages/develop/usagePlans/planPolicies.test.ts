@@ -126,7 +126,9 @@ describe('requiredPolicies', () => {
         { conditions: [custom('business-hours')] },
         {},
       ]),
-    ).toEqual([SUBSCRIPTION_VALIDATION]);
+      // The plans with no condition a policy enforces are unlimited, so v2, which leaves the request
+      // limits to subscription-request-ratelimit.
+    ).toEqual(['subscription-validation@v2', 'subscription-request-ratelimit']);
   });
 });
 
@@ -357,8 +359,14 @@ describe('a custom condition that names its policy', () => {
     expect(requiredPolicies([unlimited], 'rest')).toEqual(['subscription-validation@v2']);
     expect(requiredPolicies([{} as never], 'rest')).toEqual(['subscription-validation@v2']);
     expect(requiredPolicies([toolsOnly], 'rest')).toEqual(['subscription-validation@v2']);
-    // Next to a plan with request limits only, v1 still enforces them.
-    expect(requiredPolicies([unlimited, requestsOnly], 'rest')).toEqual(['subscription-validation']);
+    // Next to a plan with request limits only, still v2: v1 is not for unlimited plans, and the request
+    // limits are then enforced by subscription-request-ratelimit.
+    expect(requiredPolicies([unlimited, requestsOnly], 'rest')).toEqual([
+      'subscription-validation@v2',
+      'subscription-request-ratelimit',
+    ]);
+    // Request limits alone keep v1, which enforces them itself.
+    expect(requiredPolicies([requestsOnly, requestsOnly], 'rest')).toEqual(['subscription-validation']);
     // An API that has v1 keeps it.
     expect(requiredPolicies([unlimited], 'rest', new Set([SUBSCRIPTION_VALIDATION]))).toEqual([
       SUBSCRIPTION_VALIDATION,

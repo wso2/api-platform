@@ -262,6 +262,31 @@ describe('UsagePlansPanel', () => {
     expect(await screen.findByText('You have not yet attached the following required policies:')).toBeInTheDocument();
   });
 
+  it('offers the skipped policies again from the warning’s Attach, and attaches them on confirm', async () => {
+    const { user } = renderPanel();
+
+    await user.click(await boxOf('Gold'));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
+      '[role="alert"]',
+    ) as HTMLElement;
+    await user.click(within(note).getByRole('button', { name: 'Attach' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Gold needs these policies, which this API does not have yet.');
+    expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
+      'subscription-validation v1',
+    ]);
+    // Hidden while the dialog is open.
+    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+  });
+
   it('offers removal, as a list, only once no ticked plan needs the policy', async () => {
     const { user } = renderPanel({
       policies: [{ name: 'subscription-validation', params: {}, version: 'v1' }],
@@ -379,7 +404,12 @@ describe('UsagePlansPanel', () => {
       await user.click(within(dialog).getByRole('button', { name: 'OK' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(await boxOf('Regional')).toBeChecked();
-      expect(await screen.findByText('You have not yet attached the following required policies:')).toBeInTheDocument();
+      const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
+        '[role="alert"]',
+      ) as HTMLElement;
+      // The warning's Attach points to the Policies page too.
+      await user.click(within(note).getByRole('button', { name: 'Attach' }));
+      expect(await screen.findByRole('dialog')).toHaveTextContent('Attach the policies on the Policies page');
     });
 
     it('attaches nothing when the resources configure it differently', async () => {
