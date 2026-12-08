@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -36,6 +37,7 @@ import (
 // beside the one synthetic application the other consumer steps use.
 func (s *Steps) registerPortalApplicationSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer creates an application on the managed API Portal stored as "([^"]*)" with:$`, s.createNamedApplication)
+	sc.Step(`^the consumer's application "([^"]*)" is registered for cleanup$`, s.registerNamedApplication)
 	sc.Step(`^the consumer generates an API key for the portal API "([^"]*)" on the managed API Portal stored as "([^"]*)"$`,
 		s.generatePortalAPIKey)
 	sc.Step(`^the (consumer|portal administrator) sends the API key route "(generate|regenerate)" of the portal API "([^"]*)" on the managed API Portal with:$`,
@@ -207,6 +209,19 @@ func (s *Steps) generatePortalHandleOfLength(ctx context.Context, length int, ke
 // before the call and dropped again when the portal refuses it; one without an id takes the handle
 // the portal derives from its name, which is registered as soon as the answer names it. Either way
 // the runner's sweep of the consumer's leftovers removes it too. The handle is kept under key.
+// registerNamedApplication registers an application handle for the consumer's cleanup before a
+// request that should create nothing under it, so one that does is still removed.
+func (s *Steps) registerNamedApplication(ctx context.Context, id string) error {
+	id, err := expandCloudValue(ctx, id)
+	if err != nil {
+		return err
+	}
+	if id = strings.TrimSpace(id); id == "" || strings.Contains(id, "/") {
+		return fmt.Errorf("an application is registered by its handle, got %q", id)
+	}
+	return registerApplication(ctx, id)
+}
+
 func (s *Steps) createNamedApplication(ctx context.Context, key string, table *godog.Table) error {
 	key = strings.TrimSpace(key)
 	if key == "" {

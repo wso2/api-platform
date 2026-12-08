@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -24,6 +25,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -37,12 +39,13 @@ import (
 const (
 	// themeOversizedBytes is past the portal's default upload limit (10 MiB).
 	themeOversizedBytes = 11 << 20
-	// maxThemeArchiveEntries and maxThemeEntryBytes bound what an exported theme is read into.
+	// maxThemeArchiveEntries, maxThemeEntryBytes and maxThemeArchiveBytes bound what an exported theme is read into.
 	maxThemeArchiveEntries = 512
 	maxThemeEntryBytes     = 16 << 20
+	maxThemeArchiveBytes   = 64 << 20
 
-	themeImagePNG = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082"
-	themeIconICO  = "00000100010010100000010020002801000016000000"
+	themeImagePNG = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63d0ab35fa0f00039701ddcce659270000000049454e44ae426082"
+	themeIconICO  = "0000010001000101000001002000460000001600000089504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63d0ab35fa0f00039701ddcce659270000000049454e44ae426082"
 	themeCSS      = "body { color: #123456; }"
 	themeScript   = "window.themeScript = true;"
 )
@@ -52,6 +55,7 @@ const (
 func (s *Steps) registerPortalThemeSteps(sc stepRegistrar) {
 	sc.Step(`^the (portal administrator|consumer) applies theme "([^"]*)" to view "([^"]*)" on the managed API Portal$`, s.applyTheme)
 	sc.Step(`^the cloud API response should be an archive holding the files of theme "([^"]*)"$`, s.assertExportedTheme)
+	sc.Step(`^the cloud API response should be an archive that (holds|does not hold) "([^"]*)"$`, s.assertArchiveEntry)
 }
 
 type themeEntry struct {
@@ -189,6 +193,35 @@ func (s *Steps) assertExportedTheme(ctx context.Context, variant string) error {
 	return checkExportedTheme(response.Body, uploaded)
 }
 
+// assertArchiveEntry reads the published response as a ZIP archive and checks whether it holds a
+// file at the path, inside the archive's wrapper folder or at its root.
+func (s *Steps) assertArchiveEntry(ctx context.Context, verdict, name string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	files, err := readThemeArchive(response.Body)
+	if err != nil {
+		return fmt.Errorf("the response is not a usable archive: %w", err)
+	}
+	return checkArchiveEntry(files, verdict == "holds", strings.Trim(strings.TrimSpace(name), "/"))
+}
+
+func checkArchiveEntry(files map[string][]byte, want bool, name string) error {
+	held := false
+	for entry := range files {
+		if wrapper, found := strings.CutSuffix(entry, "/"+name); entry == name || found && !strings.Contains(wrapper, "/") {
+			held = true
+			break
+		}
+	}
+	if held != want {
+		names := slices.Sorted(maps.Keys(files))
+		return fmt.Errorf("the archive's %d files %v: want %q held %t", len(names), names, name, want)
+	}
+	return nil
+}
+
 func checkExportedTheme(exported, uploaded []byte) error {
 	exportedFiles, err := readThemeArchive(exported)
 	if err != nil {
@@ -220,8 +253,9 @@ func checkExportedTheme(exported, uploaded []byte) error {
 	return nil
 }
 
-// readThemeArchive reads a ZIP archive's files, refusing an entry outside the archive root and
-// bounding how many entries, and how many bytes of each, it reads.
+// readThemeArchive reads a ZIP archive's files, refusing an entry outside the archive root or a
+// path held twice, and bounding how many entries, how many bytes of each and how many in all it
+// reads.
 func readThemeArchive(archive []byte) (map[string][]byte, error) {
 	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
@@ -231,6 +265,7 @@ func readThemeArchive(archive []byte) (map[string][]byte, error) {
 		return nil, fmt.Errorf("archive holds %d entries, more than the %d allowed", len(reader.File), maxThemeArchiveEntries)
 	}
 	files := make(map[string][]byte, len(reader.File))
+	remaining := int64(maxThemeArchiveBytes)
 	for _, entry := range reader.File {
 		if path.IsAbs(entry.Name) || slices.Contains(strings.Split(entry.Name, "/"), "..") {
 			return nil, fmt.Errorf("archive entry %q is outside the archive root", entry.Name)
@@ -238,17 +273,23 @@ func readThemeArchive(archive []byte) (map[string][]byte, error) {
 		if strings.HasSuffix(entry.Name, "/") {
 			continue
 		}
+		if _, held := files[entry.Name]; held {
+			return nil, fmt.Errorf("archive holds %q twice", entry.Name)
+		}
 		file, err := entry.Open()
 		if err != nil {
 			return nil, fmt.Errorf("archive entry %q: %w", entry.Name, err)
 		}
-		content, err := io.ReadAll(io.LimitReader(file, maxThemeEntryBytes+1))
+		content, err := io.ReadAll(io.LimitReader(file, min(maxThemeEntryBytes, remaining)+1))
 		_ = file.Close()
 		if err != nil {
 			return nil, fmt.Errorf("archive entry %q: %w", entry.Name, err)
 		}
 		if len(content) > maxThemeEntryBytes {
 			return nil, fmt.Errorf("archive entry %q is larger than %d bytes", entry.Name, maxThemeEntryBytes)
+		}
+		if remaining -= int64(len(content)); remaining < 0 {
+			return nil, fmt.Errorf("archive's files are larger than %d bytes in all", maxThemeArchiveBytes)
 		}
 		files[entry.Name] = content
 	}

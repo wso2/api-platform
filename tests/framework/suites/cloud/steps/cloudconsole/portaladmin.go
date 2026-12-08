@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -531,7 +533,7 @@ func (s sweepScope) removable(item portalItem) bool {
 
 // sweepPortal removes the leftovers of every run from the portal, whichever run made them: the
 // listings of synthetic APIs the platform no longer holds, then the synthetic subscription plans
-// scope allows. The portal refuses to remove a plan an API offers or a subscription uses, and a
+// and webhook subscribers scope allows. The portal refuses to remove a plan an API offers or a subscription uses, and a
 // listing a subscription uses; those are kept and reported. Nothing without a synthetic name is
 // touched.
 func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scope sweepScope) (portalSweep, error) {
@@ -573,6 +575,24 @@ func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scop
 			return sweep, err
 		}
 	}
+	// A subscriber a scenario left behind still receives the portal's events, and one that fails
+	// them would mark another run's events as failed.
+	subscribers, err := browser.listItems(ctx, "/webhook-subscribers")
+	if err != nil {
+		return sweep, err
+	}
+	for _, subscriber := range subscribers {
+		if !strings.HasPrefix(subscriber.ID, syntheticListingPrefix) && !strings.HasPrefix(subscriber.DisplayName, syntheticListingPrefix) {
+			continue
+		}
+		if !scope.removable(subscriber) {
+			sweep.recent = append(sweep.recent, "webhook-subscriber/"+subscriber.ID)
+			continue
+		}
+		if err := sweep.remove(ctx, browser, "webhook-subscriber", "/webhook-subscribers/", subscriber.ID); err != nil {
+			return sweep, err
+		}
+	}
 	return sweep, nil
 }
 
@@ -606,8 +626,9 @@ func sessionEnded(status int) bool {
 // portalItem is an item of a portal collection: its id, and when it was created when the portal
 // says.
 type portalItem struct {
-	ID        string    `json:"id"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	DisplayName string    `json:"displayName"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // listItems returns every item of a portal collection, page by page.

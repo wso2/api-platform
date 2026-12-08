@@ -129,8 +129,17 @@ func (s *Steps) findActiveAPIPortal(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("decoding managed API Portals: %w", err)
 	}
-	id, err := activeAPIPortalID(items, strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv)))
+	// The portal the starter prepared for the run is checked again, and no other: one that has left
+	// the active state since fails the step rather than letting another portal be chosen.
+	pin := optionalValue(ctx, keyPreparedPortalID)
+	if pin == "" {
+		pin = strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv))
+	}
+	id, err := activeAPIPortalID(items, pin)
 	if err != nil {
+		if prepared := optionalValue(ctx, keyPreparedPortalID); prepared != "" {
+			return fmt.Errorf("the managed API Portal the run prepared, %q, is no longer usable: %w", prepared, err)
+		}
 		return err
 	}
 	tcontext.Remove(ctx, keyAPIPortalURL)
@@ -172,6 +181,15 @@ func suitePortal(items []map[string]any, pin string) (item map[string]any, found
 			if item["id"] == pin {
 				return item, true, nil
 			}
+		}
+		for _, item := range items {
+			if item["id"] != pin {
+				continue
+			}
+			if strings.HasPrefix(pin, syntheticPortalPrefix) {
+				return nil, false, fmt.Errorf("%s names managed API Portal %q, which a scenario created", cloudAPIPortalPinEnv, pin)
+			}
+			return nil, false, fmt.Errorf("%s names managed API Portal %q, which is being deleted", cloudAPIPortalPinEnv, pin)
 		}
 		return nil, false, fmt.Errorf("%s names managed API Portal %q, which the organisation does not have", cloudAPIPortalPinEnv, pin)
 	}
