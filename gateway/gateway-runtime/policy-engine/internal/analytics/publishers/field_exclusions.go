@@ -81,6 +81,7 @@ var trafficLogFieldClearers = map[string]func(*TrafficLogEvent){
 	"mcp":             func(tl *TrafficLogEvent) { tl.MCP = nil },
 	"a2a":             func(tl *TrafficLogEvent) { tl.A2A = nil },
 	"graphql":         func(tl *TrafficLogEvent) { tl.GraphQL = nil },
+	"subscription":    func(tl *TrafficLogEvent) { tl.Subscription = nil },
 }
 
 // auditTrailFields are the top-level keys of TrafficLogEvent that make up the audit
@@ -90,7 +91,7 @@ var trafficLogFieldClearers = map[string]func(*TrafficLogEvent){
 var auditTrailFields = map[string]bool{
 	"eventId": true, "seq": true, "gateway": true,
 	"auth": true, "decision": true, "guardrail": true,
-	"ai": true, "mcp": true, "a2a": true, "graphql": true,
+	"ai": true, "mcp": true, "a2a": true, "graphql": true, "subscription": true,
 	"error": true, "errorType": true,
 }
 

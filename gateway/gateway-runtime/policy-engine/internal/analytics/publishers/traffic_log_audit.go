@@ -132,6 +132,19 @@ type TrafficLogGraphQL struct {
 	IsError *bool `json:"isError,omitempty"`
 }
 
+// TrafficLogSubscription identifies the subscription a request was admitted under, from
+// the identifiers subscription-validation records. Opaque identifiers and labels only —
+// the subscription token is never part of it.
+type TrafficLogSubscription struct {
+	// BillingSubscriptionID and BillingCustomerID are the external billing system's
+	// opaque identifiers (the management API documents them as billing identifiers for
+	// analytics tracking).
+	BillingSubscriptionID string `json:"billingSubscriptionId,omitempty"`
+	BillingCustomerID     string `json:"billingCustomerId,omitempty"`
+	PlanName              string `json:"planName,omitempty"`
+	Status                string `json:"status,omitempty"`
+}
+
 // TrafficLogGuardrail records a guardrail intervention.
 type TrafficLogGuardrail struct {
 	Hit  bool   `json:"hit"`
@@ -562,4 +575,22 @@ func buildGraphQLBlock(props map[string]interface{}) *TrafficLogGraphQL {
 		return nil
 	}
 	return g
+}
+
+// buildSubscriptionBlock maps Event.Subscription. prepareAnalyticEvent always sets an
+// (often all-empty) Subscription, so the block is nil unless one field is present.
+func buildSubscriptionBlock(sub *dto.Subscription) *TrafficLogSubscription {
+	if sub == nil {
+		return nil
+	}
+	s := TrafficLogSubscription{
+		BillingSubscriptionID: sub.BillingSubscriptionID,
+		BillingCustomerID:     sub.BillingCustomerID,
+		PlanName:              sub.PlanName,
+		Status:                sub.Status,
+	}
+	if s == (TrafficLogSubscription{}) {
+		return nil
+	}
+	return &s
 }

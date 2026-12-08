@@ -75,6 +75,7 @@ type TrafficLogEvent struct {
 	MCP             *TrafficLogMCP           `json:"mcp,omitempty"`
 	A2A             *dto.A2AAnalytics        `json:"a2a,omitempty"`
 	GraphQL         *TrafficLogGraphQL       `json:"graphql,omitempty"`
+	Subscription    *TrafficLogSubscription  `json:"subscription,omitempty"`
 	Latencies       *dto.TrafficLogLatencies `json:"latencies,omitempty"`
 	RequestHeaders  map[string]string        `json:"requestHeaders,omitempty"`
 	ResponseHeaders map[string]string        `json:"responseHeaders,omitempty"`
@@ -218,6 +219,7 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 	tl.MCP = buildMCPBlock(event.Properties)
 	tl.A2A = buildA2ABlock(event.Properties)
 	tl.GraphQL = buildGraphQLBlock(event.Properties)
+	tl.Subscription = buildSubscriptionBlock(event.Subscription)
 
 	// fields.exclude only trims fields/sub-keys that the per-flow Headers/Payload
 	// booleans below already turned on — it is a subtractive projection over the

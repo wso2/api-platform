@@ -243,3 +243,60 @@ func TestTrafficLogE2E_GraphQLOperation(t *testing.T) {
 	assert.Equal(t, "alice", objOf(t, line["auth"])["subject"])
 	assert.NotContains(t, line, "decision")
 }
+
+// The kernel's subscription keys are the ones prepareAnalyticEvent reads into
+// Event.Subscription.
+func TestShortCircuitAudit_SubscriptionKeysMatchAnalytics(t *testing.T) {
+	assert.Equal(t, []string{
+		analytics.BillingCustomerIDKey, analytics.BillingSubscriptionIDKey,
+		analytics.SubscriptionStatusKey, analytics.SubscriptionPlanNameKey,
+	}, subscriptionMetadataKeys)
+}
+
+// A caller admitted by subscription-validation, then refused by the plan's quota: the
+// line names the subscription it was refused under. A value a policy put on the
+// rejection itself is kept, and a non-string metadata value is not exported.
+func TestTrafficLogE2E_SubscriptionOnQuotaDenial(t *testing.T) {
+	sc := &policy.SharedContext{
+		APIKind: policy.APIKindRestApi, APIName: "orders", APIId: "api-3",
+		Metadata: map[string]interface{}{
+			"x-wso2-billing-customer-id":     "cus_9s6XKzkNRiz8i3",
+			"x-wso2-billing-subscription-id": "sub_1MowQVLkdIwHu7ix",
+			"x-wso2-subscription-status":     "ACTIVE",
+			"x-wso2-subscription-plan-name":  42,
+		},
+	}
+	ec := shortCircuitCtx(sc)
+	rejection := deny(429, map[string]any{"x-wso2-subscription-plan-name": "Gold"})
+	result := &executor.RequestHeaderExecutionResult{
+		ShortCircuited: true,
+		Results: []executor.RequestHeaderPolicyResult{
+			{PolicyName: "subscription-validation", PolicyVersion: "v1.0.0", Action: policy.UpstreamRequestHeaderModifications{}},
+			{PolicyName: "advanced-ratelimit", PolicyVersion: "v1.0.0", Action: rejection},
+		},
+		FinalAction: rejection,
+	}
+	resp, err := TranslateRequestHeaderActions(result, nil, ec)
+	require.NoError(t, err)
+
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_GET, "/orders", 429))
+
+	assert.Equal(t, map[string]interface{}{
+		"billingCustomerId": "cus_9s6XKzkNRiz8i3", "billingSubscriptionId": "sub_1MowQVLkdIwHu7ix",
+		"status": "ACTIVE", "planName": "Gold",
+	}, objOf(t, line["subscription"]))
+}
+
+// A request with no subscription facts has no subscription block.
+func TestTrafficLogE2E_NoSubscriptionBlockWithoutFacts(t *testing.T) {
+	ec := shortCircuitCtx(&policy.SharedContext{APIKind: policy.APIKindRestApi, APIName: "orders"})
+	result := &executor.RequestHeaderExecutionResult{
+		ShortCircuited: true,
+		Results:        []executor.RequestHeaderPolicyResult{{PolicyName: "jwt-auth", Action: deny(401, nil)}},
+		FinalAction:    deny(401, nil),
+	}
+	resp, err := TranslateRequestHeaderActions(result, nil, ec)
+	require.NoError(t, err)
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_GET, "/orders", 401))
+	assert.NotContains(t, line, "subscription")
+}

@@ -161,7 +161,8 @@ func TestTrafficLogFieldClearersClearTheirField(t *testing.T) {
 			RequestHeaders: map[string]string{"a": "b"}, ResponseHeaders: map[string]string{"c": "d"},
 			RequestBody: "rq", ResponseBody: "rs", Properties: map[string]interface{}{"k": "v"},
 			ErrorType: "upstream", Error: &dto.Error{},
-			GraphQL: &TrafficLogGraphQL{OperationName: "GetBooks"},
+			GraphQL:      &TrafficLogGraphQL{OperationName: "GetBooks"},
+			Subscription: &TrafficLogSubscription{PlanName: "Gold"},
 		}
 		clear(tl)
 		out, err := json.Marshal(tl)

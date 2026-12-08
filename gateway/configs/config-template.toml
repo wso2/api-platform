@@ -1220,7 +1220,7 @@ response_body = false
 # request_*/response_* toggle left at its false default, still logs no headers
 # or bodies at all.
 # Excluding an audit field (eventId, seq, gateway, auth, decision, guardrail, ai,
-# mcp, a2a, graphql, error, errorType), or a path inside one, is honoured, but the policy
+# mcp, a2a, graphql, subscription, error, errorType), or a path inside one, is honoured, but the policy
 # engine logs a WARN at startup naming those entries: the audit trail is degraded.
 exclude_fields = []
 # exclude_fields = ["requestBody", "responseBody"]
@@ -1279,6 +1279,11 @@ exclude_fields = []
 #   graphql    a GraphQLApi request's operationName (only when it is a valid
 #              GraphQL name), operationType, requestType, isBatched, isError;
 #              never the query, variable names or variable values
+#   subscription  the subscription subscription-validation admitted the
+#              request under: billingSubscriptionId, billingCustomerId (the
+#              billing system's opaque ids), planName, status; never the
+#              subscription token. Also present when a later policy (a plan
+#              quota, say) denied the request.
 gateway_id = ""
 organization = ""
 environment = ""
