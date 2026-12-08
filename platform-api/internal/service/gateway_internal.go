@@ -490,6 +490,18 @@ func (s *GatewayInternalAPIService) GetActiveWebSubAPIDeploymentByGateway(apiID,
 	return apiYamlMap, nil
 }
 
+// HasCurrentDeploymentOnGateway reports whether the artifact has a current
+// deployment (desired state DEPLOYED) on the gateway — the same row the
+// GetActive*DeploymentByGateway methods deliver from — without building the
+// deployment payload.
+func (s *GatewayInternalAPIService) HasCurrentDeploymentOnGateway(artifactID, gatewayID, orgID string) (bool, error) {
+	deployment, err := s.deploymentRepo.GetCurrentByGateway(artifactID, gatewayID, orgID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get deployment: %w", err)
+	}
+	return deployment != nil, nil
+}
+
 // GetActiveWebBrokerAPIDeploymentByGateway retrieves the currently deployed WebBroker API artifact for a specific gateway
 func (s *GatewayInternalAPIService) GetActiveWebBrokerAPIDeploymentByGateway(apiID, orgID, gatewayID string) (map[string]string, error) {
 	if s.webbrokerAPIRepo == nil {

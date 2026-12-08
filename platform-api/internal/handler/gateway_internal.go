@@ -1031,7 +1031,8 @@ func (h *GatewayInternalAPIHandler) CheckArtifactsExist(w http.ResponseWriter, r
 // The API is resolved under the calling gateway's organization, as every other
 // artifact read on this handler does (see GetWebSubAPI). An apiId that does not
 // resolve under that organization answers 404 — the same answer an unknown
-// apiId gets, so the response does not distinguish the two.
+// apiId gets, so the response does not distinguish the two. So does an API
+// that has no current deployment on the calling gateway.
 func (h *GatewayInternalAPIHandler) GetWebSubAPIHmacSecrets(w http.ResponseWriter, r *http.Request) {
 	orgID, gatewayID, ok := h.authenticateRequest(w, r)
 	if !ok {
@@ -1047,6 +1048,22 @@ func (h *GatewayInternalAPIHandler) GetWebSubAPIHmacSecrets(w http.ResponseWrite
 	if h.hmacSecretService == nil {
 		h.slogger.Warn("HMAC secret service not configured", "apiID", apiID)
 		httputil.WriteJSON(w, http.StatusServiceUnavailable, dto.NewInternalErrorResponse(503, "Service Unavailable", "HMAC secret management is not configured on this server"))
+		return
+	}
+
+	// Only a gateway the API is deployed to may read its secrets. The gateway
+	// fetches them while applying the deployment, after the deployment row is
+	// written, so a legitimate caller always has one.
+	deployed, err := h.gatewayInternalService.HasCurrentDeploymentOnGateway(apiID, gatewayID, orgID)
+	if err != nil {
+		h.slogger.Error("Failed to check WebSub API deployment for HMAC secret fetch", "apiID", apiID, "orgID", orgID, "gatewayID", gatewayID, "error", err)
+		httputil.WriteJSON(w, http.StatusInternalServerError, dto.NewInternalErrorResponse(500, "Internal Server Error", "Failed to get HMAC secrets"))
+		return
+	}
+	if !deployed {
+		h.slogger.Warn("HMAC secret fetch for a WebSub API not deployed on this gateway",
+			"apiID", apiID, "orgID", orgID, "gatewayID", gatewayID)
+		httputil.WriteJSON(w, http.StatusNotFound, dto.NewInternalErrorResponse(404, "Not Found", "WebSub API not found"))
 		return
 	}
 
