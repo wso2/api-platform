@@ -60,6 +60,7 @@ type MessageProcessor interface {
 
 // BrokerDriver manages connections to a backend event system (e.g. Kafka, NATS).
 type BrokerDriver interface {
+	Type() string
 	Publish(ctx context.Context, topic string, msg *Message) error
 	Subscribe(groupID string, topics []string, handler MessageHandler) (Receiver, error)
 	SubscribeManual(groupID string, topics []string, handler MessageHandler) (Receiver, error)
@@ -79,6 +80,7 @@ type BrokerDriver interface {
 // ChannelInfo is the read-only view of a channel binding passed to receivers.
 // It contains only the information receivers need — no policy chain keys.
 type ChannelInfo struct {
+	APIID             string
 	Name              string
 	Mode              string
 	Context           string

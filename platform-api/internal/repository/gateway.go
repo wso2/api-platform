@@ -432,6 +432,37 @@ func (r *GatewayRepo) UpdateActiveStatus(gatewayId string, isActive bool) error 
 	return err
 }
 
+// markActiveBatchSize bounds the gateway IDs bound into one MarkActive statement,
+// keeping each well under SQL Server's 2100-parameter limit.
+const markActiveBatchSize = 500
+
+// MarkActive sets is_active for the given gateways, touching only rows that are
+// currently inactive, so re-asserting gateways that are already active writes
+// nothing. It returns the number of rows changed.
+func (r *GatewayRepo) MarkActive(gatewayIDs []string) (int64, error) {
+	var changed int64
+	for start := 0; start < len(gatewayIDs); start += markActiveBatchSize {
+		batch := gatewayIDs[start:min(start+markActiveBatchSize, len(gatewayIDs))]
+		query := `UPDATE gateways SET is_active = 1, updated_at = ? WHERE is_active = 0 AND uuid IN (?` +
+			strings.Repeat(", ?", len(batch)-1) + `)`
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, time.Now().UTC())
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		result, err := r.db.Exec(r.db.Rebind(query), args...)
+		if err != nil {
+			return changed, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return changed, err
+		}
+		changed += n
+	}
+	return changed, nil
+}
+
 // CreateToken inserts a new token
 func (r *GatewayRepo) CreateToken(token *model.GatewayToken) error {
 	token.CreatedAt = time.Now().UTC()

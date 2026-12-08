@@ -44,7 +44,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-subscribe" version "v1.0" is reachable within 30 seconds
 
     When I subscribe to topic "issues" on API "e2e-subscribe" version "v1.0" with callback "http://wh-listener:8090/"
     Then the response status code should be 202
@@ -83,7 +83,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-auth" version "v1.0" is reachable within 30 seconds
 
     Given I authenticate using basic auth as "admin"
     When I subscribe to topic "events" on API "e2e-auth" version "v1.0" with callback "http://wh-listener:8090/"
@@ -112,7 +112,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-unknown-topic" version "v1.0" is reachable within 30 seconds
 
     When I subscribe to topic "does-not-exist" on API "e2e-unknown-topic" version "v1.0" with callback "http://wh-listener:8090/"
     Then the response status code should be 404
@@ -142,7 +142,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-publish" version "v1.0" is reachable within 30 seconds
 
     When I publish event "order-created-001" to topic "orders" on API "e2e-publish" version "v1.0"
     Then the response status code should be 202
@@ -170,7 +170,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-bad-topic" version "v1.0" is reachable within 30 seconds
 
     When I publish event "event-body" to topic "imaginary" on API "e2e-bad-topic" version "v1.0"
     Then the response status code should be 404
@@ -204,7 +204,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-full" version "v1.0" is reachable within 30 seconds
 
     # Step 2: Subscribe to the "issues" topic
     When I subscribe to topic "issues" on API "e2e-full" version "v1.0" with callback "http://wh-listener:8090/"
@@ -228,6 +228,101 @@ Feature: WebSub End-to-End Flow
     When I delete the WebSub API "e2e-full-v1-0"
     Then the response should be successful
 
+  # ==================== API UPDATE ====================
+
+  Scenario: A subscription survives policy and channel updates
+    Given I authenticate using basic auth as "admin"
+    When I create a WebSub API with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "e2e-update-v1-0" },
+        "spec": {
+          "displayName": "e2e-update",
+          "version": "v1.0",
+          "context": "/e2e-update",
+          "channels": { "issues": {} },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And the WebSub API "e2e-update" version "v1.0" is reachable within 30 seconds
+
+    When I subscribe to topic "issues" on API "e2e-update" version "v1.0" with callback "http://wh-listener:8090/"
+    Then the response status code should be 202
+    And I wait for 2 seconds
+
+    # Policy-only change: nothing restarts.
+    Given I authenticate using basic auth as "admin"
+    When I update the WebSub API "e2e-update-v1-0" with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "e2e-update-v1-0" },
+        "spec": {
+          "displayName": "e2e-update",
+          "version": "v1.0",
+          "context": "/e2e-update",
+          "channels": { "issues": {} },
+          "allChannels": {
+            "on_subscription": {
+              "policies": [
+                {
+                  "name": "basic-auth",
+                  "version": "v1",
+                  "params": { "username": "admin", "password": "admin" }
+                }
+              ]
+            }
+          },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And I wait for 3 seconds
+
+    When I publish event "after-policy-update" to topic "issues" on API "e2e-update" version "v1.0"
+    Then the response status code should be 202
+    And I wait for event delivery for 3 seconds
+    Then the webhook listener should have received the event "after-policy-update"
+
+    # Channel change: the receiver restarts and restores the subscriber.
+    Given I authenticate using basic auth as "admin"
+    When I update the WebSub API "e2e-update-v1-0" with the following configuration:
+      """
+      {
+        "apiVersion": "gateway.api-platform.wso2.com/v1",
+        "kind": "WebSubApi",
+        "metadata": { "name": "e2e-update-v1-0" },
+        "spec": {
+          "displayName": "e2e-update",
+          "version": "v1.0",
+          "context": "/e2e-update",
+          "channels": { "issues": {}, "commits": {} },
+          "deploymentState": "deployed"
+        }
+      }
+      """
+    Then the response should be successful
+    And I wait for 5 seconds
+    And the WebSub API "e2e-update" version "v1.0" is reachable within 30 seconds
+    And I wait for 3 seconds
+
+    # Nobody re-subscribed. If this delivers, the update kept the subscriber.
+    When I publish event "after-channel-update" to topic "issues" on API "e2e-update" version "v1.0"
+    Then the response status code should be 202
+    And I wait for event delivery for 5 seconds
+    Then the webhook listener should have received the event "after-channel-update"
+
+    # Cleanup
+    Given I authenticate using basic auth as "admin"
+    When I delete the WebSub API "e2e-update-v1-0"
+    Then the response should be successful
+
   # ==================== UNSUBSCRIBE ====================
 
   Scenario: Unsubscribe from a topic
@@ -248,7 +343,7 @@ Feature: WebSub End-to-End Flow
       }
       """
     Then the response should be successful
-    And I wait for 3 seconds
+    And the WebSub API "e2e-unsub" version "v1.0" is reachable within 30 seconds
 
     When I subscribe to topic "news" on API "e2e-unsub" version "v1.0" with callback "http://wh-listener:8090/"
     Then the response status code should be 202

@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -155,6 +157,7 @@ func (r *stepRecorder) Step(expr, stepFunc any) {
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel *httpx.Funnel) {
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+		forgetScenarioPlans(ctx)
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -210,6 +213,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
+	s.registerRuntimeSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
@@ -346,7 +350,7 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}
-	if err := reg.RegisterDeleter(kindServiceAccount, cloudDeleter(topo, client, serviceAccountsCollection)); err != nil {
+	if err := reg.RegisterDeleter(kindServiceAccount, serviceAccountDeleter(topo, client)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindDefaultRestore, restoreDefaultDeleter(topo, client)); err != nil {

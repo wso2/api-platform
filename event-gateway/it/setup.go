@@ -44,6 +44,10 @@ const (
 
 	// HealthCheckInterval is how often to poll service health endpoints.
 	HealthCheckInterval = 2 * time.Second
+
+	// ServiceStopTimeout bounds a graceful exit before Docker kills the
+	// container. A killed broker driver skips its shutdown work.
+	ServiceStopTimeout = 30 * time.Second
 )
 
 // ComposeManager manages the Docker Compose lifecycle for integration tests.
@@ -174,6 +178,32 @@ func (cm *ComposeManager) WaitForHealthy(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// RestartService stops and starts one compose service, returning once healthy.
+// Graceful on purpose: a kill would skip the driver's final snapshot flush.
+func (cm *ComposeManager) RestartService(ctx context.Context, service string) error {
+	container, err := cm.compose.ServiceContainer(ctx, service)
+	if err != nil {
+		return fmt.Errorf("failed to look up service %s: %w", service, err)
+	}
+
+	log.Printf("Restarting service %s...", service)
+	stopTimeout := ServiceStopTimeout
+	if err := container.Stop(ctx, &stopTimeout); err != nil {
+		return fmt.Errorf("failed to stop service %s: %w", service, err)
+	}
+	if err := container.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start service %s: %w", service, err)
+	}
+
+	healthCtx, cancel := context.WithTimeout(ctx, DefaultStartupTimeout)
+	defer cancel()
+	if err := cm.WaitForHealthy(healthCtx); err != nil {
+		return fmt.Errorf("service %s did not become healthy after restart: %w", service, err)
+	}
+	log.Printf("Service %s restarted and healthy", service)
+	return nil
 }
 
 // Cleanup stops and removes all Docker Compose services.

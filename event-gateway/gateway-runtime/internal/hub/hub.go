@@ -128,10 +128,10 @@ func (h *Hub) Engine() *engine.Engine {
 	return h.engine
 }
 
-// ProcessSubscribe applies subscribe policies to a subscription request at the hub.
+// processSubscribe applies subscribe policies to a subscription request at the hub.
 // Hub-level policies are applied first, then per-channel policies if present.
 // Returns the (possibly mutated) message and whether it was short-circuited.
-func (h *Hub) ProcessSubscribe(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
+func (h *Hub) processSubscribe(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
 	binding := h.GetBinding(bindingName)
 	if binding == nil {
 		return nil, false, fmt.Errorf("binding not found: %s", bindingName)
@@ -212,10 +212,10 @@ func (h *Hub) ProcessSubscribe(ctx context.Context, bindingName string, msg *con
 	return msg, false, nil
 }
 
-// ProcessUnsubscribe applies unsubscribe policies to an unsubscription request at the hub.
+// processUnsubscribe applies unsubscribe policies to an unsubscription request at the hub.
 // Hub-level policies are applied first, then per-channel policies if present.
 // Returns the (possibly mutated) message and whether it was short-circuited.
-func (h *Hub) ProcessUnsubscribe(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
+func (h *Hub) processUnsubscribe(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
 	binding := h.GetBinding(bindingName)
 	if binding == nil {
 		return nil, false, fmt.Errorf("binding not found: %s", bindingName)
@@ -296,10 +296,10 @@ func (h *Hub) ProcessUnsubscribe(ctx context.Context, bindingName string, msg *c
 	return msg, false, nil
 }
 
-// ProcessInbound applies inbound policies to a message flowing from entrypoint to endpoint.
+// processInbound applies inbound policies to a message flowing from entrypoint to endpoint.
 // Hub-level policies are applied first, then per-channel policies if present.
 // Returns the (possibly mutated) message and whether it was short-circuited.
-func (h *Hub) ProcessInbound(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
+func (h *Hub) processInbound(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
 	binding := h.GetBinding(bindingName)
 	if binding == nil {
 		return nil, false, fmt.Errorf("binding not found: %s", bindingName)
@@ -381,10 +381,10 @@ func (h *Hub) ProcessInbound(ctx context.Context, bindingName string, msg *conne
 	return msg, false, nil
 }
 
-// ProcessOutbound applies outbound policies to a message flowing from endpoint to entrypoint.
+// processOutbound applies outbound policies to a message flowing from endpoint to entrypoint.
 // Hub-level policies are applied first, then per-channel policies if present.
 // Returns the (possibly mutated) message and whether it was short-circuited.
-func (h *Hub) ProcessOutbound(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
+func (h *Hub) processOutbound(ctx context.Context, bindingName string, msg *connectors.Message) (*connectors.Message, bool, error) {
 	binding := h.GetBinding(bindingName)
 	if binding == nil {
 		return nil, false, fmt.Errorf("binding not found: %s", bindingName)

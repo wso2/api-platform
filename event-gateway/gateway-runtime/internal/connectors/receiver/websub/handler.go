@@ -27,9 +27,13 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/subscription"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // HubHandler implements the WebSub hub handler for subscribe/unsubscribe.
@@ -45,6 +49,7 @@ type HubHandler struct {
 	consumerMgr  *ConsumerManager
 	syncProducer *subscription.SyncProducer
 	defaultLease int
+	apiPath      string // e.g. "orders/v1", for readable span names
 }
 
 // NewHubHandler creates a new hub handler for subscribe/unsubscribe.
@@ -93,6 +98,14 @@ func (h *HubHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mode := r.FormValue("hub.mode")
+	attrs := []attribute.KeyValue{
+		attribute.String(attrHubMode, mode),
+		attribute.String(attrChannel, r.FormValue("hub.topic")),
+	}
+	if callback := safeCallback(r.FormValue("hub.callback")); callback != "" {
+		attrs = append(attrs, attribute.String(attrCallback, callback))
+	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attrs...)
 	switch mode {
 	case "subscribe":
 		h.handleSubscribe(w, r)
@@ -137,22 +150,25 @@ func (h *HubHandler) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve the Kafka topic for this channel.
+	// Resolve the broker topic for this channel.
 	kafkaTopic, ok := h.channels[topic]
 	if !ok {
-		http.Error(w, fmt.Sprintf("no kafka topic for channel: %s", topic), http.StatusNotFound)
+		http.Error(w, fmt.Sprintf("no broker topic for channel: %s", topic), http.StatusNotFound)
 		return
 	}
 
-	// Verify that the Kafka topic actually exists.
+	// Verify that the broker topic actually exists.
 	exists, err := h.brokerDriver.TopicExists(r.Context(), kafkaTopic)
 	if err != nil {
-		slog.Error("Failed to check topic existence", "topic", kafkaTopic, "error", err)
+		slog.Error("Failed to check topic existence",
+			"broker", h.brokerDriver.Type(), "topic", kafkaTopic, "error", err)
 		http.Error(w, "failed to verify topic existence", http.StatusInternalServerError)
 		return
 	}
 	if !exists {
-		http.Error(w, fmt.Sprintf("topic does not exist in broker: %s", kafkaTopic), http.StatusNotFound)
+		slog.Error("Channel maps to a broker topic that does not exist",
+			"broker", h.brokerDriver.Type(), "channel", topic, "topic", kafkaTopic)
+		http.Error(w, fmt.Sprintf("channel is not available: %s", topic), http.StatusNotFound)
 		return
 	}
 
@@ -165,6 +181,7 @@ func (h *HubHandler) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 		}
 		leaseSeconds = parsed
 	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.Int(attrLeaseSeconds, leaseSeconds))
 
 	sub := &subscription.Subscription{
 		Topic:        topic,
@@ -199,7 +216,7 @@ func (h *HubHandler) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 
 	// Publish subscription state to sync topic.
 	if h.syncProducer != nil {
-		if err := h.syncProducer.PublishSubscription(r.Context(), sub); err != nil {
+		if err := h.syncProducer.PublishSubscription(h.syncContext(r.Context()), sub); err != nil {
 			slog.Error("Failed to sync subscription", "error", err)
 		}
 	}
@@ -261,9 +278,9 @@ func (h *HubHandler) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "subscription not found", http.StatusNotFound)
 			return
 		}
-		exists, lookupErr := h.syncProducer.ExistsInKafka(r.Context(), topic, callback)
+		exists, lookupErr := h.syncProducer.ExistsInBroker(r.Context(), topic, callback)
 		if lookupErr != nil {
-			slog.Error("Failed to look up subscription in Kafka", "error", lookupErr)
+			slog.Error("Failed to look up subscription in the broker", "error", lookupErr)
 			http.Error(w, "failed to verify subscription", http.StatusInternalServerError)
 			return
 		}
@@ -277,7 +294,7 @@ func (h *HubHandler) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 
 	// Publish tombstone to sync topic so all instances honour the unsubscription on restart.
 	if h.syncProducer != nil {
-		if err := h.syncProducer.PublishTombstone(r.Context(), topic, callback); err != nil {
+		if err := h.syncProducer.PublishTombstone(h.syncContext(r.Context()), topic, callback); err != nil {
 			slog.Error("Failed to sync unsubscription", "error", err)
 		}
 	}
@@ -293,6 +310,7 @@ type WebhookReceiverHandler struct {
 	brokerDriver connectors.BrokerDriver
 	bindingName  string
 	channels     map[string]string // channel-name → Kafka topic
+	apiPath      string            // e.g. "orders/v1", for readable span names
 }
 
 // NewWebhookReceiverHandler creates a new webhook receiver handler.
@@ -321,6 +339,7 @@ func (h *WebhookReceiverHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	channelName := r.URL.Query().Get("topic")
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String(attrChannel, channelName))
 	if channelName == "" {
 		http.Error(w, "query parameter 'topic' is required", http.StatusBadRequest)
 		return
@@ -333,7 +352,7 @@ func (h *WebhookReceiverHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 
 	kafkaTopic, ok := h.channels[channelName]
 	if !ok {
-		http.Error(w, fmt.Sprintf("no kafka topic for channel: %s", channelName), http.StatusNotFound)
+		http.Error(w, fmt.Sprintf("no broker topic for channel: %s", channelName), http.StatusNotFound)
 		return
 	}
 
@@ -368,8 +387,10 @@ func (h *WebhookReceiverHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := h.publishToBrokerDriver(r.Context(), kafkaTopic, processed); err != nil {
-		slog.Error("Webhook receiver publish failed", "channel", channelName, "topic", kafkaTopic, "error", err)
+	ctx := tracing.WithLabel(r.Context(), channelLabel(h.apiPath, channelName))
+	if err := h.publishToBrokerDriver(ctx, kafkaTopic, processed); err != nil {
+		slog.Error("Webhook receiver publish failed",
+			"broker", h.brokerDriver.Type(), "channel", channelName, "topic", kafkaTopic, "error", err)
 		http.Error(w, "publish failed", http.StatusInternalServerError)
 		return
 	}
@@ -409,7 +430,8 @@ func (h *WebhookReceiverHandler) publishToBrokerDriver(ctx context.Context, kafk
 		return fmt.Errorf("failed to publish to broker-driver: %w", err)
 	}
 
-	slog.Debug("Published to broker-driver", "topic", kafkaTopic, "binding", h.bindingName)
+	slog.Debug("Published to broker-driver",
+		"broker", h.brokerDriver.Type(), "topic", kafkaTopic, "binding", h.bindingName)
 	return nil
 }
 

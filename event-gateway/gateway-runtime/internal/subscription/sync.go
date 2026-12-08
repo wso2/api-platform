@@ -50,7 +50,7 @@ func (p *SyncProducer) EnsureSyncTopic(ctx context.Context) error {
 // PublishSubscription publishes a subscription state change synchronously.
 // It blocks until the record is acknowledged by Kafka so that the data is
 // durable before the caller (HTTP handler) returns.
-func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription) error {
+func (p *SyncProducer) PublishSubscription(parent context.Context, sub *Subscription) error {
 	sub.RuntimeID = p.runtimeID
 
 	value, err := json.Marshal(sub)
@@ -60,7 +60,8 @@ func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription)
 
 	key := syncKey(sub.Topic, sub.CallbackURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Keeps the caller's trace, not its cancellation, so the record is still written.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 
 	if err := p.driver.Publish(ctx, p.syncTopic, &connectors.Message{
@@ -68,7 +69,8 @@ func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription)
 		Value: value,
 		Topic: p.syncTopic,
 	}); err != nil {
-		slog.Error("Failed to publish subscription sync", "key", key, "error", err)
+		slog.Error("Failed to publish subscription sync",
+			"broker", p.driver.Type(), "key", key, "error", err)
 		return fmt.Errorf("failed to publish subscription sync: %w", err)
 	}
 
@@ -76,9 +78,9 @@ func (p *SyncProducer) PublishSubscription(_ context.Context, sub *Subscription)
 }
 
 // PublishTombstone publishes a tombstone (deletion) for a subscription synchronously.
-func (p *SyncProducer) PublishTombstone(_ context.Context, topic, callbackURL string) error {
+func (p *SyncProducer) PublishTombstone(parent context.Context, topic, callbackURL string) error {
 	key := syncKey(topic, callbackURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
 
 	if err := p.driver.Publish(ctx, p.syncTopic, &connectors.Message{
@@ -86,18 +88,22 @@ func (p *SyncProducer) PublishTombstone(_ context.Context, topic, callbackURL st
 		Value: nil,
 		Topic: p.syncTopic,
 	}); err != nil {
-		slog.Error("Failed to publish subscription tombstone", "key", key, "error", err)
+		slog.Error("Failed to publish subscription tombstone",
+			"broker", p.driver.Type(), "key", key, "error", err)
 		return fmt.Errorf("failed to publish subscription tombstone: %w", err)
 	}
 
 	return nil
 }
 
-// ExistsInKafka checks whether an active subscription for the given topic and
-// callbackURL exists in the Kafka sync topic. It replays the compacted topic and
-// returns true only if the latest record for that key is a non-tombstone value.
-// Used to validate cross-instance unsubscribe requests.
-func (p *SyncProducer) ExistsInKafka(ctx context.Context, topic, callbackURL string) (bool, error) {
+// ExistsInBroker reports whether an active subscription for the given topic and
+// callbackURL is recorded in the sync topic, via the driver's own Replay — the
+// compacted log on Kafka, the snapshot queue on ASB. True only when the latest
+// record for that key is a non-tombstone value.
+//
+// Used to validate an unsubscribe that lands on an instance which never handled
+// the original subscribe, and so has nothing about it in memory.
+func (p *SyncProducer) ExistsInBroker(ctx context.Context, topic, callbackURL string) (bool, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
@@ -113,7 +119,7 @@ func (p *SyncProducer) ExistsInKafka(ctx context.Context, topic, callbackURL str
 		return nil
 	})
 	if err != nil {
-		return false, fmt.Errorf("failed to check subscription in Kafka: %w", err)
+		return false, fmt.Errorf("failed to check subscription in the broker: %w", err)
 	}
 	return found, nil
 }

@@ -25,9 +25,18 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 )
+
+// subscriptionDeleter is an optional capability for drivers whose per-subscriber
+// resource is a durable entity the broker will not reclaim on its own. Kafka
+// consumer groups need no cleanup; an ASB Subscription does. Declared here
+// rather than on connectors.BrokerDriver so other drivers need no changes.
+type subscriptionDeleter interface {
+	DeleteSubscription(ctx context.Context, groupID string, topic string) error
+}
 
 // managedConsumer tracks a per-callback consumer and its topic set.
 type managedConsumer struct {
@@ -122,6 +131,7 @@ func (cm *ConsumerManager) AddSubscription(callbackURL, secret, kafkaTopic strin
 	}
 
 	slog.Info("Consumer started for callback",
+		"broker", cm.brokerDriver.Type(),
 		"callback", callbackURL,
 		"group_id", groupID,
 		"topics", topicList,
@@ -141,6 +151,7 @@ func (cm *ConsumerManager) RemoveSubscription(callbackURL, kafkaTopic string) er
 	}
 
 	delete(mc.topics, kafkaTopic)
+	groupID := cm.consumerGroupID(callbackURL)
 
 	// Stop current consumer.
 	if mc.consumer != nil {
@@ -148,6 +159,16 @@ func (cm *ConsumerManager) RemoveSubscription(callbackURL, kafkaTopic string) er
 			slog.Error("Failed to stop consumer on unsubscribe", "callback", callbackURL, "error", err)
 		}
 		mc.consumer = nil
+	}
+
+	// Drivers without a durable per-subscriber entity (Kafka) skip this.
+	if deleter, ok := cm.brokerDriver.(subscriptionDeleter); ok {
+		deleteCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := deleter.DeleteSubscription(deleteCtx, groupID, kafkaTopic); err != nil {
+			slog.Error("Failed to delete broker subscription on unsubscribe",
+				"broker", cm.brokerDriver.Type(), "callback", safeCallback(callbackURL), "topic", kafkaTopic, "error", err)
+		}
+		cancel()
 	}
 
 	// If no topics remain, remove the entry entirely.
@@ -163,7 +184,6 @@ func (cm *ConsumerManager) RemoveSubscription(callbackURL, kafkaTopic string) er
 		topicList = append(topicList, t)
 	}
 
-	groupID := cm.consumerGroupID(callbackURL)
 	consumer, err := cm.createConsumer(groupID, topicList, callbackURL, "")
 	if err != nil {
 		return fmt.Errorf("failed to recreate consumer for callback %s: %w", callbackURL, err)

@@ -71,7 +71,11 @@ func NewVerifier(store subscription.SubscriptionStore, timeout time.Duration, hc
 }
 
 // VerifySubscribe performs intent verification for a subscribe request per W3C WebSub §5.3.
-func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscription) error {
+func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscription) (err error) {
+	ctx, span := startVerifySpan(ctx, sub.CallbackURL, "subscribe")
+	status := 0
+	defer func() { endClientSpan(span, status, err) }()
+
 	challenge, err := generateChallenge()
 	if err != nil {
 		return fmt.Errorf("failed to generate challenge: %w", err)
@@ -94,6 +98,7 @@ func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscr
 		return fmt.Errorf("failed to create verification request: %w", err)
 	}
 
+	injectTraceContext(ctx, req.Header)
 	resp, err := v.client.Do(req)
 	if err != nil {
 		if updateErr := v.store.UpdateState(sub.ID, subscription.StateInactive); updateErr != nil {
@@ -102,6 +107,7 @@ func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscr
 		return fmt.Errorf("verification request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if updateErr := v.store.UpdateState(sub.ID, subscription.StateInactive); updateErr != nil {
@@ -122,7 +128,7 @@ func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscr
 		if updateErr := v.store.UpdateState(sub.ID, subscription.StateInactive); updateErr != nil {
 			slog.Error("Failed to update subscription state", "error", updateErr)
 		}
-		return fmt.Errorf("verification failed: challenge mismatch (expected %q, got %q)", challenge, string(body))
+		return fmt.Errorf("verification failed: challenge mismatch")
 	}
 
 	// Verification succeeded — activate subscription
@@ -146,7 +152,11 @@ func (v *Verifier) VerifySubscribe(ctx context.Context, sub *subscription.Subscr
 }
 
 // VerifyUnsubscribe performs intent verification for an unsubscribe request.
-func (v *Verifier) VerifyUnsubscribe(ctx context.Context, sub *subscription.Subscription) error {
+func (v *Verifier) VerifyUnsubscribe(ctx context.Context, sub *subscription.Subscription) (err error) {
+	ctx, span := startVerifySpan(ctx, sub.CallbackURL, "unsubscribe")
+	status := 0
+	defer func() { endClientSpan(span, status, err) }()
+
 	challenge, err := generateChallenge()
 	if err != nil {
 		return fmt.Errorf("failed to generate challenge: %w", err)
@@ -165,11 +175,13 @@ func (v *Verifier) VerifyUnsubscribe(ctx context.Context, sub *subscription.Subs
 		return fmt.Errorf("failed to create verification request: %w", err)
 	}
 
+	injectTraceContext(ctx, req.Header)
 	resp, err := v.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("verification request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("verification failed: subscriber returned status %d", resp.StatusCode)

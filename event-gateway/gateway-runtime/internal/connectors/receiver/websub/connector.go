@@ -22,12 +22,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/binding"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/subscription"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/tracing"
 )
 
 // Options holds WebSub-specific configuration passed at registration time.
@@ -61,11 +63,12 @@ type WebSubReceiver struct {
 	syncWatcherReceiver connectors.Receiver
 	brokerDriver        connectors.BrokerDriver
 	channel             connectors.ChannelInfo
+	mux                 connectors.RouteMux
 	opts                Options
 }
 
 // NewReceiver creates a WebSub receiver supporting multiple channels (topics).
-// It registers hub and webhook-receiver handlers on the shared HTTP mux provided in cfg.
+// Start registers its hub and webhook-receiver handlers on the shared HTTP mux in cfg.
 func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiver, error) {
 	store := subscription.NewInMemoryStore(opts.RuntimeID)
 	topics := NewTopicRegistry()
@@ -89,6 +92,12 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create deliverer: %w", err)
+	}
+	deliverer.apiAttrs = tracing.APIAttributes(cfg.Channel.Name, cfg.Channel.Version, cfg.Channel.Context, cfg.Channel.Mode)
+	deliverer.api = analyticsAPI(cfg.Channel)
+	deliverer.topicChannels = make(map[string]string, len(cfg.Channel.Channels))
+	for channel, topic := range cfg.Channel.Channels {
+		deliverer.topicChannels[topic] = channel
 	}
 
 	// Create consumer manager for per-callback consumers.
@@ -125,10 +134,9 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 		cfg.Channel.Name, cfg.Channel.Channels,
 	)
 
-	// Register handlers on shared mux.
-	basePath := binding.WebSubApiBasePath(cfg.Channel.Context, cfg.Channel.Version)
-	cfg.Mux.Handle(basePath+"/hub", hubHandler)
-	cfg.Mux.Handle(basePath+"/webhook-receiver", webhookHandler)
+	apiPath := strings.Trim(binding.WebSubApiBasePath(cfg.Channel.Context, cfg.Channel.Version), "/")
+	hubHandler.apiPath = apiPath
+	webhookHandler.apiPath = apiPath
 
 	return &WebSubReceiver{
 		hubHandler:     hubHandler,
@@ -140,6 +148,7 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 		syncProducer:   syncProducer,
 		brokerDriver:   cfg.BrokerDriver,
 		channel:        cfg.Channel,
+		mux:            cfg.Mux,
 		opts:           opts,
 	}, nil
 }
@@ -163,7 +172,7 @@ func (e *WebSubReceiver) Start(ctx context.Context) error {
 
 	if len(topicsToEnsure) > 0 {
 		if err := e.brokerDriver.EnsureTopics(ctx, topicsToEnsure, topicMetadata); err != nil {
-			return fmt.Errorf("failed to ensure kafka topics: %w", err)
+			return fmt.Errorf("failed to ensure %s topics: %w", e.brokerDriver.Type(), err)
 		}
 	}
 
@@ -172,19 +181,33 @@ func (e *WebSubReceiver) Start(ctx context.Context) error {
 	// Ensure the subscription sync topic exists before producing or reconciling.
 	if e.syncProducer != nil {
 		if err := e.syncProducer.EnsureSyncTopic(ctx); err != nil {
-			slog.Warn("Failed to ensure subscription sync topic", "error", err)
+			slog.Warn("Failed to ensure subscription sync topic",
+				"broker", e.brokerDriver.Type(), "error", err)
 		}
 	}
 
-	// Reconcile subscriptions from the Kafka sync topic so that existing
-	// subscriptions survive a binding update (remove + re-add).
-	e.reconcileSubscriptions(ctx)
+	// Restore subscriptions from the sync topic. A failure is returned so the
+	// runtime retries Start instead of running with subscribers missing.
+	if err := e.reconcileSubscriptions(ctx); err != nil {
+		return err
+	}
 
 	// After reconcile, tail the sync topic to propagate subscription changes
 	// from other instances in real time.
-	e.startSyncWatcher(ctx)
+	if err := e.startSyncWatcher(ctx); err != nil {
+		return err
+	}
 
 	basePath := binding.WebSubApiBasePath(e.channel.Context, e.channel.Version)
+	if e.mux != nil {
+		apiAttrs := tracing.APIAttributes(e.channel.Name, e.channel.Version, e.channel.Context, e.channel.Mode)
+		api := analyticsAPI(e.channel)
+		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", apiAttrs,
+			recordHubRequests(api, e.opts.DefaultLeaseSeconds, e.hubHandler)))
+		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", apiAttrs,
+			recordReceivedMessages(api, e.webhookHandler)))
+	}
+
 	slog.Info("WebSub receiver started",
 		"api", e.channel.Name,
 		"channels", len(e.channel.Channels),
@@ -213,9 +236,9 @@ func (e *WebSubReceiver) Stop(ctx context.Context) error {
 
 // startSyncWatcher tails the subscription sync topic after reconciliation so
 // that subscription changes made on other instances are applied in real time.
-func (e *WebSubReceiver) startSyncWatcher(ctx context.Context) {
+func (e *WebSubReceiver) startSyncWatcher(ctx context.Context) error {
 	if e.channel.InternalSubTopic == "" {
-		return
+		return nil
 	}
 
 	normalized := binding.JoinNormalizedTopic(e.channel.Context, e.channel.Version)
@@ -261,17 +284,17 @@ func (e *WebSubReceiver) startSyncWatcher(ctx context.Context) {
 
 	receiver, err := watcher.Watch(ctx)
 	if err != nil {
-		slog.Warn("Failed to start subscription sync watcher (non-fatal)", "api", e.channel.Name, "error", err)
-		return
+		return fmt.Errorf("failed to start subscription sync watcher for %q: %w", e.channel.Name, err)
 	}
 	e.syncWatcherReceiver = receiver
+	return nil
 }
 
 // reconcileSubscriptions replays subscriptions from the Kafka sync topic and
 // restores any active subscriptions whose channel names belong to this receiver.
-func (e *WebSubReceiver) reconcileSubscriptions(ctx context.Context) {
+func (e *WebSubReceiver) reconcileSubscriptions(ctx context.Context) error {
 	if e.channel.InternalSubTopic == "" {
-		return
+		return nil
 	}
 
 	reconciler := subscription.NewReconciler(e.brokerDriver, e.store, e.opts.RuntimeID, e.channel.InternalSubTopic)
@@ -307,6 +330,7 @@ func (e *WebSubReceiver) reconcileSubscriptions(ctx context.Context) {
 	})
 
 	if err := reconciler.Reconcile(ctx); err != nil {
-		slog.Warn("Subscription reconciliation failed (non-fatal)", "api", e.channel.Name, "error", err)
+		return fmt.Errorf("failed to restore subscriptions for %q: %w", e.channel.Name, err)
 	}
+	return nil
 }

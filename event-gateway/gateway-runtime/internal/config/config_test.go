@@ -99,6 +99,117 @@ enabled = false
 	}
 }
 
+// TestLoadAppliesASBEnvironmentOverride guards against mapEnvKey's generic
+// fallback (which turns every remaining underscore into a dot) mis-mapping
+// APIP_EGW_ASB_CONNECTION_STRING to "asb.connection.string" instead of the
+// koanf tag's actual "asb.connection_string" — a real regression that shipped
+// once already and silently left cfg.ASB.ConnectionString empty regardless of
+// what the operator exported.
+func TestLoadAppliesASBEnvironmentOverride(t *testing.T) {
+	t.Setenv("APIP_EGW_ASB_CONNECTION_STRING", "Endpoint=sb://example.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=dGVzdA==")
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[kafka]
+brokers = ["localhost:9092"]
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	want := "Endpoint=sb://example.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=dGVzdA=="
+	if cfg.ASB.ConnectionString != want {
+		t.Fatalf("expected asb connection string %q, got %q", want, cfg.ASB.ConnectionString)
+	}
+}
+
+func TestLoadAppliesASBNamespaceEnvironmentOverride(t *testing.T) {
+	t.Setenv("APIP_EGW_ASB_NAMESPACE", "example.servicebus.windows.net")
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[kafka]
+brokers = ["localhost:9092"]
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.ASB.Namespace != "example.servicebus.windows.net" {
+		t.Fatalf("expected asb namespace from the environment, got %q", cfg.ASB.Namespace)
+	}
+}
+
+func TestValidateASBConfig_RejectsConnectionStringAndNamespaceTogether(t *testing.T) {
+	err := validateASBConfig(ASBConfig{
+		ConnectionString: "Endpoint=sb://example.servicebus.windows.net/;SharedAccessKeyName=test;SharedAccessKey=dGVzdA==",
+		Namespace:        "example.servicebus.windows.net",
+	})
+	if err == nil {
+		t.Fatal("expected setting both credentials to be rejected")
+	}
+}
+
+func TestValidateASBNamespace(t *testing.T) {
+	for _, valid := range []string{
+		"example.servicebus.windows.net",
+		"asgardeo-events-01.servicebus.windows.net",
+		"example.servicebus.chinacloudapi.cn",
+	} {
+		if err := ValidateASBNamespace(valid); err != nil {
+			t.Errorf("ValidateASBNamespace(%q) = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"",
+		"example",
+		"sb://example.servicebus.windows.net",
+		"https://example.servicebus.windows.net",
+		"example.servicebus.windows.net/",
+		"example.servicebus.windows.net:5671",
+		"example.servicebus.windows.net/path",
+		"user@example.servicebus.windows.net",
+		"-example.servicebus.windows.net",
+		"example..servicebus.windows.net",
+		"exa mple.servicebus.windows.net",
+	} {
+		if err := ValidateASBNamespace(invalid); err == nil {
+			t.Errorf("ValidateASBNamespace(%q) = nil, want an error", invalid)
+		}
+	}
+}
+
+// TestLoadAppliesASBIdleTimeoutEnvironmentOverride covers the other half of the
+// env path: mapEnvValue only runs strconv.Atoi for paths it lists explicitly, so
+// an int field left off that list arrives as a string.
+func TestLoadAppliesASBIdleTimeoutEnvironmentOverride(t *testing.T) {
+	t.Setenv("APIP_EGW_ASB_SUBSCRIPTION_IDLE_TIMEOUT_SECONDS", "300")
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[kafka]
+brokers = ["localhost:9092"]
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	if cfg.ASB.SubscriptionIdleTimeoutSeconds != 300 {
+		t.Fatalf("expected idle timeout 300, got %d", cfg.ASB.SubscriptionIdleTimeoutSeconds)
+	}
+}
+
 func TestLoadRequiresWebSubTLSFilesWhenEnabled(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(configPath, []byte(`
@@ -397,5 +508,207 @@ metrics_port = 9003
 	want := "server.websocket_port port 8080 conflicts with server.websub_http_port"
 	if err.Error() != want {
 		t.Fatalf("expected error %q, got %q", want, err.Error())
+	}
+}
+
+func TestValidateTracingConfig_RejectsASamplingRateThatExportsNothing(t *testing.T) {
+	cases := map[string]struct {
+		cfg     TracingConfig
+		wantErr bool
+	}{
+		"disabled with a zero rate is fine":   {TracingConfig{Enabled: false, SamplingRate: 0}, false},
+		"enabled with a zero rate is refused": {TracingConfig{Enabled: true, SamplingRate: 0}, true},
+		"enabled with a negative rate":        {TracingConfig{Enabled: true, SamplingRate: -0.5}, true},
+		"enabled above one":                   {TracingConfig{Enabled: true, SamplingRate: 1.5}, true},
+		"enabled at one":                      {TracingConfig{Enabled: true, SamplingRate: 1}, false},
+		"enabled at a fraction":               {TracingConfig{Enabled: true, SamplingRate: 0.1}, false},
+	}
+	for name, tc := range cases {
+		err := validateTracingConfig(tc.cfg)
+		if tc.wantErr && err == nil {
+			t.Errorf("%s: expected an error, got nil", name)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}
+
+func TestLoadAppliesASBNamespacePoolEnvironmentOverrides(t *testing.T) {
+	t.Setenv("APIP_EGW_ASB_NAMESPACE", "example.servicebus.windows.net")
+	t.Setenv("APIP_EGW_ASB_SUBSCRIPTION_ID", "00000000-1111-2222-3333-444444444444")
+	t.Setenv("APIP_EGW_ASB_RESOURCE_GROUP", "rg-events")
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[kafka]
+brokers = ["localhost:9092"]
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.ASB.SubscriptionID != "00000000-1111-2222-3333-444444444444" || cfg.ASB.ResourceGroup != "rg-events" {
+		t.Fatalf("pool settings not read from the environment: %+v", cfg.ASB)
+	}
+}
+
+func TestValidateASBConfig_NamespacePool(t *testing.T) {
+	const subscriptionID = "00000000-1111-2222-3333-444444444444"
+	pool := ASBConfig{Namespace: "example.servicebus.windows.net", SubscriptionID: subscriptionID, ResourceGroup: "rg-events"}
+	if err := validateASBConfig(pool); err != nil {
+		t.Fatalf("a complete pool was rejected: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*ASBConfig){
+		"no resource group":      func(c *ASBConfig) { c.ResourceGroup = "" },
+		"no subscription":        func(c *ASBConfig) { c.SubscriptionID = "" },
+		"no first namespace":     func(c *ASBConfig) { c.Namespace = "" },
+		"subscription not GUID":  func(c *ASBConfig) { c.SubscriptionID = "APIM-rnd-001" },
+		"resource group path":    func(c *ASBConfig) { c.ResourceGroup = "rg/../other" },
+		"resource group dot end": func(c *ASBConfig) { c.ResourceGroup = "rg." },
+	} {
+		cfg := pool
+		mutate(&cfg)
+		if err := validateASBConfig(cfg); err == nil {
+			t.Errorf("%s: accepted %+v", name, cfg)
+		}
+	}
+}
+
+func validAnalyticsConfig() AnalyticsConfig {
+	cfg := DefaultConfig().Analytics
+	cfg.Enabled = true
+	cfg.Publishers.Moesif.ApplicationID = "test-app-id"
+	return cfg
+}
+
+func TestValidateAnalyticsConfig_RefusesAnalyticsThatCannotPublish(t *testing.T) {
+	cases := map[string]struct {
+		change  func(*AnalyticsConfig)
+		wantErr string
+	}{
+		"enabled with every setting in place": {func(*AnalyticsConfig) {}, ""},
+		"disabled ignores a missing ID":       {func(c *AnalyticsConfig) { c.Enabled = false; c.Publishers.Moesif.ApplicationID = "" }, ""},
+		"no publishers":                       {func(c *AnalyticsConfig) { c.EnabledPublishers = nil }, "analytics.enabled_publishers"},
+		"unknown publisher":                   {func(c *AnalyticsConfig) { c.EnabledPublishers = []string{"moesif", "datadog"} }, `unknown publisher "datadog"`},
+		"publisher listed twice":              {func(c *AnalyticsConfig) { c.EnabledPublishers = []string{"moesif", "moesif"} }, "more than once"},
+		"missing application ID":              {func(c *AnalyticsConfig) { c.Publishers.Moesif.ApplicationID = "" }, "application_id"},
+		"blank application ID":                {func(c *AnalyticsConfig) { c.Publishers.Moesif.ApplicationID = "   " }, "application_id"},
+		"base URL without a host":             {func(c *AnalyticsConfig) { c.Publishers.Moesif.BaseURL = "api.moesif.net" }, "moesif_base_url"},
+		"empty base URL uses the default":     {func(c *AnalyticsConfig) { c.Publishers.Moesif.BaseURL = "" }, ""},
+		"zero event queue":                    {func(c *AnalyticsConfig) { c.Publishers.Moesif.EventQueueSize = 0 }, "event_queue_size"},
+		"zero batch size":                     {func(c *AnalyticsConfig) { c.Publishers.Moesif.BatchSize = 0 }, "batch_size"},
+		"zero timer":                          {func(c *AnalyticsConfig) { c.Publishers.Moesif.TimerWakeupSeconds = 0 }, "timer_wakeup_seconds"},
+		"zero publish interval":               {func(c *AnalyticsConfig) { c.Publishers.Moesif.PublishInterval = 0 }, "publish_interval"},
+		"timer as long as the interval":       {func(c *AnalyticsConfig) { c.Publishers.Moesif.TimerWakeupSeconds = 5 }, "less than publish_interval"},
+	}
+	for name, tc := range cases {
+		cfg := validAnalyticsConfig()
+		tc.change(&cfg)
+		err := validateAnalyticsConfig(cfg)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: unexpected error: %v", name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: error = %v, want one naming %s", name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestValidateAnalyticsConfig_NeverEchoesTheApplicationID(t *testing.T) {
+	cfg := validAnalyticsConfig()
+	cfg.Publishers.Moesif.BatchSize = 0
+	err := validateAnalyticsConfig(cfg)
+	if err == nil || strings.Contains(err.Error(), "test-app-id") {
+		t.Fatalf("error = %v, want one that leaves out the application ID", err)
+	}
+}
+
+func TestLoadReadsAnalyticsFromTheFileWithDefaultsForTheRest(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[analytics]
+enabled = true
+
+[analytics.publishers.moesif]
+application_id = "file-app-id"
+moesif_base_url = "https://eu.moesif.example"
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	want := AnalyticsConfig{
+		Enabled:           true,
+		EnabledPublishers: []string{"moesif"},
+		Publishers: AnalyticsPublishersConfig{Moesif: MoesifPublisherConfig{
+			ApplicationID:      "file-app-id",
+			BaseURL:            "https://eu.moesif.example",
+			PublishInterval:    5,
+			EventQueueSize:     10000,
+			BatchSize:          50,
+			TimerWakeupSeconds: 3,
+		}},
+	}
+	if !reflect.DeepEqual(cfg.Analytics, want) {
+		t.Fatalf("analytics = %+v, want %+v", cfg.Analytics, want)
+	}
+}
+
+func TestLoadAppliesAnalyticsEnvironmentOverrides(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED_PUBLISHERS", "moesif")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID", "env-app-id")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_MOESIF_BASE_URL", "https://moesif.example")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_EVENT_QUEUE_SIZE", "2000")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_BATCH_SIZE", "25")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_TIMER_WAKEUP_SECONDS", "7")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_PUBLISH_INTERVAL", "10")
+
+	cfg, _, err := Load("")
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	want := AnalyticsConfig{
+		Enabled:           true,
+		EnabledPublishers: []string{"moesif"},
+		Publishers: AnalyticsPublishersConfig{Moesif: MoesifPublisherConfig{
+			ApplicationID:      "env-app-id",
+			BaseURL:            "https://moesif.example",
+			PublishInterval:    10,
+			EventQueueSize:     2000,
+			BatchSize:          25,
+			TimerWakeupSeconds: 7,
+		}},
+	}
+	if !reflect.DeepEqual(cfg.Analytics, want) {
+		t.Fatalf("analytics = %+v, want %+v", cfg.Analytics, want)
+	}
+}
+
+func TestLoadSplitsEnabledPublishersFromTheEnvironment(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED_PUBLISHERS", "moesif, datadog")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID", "env-app-id")
+
+	if _, _, err := Load(""); err == nil || !strings.Contains(err.Error(), `unknown publisher "datadog"`) {
+		t.Fatalf("Load = %v, want datadog reported on its own", err)
+	}
+}
+
+func TestLoadRefusesAnalyticsEnabledWithoutAnApplicationID(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+
+	if _, _, err := Load(""); err == nil || !strings.Contains(err.Error(), "application_id") {
+		t.Fatalf("Load = %v, want an application_id error", err)
 	}
 }
