@@ -1556,15 +1556,24 @@ func TestAgentMultipart(t *testing.T) {
 			data, err := io.ReadAll(part)
 			require.NoError(t, err)
 			found[part.FormName()] = string(data)
+			found[part.FormName()+"#file"] = part.FileName()
 		}
 	}
 
-	body, contentType, err := agentMultipart("JSON", document, files, map[string]string{"docsToRemove": `["x.md"]`})
+	body, contentType, err := agentMultipart("flat JSON", document, files, map[string]string{"docsToRemove": `["x.md"]`})
 	require.NoError(t, err)
 	got := parts(body, contentType)
 	require.JSONEq(t, `{"apiVersion":"v","kind":"Agent","metadata":{"name":"a"}}`, got["metadata"])
+	require.Empty(t, got["metadata#file"])
 	require.Equal(t, "# Run", got["localDefinition"])
 	require.Equal(t, `["x.md"]`, got["docsToRemove"])
+
+	body, contentType, err = agentMultipart("JSON", document, files, nil)
+	require.NoError(t, err)
+	got = parts(body, contentType)
+	require.JSONEq(t, `{"apiVersion":"v","kind":"Agent","metadata":{"name":"a"}}`, got["metadata"])
+	require.Equal(t, "metadata.json", got["metadata#file"])
+	require.Equal(t, "# Run", got["localDefinition"])
 
 	body, contentType, err = agentMultipart("yaml", document, files, nil)
 	require.NoError(t, err)
@@ -1586,4 +1595,38 @@ func TestAgentMultipart(t *testing.T) {
 
 	_, _, err = agentMultipart("XML", document, files, nil)
 	require.Error(t, err)
+}
+
+func TestStoreResponseBodyClearsTheJSONMark(t *testing.T) {
+	steps := &Steps{}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "value", "false"))
+	require.NoError(t, tcontext.Set(ctx, stepscommon.StoredJSONMarkerKey("value"), "false"))
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{Body: []byte("false")}))
+
+	require.NoError(t, steps.storeResponseBody(ctx, "value"))
+	stored, err := tcontext.ResolveString(ctx, "value")
+	require.NoError(t, err)
+	require.Equal(t, "false", stored)
+	_, marked := tcontext.Get(ctx, stepscommon.StoredJSONMarkerKey("value"))
+	require.False(t, marked)
+
+	require.Error(t, steps.storeResponseBody(context.Background(), "value"))
+}
+
+func TestStoreResponseHeaderClearsTheJSONMark(t *testing.T) {
+	steps := &Steps{}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "value", "false"))
+	require.NoError(t, tcontext.Set(ctx, stepscommon.StoredJSONMarkerKey("value"), "false"))
+	headers := http.Header{}
+	headers.Set("X-Flag", "false")
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{Headers: headers}))
+
+	require.NoError(t, steps.storeResponseHeader(ctx, "X-Flag", "value"))
+	stored, err := tcontext.ResolveString(ctx, "value")
+	require.NoError(t, err)
+	require.Equal(t, "false", stored)
+	_, marked := tcontext.Get(ctx, stepscommon.StoredJSONMarkerKey("value"))
+	require.False(t, marked)
 }

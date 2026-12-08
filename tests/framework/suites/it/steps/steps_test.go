@@ -1291,6 +1291,13 @@ func TestStoredJSONFieldMarkerResetByOtherStores(t *testing.T) {
 	require.NoError(t, tcontext.Set(ctx, "value", "[2,1]"))
 	publish(`{"ids":[2,1]}`, nil)
 	require.Error(t, base.jsonFieldEqualsStored(ctx, "ids", "value"))
+
+	// A stored JSON value is found through the bracketed key form too.
+	publish(`{"ids":[1,2]}`, nil)
+	require.NoError(t, base.storeJSONField(ctx, "ids", "value"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "ids", "<value>"))
+	publish(`{"ids":[1,2],"text":"[1,2]"}`, nil)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "text", "<value>"))
 }
 
 func TestStoredJSONFieldKeepsLargeIntegers(t *testing.T) {

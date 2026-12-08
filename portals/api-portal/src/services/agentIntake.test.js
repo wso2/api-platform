@@ -101,6 +101,11 @@ test('a request without an agent spec is refused as not an Agent document', () =
 test('a card name or version too long for the listing is refused, naming the YAML field', () => {
     assert.throws(() => prepare({}, { ...CARD, name: 'n'.repeat(256) }), { message: "Field 'spec.displayName' is too long." });
     assert.throws(() => prepare({}, { ...CARD, version: '1'.repeat(31) }), { message: "Field 'spec.version' is too long." });
+    assert.throws(() => prepare({}, { ...CARD, name: 'n'.repeat(256), version: '1'.repeat(31) }), (err) => {
+        assert.deepEqual(err.errors.map((entry) => entry.message),
+            ["Field 'spec.displayName' is too long.", "Field 'spec.version' is too long."]);
+        return true;
+    });
 });
 
 test('a card description too long for the listing is shortened, not refused', () => {

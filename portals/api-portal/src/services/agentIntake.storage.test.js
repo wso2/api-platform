@@ -82,17 +82,32 @@ test.beforeEach(() => {
     warnings.length = 0;
 });
 
-test('JSON metadata with kind Agent is mapped as the document', () => {
-    const doc = { kind: 'Agent', metadata: { name: 'a' } };
-    const mapped = mapAgentJsonMetadata(doc, (parsed) => ({ mapped: parsed }));
-    assert.equal(mapped.mapped, doc);
+test('JSON metadata carrying a kind is refused: the kind: Agent document comes as a file or in a ZIP', () => {
+    for (const parsed of [{ kind: 'Agent', metadata: { name: 'a' } }, { id: 'a', kind: 'RestApi' }, { id: 'a', kind: null }]) {
+        assert.throws(() => mapAgentJsonMetadata(parsed, () => assert.fail('mapped a document sent as JSON text')),
+            { message: "Field 'kind' is not allowed in JSON metadata. Upload the kind: Agent document as a file "
+                + '(agent.yaml) or in a ZIP, or send the flat JSON form.' });
+    }
 });
 
-test('JSON metadata with another kind, or not an object, is refused', () => {
-    for (const parsed of [null, [], 'Agent', { kind: 'RestApi' }, { kind: 'agent' }, { kind: null }]) {
-        assert.throws(() => mapAgentJsonMetadata(parsed, () => assert.fail('mapped a non-agent')),
-            { message: "Field 'kind' must be 'Agent'." });
+test('JSON metadata that is not an object is refused', () => {
+    for (const parsed of [null, [], 'Agent', 1]) {
+        assert.throws(() => mapAgentJsonMetadata(parsed, () => assert.fail('mapped a non-object')),
+            { message: "Field 'metadata' must be a JSON object." });
     }
+});
+
+test('deeply nested JSON metadata is refused before it is mapped', () => {
+    const parsed = JSON.parse(`${'{"x":'.repeat(5000)}1${'}'.repeat(5000)}`);
+    parsed.id = 'deep-agent';
+    assert.throws(() => mapAgentJsonMetadata(parsed, () => assert.fail('mapped a deeply nested document')),
+        (err) => err.name === 'ValidationError' && err.message === 'The agent document is nested too deeply.');
+});
+
+test('JSON metadata with too much text is refused before it is mapped', () => {
+    const parsed = { id: 'long-agent', description: 'z'.repeat(1000001) };
+    assert.throws(() => mapAgentJsonMetadata(parsed, () => assert.fail('mapped an oversized document')),
+        (err) => err.statusCode === 413);
 });
 
 test('JSON metadata with no kind is the flat form, mapped as a kind: Agent document', () => {

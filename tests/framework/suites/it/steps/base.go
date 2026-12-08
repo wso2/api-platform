@@ -1706,10 +1706,10 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	return nil
 }
 
-// storedJSONKey is the context key that marks the value stored under key as JSON-encoded, so a
-// string never equals a JSON value with the same text. The marker holds the stored text, so a
-// value another step later stores under the same key is not taken for JSON.
-func storedJSONKey(key string) string { return "storedJSONField:" + key }
+// storedJSONKey is the context key of the JSON mark (stepscommon.StoredJSONMarkerKey). The mark
+// holds the stored text, so a value another step later stores under the same key without clearing
+// the mark is still not taken for JSON unless its text is the same.
+func storedJSONKey(key string) string { return stepscommon.StoredJSONMarkerKey(key) }
 
 // decodeJSONNumbers decodes one JSON value, keeping numbers as json.Number so large integers
 // keep their precision.

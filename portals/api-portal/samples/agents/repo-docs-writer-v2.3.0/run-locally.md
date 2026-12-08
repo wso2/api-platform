@@ -1,5 +1,8 @@
 # Run Repo Docs Writer yourself
 
+> This is a sample. The package and image names are examples and can't be downloaded; a real agent
+> lists its own, with any access it needs.
+
 ## Requirements
 
 - Node.js 20 or later, or Docker.

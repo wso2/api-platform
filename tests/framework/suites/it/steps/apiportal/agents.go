@@ -131,9 +131,9 @@ type agentFile struct {
 // registerAgentSteps binds the steps that create and update agents and check what the portal
 // stores and serves for them.
 func (s *Steps) registerAgentSteps(sc *godog.ScenarioContext) {
-	sc.Step(`^I create an API Portal agent from "([^"]*)" as "([^"]*)" in (JSON|YAML|ZIP) form(?: with files "([^"]*)")?(?: at "(/agents|/apis)")? with values:$`,
+	sc.Step(`^I create an API Portal agent from "([^"]*)" as "([^"]*)" in (flat JSON|JSON|YAML|ZIP) form(?: with files "([^"]*)")?(?: at "(/agents|/apis)")? with values:$`,
 		s.createAgentFromTemplate)
-	sc.Step(`^I update the API Portal agent "([^"]*)" from "([^"]*)" as "([^"]*)" in (JSON|YAML|ZIP) form(?: with files "([^"]*)")? with values:$`,
+	sc.Step(`^I update the API Portal agent "([^"]*)" from "([^"]*)" as "([^"]*)" in (flat JSON|JSON|YAML|ZIP) form(?: with files "([^"]*)")? with values:$`,
 		s.updateAgentFromTemplate)
 	sc.Step(`^I send the API Portal agent "([^"]*)" GET response back as flat JSON metadata as "([^"]*)"(?: with form field "([^"]*)" set to '([^']*)')?$`,
 		s.resendAgentResponse)
@@ -161,12 +161,23 @@ func (s *Steps) createAgentFromTemplate(ctx context.Context, template, role, for
 		// A refused create stores nothing; the steps that follow assert the refusal.
 		return nil
 	}
-	if name == "" {
-		return fmt.Errorf("the API Portal accepted an agent without metadata.name")
-	}
 	kind := portalAgentKind
 	if collection == "/apis" {
 		kind = portalAPIKind
+	}
+	if name == "" {
+		// The portal named it; register that id so the unexpected resource is still removed.
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(response.Body, &created); err != nil || created.ID == "" {
+			return fmt.Errorf("the API Portal accepted an agent without metadata.name and returned no id")
+		}
+		if err := s.registerPortalResource(ctx, kind, created.ID, cleanup.ScenarioScope,
+			portalCleanupRequest{method: http.MethodDelete, path: collection}); err != nil {
+			return err
+		}
+		return fmt.Errorf("the API Portal accepted an agent without metadata.name")
 	}
 	return s.registerPortalResource(ctx, kind, name, cleanup.ScenarioScope,
 		portalCleanupRequest{method: http.MethodDelete, path: collection})
@@ -218,11 +229,11 @@ func (s *Steps) resendAgentResponse(ctx context.Context, agentID, role, field, v
 		}
 		extra = map[string]string{field: value}
 	}
-	return s.sendAgent(ctx, http.MethodPut, "/agents/"+url.PathEscape(agentID), role, "JSON", "", agent, extra)
+	return s.sendAgent(ctx, http.MethodPut, "/agents/"+url.PathEscape(agentID), role, "flat JSON", "", agent, extra)
 }
 
 // renderAgent renders the agent template, drops the fields a null value left out, and returns
-// the document with its metadata.name.
+// the document with its handle: metadata.name, or id in the flat form.
 func (s *Steps) renderAgent(ctx context.Context, template string, table *godog.Table) (map[string]any, string, error) {
 	rendered, err := stepscommon.RenderResourceTemplateJSON(ctx, s.featureRoot, template, table)
 	if err != nil {
@@ -239,12 +250,15 @@ func (s *Steps) renderAgent(ctx context.Context, template string, table *godog.T
 	name := ""
 	if metadata, ok := document["metadata"].(map[string]any); ok {
 		name, _ = metadata["name"].(string)
+	} else {
+		name, _ = document["id"].(string)
 	}
 	return document, name, nil
 }
 
-// sendAgent sends an agent document in the named form: JSON as the metadata field, YAML as an
-// agent.yaml file, or a ZIP holding agent.yaml, a doc and the definition files.
+// sendAgent sends an agent in the named form: flat JSON as the metadata field's text, the
+// document as a metadata.json (JSON) or agent.yaml (YAML) file, or a ZIP holding agent.yaml, a
+// doc and the definition files.
 func (s *Steps) sendAgent(ctx context.Context, method, path, role, form, files string, document map[string]any, extra map[string]string) error {
 	definitions, err := agentDefinitions(ctx, files)
 	if err != nil {
@@ -305,12 +319,20 @@ func agentMultipart(form string, document map[string]any, definitions []agentFil
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	switch strings.ToUpper(form) {
+	case "FLAT JSON":
+		encoded, err := json.Marshal(document)
+		if err != nil {
+			return nil, "", fmt.Errorf("encoding the agent as flat JSON: %w", err)
+		}
+		if err := writer.WriteField("metadata", string(encoded)); err != nil {
+			return nil, "", err
+		}
 	case "JSON":
 		encoded, err := json.Marshal(document)
 		if err != nil {
-			return nil, "", fmt.Errorf("encoding the agent document: %w", err)
+			return nil, "", fmt.Errorf("encoding the agent document as JSON: %w", err)
 		}
-		if err := writer.WriteField("metadata", string(encoded)); err != nil {
+		if err := addPart(writer, "metadata", "metadata.json", "application/json", string(encoded)); err != nil {
 			return nil, "", err
 		}
 	case "YAML":

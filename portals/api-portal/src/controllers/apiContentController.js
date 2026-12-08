@@ -1545,6 +1545,9 @@ const loadDocumentMd = async (req, res) => {
 
         // Agents are not served on the API and MCP pages.
         const apiId = await apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.AGENT);
+        if (!apiId) {
+            return res.status(404).send('# Not Found\n\nDocument not found.');
+        }
         const docMetaData = await loadAPIMetaData(req, orgId, apiId);
         if (docMetaData?.agentVisibility === 'HIDDEN') {
             return res.status(404).send('# Not Found\n\nThis API is not available for agents.');

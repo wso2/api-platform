@@ -27,7 +27,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/agents \
 
 ```
 
-Creates an agent from a `kind: Agent` document (apiVersion `api-portal.api-platform.wso2.com/v1alpha1`), sent as a `metadata` JSON string, a `metadata` file (`agent.yaml`), or an `artifact` ZIP. The `metadata` JSON string may also be the flat form `/mcp-servers` takes, with the agent fields under `agent`. An agent has at most one interface per type (A2A, REST, EVENT). Definition files are uploaded beside the document, one field per kind (see the request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself (required there). Unknown fields are rejected and every problem is listed in `errors`, naming the field. As for APIs and MCP servers, `spec.subscriptionPlans` names the plans the agent is offered with (allowed only when `spec.types` includes API). Responds with the same shape as MCP servers, plus an `agent` object. Answers 404 when agents are not enabled on the portal, once the request has passed the usual checks (sign-in, scopes, request shape), which fail first with 401, 403 or 400.
+Creates an agent from a `metadata` JSON string in the flat form `/mcp-servers` takes, with the agent fields under `agent`, or from a `kind: Agent` document (apiVersion `api-portal.api-platform.wso2.com/v1alpha1`) uploaded as a `metadata` file (`agent.yaml`) or in an `artifact` ZIP. An agent has at most one interface per type (A2A, REST, EVENT). Definition files are uploaded beside the document, one field per kind (see the request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself (required there). Unknown fields are rejected and every problem is listed in `errors`, naming the field. As for APIs and MCP servers, `spec.subscriptionPlans` names the plans the agent is offered with (allowed only when `spec.types` includes API). Responds with the same shape as MCP servers, plus an `agent` object. Answers 404 when agents are not enabled on the portal, once the request has passed the usual checks (sign-in, scopes, request shape), which fail first with 401, 403 or 400.
 
 ### Authentication
 
@@ -42,9 +42,9 @@ Required scopes (the token must carry at least one of): `dp:agent:create`, `dp:a
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|body|body|object|true|Agent upload, in exactly one form: a `metadata` JSON string; a `metadata` file (`agent.yaml`, `agent.yml`, `metadata.yaml`); or an `artifact` ZIP holding `agent.yaml`, the definition files at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the first two forms, send each definition file in the field for its kind; every interface needs its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition` (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a field not sent keeps the stored file; removing an interface removes its file.|
+|body|body|object|true|Agent upload, in exactly one form: a `metadata` JSON string (the flat form); a `metadata` file holding the `kind: Agent` document (`agent.yaml`, `agent.yml`, `metadata.yaml`, `metadata.json`); or an `artifact` ZIP holding `agent.yaml`, the definition files at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the first two forms, send each definition file in the field for its kind; every interface needs its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition` (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a field not sent keeps the stored file; removing an interface removes its file.|
 |» artifact|body|string(binary)|false|Full agent ZIP artifact.|
-|» metadata|body|string|false|The agent, as either the `kind: Agent` document (a JSON string, or an uploaded YAML or JSON file) or, as a JSON string, the flat form `/mcp-servers` takes, with the agent fields under `agent`. See [The flat JSON form](#the-flat-json-form).|
+|» metadata|body|string|false|The agent, as a JSON string in the flat form `/mcp-servers` takes, with the agent fields under `agent` (see [The flat JSON form](#the-flat-json-form)), or as an uploaded YAML or JSON file holding the `kind: Agent` document.|
 |» a2aDefinition|body|string(binary)|false|The A2A interface's Agent Card (JSON). Required with an A2A interface.|
 |» restDefinition|body|string(binary)|false|The REST interface's OpenAPI document (YAML or JSON). Required with a REST interface.|
 |» eventDefinition|body|string(binary)|false|The EVENT interface's AsyncAPI 2 or 3 document (YAML or JSON).|
@@ -429,8 +429,12 @@ Required scopes (the token must carry at least one of): `dp:agent:read`, `dp:age
 
 > 404 Response
 
-```
-"string"
+```json
+{
+  "status": "error",
+  "code": "ORG_NOT_FOUND",
+  "message": "Organization not found."
+}
 ```
 
 > 500 Response
@@ -449,7 +453,7 @@ Required scopes (the token must carry at least one of): `dp:agent:read`, `dp:age
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|An agent, in the MCP server shape plus an `agent` object. Always typed `Agent`.|[AgentResponse](schemas.md#schemaagentresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Plain text success response.|string|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="get-an-agent-responseschema">Response Schema</h3>
@@ -502,9 +506,9 @@ Required scopes (the token must carry at least one of): `dp:agent:update`, `dp:a
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|body|body|object|true|Agent upload, in exactly one form: a `metadata` JSON string; a `metadata` file (`agent.yaml`, `agent.yml`, `metadata.yaml`); or an `artifact` ZIP holding `agent.yaml`, the definition files at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the first two forms, send each definition file in the field for its kind; every interface needs its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition` (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a field not sent keeps the stored file; removing an interface removes its file.|
+|body|body|object|true|Agent upload, in exactly one form: a `metadata` JSON string (the flat form); a `metadata` file holding the `kind: Agent` document (`agent.yaml`, `agent.yml`, `metadata.yaml`, `metadata.json`); or an `artifact` ZIP holding `agent.yaml`, the definition files at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the first two forms, send each definition file in the field for its kind; every interface needs its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition` (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a field not sent keeps the stored file; removing an interface removes its file.|
 |» artifact|body|string(binary)|false|Full agent ZIP artifact.|
-|» metadata|body|string|false|The agent, as either the `kind: Agent` document (a JSON string, or an uploaded YAML or JSON file) or, as a JSON string, the flat form `/mcp-servers` takes, with the agent fields under `agent`. See [The flat JSON form](#the-flat-json-form).|
+|» metadata|body|string|false|The agent, as a JSON string in the flat form `/mcp-servers` takes, with the agent fields under `agent` (see [The flat JSON form](#the-flat-json-form)), or as an uploaded YAML or JSON file holding the `kind: Agent` document.|
 |» a2aDefinition|body|string(binary)|false|The A2A interface's Agent Card (JSON). Required with an A2A interface.|
 |» restDefinition|body|string(binary)|false|The REST interface's OpenAPI document (YAML or JSON). Required with a REST interface.|
 |» eventDefinition|body|string(binary)|false|The EVENT interface's AsyncAPI 2 or 3 document (YAML or JSON).|
@@ -740,7 +744,7 @@ Required scopes (the token must carry at least one of): `dp:agent:delete`, `dp:a
 
 ## The flat JSON form
 
-The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is read as the `kind: Agent` document when it has `kind` (which must then be `Agent`), and as the flat form, like `/mcp-servers`, when it has none:
+The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is the flat form, as for `/mcp-servers`. It maps onto the `kind: Agent` document like this:
 
 |Flat field|Document field|
 |---|---|
@@ -760,4 +764,4 @@ As for MCP servers:
 - `docsToRemove` and `removeThumbnail` may be sent in the JSON as well as in their own fields.
 - Without `subscriptionPlans`, an update keeps the agent's plans.
 
-An unknown field under `agent` is rejected. A name, version, description or provider that the Agent Card filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same rules, and errors name the document field (`spec.*`), except the handle, named `id`.
+An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same rules, and errors name the document field (`spec.*`), except the handle, named `id`.

@@ -581,14 +581,17 @@ const updateAPIMetadata = async (req, res) => {
 
         let agentPrepared = null;
         if (isAgent) {
-            // The agent document has no field for docs to remove, so they also come as a form field.
+            // The agent document has no field for docs to remove, so they come as a form field
+            // or, in the flat JSON form, as a field of the metadata.
+            let entries = apiMetadata.docsToRemove;
             if (req.body?.docsToRemove !== undefined) {
-                let entries;
                 try {
                     entries = JSON.parse(req.body.docsToRemove);
                 } catch {
                     entries = null;
                 }
+            }
+            if (entries !== undefined) {
                 const validName = (name) => typeof name === 'string' && name && name.length <= 255;
                 if (!Array.isArray(entries) || entries.some((entry) => !(validName(entry)
                     || (entry && typeof entry === 'object' && validName(entry.fileName) && typeof entry.type === 'string')))) {
@@ -1982,6 +1985,15 @@ async function extractFullApiBundleFromUploadedZip(zipFile, orgId, apiId) {
     }
 }
 
+// The text items of an agent list. Other items are never turned into text here: an object can
+// throw, and nested lists can expand to a huge string.
+function agentTextList(value) {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    return value.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim());
+}
+
 function mapArtifactYamlToApiMetadata(parsedYaml) {
     if (!parsedYaml || typeof parsedYaml !== 'object') {
         throw new ValidationError('Invalid API YAML content');
@@ -2002,16 +2014,24 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
     if (!isAgent && apiStatus !== undefined && !Object.values(constants.API_STATUS).includes(apiStatus)) {
         throw new ValidationError(`Invalid API status '${apiStatus}'. Must be one of: ${Object.values(constants.API_STATUS).join(', ')}.`);
     }
-    const agentVisibility = typeof spec.agentVisibility === 'string' && spec.agentVisibility.trim()
-        ? spec.agentVisibility.toUpperCase()
-        : constants.AGENT_VISIBILITY.VISIBLE;
-    if (!isAgent && !Object.values(constants.AGENT_VISIBILITY).includes(agentVisibility)) {
-        throw new ValidationError(`Invalid agentVisibility '${spec.agentVisibility}'. Must be one of: ${Object.values(constants.AGENT_VISIBILITY).join(', ')}.`);
+    let agentVisibility;
+    if (isAgent) {
+        // Any other value is refused by the agent validator, which runs later.
+        agentVisibility = typeof spec.agentVisibility === 'string' && spec.agentVisibility.trim()
+            ? spec.agentVisibility.toUpperCase()
+            : constants.AGENT_VISIBILITY.VISIBLE;
+    } else {
+        agentVisibility = (spec.agentVisibility || constants.AGENT_VISIBILITY.VISIBLE).toUpperCase();
+        if (!Object.values(constants.AGENT_VISIBILITY).includes(agentVisibility)) {
+            throw new ValidationError(`Invalid agentVisibility '${spec.agentVisibility}'. Must be one of: ${Object.values(constants.AGENT_VISIBILITY).join(', ')}.`);
+        }
     }
+    // An agent's lists keep only their text items here; the agent validator refuses any other item.
+    const stringList = isAgent ? agentTextList : util.normalizeStringArray;
     const endpoints = spec.endpoints || {};
     const businessInformation = spec.businessInformation || {};
 
-    const subscriptionPlans = util.normalizeStringArray(spec.subscriptionPlans)
+    const subscriptionPlans = stringList(spec.subscriptionPlans)
         .map(planName => ({ id: planName }));
 
     const mapped = {
@@ -2023,7 +2043,7 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
         type: apiType,
         status: apiStatus,
         agentVisibility,
-        tags: util.normalizeStringArray(spec.tags),
+        tags: stringList(spec.tags),
         // Unlike tags (always fully replaced on update — apiMetadata.tags || [] runs
         // unconditionally), labels are add/remove-diffed against the record's current
         // labels, and that diff only runs when `labels` is an array at all — so this
@@ -2032,7 +2052,7 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
         // "remove everything currently attached" even when labels were never mentioned.
         // Matches the JSON apiMetadata field path, where an omitted `labels` key is
         // already `undefined` with no coercion.
-        labels: spec.labels !== undefined ? util.normalizeStringArray(spec.labels) : undefined,
+        labels: spec.labels !== undefined ? stringList(spec.labels) : undefined,
         owners: {
             businessOwner: businessInformation.businessOwner,
             businessOwnerEmail: businessInformation.businessOwnerEmail,

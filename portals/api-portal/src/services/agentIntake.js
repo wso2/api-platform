@@ -29,7 +29,9 @@ const logger = require('../config/logger');
 const { config } = require('../config/configLoader');
 const { parseJsonColumn } = require('../db/rows');
 const { ValidationError } = require('../utils/errors/customErrors');
-const { validateAgentArtifact, isPlainObject, shownName, isAllowedHttpUrl, toText } = require('./agentArtifactValidation');
+const {
+    validateAgentArtifact, isPlainObject, shownName, isAllowedHttpUrl, toText, assertDocumentSize,
+} = require('./agentArtifactValidation');
 
 const { A2A, REST } = constants.AGENT_INTERFACE_TYPES;
 const USE_API = constants.AGENT_USE_TYPES.API;
@@ -149,18 +151,17 @@ function mapFlatAgent(flat, mapDocument, options) {
     return mapped;
 }
 
-// JSON metadata is either a kind: Agent document or the flat form.
+// JSON metadata is the flat form, as for MCP servers. A kind: Agent document comes as a file or in a ZIP.
 function mapAgentJsonMetadata(parsed, mapDocument, options = {}) {
     if (!isPlainObject(parsed)) {
-        throw new ValidationError("Field 'kind' must be 'Agent'.");
+        throw new ValidationError("Field 'metadata' must be a JSON object.");
     }
-    if (parsed.kind === undefined) {
-        return mapFlatAgent(parsed, mapDocument, options);
+    if (parsed.kind !== undefined) {
+        throw new ValidationError("Field 'kind' is not allowed in JSON metadata. Upload the kind: Agent document "
+            + "as a file (agent.yaml) or in a ZIP, or send the flat JSON form.");
     }
-    if (parsed.kind !== constants.API_TYPE.AGENT) {
-        throw new ValidationError("Field 'kind' must be 'Agent'.");
-    }
-    return mapDocument(parsed);
+    assertDocumentSize(parsed, LIMITS.documentNodes, LIMITS.documentDepth, LIMITS.documentText);
+    return mapFlatAgent(parsed, mapDocument, options);
 }
 
 // The stored agent fields a response shows; internal bookkeeping is left out.
@@ -290,14 +291,18 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
         }
     }
     const cardLimits = { name: LIMITS.displayName, version: LIMITS.version, description: LIMITS.description };
+    const tooLong = [];
     for (const [field, limit] of Object.entries(cardLimits)) {
         if (listing[field] && listing[field].length > limit) {
             if (field === 'description') {
                 listing.description = listing.description.slice(0, limit);
             } else {
-                throw new ValidationError(`Field 'spec.${field === 'name' ? 'displayName' : field}' is too long.`);
+                tooLong.push(`Field 'spec.${field === 'name' ? 'displayName' : field}' is too long.`);
             }
         }
+    }
+    if (tooLong.length) {
+        throw new ValidationError(tooLong[0], tooLong.map((message) => ({ message })));
     }
     let provider = doc.provider;
     if (!provider && cardString(card?.provider, 'organization')) {

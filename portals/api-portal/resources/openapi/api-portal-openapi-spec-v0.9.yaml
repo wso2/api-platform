@@ -2526,10 +2526,10 @@ paths:
         - Agents
       summary: Create an agent
       description: >-
-        Creates an agent from a `kind: Agent` document (apiVersion
-        `api-portal.api-platform.wso2.com/v1alpha1`), sent as a `metadata` JSON string, a `metadata`
-        file (`agent.yaml`), or an `artifact` ZIP. The `metadata` JSON string may also be the flat form
-        `/mcp-servers` takes, with the agent fields under `agent`. An agent has at most one interface per type (A2A, REST,
+        Creates an agent from a `metadata` JSON string in the flat form `/mcp-servers` takes, with the
+        agent fields under `agent`, or from a `kind: Agent` document (apiVersion
+        `api-portal.api-platform.wso2.com/v1alpha1`) uploaded as a `metadata` file (`agent.yaml`) or in
+        an `artifact` ZIP. An agent has at most one interface per type (A2A, REST,
         EVENT). Definition files are uploaded beside the document, one field per kind (see the
         request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document
         for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself
@@ -2607,7 +2607,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
-          $ref: "#/components/responses/TextMessageResponse"
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
       security:
@@ -4838,8 +4838,9 @@ components:
     AgentMultipartBody:
       required: true
       description: >-
-        Agent upload, in exactly one form: a `metadata` JSON string; a `metadata` file (`agent.yaml`,
-        `agent.yml`, `metadata.yaml`); or an `artifact` ZIP holding `agent.yaml`, the definition files
+        Agent upload, in exactly one form: a `metadata` JSON string (the flat form); a `metadata` file
+        holding the `kind: Agent` document (`agent.yaml`, `agent.yml`, `metadata.yaml`,
+        `metadata.json`); or an `artifact` ZIP holding `agent.yaml`, the definition files
         at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or
         `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the
         first two forms, send each definition file in the field for its kind; every interface needs
@@ -4859,13 +4860,13 @@ components:
               metadata:
                 type: string
                 description: >-
-                  The agent, as either the `kind: Agent` document (a JSON string, or an uploaded YAML or
-                  JSON file) or, as a JSON string, the flat form `/mcp-servers` takes: `id`, `name`,
+                  The agent, as a JSON string in the flat form `/mcp-servers` takes, or as an uploaded
+                  YAML or JSON file holding the `kind: Agent` document. The flat form: `id`, `name`,
                   `version`, `description`, `referenceId` (or `refId`), `status`, `agentVisibility`,
                   `tags`, `labels`, `owners`, `subscriptionPlans` (plan IDs, or `{ id }` objects), and
                   `agent` with `types`, `interfaces`, `skills`, `models`, `provider`, `agentId` and
-                  `annotations`. A JSON string with `kind` is read as the document, and `kind` must be
-                  `Agent`. As for MCP servers, in the flat form unknown top-level fields and read-only
+                  `annotations`. A JSON string with `kind` is rejected: the document is uploaded as a
+                  file or in a ZIP. As for MCP servers, in the flat form unknown top-level fields and read-only
                   response fields (`type`, `title`, `remotes`, `apiImageMetadata`, `endPoints`, audit
                   fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
                   `GET /agents/{agentId}` response can be sent back as is; a `type` other than `Agent` is rejected; `id` is optional (on create the

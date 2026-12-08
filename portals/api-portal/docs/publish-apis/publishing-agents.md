@@ -36,7 +36,7 @@ apiVersion: api-portal.api-platform.wso2.com/v1alpha1
 kind: Agent
 metadata:
   name: invoice-triage-agent            # handle: unique, used in URLs
-  annotations:                          # optional: free key/values, stored and ignored
+  annotations:                          # optional: any keys, text values only (quote numbers), stored and ignored
     acme.com/cost-centre: AP-114
 spec:
   types: [API]
@@ -65,7 +65,8 @@ spec:
 Rules that apply everywhere:
 
 - Unknown fields are rejected. Use `metadata.annotations` for anything extra.
-- Every problem is reported at once, in the `errors` list of the `400` response.
+- Problems in the document are reported together, in the `errors` list of the `400` response. A request that
+  cannot be read as an agent (for example, unknown `agent` keys in the flat JSON form) is refused first, on its own.
 - An empty list, an empty object or an empty string counts as absent.
 - Errors name the field and say what to do, never the field's value.
 - URLs are `http` or `https`, at most 255 characters, with no user name or password in them.
@@ -127,12 +128,12 @@ the `/agents/{agentId}/assets` upload with `imageMetadata` `{"api-icon": "<file 
 
 `POST /api-portal/api/v0.9/agents` (scope `dp:agent:create` or `dp:agent:manage`) accepts one of:
 
-- a `metadata` field holding the document as JSON, or the flat JSON form `/mcp-servers` takes, with the agent
+- a `metadata` field holding the flat JSON form `/mcp-servers` takes, with the agent
   fields (`types`, `interfaces`, `skills`, `models`, `provider`, `agentId`, `annotations`) under `agent`. As for MCP
   servers, `id` is optional on create (the handle is made from `name` and `version`), unknown top-level fields and
   read-only response fields are ignored, and `docsToRemove` and `removeThumbnail` may be sent in it. An unknown field
-  under `agent` is rejected;
-- a `metadata` file (`agent.yaml`);
+  under `agent` is rejected, and so is `kind`: send the document itself as a file or in a ZIP;
+- a `metadata` file holding the document (`agent.yaml`, or `metadata.json` for JSON);
 - an `artifact` ZIP with `agent.yaml` and the definition files at its root under fixed names, plus optional `docs/` and
   `web/` folders, as for APIs. Any other top-level file or folder is rejected. File names match in any case.
 

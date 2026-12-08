@@ -144,6 +144,10 @@ module.exports = {
         agentId: 255,
         // Most values walked in one document (scalars included), counting each alias expansion.
         documentNodes: 100000,
+        // Deepest nesting allowed in the agent document.
+        documentDepth: 64,
+        // Total length of all keys and text values in the agent document, each alias copy counted.
+        documentText: 1000000,
     },
     DOC_TYPES: {
         DOC_ID: 'DOC_',

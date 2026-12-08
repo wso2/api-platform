@@ -279,12 +279,45 @@ test('an alias that repeats a large scalar list is counted in full', () => {
     assert.throws(() => assertDocumentSize(bomb), (err) => err.statusCode === 413);
 });
 
+test('an alias that repeats a long text is counted at its full length each time', () => {
+    const lines = [`long: &long ${'y'.repeat(100000)}`, `annotations: {copies: [${Array(20).fill('*long').join(', ')}]}`];
+    const bomb = yaml.load(lines.join('\n'));
+    assert.doesNotThrow(() => assertDocumentSize(bomb));
+    assert.throws(() => assertDocumentSize(bomb, 100000, 64, 1000000), (err) => err.statusCode === 413);
+    assert.throws(() => ok(api(rest(), { extra: bomb }), { restDefinition: OPENAPI }), (err) => err.statusCode === 413);
+});
+
+test('keys count towards the text limit', () => {
+    assert.doesNotThrow(() => assertDocumentSize({ abcd: 'ef' }, 100000, 64, 6));
+    assert.throws(() => assertDocumentSize({ abcde: 'ef' }, 100000, 64, 6), (err) => err.statusCode === 413);
+});
+
 test('a large OpenAPI-sized document stays under the node budget', () => {
     const paths = {};
     for (let i = 0; i < 5000; i += 1) {
         paths[`/items/${i}`] = { get: { summary: 'Get', tags: ['a', 'b'], responses: { 200: { description: 'OK' } } } };
     }
     assert.doesNotThrow(() => assertDocumentSize({ openapi: '3.0.3', paths }));
+});
+
+test('a deeply nested agent document is refused as invalid, not a stack overflow', () => {
+    let extra = 1;
+    for (let i = 0; i < 20000; i += 1) {
+        extra = { x: extra };
+    }
+    assert.throws(() => ok(api(rest(), { extra }), { restDefinition: OPENAPI }),
+        (err) => err.name === 'ValidationError' && err.message === 'The agent document is nested too deeply.');
+});
+
+test('nesting is limited only when a depth is given', () => {
+    let deep = 1;
+    for (let i = 0; i < 100; i += 1) {
+        deep = { x: deep };
+    }
+    assert.doesNotThrow(() => assertDocumentSize(deep));
+    assert.throws(() => assertDocumentSize(deep, 100000, 64), (err) => err.name === 'ValidationError');
+    assert.doesNotThrow(() => assertDocumentSize({ a: { b: { c: 1 } } }, 100000, 3));
+    assert.throws(() => assertDocumentSize({ a: { b: { c: {} } } }, 100000, 3), (err) => err.name === 'ValidationError');
 });
 
 test('a definition saved with a UTF-8 byte order mark is accepted and stored as uploaded', () => {
@@ -310,6 +343,8 @@ test('each malformed field is refused with a message naming it', () => {
         ['a long handle', restApi(), R, "Field 'metadata.name' is too long.", { name: 'a'.repeat(300) }],
         ['an unknown status', restApi({ status: 'ACTIVE' }), R, "Field 'spec.status' is invalid."],
         ['an unknown visibility', restApi({ agentVisibility: 'secret' }), R, "Field 'spec.agentVisibility' is invalid."],
+        ['a visibility given as a list', restApi({ agentVisibility: ['HIDDEN'] }), R,
+            "Field 'spec.agentVisibility' is invalid."],
         ['a version that is not text', restApi({ version: { v: 1 } }), R, "Field 'spec.version' is invalid."],
         ['an agent ID that is not text', restApi({ agentId: [1] }), R, "Field 'spec.agentId' is invalid."],
         ['an empty tag', restApi({ tags: ['', 'x'] }), R, "Field 'spec.tags' is invalid."],

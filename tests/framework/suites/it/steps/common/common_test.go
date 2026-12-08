@@ -706,3 +706,16 @@ func TestCanonicalAgentProxyTemplateRendersTheContractPayload(t *testing.T) {
 		templateTable("displayName", "Agent"))
 	require.ErrorContains(t, err, "no value supplied")
 }
+
+func TestStoredJSONMarker(t *testing.T) {
+	require.Equal(t, StoredJSONMarkerKey("value"), StoredJSONMarkerKey("<value>"))
+	require.NotEqual(t, StoredJSONMarkerKey("value"), StoredJSONMarkerKey("other"))
+
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, StoredJSONMarkerKey("value"), "false"))
+	ForgetStoredJSON(ctx, "<value>")
+	_, found := tcontext.Get(ctx, StoredJSONMarkerKey("value"))
+	require.False(t, found)
+	ForgetStoredJSON(ctx, "never-stored")
+	ForgetStoredJSON(context.Background(), "value")
+}

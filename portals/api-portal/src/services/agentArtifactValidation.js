@@ -66,24 +66,49 @@ const shownName = (name) => {
 };
 
 // Limit YAML size after aliases are expanded. Every value counts, scalars included.
-function assertDocumentSize(value, budget = LIMITS.documentNodes) {
+// maxDepth, when given, also limits nesting, so later recursive steps cannot run out of stack.
+// maxText, when given, limits the total length of all keys and text values, each copy counted,
+// because the stored document is written out in full.
+function assertDocumentSize(value, budget = LIMITS.documentNodes, maxDepth = Infinity, maxText = Infinity) {
+    const tooLarge = () => new CustomError(413, 'Payload Too Large', 'The agent document is too large.');
     let seen = 0;
-    const stack = [value];
+    let text = 0;
+    const stack = [[value, 0]];
     while (stack.length) {
-        const node = stack.pop();
+        const [node, depth] = stack.pop();
         seen += 1;
         if (seen > budget) {
-            throw new CustomError(413, 'Payload Too Large', 'The agent document is too large.');
+            throw tooLarge();
+        }
+        if (typeof node === 'string') {
+            text += node.length;
+            if (text > maxText) {
+                throw tooLarge();
+            }
+            continue;
         }
         if (node === null || typeof node !== 'object') {
             continue;
         }
-        const children = Array.isArray(node) ? node : Object.values(node);
+        if (depth >= maxDepth) {
+            throw new ValidationError('The agent document is nested too deeply.');
+        }
+        let children = node;
+        if (!Array.isArray(node)) {
+            const keys = Object.keys(node);
+            for (const key of keys) {
+                text += key.length;
+            }
+            if (text > maxText) {
+                throw tooLarge();
+            }
+            children = keys.map((key) => node[key]);
+        }
         if (seen + stack.length + children.length > budget) {
-            throw new CustomError(413, 'Payload Too Large', 'The agent document is too large.');
+            throw tooLarge();
         }
         for (const child of children) {
-            stack.push(child);
+            stack.push([child, depth + 1]);
         }
     }
 }
@@ -368,8 +393,8 @@ function validateListing(problems, spec) {
     if (isPresent(spec.status) && ![constants.API_STATUS.PUBLISHED, constants.API_STATUS.DEPRECATED].includes(spec.status)) {
         problems.invalid('spec.status');
     }
-    if (isPresent(spec.agentVisibility)
-        && !Object.values(constants.AGENT_VISIBILITY).includes(String(spec.agentVisibility).toUpperCase())) {
+    if (isPresent(spec.agentVisibility) && (typeof spec.agentVisibility !== 'string'
+        || !Object.values(constants.AGENT_VISIBILITY).includes(spec.agentVisibility.toUpperCase()))) {
         problems.invalid('spec.agentVisibility');
     }
     checkStringList(problems, spec.labels, 'spec.labels');
@@ -485,7 +510,7 @@ function validateAgentArtifact(metadataIn, specIn, uploads, { maxDefinitionBytes
     if (!isPlainObject(specIn)) {
         throw new ValidationError("Field 'spec' is invalid.");
     }
-    assertDocumentSize({ metadataIn, specIn });
+    assertDocumentSize({ metadataIn, specIn }, LIMITS.documentNodes, LIMITS.documentDepth, LIMITS.documentText);
     const metadata = pruneEmpty(isPlainObject(metadataIn) ? metadataIn : {});
     const spec = pruneEmpty(specIn);
     const problems = new Problems();

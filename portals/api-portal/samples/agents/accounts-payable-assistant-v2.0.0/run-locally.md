@@ -1,5 +1,8 @@
 # Run Accounts Payable Assistant yourself
 
+> This is a sample. The package and image names are examples and can't be downloaded; a real agent
+> lists its own, with any access it needs.
+
 Runs inside your own network. Model calls still go to your model provider.
 
 ## Requirements

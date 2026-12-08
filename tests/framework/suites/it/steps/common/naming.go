@@ -135,3 +135,16 @@ func generateAndStore(ctx context.Context, key string, generate func() (string, 
 func StoredValue(ctx context.Context, key string) (string, error) {
 	return tcontext.ResolveString(ctx, key)
 }
+
+// StoredJSONMarkerKey is the context key that marks the value stored under key as JSON-encoded,
+// so a string never equals a JSON value with the same text. The key is read as a context lookup
+// reads it, so "<name>" and "name" share one marker.
+func StoredJSONMarkerKey(key string) string {
+	return "storedJSONField:" + strings.TrimSuffix(strings.TrimPrefix(key, "<"), ">")
+}
+
+// ForgetStoredJSON clears the JSON mark of key. A step that stores text under a key calls it, so
+// the text is not taken for an earlier JSON value.
+func ForgetStoredJSON(ctx context.Context, key string) {
+	tcontext.Remove(ctx, StoredJSONMarkerKey(key))
+}

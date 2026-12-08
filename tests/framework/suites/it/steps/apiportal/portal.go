@@ -530,7 +530,11 @@ func (s *Steps) storeResponseHeader(ctx context.Context, name, key string) error
 	if err != nil {
 		return err
 	}
-	return tcontext.Set(ctx, key, response.Headers.Get(name))
+	if err := tcontext.Set(ctx, key, response.Headers.Get(name)); err != nil {
+		return err
+	}
+	stepscommon.ForgetStoredJSON(ctx, key)
+	return nil
 }
 
 func (s *Steps) responseHeaderEqualsStored(ctx context.Context, name, key string) error {
@@ -706,7 +710,11 @@ func (s *Steps) storeResponseBody(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	return tcontext.Set(ctx, key, string(response.Body))
+	if err := tcontext.Set(ctx, key, string(response.Body)); err != nil {
+		return err
+	}
+	stepscommon.ForgetStoredJSON(ctx, key)
+	return nil
 }
 
 func (s *Steps) responseBodyEqualsStored(ctx context.Context, key string) error {

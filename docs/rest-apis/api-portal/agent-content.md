@@ -288,7 +288,7 @@ text that isn't valid JSON, or of the wrong shape, is rejected with `400`.
 
 ```shell
 
-curl -X GET https://localhost:9543/api-portal/api/v0.9/agents/{agentId}/assets?type=DOC_HowTo&fileName=getting-started.md \
+curl -X GET 'https://localhost:9543/api-portal/api/v0.9/agents/{agentId}/assets?type=DOC_HowTo&fileName=getting-started.md' \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: text/markdown'
 

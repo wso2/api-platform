@@ -4,5 +4,4 @@ metadata:
   name: ${VALUE:name}
 spec:
   displayName: ${VALUE:displayName}
-  version: v1.0
   types: ${VALUE:types}
