@@ -52,33 +52,6 @@ const (
 	GenericMetadataKey  = Wso2MetadataPrefix + "metadata"
 )
 
-// Subscription analytics keys. subscription-validation writes them into
-// SharedContext.Metadata for a valid subscription, and the analytics system policy exports
-// them from its response phases (BillingCustomerIDMetadataKey and its siblings in
-// gateway/system-policies/analytics/analytics.go); the kernel exports the same keys on a
-// policy short-circuit, where those phases do not run. Mirrored as
-// analytics.BillingCustomerIDKey and its siblings, which build Event.Subscription.
-var subscriptionMetadataKeys = []string{
-	Wso2MetadataPrefix + "billing-customer-id",
-	Wso2MetadataPrefix + "billing-subscription-id",
-	Wso2MetadataPrefix + "subscription-status",
-	Wso2MetadataPrefix + "subscription-plan-name",
-}
-
-// subscriptionAnalytics copies the subscription keys subscription-validation left in
-// SharedContext.Metadata into dest, each only when non-empty and not already set, as the
-// analytics system policy does.
-func subscriptionAnalytics(dest map[string]any, sharedMetadata map[string]interface{}) {
-	for _, key := range subscriptionMetadataKeys {
-		if _, exists := dest[key]; exists {
-			continue
-		}
-		if v, ok := sharedMetadata[key].(string); ok && v != "" {
-			dest[key] = v
-		}
-	}
-}
-
 // authIdentityKeys are the keys that together describe one caller identity.
 var authIdentityKeys = []string{
 	AuthUserIDKey, AuthTypeKey, AuthIssuerKey, AuthCredentialIDKey, AuthTokenIDKey,
@@ -386,7 +359,6 @@ func finishShortCircuitAnalytics(
 			out[GenericMetadataKey] = meta
 		}
 	}
-	subscriptionAnalytics(out, sc.Metadata)
 }
 
 func hasAnyKey(m map[string]any, keys []string) bool {

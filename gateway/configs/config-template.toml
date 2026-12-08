@@ -1248,13 +1248,15 @@ exclude_fields = []
 #              identifier: a JWT jti as-is; a credential fingerprint (the
 #              SHA-256 of an API key or opaque token) only as an HMAC keyed by
 #              token_fingerprint_key below, and omitted when no key is set.
-#              Drop it entirely with exclude_fields = ["auth.tokenId"].
-#              clientId is protected the same way when it is a fingerprint:
-#              mtls-auth (auth.type "mtls") reports the client certificate's
-#              SHA-256 thumbprint as its credential id, so it is HMAC-keyed or
-#              omitted; any other client id is logged as-is.
-#              "$ctx:auth.token_id" and "$ctx:auth.credential_id" in properties
-#              are protected the same way.
+#              Drop it entirely with exclude_fields = ["auth.tokenId"] (the
+#              startup log then warns that the audit trail loses the field;
+#              an audit consumer cannot tie API-key calls to their key).
+#              For mtls-auth (auth.type "mtls") the clientId is the client
+#              certificate's SHA-256 thumbprint, so it is HMAC-keyed the same
+#              way or omitted; every other layer's clientId (an OAuth
+#              client_id, an application id) is logged as-is.
+#              "$ctx:auth.token_id" is protected the same way, and
+#              "$ctx:auth.credential_id" when the layer is mtls-auth.
 #              Identity is also present on lines for requests a policy denied.
 #   decision   engine attribution: terminalReason, and deniedBy {policy,
 #              version, phase} for a request a policy denied (phase is one of
@@ -1265,8 +1267,12 @@ exclude_fields = []
 #              record of the refusal. When the engine stamped no attribution
 #              (e.g. a response guardrail that rejected by overriding the
 #              status) deniedBy {policy, phase} is taken from error.policy /
-#              error.policyPhase for a gateway-side policy failure, with no
-#              terminalReason or version; the engine's own stamps always win.
+#              error.policyPhase for a gateway-side policy failure that turned
+#              a non-error response into an error (errorCode >= 400 and no
+#              originalStatus >= 400; a policy relabelling a backend error, or
+#              declaring a fault on a response it let through, denied
+#              nothing), with no terminalReason or version; the engine's own
+#              stamps always win.
 #   errorType / error   gateway fault classification
 #   guardrail  {hit, name}; when no guardrail policy reported one, taken from
 #              error.guardrail (hit true, its name)
@@ -1284,7 +1290,10 @@ exclude_fields = []
 #              request under: billingSubscriptionId, billingCustomerId (the
 #              billing system's opaque ids), planName, status; never the
 #              subscription token. Also present when a later policy (a plan
-#              quota, say) denied the request.
+#              quota, say) denied the request and the analytics collector ran
+#              in its fault chain. billingCustomerId joins to the billing
+#              customer's records, so treat it as personal data; drop it with
+#              exclude_fields = ["subscription.billingCustomerId"].
 # The client object carries ip — Envoy's downstream remote address, which the
 # router takes from the last X-Forwarded-For entry when one is present, so a
 # caller connecting directly can choose it — and peerIp, the TCP peer of the

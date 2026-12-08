@@ -208,6 +208,10 @@ func authContextAuthenticated(props map[string]interface{}) bool {
 
 // buildAuthBlock maps the auth-context properties onto TrafficLogAuth, emitting only
 // the claims named in allowedClaims. Nil when none is present.
+// authTypeMTLS is mtls-auth's auth type. Its credential id is the client certificate's
+// SHA-256 thumbprint, so that layer's clientId is protected like a token fingerprint.
+const authTypeMTLS = "mtls"
+
 // protectTokenID keeps credential fingerprints out of the log. It is applied to the
 // token id and the credential id (auth.tokenId / auth.clientId). A value that is a
 // SHA-256 hex digest is the unsalted hash of a credential — of a raw key or opaque token
@@ -315,7 +319,11 @@ func buildAIBlock(props map[string]interface{}) *TrafficLogAI {
 		meta = v
 	}
 	model, _ := props[modelAnalyticsProperty].(map[string]interface{})
-	ai := &TrafficLogAI{}
+	if meta == nil && model == nil {
+		// Most requests are not LLM calls; allocate nothing for them.
+		return nil
+	}
+	ai := &TrafficLogAI{RequestModel: propString(props, constants.RequestModelPropertyKey)}
 	if model != nil {
 		str := func(key string) string { s, _ := model[key].(string); return s }
 		ai.ModelHandle = str("handle")
@@ -333,7 +341,6 @@ func buildAIBlock(props map[string]interface{}) *TrafficLogAI {
 	ai.Provider = meta.VendorName
 	ai.ProviderVersion = meta.VendorVersion
 	ai.Model = meta.Model
-	ai.RequestModel = propString(props, constants.RequestModelPropertyKey)
 	ai.Cost = meta.LLMCost
 	var usage *dto.AITokenUsage
 	switch v := props[aiTokenUsageProperty].(type) {
@@ -473,11 +480,21 @@ func guardrailFromFault(e *dto.Error) *TrafficLogGuardrail {
 // gateway's own rather than a backend's, router's or unmatched route's. The phase is
 // mapped through faultPhaseToDeniedPhase and omitted when it does not map. The error object
 // has no policy version, so none is derived.
+//
+// The fault chain also names a policy that merely relabelled a failure, or that declared
+// a fault on a response it let through (upstream's isFaultResponse is status >= 400 OR a
+// declared fault). Neither is a denial, so a policy is named as the denier only when the
+// response it produced is an error (errorCode >= 400) and the response it replaced was not
+// already one (originalStatus absent or below 400): a backend 500 relabelled to 502 keeps
+// originalStatus 500, and a declared fault on a 200 keeps errorCode 200.
 func deniedByFromFault(e *dto.Error) *TrafficLogDeniedBy {
 	if e == nil || e.Policy == "" {
 		return nil
 	}
 	if e.Source != "" && e.Source != faultSourceGateway {
+		return nil
+	}
+	if e.ErrorCode < 400 || e.OriginalStatus >= 400 {
 		return nil
 	}
 	return &TrafficLogDeniedBy{Policy: e.Policy, Phase: faultPhaseToDeniedPhase[e.PolicyPhase]}
@@ -523,9 +540,14 @@ func reconcileFaultAttribution(tl *TrafficLogEvent, e *dto.Error) {
 	}
 }
 
-// isGraphQLName reports whether s is a GraphQL Name: [_A-Za-z][_0-9A-Za-z]*.
+// maxGraphQLOperationName bounds operationName on the line: a Name is an identifier, and
+// anything longer is more likely data than a name.
+const maxGraphQLOperationName = 128
+
+// isGraphQLName reports whether s is a GraphQL Name ([_A-Za-z][_0-9A-Za-z]*) of at most
+// maxGraphQLOperationName bytes.
 func isGraphQLName(s string) bool {
-	if s == "" {
+	if s == "" || len(s) > maxGraphQLOperationName {
 		return false
 	}
 	for i, r := range s {

@@ -176,3 +176,28 @@ func TestFaultReconcile_KernelNonDenialOutcomeIsKept(t *testing.T) {
 
 	assert.Equal(t, map[string]interface{}{"terminalReason": constants.TerminalReasonPolicyError}, obj(t, line["decision"]))
 }
+
+// (b) The fault chain names a policy that relabelled a failure or declared a fault on a
+// response it let through. Neither is a denial, so neither yields deniedBy; a guardrail that
+// turned a success into an error still does.
+func TestFaultReconcile_RelabelAndDeclaredFaultAreNotDenials(t *testing.T) {
+	notDenials := map[string]*dto.Error{
+		"backend 500 relabelled to 502": {ErrorCode: 502, OriginalStatus: 500, Source: "gateway",
+			Policy: "error-mapper", PolicyPhase: "response_body"},
+		"declared fault on a 200": {ErrorCode: 200, Source: "gateway", Policy: "graphql-errors",
+			PolicyPhase: "response_body", Type: "graphql"},
+		"declared fault with no status": {Source: "gateway", Policy: "p", PolicyPhase: "response_body"},
+	}
+	for name, e := range notDenials {
+		t.Run(name, func(t *testing.T) {
+			_, line := auditLine(t, faultEvent(e))
+			assert.NotContains(t, line, "decision")
+		})
+	}
+	t.Run("guardrail turning a 200 into a 446", func(t *testing.T) {
+		_, line := auditLine(t, faultEvent(&dto.Error{ErrorCode: 446, OriginalStatus: 200, Source: "gateway",
+			Policy: "pii-guardrail", PolicyPhase: "response_body", Type: "guardrail"}))
+		assert.Equal(t, map[string]interface{}{"policy": "pii-guardrail", "phase": "response_body"},
+			obj(t, obj(t, line["decision"])["deniedBy"]))
+	})
+}

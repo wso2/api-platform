@@ -244,34 +244,21 @@ func TestTrafficLogE2E_GraphQLOperation(t *testing.T) {
 	assert.NotContains(t, line, "decision")
 }
 
-// The kernel's subscription keys are the ones prepareAnalyticEvent reads into
-// Event.Subscription.
-func TestShortCircuitAudit_SubscriptionKeysMatchAnalytics(t *testing.T) {
-	assert.Equal(t, []string{
-		analytics.BillingCustomerIDKey, analytics.BillingSubscriptionIDKey,
-		analytics.SubscriptionStatusKey, analytics.SubscriptionPlanNameKey,
-	}, subscriptionMetadataKeys)
-}
-
-// A caller admitted by subscription-validation, then refused by the plan's quota: the
-// line names the subscription it was refused under. A value a policy put on the
-// rejection itself is kept, and a non-string metadata value is not exported.
+// The subscription block shows the keys the analytics collector exports. On a denial the
+// collector runs in the fault chain and its facts are folded into the rejection's
+// analytics, so the line names the subscription the caller was refused under.
 func TestTrafficLogE2E_SubscriptionOnQuotaDenial(t *testing.T) {
-	sc := &policy.SharedContext{
-		APIKind: policy.APIKindRestApi, APIName: "orders", APIId: "api-3",
-		Metadata: map[string]interface{}{
-			"x-wso2-billing-customer-id":     "cus_9s6XKzkNRiz8i3",
-			"x-wso2-billing-subscription-id": "sub_1MowQVLkdIwHu7ix",
-			"x-wso2-subscription-status":     "ACTIVE",
-			"x-wso2-subscription-plan-name":  42,
-		},
-	}
+	sc := &policy.SharedContext{APIKind: policy.APIKindRestApi, APIName: "orders", APIId: "api-3"}
 	ec := shortCircuitCtx(sc)
-	rejection := deny(429, map[string]any{"x-wso2-subscription-plan-name": "Gold"})
+	rejection := deny(429, map[string]any{
+		"x-wso2-billing-customer-id":     "cus_9s6XKzkNRiz8i3",
+		"x-wso2-billing-subscription-id": "sub_1MowQVLkdIwHu7ix",
+		"x-wso2-subscription-status":     "ACTIVE",
+		"x-wso2-subscription-plan-name":  "Gold",
+	})
 	result := &executor.RequestHeaderExecutionResult{
 		ShortCircuited: true,
 		Results: []executor.RequestHeaderPolicyResult{
-			{PolicyName: "subscription-validation", PolicyVersion: "v1.0.0", Action: policy.UpstreamRequestHeaderModifications{}},
 			{PolicyName: "advanced-ratelimit", PolicyVersion: "v1.0.0", Action: rejection},
 		},
 		FinalAction: rejection,
@@ -285,6 +272,30 @@ func TestTrafficLogE2E_SubscriptionOnQuotaDenial(t *testing.T) {
 		"billingCustomerId": "cus_9s6XKzkNRiz8i3", "billingSubscriptionId": "sub_1MowQVLkdIwHu7ix",
 		"status": "ACTIVE", "planName": "Gold",
 	}, objOf(t, line["subscription"]))
+}
+
+// The kernel does not export subscription facts from SharedContext.Metadata on its own:
+// a response the gateway answered itself (a managed Agent Card, a cached or mocked
+// reply) is not attributed to a billing customer, as upstream's analytics never did.
+func TestTrafficLogE2E_SharedSubscriptionMetadataIsNotExported(t *testing.T) {
+	sc := &policy.SharedContext{
+		APIKind: policy.APIKindRestApi, APIName: "orders", APIId: "api-3",
+		Metadata: map[string]interface{}{
+			"x-wso2-billing-customer-id":     "cus_9s6XKzkNRiz8i3",
+			"x-wso2-billing-subscription-id": "sub_1MowQVLkdIwHu7ix",
+		},
+	}
+	ec := shortCircuitCtx(sc)
+	answer := deny(200, nil)
+	result := &executor.RequestHeaderExecutionResult{
+		ShortCircuited: true,
+		Results:        []executor.RequestHeaderPolicyResult{{PolicyName: "mock", Action: answer}},
+		FinalAction:    answer,
+	}
+	resp, err := TranslateRequestHeaderActions(result, nil, ec)
+	require.NoError(t, err)
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_GET, "/orders", 200))
+	assert.NotContains(t, line, "subscription")
 }
 
 // A request with no subscription facts has no subscription block.

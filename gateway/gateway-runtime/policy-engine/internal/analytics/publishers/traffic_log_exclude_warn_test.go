@@ -79,7 +79,7 @@ func TestNewLog_NoWarningWithoutAuditExclusions(t *testing.T) {
 }
 
 func TestExcludedAuditFields(t *testing.T) {
-	for _, name := range []string{"eventId", "seq", "gateway", "auth", "decision", "guardrail", "ai", "mcp", "a2a", "error", "errorType"} {
+	for _, name := range []string{"eventId", "seq", "gateway", "auth", "decision", "guardrail", "ai", "mcp", "a2a", "graphql", "subscription", "error", "errorType"} {
 		assert.Equal(t, []string{name}, excludedAuditFields([]string{name}), name)
 		assert.Contains(t, trafficLogFieldClearers, name, "audit field %q is not a TrafficLogEvent key", name)
 	}

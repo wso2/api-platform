@@ -109,3 +109,21 @@ func TestGlobalPropertyEvaluator_CredentialIDFingerprintProtected(t *testing.T) 
 	resolved = e.resolve(mtlsEvent(t))
 	assert.Equal(t, protectTokenID(certThumbprint, key), resolved["credentialId"])
 }
+
+// Only mtls-auth's credential id is a certificate fingerprint. A 64-hex OAuth client_id
+// (some identity providers issue them) is the client's identity and is logged as-is, in
+// the auth block and in "$ctx:auth.credential_id", as upstream did.
+func TestNonMTLS64HexClientIDIsNotProtected(t *testing.T) {
+	const clientID = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	e := createBaseEvent()
+	e.Properties[dto.PropKeyAuthType] = "jwt"
+	e.Properties[dto.PropKeyAuthUserID] = "alice"
+	e.Properties[dto.PropKeyAuthCredentialID] = clientID
+	e.Properties[dto.PropKeyAuthAuthorized] = "true"
+	_, line := auditLine(t, e)
+	assert.Equal(t, clientID, obj(t, line["auth"])["clientId"])
+
+	ev := newGlobalPropertyEvaluator(map[string]string{"credentialId": "$ctx:auth.credential_id"}, nil)
+	ev.tokenFingerprintKey = []byte("0123456789abcdef0123456789abcdef")
+	assert.Equal(t, clientID, ev.resolve(e)["credentialId"])
+}

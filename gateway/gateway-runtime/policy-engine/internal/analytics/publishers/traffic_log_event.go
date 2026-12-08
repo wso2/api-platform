@@ -208,9 +208,12 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 	if tl.Auth != nil {
 		tl.Auth.TokenID = protectTokenID(tl.Auth.TokenID, l.tokenFingerprintKey)
 		// mtls-auth reports the client certificate's SHA-256 thumbprint as the credential
-		// id, so a 64-hex clientId is a credential fingerprint and is protected exactly
-		// like a token fingerprint. A client id of any other shape passes through.
-		tl.Auth.ClientID = protectTokenID(tl.Auth.ClientID, l.tokenFingerprintKey)
+		// id; only then is the clientId protected like a token fingerprint. Any other
+		// layer's credential id (an OAuth client_id, an application id) is logged as-is,
+		// whatever its shape.
+		if tl.Auth.Type == authTypeMTLS {
+			tl.Auth.ClientID = protectTokenID(tl.Auth.ClientID, l.tokenFingerprintKey)
+		}
 	}
 	tl.Decision = buildDecisionBlock(event.Properties)
 	// Shared, not copied: dto.Error is treated as immutable once prepareAnalyticEvent has
