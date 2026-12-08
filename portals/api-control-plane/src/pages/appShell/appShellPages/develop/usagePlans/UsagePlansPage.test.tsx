@@ -203,7 +203,8 @@ describe('UsagePlansPanel', () => {
       '[role="alert"]',
     ) as HTMLElement;
     expect(within(note).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v1',
+      'subscription-validation v2',
+      'subscription-request-ratelimit v1',
     ]);
   });
 
@@ -225,7 +226,8 @@ describe('UsagePlansPanel', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Gold needs these policies, which this API does not have yet.');
     expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v1',
+      'subscription-validation v2',
+      'subscription-request-ratelimit v1',
     ]);
     expect(dialog).toHaveTextContent('They are added to the API’s global policies. Save and deploy the API for them to take effect.');
     await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
@@ -295,7 +297,8 @@ describe('UsagePlansPanel', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Gold needs these policies, which this API does not have yet.');
     expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v1',
+      'subscription-validation v2',
+      'subscription-request-ratelimit v1',
     ]);
     // Hidden while the dialog is open.
     expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
@@ -354,7 +357,8 @@ describe('UsagePlansPanel', () => {
     expect(JSON.parse(updates.last()?.body ?? '{}')).toMatchObject({
       policies: [
         { name: 'cors', version: 'v1' },
-        { name: 'subscription-validation', params: { subscriptionKeyHeader: 'Subscription-Key' }, version: 'v1' },
+        { name: 'subscription-validation', params: { subscriptionKeyHeader: 'Subscription-Key' }, version: 'v2' },
+        { name: 'subscription-request-ratelimit', version: 'v1' },
       ],
       subscriptionPlans: [{ id: 'gold' }],
     });
@@ -542,7 +546,8 @@ describe('GraphqlUsagePlansPanel', () => {
     await user.click(await boxOf('Gold'));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v1',
+      'subscription-validation v2',
+      'subscription-request-ratelimit v1',
     ]);
   });
 

@@ -267,7 +267,7 @@ describe('conditions by kind of API', () => {
   });
 
   it('needs no policy for a condition the kind never counts', () => {
-    expect(requiredPolicies(plans, 'rest')).toEqual([SUBSCRIPTION_VALIDATION]);
+    expect(requiredPolicies(plans, 'rest')).toEqual(['subscription-validation@v2', 'subscription-request-ratelimit']);
   });
 
   it('leaves out of the unenforced list the conditions the kind never counts', () => {
@@ -340,11 +340,14 @@ describe('a custom condition that names its policy', () => {
       'subscription-validation@v2',
       'subscription-request-ratelimit@v1',
     ]);
-    // A plan with request limits only still gets v1, which enforces them itself.
+    // A plan with request limits only gets v2 too, and the rate-limit policy enforces them.
     const requestsOnly = {
       conditions: [{ id: 'requests', params: {}, type: 'request-count' }],
     } as never;
-    expect(requiredPolicies([requestsOnly], 'rest')).toEqual(['subscription-validation']);
+    expect(requiredPolicies([requestsOnly], 'rest')).toEqual([
+      'subscription-validation@v2',
+      'subscription-request-ratelimit',
+    ]);
   });
 
   it('asks for v2 for unlimited plans, and keeps the version an API already has', () => {
@@ -365,8 +368,11 @@ describe('a custom condition that names its policy', () => {
       'subscription-validation@v2',
       'subscription-request-ratelimit',
     ]);
-    // Request limits alone keep v1, which enforces them itself.
-    expect(requiredPolicies([requestsOnly, requestsOnly], 'rest')).toEqual(['subscription-validation']);
+    // Request limits alone get v2 too: an API with no subscription-validation always gets v2.
+    expect(requiredPolicies([requestsOnly, requestsOnly], 'rest')).toEqual([
+      'subscription-validation@v2',
+      'subscription-request-ratelimit',
+    ]);
     // An API that has v1 keeps it.
     expect(requiredPolicies([unlimited], 'rest', new Set([SUBSCRIPTION_VALIDATION]))).toEqual([
       SUBSCRIPTION_VALIDATION,

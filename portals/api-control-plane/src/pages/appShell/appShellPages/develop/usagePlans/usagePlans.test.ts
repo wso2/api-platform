@@ -88,7 +88,8 @@ describe('usage plans helpers', () => {
 
   it('offers subscription-validation first, and nothing already on every request', () => {
     expect(policiesToAttach([requests as never], 'rest', none)).toEqual([
-      'subscription-validation',
+      'subscription-validation@v2',
+      'subscription-request-ratelimit',
     ]);
     expect(
       policiesToAttach([requests as never], 'rest', {
@@ -116,9 +117,10 @@ describe('usage plans helpers', () => {
     expect(
       policiesToAttach([requests as never], 'rest', none, [], [region as never, requests as never]),
     ).toEqual(['subscription-validation@v2', 'subscription-request-ratelimit']);
-    // Alone, it still gets v1, which enforces request limits itself.
+    // Alone, it gets v2 too: an API with no subscription-validation always gets v2.
     expect(policiesToAttach([requests as never], 'rest', none, [], [requests as never])).toEqual([
-      'subscription-validation',
+      'subscription-validation@v2',
+      'subscription-request-ratelimit',
     ]);
   });
 

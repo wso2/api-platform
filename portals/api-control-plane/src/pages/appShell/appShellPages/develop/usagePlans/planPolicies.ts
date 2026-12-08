@@ -194,13 +194,11 @@ const isValidation = (key: string) => parsePolicyKey(key).name === SUBSCRIPTION_
  * the policy of each condition the plans hold, once each. A condition no policy enforces needs none,
  * and neither does one this kind of API never counts.
  *
- * Which subscription-validation: the one the API has (`attached`). An API with none gets v2 when
- * any plan holds no condition a policy enforces (an unlimited plan): v2 is all it needs, and v1 is
- * not for unlimited plans. It gets v1 when every plan has request limits and request-count is the
- * only such condition, since v1 enforces it itself. Plans that need
- * another policy that reads their conditions (a custom condition's policy, or a rate-limit policy),
- * which only v2 records, get `subscription-validation@v2`, and request-count is then enforced by
- * subscription-request-ratelimit too.
+ * Which subscription-validation: the one the API has (`attached`), so an API that has v1 keeps it
+ * (moving it to v2 is a migration the docs describe). An API with none always gets
+ * `subscription-validation@v2`, which records the plan's conditions for the policies after it: an
+ * unlimited plan needs nothing more, request-count is enforced by subscription-request-ratelimit, and
+ * every other condition by its own policy.
  */
 export const requiredPolicies = (
   plans: readonly Pick<SubscriptionPlan, 'conditions'>[],
@@ -229,23 +227,8 @@ export const requiredPolicies = (
     }
     return [...byIdentity.values()];
   };
-  const asIs = collect(attached, SUBSCRIPTION_VALIDATION);
   const hasValidation = [...(attached ?? [])].some(isValidation);
-  if (hasValidation) return asIs;
-  const enforcesConditions = plans.some((plan) =>
-    (plan.conditions ?? []).some(
-      (condition) => appliesTo(condition, kind) && enforcerOf(condition, attached) !== null,
-    ),
-  );
-  // An unlimited plan (no condition a policy enforces on this API) needs v2, also next to plans with
-  // request limits, which v2 leaves to subscription-request-ratelimit.
-  const hasUnlimited = plans.some(
-    (plan) =>
-      !(plan.conditions ?? []).some(
-        (condition) => appliesTo(condition, kind) && enforcerOf(condition, attached) !== null,
-      ),
-  );
-  if (enforcesConditions && !hasUnlimited && !asIs.some((key) => !isValidation(key))) return asIs;
+  if (hasValidation) return collect(attached, SUBSCRIPTION_VALIDATION);
   return collect(new Set([...(attached ?? []), VALIDATION_V2]), VALIDATION_V2);
 };
 
