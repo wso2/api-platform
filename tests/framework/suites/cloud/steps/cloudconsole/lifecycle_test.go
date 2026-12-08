@@ -482,6 +482,37 @@ func TestSendUntilStatusPollsUntilExpectedStatus(t *testing.T) {
 	require.Equal(t, `{"id":1}`, response.Text())
 }
 
+func TestCountedRequestIsNeverRepeatedAfterALostAnswer(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusNotFound)
+		case 2:
+			// The gateway took the request, and its answer is lost on the way back.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	steps := &Steps{funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0),
+		dataPlaneURLResolver: func(_ context.Context, target string) (string, error) { return target, nil }}
+
+	err := steps.sendCountedRequestUntilStatus(ctx, httpx.Request{Method: http.MethodPost, URL: server.URL}, http.StatusOK)
+	require.ErrorContains(t, err, "may have counted it")
+	require.Equal(t, int32(2), calls.Load(), "the request whose answer was lost is not sent again")
+
+	calls.Store(0)
+	require.NoError(t, steps.sendCountedRequestUntilStatus(ctx, httpx.Request{Method: http.MethodPost, URL: server.URL + "/ok"}, http.StatusNotFound),
+		"a status the request reaches is waited for as usual")
+	require.ErrorContains(t, steps.sendCountedRequestUntilStatus(ctx, httpx.Request{Method: http.MethodPost, URL: server.URL}, 42), "invalid HTTP status")
+}
+
 func TestSendUntilStatusRejectsUnapprovedDestination(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -10828,6 +10859,8 @@ func TestExchangeServiceAccountCredentialsSendsTheFormAndRedactsTheToken(t *test
 	require.NoError(t, err)
 	require.NotContains(t, string(published.Body), "eyJ.token.sig")
 	require.ErrorContains(t, steps.assertNoAccessToken(ctx), "carries an access token")
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: []byte(`{"Access_Token":"x"}`)}))
+	require.ErrorContains(t, steps.assertNoAccessToken(ctx), "carries an access token", "whatever the key's case")
 
 	for name, table := range map[string]*godog.Table{
 		"a key named twice":  valuesTable(t, []string{"scope", "a"}, []string{"scope", "b"}),
@@ -10903,6 +10936,8 @@ func TestRedactAccessToken(t *testing.T) {
 	require.Equal(t, redactedValue, string(redactAccessToken(&httpx.Response{Body: []byte(`upstream unavailable`)}).Body))
 	escaped := redactAccessToken(&httpx.Response{Body: []byte(`{"acc\u0065ss_token":"secret-token","expires_in":900}`)})
 	require.NotContains(t, string(escaped.Body), "secret-token", "an escaped spelling of the key is the same key")
+	upper := redactAccessToken(&httpx.Response{Body: []byte(`{"ACCESS_TOKEN":"secret-token","expires_in":900}`)})
+	require.NotContains(t, string(upper.Body), "secret-token", "a differently cased key is the same key to the decoder")
 	require.JSONEq(t, `{"access_token":"[redacted]","expires_in":900}`, string(escaped.Body))
 }
 
@@ -11051,9 +11086,16 @@ func TestPlanReadsListsAndUpdates(t *testing.T) {
 	platform.page = `{"list":[{"id":"` + a + `","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":10}]},{"id":"` + b + `","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"HOUR","limitCount":100}]}],"pagination":{"total":3}}`
 	require.NoError(t, steps.listPlans(ctx, 2))
 	require.Equal(t, url.Values{"query": {optionalValue(ctx, keyPlanWord)}, "limit": {"2"}}, platform.query)
-	require.NoError(t, steps.assertPlanPage(ctx, 2, 3))
-	require.Error(t, steps.assertPlanPage(ctx, 3, 3))
-	require.Error(t, steps.assertPlanPage(ctx, 2, 2))
+	require.NoError(t, steps.assertPlanPage(ctx, 2, 3, "A, B"))
+	require.Error(t, steps.assertPlanPage(ctx, 3, 3, "A, B"))
+	require.Error(t, steps.assertPlanPage(ctx, 2, 2, "A, B"))
+	require.ErrorContains(t, steps.assertPlanPage(ctx, 2, 3, "A"), "not one of the scenario's plans", "an unrelated plan on the page fails")
+	require.ErrorContains(t, steps.assertPlanPage(ctx, 2, 3, "A, Z"), `no synthetic subscription plan "Z"`)
+	platform.page = `{"list":[{"id":"` + a + `"},{"id":"` + a + `"}],"pagination":{"total":2}}`
+	require.NoError(t, steps.listPlans(ctx, 2))
+	require.ErrorContains(t, steps.assertPlanPage(ctx, 2, 2, "A, B"), "listed twice", "a repeated plan cannot stand in for a missing one")
+	platform.page = `{"list":[{"id":"` + a + `","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":10}]},{"id":"` + b + `","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"HOUR","limitCount":100}]}],"pagination":{"total":3}}`
+	require.NoError(t, steps.listPlans(ctx, 2))
 	require.NoError(t, steps.assertListedPlanLimit(ctx, "A", 10, "MINUTE"))
 	require.NoError(t, steps.assertListedPlanLimit(ctx, "B", 100, "HOUR"))
 	require.Error(t, steps.assertListedPlanLimit(ctx, "A", 10, "HOUR"))
@@ -11065,7 +11107,7 @@ func TestPlanReadsListsAndUpdates(t *testing.T) {
 	platform.page = `{"list":[],"pagination":{}}`
 	require.NoError(t, steps.listPlans(ctx, 100))
 	require.ErrorContains(t, steps.assertListedPlanLimit(ctx, "A", 10, "MINUTE"), "does not list")
-	require.Error(t, steps.assertPlanPage(ctx, 0, 0), "a page without a total")
+	require.Error(t, steps.assertPlanPage(ctx, 0, 0, "A"), "a page without a total")
 
 	require.NoError(t, steps.updatePlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"}, []string{"pricing", `{"pricingType":"FLAT_RATE"}`})))
 	require.Equal(t, "PUT /subscription-plans/"+a, platform.sent[len(platform.sent)-1])
@@ -11305,6 +11347,30 @@ func TestSendUntilHeaderRemovalWaitsForASuccessfulAnswer(t *testing.T) {
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
 }
 
+func TestSendUntilHeaderRemovalWaitsForTheHeaderToBeGoneNotEmpty(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) <= 2 {
+			w.Header()["X-Policy-Applied"] = []string{""}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	short, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	require.NoError(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Policy-Applied", ""))
+	require.GreaterOrEqual(t, calls.Load(), int32(3), "a 200 with the header present but empty does not end the wait")
+}
+
+func TestSendOnceWithHeadersRefusesNamesThatDifferOnlyByCase(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	err := steps.sendOnceWithHeaders(ctx, http.MethodGet, "https://example.test/x", valuesTable(t,
+		[]string{"Origin", "https://a.example"}, []string{"origin", "https://b.example"}))
+	require.ErrorContains(t, err, "differ only by case")
+}
+
 func TestSendOnceWithHeadersSendsEveryHeader(t *testing.T) {
 	var got http.Header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -11474,6 +11540,12 @@ func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
 	require.Equal(t, 4750*time.Millisecond, floor)
 	require.Equal(t, 8*time.Second, ceiling)
 	require.Less(t, ceiling, 10*time.Second, "an answer after twice the timeout does not count")
+	for _, seconds := range []int{1, 2, 3} {
+		_, ceiling := timeoutWindow(seconds)
+		require.Less(t, ceiling, 2*time.Duration(seconds)*time.Second, "a short timeout that doubled does not count either: %ds", seconds)
+	}
+	_, ceiling = timeoutWindow(2)
+	require.Equal(t, 3800*time.Millisecond, ceiling)
 }
 
 func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {

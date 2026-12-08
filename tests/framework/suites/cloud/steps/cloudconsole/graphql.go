@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -81,6 +83,8 @@ func (s *Steps) registerGraphQLSteps(sc stepRegistrar) {
 	sc.Step(`^I submit a synthetic GraphQL API creation request with:$`, s.submitGraphQLAPI)
 	sc.Step(`^I update the synthetic GraphQL API with:$`, s.updateGraphQLAPI)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+)$`, s.sendGraphQLRequest)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+), never repeating a request whose answer was lost$`,
+		s.sendCountedGraphQLRequest)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API$`, s.sendGraphQLOnce)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API with header "([^"]*)" set to the (API key|other API key) until status (\d+)$`,
 		s.sendGraphQLRequestWithAPIKey)
@@ -284,6 +288,17 @@ func (s *Steps) updateGraphQLAPI(ctx context.Context, table *godog.Table) error 
 
 func (s *Steps) sendGraphQLRequest(ctx context.Context, request string, want int) error {
 	return s.sendGraphQL(ctx, request, nil, want)
+}
+
+// sendCountedGraphQLRequest waits for a GraphQL API under a rate limit to answer, without repeating
+// a request whose answer was lost, so the requests the gateway counts start with the one that
+// answers.
+func (s *Steps) sendCountedGraphQLRequest(ctx context.Context, request string, want int) error {
+	call, err := s.graphQLCall(ctx, request, nil)
+	if err != nil {
+		return err
+	}
+	return s.sendCountedRequestUntilStatus(ctx, call, want)
 }
 
 // graphQLKeySlots names the scenario keys that hold an API key's value and id: the first key
