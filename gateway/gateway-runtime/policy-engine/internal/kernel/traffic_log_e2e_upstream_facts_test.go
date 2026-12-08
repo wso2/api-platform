@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -117,4 +119,102 @@ func TestTrafficLogE2E_MTLSAuthenticatedDenial(t *testing.T) {
 	assert.NotContains(t, auth, "claims", "certificate properties are not default audit claims")
 	assert.NotContains(t, fmt.Sprint(line), "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 	assert.Equal(t, "opa-policy", objOf(t, objOf(t, line["decision"])["deniedBy"])["policy"])
+}
+
+// An agent caller authenticated with an API key issued for the Agent, then refused for a
+// missing operation scope. The collector is pinned in every Agent fault chain, so its
+// OnFault telemetry is folded onto the rejection (foldFaultTelemetry); the engine's own
+// attribution still decides the decision block, and the A2A dimensions attribute the
+// failure to the policy layer.
+func TestTrafficLogE2E_AgentAPIKeyCallerDeniedForScope(t *testing.T) {
+	keyHash := "524b2519787bffeb1942018be9403b48b7e32b9bc7a93f0c8050176af8c1e43c"
+	sc := &policy.SharedContext{
+		APIKind: policy.APIKindAgent, APIName: "trip-planner", APIId: "agent-7", ResolvedOperation: "SendMessage",
+		AuthContext: &policy.AuthContext{
+			Authenticated: true, AuthType: "apikey", TokenId: keyHash,
+			Properties: map[string]string{"ApplicationID": "app-1"},
+		},
+	}
+	ec := shortCircuitCtx(sc)
+	rejection := deny(403, map[string]any{
+		// What the collector's OnFault contributes on this path.
+		"x-wso2-fault-status":       403,
+		"x-wso2-fault-policy":       "api-key-auth",
+		"x-wso2-fault-policy-phase": "request_headers",
+		"x-wso2-fault-source":       "gateway",
+		"x-wso2-fault-type":         "authorization",
+		"x-wso2-fault-code":         "900910",
+	})
+	result := &executor.RequestHeaderExecutionResult{
+		ShortCircuited: true,
+		Results: []executor.RequestHeaderPolicyResult{
+			{PolicyName: "api-key-auth", PolicyVersion: "v1.2.0", Action: rejection},
+		},
+		FinalAction: rejection,
+	}
+	resp, err := TranslateRequestHeaderActions(result, nil, ec)
+	require.NoError(t, err)
+
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_POST, "/agent", 403))
+
+	assert.Equal(t, "Agent", objOf(t, line["api"])["kind"])
+	a2a := objOf(t, line["a2a"])
+	assert.Equal(t, analytics.A2ARequestTypeOperation, a2a["requestType"])
+	assert.Equal(t, "SendMessage", a2a["operation"])
+	assert.Equal(t, analytics.A2AOutcomeFailure, a2a["outcome"])
+	assert.Equal(t, analytics.A2AFailureOriginPolicy, a2a["failureOrigin"])
+
+	auth := objOf(t, line["auth"])
+	assert.Equal(t, "apikey", auth["type"])
+	assert.Equal(t, true, auth["authenticated"])
+	assert.NotContains(t, auth, "tokenId", "no fingerprint key in the pipeline: the key hash is dropped")
+	assert.NotContains(t, fmt.Sprint(line), keyHash)
+
+	assert.Equal(t, map[string]interface{}{
+		"terminalReason": constants.TerminalReasonPolicyDenied,
+		"deniedBy":       map[string]interface{}{"policy": "api-key-auth", "version": "v1.2.0", "phase": "request_headers"},
+	}, objOf(t, line["decision"]))
+	assert.Equal(t, "api-key-auth", objOf(t, line["error"])["policy"])
+}
+
+// A response-phase ImmediateResponse on an Agent invocation is now attributed by the
+// kernel, so the A2A dimensions name the policy rather than the agent.
+func TestTrafficLogE2E_AgentResponsePhaseDenialIsPolicyFailure(t *testing.T) {
+	sc := &policy.SharedContext{APIKind: policy.APIKindAgent, APIName: "trip-planner", APIId: "agent-7", ResolvedOperation: "SendMessage"}
+	ec := shortCircuitCtx(sc)
+	result := &executor.ResponseExecutionResult{
+		ShortCircuited: true,
+		Results:        []executor.ResponsePolicyResult{{PolicyName: "pii-guardrail", PolicyVersion: "v1.0.0", Action: deny(446, nil)}},
+		FinalAction:    deny(446, nil),
+	}
+	_, _, _, _, imm, err := translateResponseActionsCore(result, ec)
+	require.NoError(t, err)
+
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, imm), corev3.RequestMethod_POST, "/agent", 446))
+
+	a2a := objOf(t, line["a2a"])
+	assert.Equal(t, analytics.A2AOutcomeFailure, a2a["outcome"])
+	assert.Equal(t, analytics.A2AFailureOriginPolicy, a2a["failureOrigin"])
+	assert.Equal(t, "response_body", objOf(t, objOf(t, line["decision"])["deniedBy"])["phase"])
+}
+
+// A managed Agent Card answered by the gateway's own policy is not a denial: a2a reports
+// a card fetch, decision says policy_answered, and no deniedBy is emitted.
+func TestTrafficLogE2E_AgentCardAnsweredByPolicy(t *testing.T) {
+	sc := &policy.SharedContext{APIKind: policy.APIKindAgent, APIName: "trip-planner", APIId: "agent-7"}
+	ec := shortCircuitCtx(sc)
+	answer := deny(200, nil)
+	result := &executor.RequestHeaderExecutionResult{
+		ShortCircuited: true,
+		Results:        []executor.RequestHeaderPolicyResult{{PolicyName: "a2a-card", PolicyVersion: "v1.0.0", Action: answer}},
+		FinalAction:    answer,
+	}
+	resp, err := TranslateRequestHeaderActions(result, nil, ec)
+	require.NoError(t, err)
+
+	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_GET, "/.well-known/agent-card.json", 200))
+
+	assert.Equal(t, analytics.A2ARequestTypeAgentCard, objOf(t, line["a2a"])["requestType"])
+	assert.Equal(t, map[string]interface{}{"terminalReason": constants.TerminalReasonPolicyAnswered}, objOf(t, line["decision"]))
+	assert.NotContains(t, line, "auth")
 }

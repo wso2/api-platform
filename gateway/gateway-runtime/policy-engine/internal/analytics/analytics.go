@@ -1131,9 +1131,10 @@ func isA2APreChainRefusal(terminalReason string) bool {
 //  5. A success status whose body was *not* read: undetermined, unless the transport
 //     itself makes the status authoritative. See a2aSuccessStatusOutcome.
 //
-// Known gap: a response-phase policy denial is not covered by rule 1 — only
-// request-phase short-circuits stamp the terminal reason — so it lands in rule 2 or 3
-// and is attributed to the upstream the request did reach.
+// Known gap: a response-phase policy that rejects by overriding the status (rather than
+// returning an ImmediateResponse, which the kernel attributes like a request-phase
+// short-circuit) is not covered by rule 1 — no terminal reason is stamped for it — so it
+// lands in rule 2 or 3 and is attributed to the upstream the request did reach.
 func a2aOutcome(a2a *dto.A2AAnalytics, terminalReason string, statusCode int, upstreamContacted bool) (string, string) {
 	switch terminalReason {
 	case constants.TerminalReasonPolicyDenied:
