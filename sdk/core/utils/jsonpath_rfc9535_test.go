@@ -49,6 +49,7 @@ var compatBodies = []string{
 	`{"foo-bar":"hyphen","0":"digit","@type":"at","messages[*]":{"content":"literal-bracket-key"},"":"empty","x-provider":{"prompt":"p"}}`,
 	`{"model":"m","messages":[],"tools":[]}`,
 	`{"messages":"not-an-array","tools":5,"choices":null}`,
+	`{"a[*]":[],"a":[1]}`,
 }
 
 // Paths policies and provider templates use today, including the forms that are
@@ -59,7 +60,7 @@ var compatPaths = []string{
 	"$.messages.*.content", "$.messages.*", "$.output.*.content.*.text", "$.choices[0].message.content",
 	"$.choices[0].delta.content", "$.usage.total_tokens", "$.usageMetadata.totalTokenCount", "$.params.arguments.query",
 	"$.id", "$.method", "$.foo-bar", "$.0", "$.@type", "$.x-provider.prompt", "$.missing", "$.missing.path",
-	"$.model.", "$.tools.*.function.name",
+	"$.model.", "$.tools.*.function.name", "$.a[*]",
 }
 
 func decodeBody(t testing.TB, body string) map[string]interface{} {
@@ -233,8 +234,10 @@ func assertCompatible(t *testing.T, data map[string]interface{}, path string) {
 		}
 		return
 	}
-	if !readableByHandWrittenParser(path) && isEmptyList(want) {
-		return // the hand-written parser found nothing here; RFC 9535 answers instead
+	// A ".*" that matched nothing returns a nil list: the hand-written parser
+	// found nothing, so RFC 9535 answers instead. A key it resolved to [] stays.
+	if list, isList := want.([]interface{}); !readableByHandWrittenParser(path) && isList && list == nil {
+		return
 	}
 	// ".*" over an object follows Go's random map order in both functions.
 	if gotErr != nil || !(reflect.DeepEqual(want, got) || (hasLegacyWildcard(path) && canonical(want) == canonical(got))) {

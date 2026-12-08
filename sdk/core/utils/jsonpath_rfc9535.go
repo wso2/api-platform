@@ -42,9 +42,10 @@ func ExtractValueFromJsonpathRFC9535(data map[string]interface{}, path string) (
 		return value, legacyErr
 	}
 	// Only a body with a key literally named like "messages[*]" gets here with
-	// a result; keep returning what the hand-written parser found for it.
+	// a result; keep returning what the hand-written parser found for it, even
+	// an empty array. Only a legacy ".*" that matched nothing resolved no value.
 	if legacyErr == nil {
-		if list, isList := value.([]interface{}); !isList || len(list) > 0 {
+		if list, isList := value.([]interface{}); !isList || len(list) > 0 || !hasLegacyWildcard(path) {
 			return value, nil
 		}
 	}
