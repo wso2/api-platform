@@ -218,3 +218,28 @@ func TestTrafficLogE2E_AgentCardAnsweredByPolicy(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"terminalReason": constants.TerminalReasonPolicyAnswered}, objOf(t, line["decision"]))
 	assert.NotContains(t, line, "auth")
 }
+
+// A GraphQL request through the whole pipeline, as the analytics system policy emits it:
+// nothing panics, auth is reported, and the graphql block names the operation only.
+func TestTrafficLogE2E_GraphQLOperation(t *testing.T) {
+	data, err := structpb.NewStruct(map[string]interface{}{
+		"x-wso2-api-kind":             "GraphQLApi",
+		"graphql_request_properties":  `{"operationName":"GetBooks","operationType":"query","requestType":"operation","transport":"http","variableNames":["author"],"isBatched":false}`,
+		"graphql_response_properties": `{"isError":false}`,
+		"x-wso2-user-id":              "alice",
+		"x-wso2-auth-type":            "jwt",
+		"x-wso2-auth-authorized":      "true",
+	})
+	require.NoError(t, err)
+	built, err := buildAnalyticsStruct(data.AsMap(), nil)
+	require.NoError(t, err)
+
+	line := publishThroughPipeline(t, alsEntry(built, corev3.RequestMethod_POST, "/graphql", 200))
+
+	assert.Equal(t, "GraphQLApi", objOf(t, line["api"])["kind"])
+	assert.Equal(t, map[string]interface{}{
+		"operationName": "GetBooks", "operationType": "query", "requestType": "operation", "isError": false,
+	}, objOf(t, line["graphql"]))
+	assert.Equal(t, "alice", objOf(t, line["auth"])["subject"])
+	assert.NotContains(t, line, "decision")
+}

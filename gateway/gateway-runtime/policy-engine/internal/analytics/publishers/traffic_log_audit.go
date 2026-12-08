@@ -36,6 +36,9 @@ const (
 	aiMetadataProperty   = "aiMetadata"
 	aiTokenUsageProperty = "aiTokenUsage"
 	mcpAnalyticsProperty = "mcpAnalytics"
+	// graphqlAnalyticsProperty is where prepareAnalyticEvent puts the collector's GraphQL
+	// request/response properties for a GraphQLApi request.
+	graphqlAnalyticsProperty = "graphqlAnalytics"
 )
 
 // TrafficLogGateway identifies the emitting gateway, from [traffic_logging] config.
@@ -112,6 +115,21 @@ type TrafficLogMCP struct {
 	ErrorCode  any    `json:"errorCode,omitempty"`
 	ResultType string `json:"resultType,omitempty"`
 	ServerInfo any    `json:"serverInfo,omitempty"`
+}
+
+// TrafficLogGraphQL identifies the GraphQL operation of a GraphQLApi request. Only
+// structural identifiers: never the query document, variable values or variable names.
+type TrafficLogGraphQL struct {
+	// OperationName is the client-supplied operation name, emitted only when it is a
+	// GraphQL Name (/[_A-Za-z][_0-9A-Za-z]*/), so free text cannot ride in it.
+	OperationName string `json:"operationName,omitempty"`
+	// OperationType is query, mutation or subscription, derived from the document.
+	OperationType string `json:"operationType,omitempty"`
+	// RequestType separates schema introspection from operation invocations.
+	RequestType string `json:"requestType,omitempty"`
+	IsBatched   *bool  `json:"isBatched,omitempty"`
+	// IsError reports a GraphQL-level error in the response (delivered inside a 200).
+	IsError *bool `json:"isError,omitempty"`
 }
 
 // TrafficLogGuardrail records a guardrail intervention.
@@ -490,4 +508,58 @@ func reconcileFaultAttribution(tl *TrafficLogEvent, e *dto.Error) {
 		}
 		tl.Decision.DeniedBy = deniedBy
 	}
+}
+
+// isGraphQLName reports whether s is a GraphQL Name: [_A-Za-z][_0-9A-Za-z]*.
+func isGraphQLName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// graphqlOperationTypes and graphqlRequestTypes are the closed sets the collector emits;
+// anything else is not carried.
+var (
+	graphqlOperationTypes = map[string]bool{"query": true, "mutation": true, "subscription": true}
+	graphqlRequestTypes   = map[string]bool{"introspection": true, "operation": true}
+)
+
+// buildGraphQLBlock maps the collector's graphqlAnalytics property onto the graphql block,
+// keeping only identifiers. Nil when none is present. The raw-string fallbacks
+// prepareAnalyticEvent keeps for properties that did not parse are never carried.
+func buildGraphQLBlock(props map[string]interface{}) *TrafficLogGraphQL {
+	m, ok := props[graphqlAnalyticsProperty].(map[string]interface{})
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	str := func(key string) string { s, _ := m[key].(string); return s }
+	g := &TrafficLogGraphQL{}
+	if name := str("operationName"); isGraphQLName(name) {
+		g.OperationName = name
+	}
+	if t := strings.ToLower(str("operationType")); graphqlOperationTypes[t] {
+		g.OperationType = t
+	}
+	if t := str("requestType"); graphqlRequestTypes[t] {
+		g.RequestType = t
+	}
+	if b, ok := m["isBatched"].(bool); ok && b {
+		g.IsBatched = &b
+	}
+	if b, ok := m["isError"].(bool); ok {
+		g.IsError = &b
+	}
+	if *g == (TrafficLogGraphQL{}) {
+		return nil
+	}
+	return g
 }

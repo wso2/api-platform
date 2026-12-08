@@ -1220,7 +1220,7 @@ response_body = false
 # request_*/response_* toggle left at its false default, still logs no headers
 # or bodies at all.
 # Excluding an audit field (eventId, seq, gateway, auth, decision, guardrail, ai,
-# mcp, a2a, error, errorType), or a path inside one, is honoured, but the policy
+# mcp, a2a, graphql, error, errorType), or a path inside one, is honoured, but the policy
 # engine logs a WARN at startup naming those entries: the audit trail is degraded.
 exclude_fields = []
 # exclude_fields = ["requestBody", "responseBody"]
@@ -1276,6 +1276,9 @@ exclude_fields = []
 #   mcp        JSON-RPC method, id, capability, name, resourceUri, sessionId,
 #              clientInfo, isError, errorCode, resultType, serverInfo
 #   a2a        the A2A dimensions of an Agent request
+#   graphql    a GraphQLApi request's operationName (only when it is a valid
+#              GraphQL name), operationType, requestType, isBatched, isError;
+#              never the query, variable names or variable values
 gateway_id = ""
 organization = ""
 environment = ""
