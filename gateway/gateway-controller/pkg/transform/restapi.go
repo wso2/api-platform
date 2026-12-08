@@ -200,6 +200,43 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	}
 
 	// Build routes and policy chains for each operation
+	// Maps a failover target's provider alias to the cluster serving it.
+	//
+	// Only the control plane can do this: cluster names are derived from the upstream
+	// definition name (or the main upstream's host), never from the alias a policy author
+	// writes. That is why the generated priority groups carry the clusters and the policy
+	// reorders them by group name alone.
+	//
+	// An alias naming no definition resolves to "" and that target is dropped from the
+	// chain — a silent no-op, never a deployment rejection (FR-006a).
+	// Built once per API: the policy needs it on every failover-bearing chain.
+	//
+	// The empty alias resolves to an API-SCOPED TWIN of the main upstream, never to the main
+	// cluster itself — RegisterMainFailoverCluster carries the reasoning. Both this map and
+	// resolveFailoverCluster below read the one key, so the cluster an attempt is ROUTED to and
+	// the cluster its per-attempt chain is KEYED on can never disagree.
+	mainFailoverCluster := mainUpstream.ClusterKey
+	if len(perAttemptPolicies(apiData.Policies, &apiData.Operations)) > 0 {
+		mainFailoverCluster = RegisterMainFailoverCluster(rdc, cfg.Kind, cfg.UUID, mainUpstream.ClusterKey)
+	}
+	failoverProviderClusters := BuildProviderClusterMap(
+		mainFailoverCluster, apiData.UpstreamDefinitions, cfg.Kind, cfg.UUID)
+	// Carried on the RDC so later stages — the LLM layer's per-upstream chains, the xDS
+	// snapshot — use the same mapping rather than each re-deriving it from cluster names.
+	rdc.ProviderClusters = failoverProviderClusters
+
+	// Reads FailoverProviderResolvable rather than restating it, so the chain this builds and
+	// the warning ResolveFailoverWarnings reports can never disagree about what resolved.
+	resolveFailoverCluster := func(provider string) string {
+		if !FailoverProviderResolvable(apiData.UpstreamDefinitions, provider) {
+			return ""
+		}
+		if provider == "" {
+			return mainFailoverCluster
+		}
+		return "upstream_" + cfg.Kind + "_" + cfg.UUID + "_" + SanitizeUpstreamDefinitionName(provider)
+	}
+
 	for i, op := range apiData.Operations {
 		// Operation-level resilience overrides API-level (per field); nil leaves the
 		// global route timeout default in effect.
@@ -213,6 +250,11 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 		if hasSandbox {
 			vhosts = append(vhosts, effectiveSandboxVHost)
 		}
+
+		// Where model-failover was written decides which operations it covers, not whether it
+		// works — see ResolveFailoverAttachment. An API-level attachment governs every
+		// operation that does not write its own; an operation that does, overrides it whole.
+		failoverAttachment := ResolveFailoverAttachment(apiData.Policies, op.Policies)
 
 		// Resolve the effective matching criteria (simple top-level form or the richer match
 		// block) once per operation. Header matchers and their discriminator are vhost-
@@ -248,6 +290,7 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 					DefaultCluster:   defaultCluster,
 					Default:          &routeMainInfo,
 				},
+				Failover: buildFailoverConfig(failoverAttachment.Policies, resolveFailoverCluster),
 			}
 			rdc.Routes[routeKey] = rdcRoute
 
@@ -262,9 +305,42 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			}
 
 			// Build policy chain: API-level + operation-level + system policies
-			chain := t.buildPolicyChain(apiPolicies, op.Policies)
+			effectiveAPIPolicies := apiPolicies
+			if failoverAttachment.Overridden {
+				// Both levels attached model-failover. The route carries ONE failover
+				// configuration, so two instances cannot both be right: they would hold
+				// different targets, resolve different chains, and grade the same response
+				// twice. Drop the API-level one and say so — silently discarding an entry an
+				// author wrote is worse than silently moving one, which is why this logs even
+				// though moveFailoverLast's move is the more visible rearrangement.
+				var dropped bool
+				effectiveAPIPolicies, dropped = dropFailoverInstances(apiPolicies,
+					func(p policyenginev1.PolicyInstance) string { return p.Name })
+				if dropped {
+					slog.Info("API-level model-failover discarded for this operation; its own "+
+						"attachment overrides it. A route carries one failover configuration, "+
+						"so the two cannot be merged",
+						slog.String("route", routeKey))
+				}
+			}
+			chain := t.buildPolicyChain(effectiveAPIPolicies, op.Policies)
 			injected := utils.InjectSystemPolicies(chain, t.systemConfig, systemPolicyProps)
 			routeChain := sdkChainToModel(injected)
+			// Hand the failover policy the provider-to-cluster map, so it can publish complete
+			// priority groups and reach a (provider, model) the control plane never enumerated
+			// — a wildcard member, or a target a routing policy alone knows about.
+			InjectProviderClusters(routeChain, failoverProviderClusters)
+			// model-failover runs LAST on the request path, wherever the author wrote it —
+			// see moveFailoverLast for why the control plane decides this rather than the
+			// author. Logged when it actually moved, so a deliberate arrangement is not
+			// silently rearranged.
+			if moved, changed := moveFailoverLast(rdcRoute.Failover, routeChain.Policies); changed {
+				routeChain.Policies = moved
+				slog.Info("model-failover moved to the end of the request chain; it consumes "+
+					"routing decisions published by earlier policies, so its position is set "+
+					"by the control plane rather than by chain order",
+					slog.String("route", routeKey))
+			}
 			// Fault policies: this operation's entries then the API's, which is the order
 			// they execute in, and then the fault-path system policies LAST.
 			//
@@ -280,7 +356,14 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			// body its client can parse, and now also gets its failure recorded.
 			routeChain.FaultPolicies = appendFaultSystemPolicies(
 				mergeFaultPolicies(
-					t.collectFaultPolicies(op.FaultPolicies, policyv1alpha.LevelRoute),
+					// model-failover first, so the exhaustion error is a default the
+					// operator's own entries can still reshape — see
+					// prependFailoverFaultEntry for why it is attached automatically.
+					prependFailoverFaultEntry(
+						rdcRoute.Failover,
+						routeChain.Policies,
+						t.collectFaultPolicies(op.FaultPolicies, policyv1alpha.LevelRoute),
+					),
 					apiFaultPolicies,
 				),
 				faultSystemPolicies,
@@ -289,6 +372,61 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			// chain under a resolver-generated key, and fault policies have to land on
 			// the same chain the engine will look up.
 			rdc.PolicyChains[chainKey] = routeChain
+		}
+	}
+
+	// Per-attempt chains for EVERY kind that resolves model targets, not only LlmProxy.
+	//
+	// FR-030a: "There MUST NOT be a hard-coded kind allowlist; applicability is decided by
+	// whether targets resolve." Compiling these only inside the LLM transformer's type switch
+	// on LLMProxyConfiguration was exactly such an allowlist, reached through the back door —
+	// the policy attached and deployed on any kind, published its ranking, and raised the
+	// retry budget, while the half that acts per attempt was silently absent.
+	//
+	// What that cost: the per-attempt chain is the ONLY thing that can rewrite a request
+	// between attempts, because downstream filters run once and Envoy re-invokes only the
+	// upstream ones. Without it the attempt-indexed model list is published and nothing reads
+	// it, so every attempt carries the model the client sent — and grading, which attributes
+	// by POSITION, charges member N for a retry that re-ran member 1's model. Measured on an
+	// LlmProvider before this existed: x-envoy-attempt-count 2, and attempt 2 arrived with the
+	// chain's FIRST model (TestIntegrationSuite, "A two-model chain attached to the provider
+	// itself substitutes each attempt's model").
+	//
+	// An LlmProxy REPLACES this map wholesale in the LLM transformer, which runs after this
+	// one and builds the richer per-provider form carrying each provider's transformer and
+	// credential. This is the floor, not a competitor to it.
+	//
+	// Built from the RESOLVED failover targets, mirroring xds.failoverTargetClusters, so the
+	// two can never disagree about which clusters participate. That matters for cost as well
+	// as correctness: the xDS translator attaches the upstream filter from exactly this list
+	// already, so a cluster reachable as an attempt is paying for the ext_proc round trip
+	// whether or not a chain exists — this adds policies to a call that is already happening,
+	// never a new one (FR-043).
+	//
+	// Nothing else belongs in these chains on a non-proxy kind: an UpstreamDefinition carries
+	// no auth field, so there is no per-attempt credential to place, and a single API kind
+	// means a single vendor, so there is nothing to translate.
+	if perAttempt := perAttemptPolicies(apiData.Policies, &apiData.Operations); len(perAttempt) > 0 {
+		for _, route := range rdc.Routes {
+			if route == nil || route.Failover == nil || route.Failover.Inert() {
+				continue
+			}
+			for _, target := range route.Failover.Targets {
+				// An unresolved target gets no priority group, so no attempt can reach it
+				// and a chain for it could never run (FR-006a).
+				if target.Cluster == "" {
+					continue
+				}
+				if _, exists := rdc.UpstreamPolicyChains[target.Cluster]; exists {
+					continue
+				}
+				if rdc.UpstreamPolicyChains == nil {
+					rdc.UpstreamPolicyChains = map[string]*models.PolicyChain{}
+				}
+				rdc.UpstreamPolicyChains[target.Cluster] = &models.PolicyChain{
+					Policies: append([]models.Policy(nil), perAttempt...),
+				}
+			}
 		}
 	}
 

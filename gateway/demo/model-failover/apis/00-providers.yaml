@@ -1,0 +1,31 @@
+# The two providers every scenario draws from.
+#
+# Both point at a mock whose health is controllable at runtime, so a scenario can
+# fail one, watch the chain move on, and bring it back without redeploying.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProvider
+metadata:
+  name: demo-openai
+spec:
+  displayName: Demo OpenAI
+  version: v1.0
+  template: openai
+  context: /demo-openai-ctx
+  upstream:
+    url: http://openai-primary:9080/v1
+  accessControl:
+    mode: allow_all
+---
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProvider
+metadata:
+  name: demo-anthropic
+spec:
+  displayName: Demo Anthropic
+  version: v1.0
+  template: openai
+  context: /demo-anthropic-ctx
+  upstream:
+    url: http://anthropic-fallback:9080/v1
+  accessControl:
+    mode: allow_all

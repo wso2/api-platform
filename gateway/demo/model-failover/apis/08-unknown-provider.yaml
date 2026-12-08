@@ -1,0 +1,48 @@
+# A FAILOVER TARGET NAMING A PROVIDER THE PROXY DOES NOT HAVE.
+#
+# "gemini" is not in providers[], so the controller cannot resolve it to a cluster.
+# The deployment is NOT rejected: an unresolvable target is an environment mismatch,
+# and failover must not become the first policy that blocks a GitOps deploy. The
+# target is dropped, a FAILOVER_TARGET_DROPPED warning is raised, and the chain is
+# simply shorter than what was written.
+#
+# The second entry is the harder case: EVERY member unresolvable, so nothing is left
+# to fail over to at all.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-unknown
+spec:
+  displayName: Demo Unknown Provider
+  version: v1.0
+  context: /demo/unknown
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              # One good fallback, one that names a provider this proxy has no
+              # upstream for. Expect a 2-member chain, not 3.
+              - model: gpt-4o
+                fallbacks:
+                  - model: gemini-2.5-pro
+                    provider: gemini
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

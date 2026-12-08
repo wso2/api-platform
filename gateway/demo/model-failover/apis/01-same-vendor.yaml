@@ -1,0 +1,34 @@
+# SAME-VENDOR failover: two models on ONE provider.
+#
+# gpt-4o falls back to gpt-4o-mini — an ordinary cost-control chain. Both members
+# resolve to the SAME cluster, which is the shape that proves the per-attempt model
+# lookup is POSITIONAL: keyed by cluster, the two members would collapse onto one
+# entry and attempt 2 would re-send attempt 1's request to the same place.
+#
+# No transformer and no second credential are involved, so the only thing that
+# changes between attempts is the model in the payload.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-same-vendor
+spec:
+  displayName: Demo Same Vendor
+  version: v1.0
+  context: /demo/same-vendor
+  providers:
+    - id: demo-openai
+      isPrimary: true
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            # Suspension off: every run of this scenario starts from the same state,
+            # which is what makes a live demo repeatable.
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: gpt-4o-mini

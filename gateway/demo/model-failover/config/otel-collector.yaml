@@ -1,0 +1,41 @@
+# OTel collector for the model-failover demo.
+#
+# One pipeline per signal, both fed by the gateway runtime:
+#   traces -> Jaeger, where each upstream attempt is its own span
+#   logs   -> stdout, where the per-transaction analytics record is readable
+#
+# NOTE for the demo narration: the transaction record does NOT carry the policy's
+# own failover:* metadata. The policy produces it, but none of the analytics
+# publishers pass arbitrary policy metadata through, so it stops at that boundary.
+# The dashboard and the gateway's own logs are where the failover detail lives.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 1s
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/jaeger, debug]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]

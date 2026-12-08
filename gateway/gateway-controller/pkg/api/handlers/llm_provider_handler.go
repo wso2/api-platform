@@ -120,7 +120,7 @@ func (s *APIServer) CreateLLMProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusCreated, buildResourceResponseFromStored(prov, stored))
+	httputil.WriteJSON(w, http.StatusCreated, buildLLMResourceResponseWithFailoverWarnings(prov, stored))
 }
 
 // GetLLMProviderById implements ServerInterface.GetLLMProviderById
@@ -161,7 +161,7 @@ func (s *APIServer) GetLLMProviderById(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(prov, cfg))
+	httputil.WriteJSON(w, http.StatusOK, buildLLMResourceResponseWithFailoverWarnings(prov, cfg))
 }
 
 // UpdateLLMProvider implements ServerInterface.UpdateLLMProvider
@@ -219,7 +219,7 @@ func (s *APIServer) UpdateLLMProvider(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(prov, updated))
+	httputil.WriteJSON(w, http.StatusOK, buildLLMResourceResponseWithFailoverWarnings(prov, updated))
 }
 
 // DeleteLLMProvider implements ServerInterface.DeleteLLMProvider

@@ -1,0 +1,42 @@
+# CHAIN EXHAUSTION — every target down.
+#
+# The client gets the gateway's OWN error, not the last provider's. The body names
+# no provider, carries no upstream message and does not say how many targets were
+# tried: a chain's membership is publisher configuration the caller was never shown.
+#
+# Suspension is off so the chain is walked in full on every run, which is what makes
+# the scenario repeatable in front of an audience.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProxy
+metadata:
+  name: demo-exhaustion
+spec:
+  displayName: Demo Exhaustion
+  version: v1.0
+  context: /demo/exhaustion
+  providers:
+    - id: demo-openai
+      isPrimary: true
+    - id: demo-anthropic
+      alias: anthropic
+      isPrimary: false
+      auth:
+        type: api-key
+        header: x-api-key
+        value: ant-demo-secret-9999
+      transformer:
+        type: openai-to-anthropic-transformer
+        version: v0
+  operationPolicies:
+    - name: model-failover
+      version: v0
+      paths:
+        - path: /chat/completions
+          methods: [POST]
+          params:
+            suspendDuration: 0
+            targets:
+              - model: gpt-4o
+                fallbacks:
+                  - model: claude-sonnet-4-5-20250929
+                    provider: anthropic

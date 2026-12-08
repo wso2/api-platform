@@ -1,0 +1,14 @@
+# Disables the collector so the gateway emits its FAILOVER-ONLY access-log sink.
+#
+# createAccessLogConfig installs the response-flag-filtered sink only in the else branch of
+# IsCollectorEnabled(), so with analytics or traffic logging on — which the shared
+# gateway-analytics overlay turns on for every other block — that branch is never reached and
+# failover grading rides the collector's path-filtered sink instead. This overlay is the only
+# way the suite exercises the other half (FR-030o).
+#
+# Applied as a block overlay, which Assemble appends last, so it wins over gateway-analytics.toml.
+[analytics]
+enabled = false
+
+[traffic_logging]
+enabled = false

@@ -6875,6 +6875,41 @@ components:
           $ref: '#/components/schemas/LLMUpstreamAuth'
         transformer:
           $ref: '#/components/schemas/LLMProxyTransformer'
+        policies:
+          type: array
+          description: >
+            Policies that run ONCE PER UPSTREAM ATTEMPT, and only on attempts routed to
+            this provider — including a failover retry that lands here. The same field
+            as `policies` on a legacy `additionalProviders` entry, and it applies to the
+            primary entry too.
+
+            Operation policies run once per client request and cannot vary between
+            failover attempts, because the proxy does not re-run that chain on a retry.
+            Work that is specific to the target an attempt actually reaches belongs here
+            instead: request shaping for this provider's API, headers it alone expects.
+
+            The gateway appends this provider's transformer and then its authentication
+            after these policies, so a policy listed here never observes the credential.
+
+            WHERE these run follows what the API attaches, and the distinction is only
+            observable to a policy that inspects it. On a proxy with more than one provider,
+            or with `model-failover` attached, the gateway runs them in this provider's
+            per-attempt chain, where the reserved `wso2.attempt` namespace names the attempt
+            and its target. Which provider an attempt reaches is then decided by routing, not
+            by an expression evaluated before the request body has been read.
+
+            On a proxy with exactly ONE provider and no failover they run on the ordinary
+            request chain instead, and `wso2.attempt` is absent — that namespace marks the
+            per-attempt position, and the position is not in use. There is one attempt and
+            one possible target, so the two placements are the same statement and the cheaper
+            one is used.
+
+            `model-failover` must NOT be listed here. It is attached once — in
+            operationPolicies, or at the API level — and the gateway adds whatever per-attempt
+            work it needs. A policy in this list runs after the attempt's target has already
+            been selected, so failover cannot steer from this position.
+          items:
+            $ref: "#/components/schemas/Policy"
 
     LLMProxyAdditionalProvider:
       type: object
@@ -6907,6 +6942,39 @@ components:
           $ref: '#/components/schemas/LLMUpstreamAuth'
         transformer:
           $ref: '#/components/schemas/LLMProxyTransformer'
+        policies:
+          type: array
+          description: >
+            Policies that run ONCE PER UPSTREAM ATTEMPT, and only on attempts routed to
+            this provider — including a failover retry that lands here.
+
+            Operation policies run once per client request and cannot vary between
+            failover attempts, because the proxy does not re-run that chain on a retry.
+            Work that is specific to the target an attempt actually reaches belongs here
+            instead: request shaping for this provider's API, headers it alone expects.
+
+            The gateway appends this provider's transformer and then its authentication
+            after these policies, so a policy listed here never observes the credential.
+
+            WHERE these run follows what the API attaches, and the distinction is only
+            observable to a policy that inspects it. On a proxy with more than one provider,
+            or with `model-failover` attached, the gateway runs them in this provider's
+            per-attempt chain, where the reserved `wso2.attempt` namespace names the attempt
+            and its target. Which provider an attempt reaches is then decided by routing, not
+            by an expression evaluated before the request body has been read.
+
+            On a proxy with exactly ONE provider and no failover they run on the ordinary
+            request chain instead, and `wso2.attempt` is absent — that namespace marks the
+            per-attempt position, and the position is not in use. There is one attempt and
+            one possible target, so the two placements are the same statement and the cheaper
+            one is used.
+
+            `model-failover` must NOT be listed here. It is attached once — in
+            operationPolicies, or at the API level — and the gateway adds whatever per-attempt
+            work it needs. A policy in this list runs after the attempt's target has already
+            been selected, so failover cannot steer from this position.
+          items:
+            $ref: "#/components/schemas/Policy"
 
     LLMProxyTransformer:
       type: object

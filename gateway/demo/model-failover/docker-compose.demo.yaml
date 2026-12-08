@@ -1,0 +1,157 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+#
+# Model-failover demo stack.
+#
+# Ports are offset from the IT stack's so both can run at once:
+#   8080 gateway ingress        9090 controller REST
+#   8091 dashboard              16686 Jaeger UI
+#   19080/1/2 mock providers (control endpoints, reachable from the host)
+#
+# Images default to what `cd gateway && make build` tags, so the demo runs with no
+# extra environment. Override with GW_RUNTIME_IMAGE / GW_CONTROLLER_IMAGE to point
+# at a specific version or at the IT coverage pair.
+
+services:
+  gateway-controller:
+    container_name: mf-demo-controller
+    image: ${GW_CONTROLLER_IMAGE:-ghcr.io/wso2/api-platform/gateway-controller:latest}
+    command: ["-config", "/etc/gateway-controller/config.toml"]
+    ports:
+      - "9090:9090"   # REST API — where the demo deploys APIs
+      - "9092:9092"   # Admin API
+    environment:
+      - APIP_GW_CONTROLLER_STORAGE_TYPE=sqlite
+      - APIP_GW_CONTROLLER_STORAGE_SQLITE_PATH=./data/gateway.db
+      - APIP_GW_CONTROLLER_LOGGING_LEVEL=info
+      # The coverage image writes a profile on exit; without this it logs an error
+      # on every shutdown. Harmless either way, and kept out of the repo tree.
+      - GOCOVERDIR=/tmp/coverage
+    volumes:
+      - mf-demo-controller-data:/app/data
+      - ./config/gateway.toml:/etc/gateway-controller/config.toml:ro
+      # The IT stack generates its own key under it/it-aesgcm-keys; the repo's
+      # checked-in development key serves the same purpose here.
+      - ../../gateway-controller/aesgcm-keys/default-aesgcm256-v1.bin:/app/data/aesgcm-keys/default-aesgcm256-v1.bin:ro
+      - ../../gateway-controller/certificates:/app/certificates
+      - ../../gateway-controller/listener-certs:/app/listener-certs:ro
+    networks: [mf-demo-net]
+
+  gateway-runtime:
+    container_name: mf-demo-runtime
+    image: ${GW_RUNTIME_IMAGE:-ghcr.io/wso2/api-platform/gateway-runtime:latest}
+    command: ["--pol.config", "/etc/policy-engine/config.toml"]
+    ports:
+      - "8080:8080"   # HTTP ingress — where the demo sends traffic
+      - "9901:9901"   # Envoy admin, for showing the generated route config live
+    environment:
+      - GATEWAY_CONTROLLER_HOST=mf-demo-controller
+      # debug so the policy's own "ModelFailover: ..." lines are visible; that is
+      # the log view the demo tails.
+      - LOG_LEVEL=debug
+      - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
+      - GOCOVERDIR=/tmp/coverage
+    volumes:
+      - ./config/gateway.toml:/etc/policy-engine/config.toml:ro
+    depends_on:
+      - gateway-controller
+      - otel-collector
+    healthcheck:
+      test: ["CMD", "health-check.sh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    networks: [mf-demo-net]
+
+  # ------------------------------------------------------------------
+  # Providers. Three of them, because the two interesting chains differ:
+  # same-vendor needs two OpenAI-shaped endpoints, cross-vendor needs one
+  # of each.
+  # ------------------------------------------------------------------
+  openai-primary:
+    container_name: mf-demo-openai-primary
+    build: ./mock-provider
+    image: mf-demo-mock-provider:latest
+    environment:
+      - PROVIDER_NAME=openai-primary
+      - PROVIDER_VENDOR=openai
+      - DASHBOARD_URL=http://dashboard:8090/ingest
+    ports:
+      - "19080:9080"
+    networks: [mf-demo-net]
+
+  openai-secondary:
+    container_name: mf-demo-openai-secondary
+    image: mf-demo-mock-provider:latest
+    environment:
+      - PROVIDER_NAME=openai-secondary
+      - PROVIDER_VENDOR=openai
+      - DASHBOARD_URL=http://dashboard:8090/ingest
+    ports:
+      - "19081:9080"
+    depends_on: [openai-primary]
+    networks: [mf-demo-net]
+
+  anthropic-fallback:
+    container_name: mf-demo-anthropic-fallback
+    image: mf-demo-mock-provider:latest
+    environment:
+      - PROVIDER_NAME=anthropic-fallback
+      - PROVIDER_VENDOR=anthropic
+      - DASHBOARD_URL=http://dashboard:8090/ingest
+    ports:
+      - "19082:9080"
+    depends_on: [openai-primary]
+    networks: [mf-demo-net]
+
+  # ------------------------------------------------------------------
+  # The three viewing surfaces
+  # ------------------------------------------------------------------
+  dashboard:
+    container_name: mf-demo-dashboard
+    build: ./dashboard
+    image: mf-demo-dashboard:latest
+    ports:
+      - "8091:8090"
+    networks: [mf-demo-net]
+
+  otel-collector:
+    container_name: mf-demo-otel-collector
+    image: otel/opentelemetry-collector-contrib:0.138.0
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./config/otel-collector.yaml:/etc/otel/config.yaml:ro
+    networks: [mf-demo-net]
+
+  jaeger:
+    container_name: mf-demo-jaeger
+    image: jaegertracing/all-in-one:1.65.0
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"  # UI — the attempt waterfall
+    networks: [mf-demo-net]
+
+networks:
+  mf-demo-net:
+    name: mf-demo-net
+
+volumes:
+  mf-demo-controller-data:
