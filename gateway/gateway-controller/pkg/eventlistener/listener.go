@@ -272,6 +272,10 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 		l.processAgentEvent(event)
 	case eventhub.EventTypeBudget:
 		l.processBudgetEvent(event)
+	case eventhub.EventTypeModel:
+		l.processModelEvent(event)
+	case eventhub.EventTypeModelEndpoint:
+		l.processModelEndpointEvent(event)
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)
