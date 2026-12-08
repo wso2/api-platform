@@ -302,3 +302,13 @@ test('design mode still refuses every query synchronously', () => {
     assert.throws(() => db.query('SELECT 1'), /not available in design mode/);
     assert.throws(() => db.withTransaction(() => {}), /not available in design mode/);
 });
+
+test('close() closes the adapter once, however often it is called', async () => {
+    const adapter = fakeAdapter();
+    let closes = 0;
+    adapter.close = async () => { closes += 1; };
+    const { db } = loadDriver({ adapter });
+    await Promise.all([db.close(), db.close()]);
+    await db.close();
+    assert.equal(closes, 1);
+});
