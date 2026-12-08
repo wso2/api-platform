@@ -144,7 +144,9 @@ const DEFAULTS = {
     // loader adds a parsed millisecond twin (cacheTtlMs, checkTimeoutMs, ...) for
     // each one.
     health: {
-        cacheTtl: '3s',           // how long an evaluated result is reused
+        // How often the checks run in the background; a probe is answered from the
+        // latest result, so this is how far a served result lags behind the checks.
+        cacheTtl: '3s',
         // Peer addresses (IP or CIDR) allowed to call the endpoints. Empty, or "*"
         // alone, allows every client. A comma-separated string
         // is accepted too, so one env var can carry the list.
