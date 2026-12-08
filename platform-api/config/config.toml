@@ -11,7 +11,7 @@ level = '{{ env "APIP_CP_LOGGING_LEVEL" "info" }}'
 # "127.0.0.1,::1,10.0.0.0/8"; any other client then gets 403. Keep the addresses your
 # probes and load balancers call from.
 allowed_clients = '{{ env "APIP_CP_HEALTH_ALLOWED_CLIENTS" "*" }}'
-# cache_ttl = '{{ env "APIP_CP_HEALTH_CACHE_TTL" "3s" }}'  # how long an evaluated health result is reused
+# cache_ttl = '{{ env "APIP_CP_HEALTH_CACHE_TTL" "3s" }}'  # how often health checks refresh in the background; the most a served result can lag behind
 
 # The database check decides from the outcomes of the platform's own database operations
 # and pings the database itself, at most once per idle_period, only while they are too few to decide from.
