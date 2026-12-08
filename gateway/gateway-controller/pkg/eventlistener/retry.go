@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
@@ -214,6 +215,14 @@ func (l *EventListener) checkReplayDependencies(entityID string) (deleted bool, 
 		}
 	}
 	if cfg.DesiredState != models.StateUndeployed {
+		// Stored MCP rows carry only the source form; rebuild the rendered form
+		// so its secrets are checked here, off the listener loop. A hydration
+		// failure is permanent and is left to the regular handler.
+		if cfg.Kind == string(api.MCPProxyConfigurationKindMcp) {
+			if err := utils.HydrateStoredMCPConfig(cfg, l.policyVersionResolver); err != nil {
+				return false, nil
+			}
+		}
 		if err := templateengine.RenderSpec(cfg, l.secretResolver, l.logger); errors.Is(err, vault.ErrUnavailable) {
 			return false, err
 		}

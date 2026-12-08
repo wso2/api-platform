@@ -351,6 +351,29 @@ func TestRetry_LLMProxyHydrationDistinguishesDatabaseErrors(t *testing.T) {
 	}
 }
 
+// A stored MCP row carries only its source form, so the replay check must
+// hydrate it before rendering or an unavailable secret goes unnoticed.
+func TestRetry_MCPReplayChecksSecretsOfStoredSource(t *testing.T) {
+	for _, state := range []models.DesiredState{models.StateDeployed, models.StateUndeployed} {
+		t.Run(string(state), func(t *testing.T) {
+			cfg := testMCPStoredConfig("mcp", "mcp", "MCP", "v1.0", state, nil)
+			source := cfg.SourceConfiguration.(api.MCPProxyConfiguration)
+			source.Spec.Upstream.Url = stringPtr(`{{ secret "kv://bao/mcp" }}`)
+			cfg.SourceConfiguration, cfg.Configuration = source, nil
+			db := retryTestStorage{get: func(string) (*models.StoredConfig, error) { return cfg, nil }}
+			resolver := retryResolverFunc(func(string) (string, error) { return "", vault.ErrUnavailable })
+			listener := newRetryingListener(t, nil, db, resolver)
+
+			_, err := listener.checkReplayDependencies(cfg.UUID)
+			if state == models.StateUndeployed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, vault.ErrUnavailable)
+			}
+		})
+	}
+}
+
 func TestRetry_StopsWhenWithheldArtifactIsDeletedOrAgentUndeployed(t *testing.T) {
 	for _, tt := range []struct {
 		eventType eventhub.EventType
