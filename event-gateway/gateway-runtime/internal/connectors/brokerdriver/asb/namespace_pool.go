@@ -93,7 +93,10 @@ type placementLock interface {
 	state(ctx context.Context) ([]byte, error)
 	setState(ctx context.Context, state []byte) error
 	release()
+	context() context.Context
 }
+
+var errPlacementLockLost = errors.New("namespace placement lock lost")
 
 type poolMember struct {
 	name string
@@ -282,7 +285,7 @@ func (r *placementRound) reserve(name string, n int) {
 
 // ensureChannels places and creates a tenant's missing channel topics under the
 // lock: in its home namespace while it has room, then in the newest one.
-func (p *namespacePool) ensureChannels(ctx context.Context, tenant string, topics []string) (map[string]poolMember, error) {
+func (p *namespacePool) ensureChannels(ctx context.Context, tenant string, topics []string) (_ map[string]poolMember, err error) {
 	home, err := p.homeOf(ctx, tenant)
 	if err != nil {
 		return nil, err
@@ -300,6 +303,8 @@ func (p *namespacePool) ensureChannels(ctx context.Context, tenant string, topic
 		return nil, fmt.Errorf("failed to take the namespace placement lock: %w", err)
 	}
 	defer lock.release()
+	ctx = lock.context()
+	defer func() { err = placementErr(ctx, err) }()
 
 	i, piece, home, err := p.pieceHolding(ctx, tenant)
 	if err != nil {
@@ -362,7 +367,7 @@ func (p *namespacePool) ensureChannels(ctx context.Context, tenant string, topic
 
 // ensureSnapshotGroup returns the tenant's home namespace. Its room was reserved
 // at placement, so the caller creates the group there without the lock.
-func (p *namespacePool) ensureSnapshotGroup(ctx context.Context, tenant, syncTopic string) (poolMember, error) {
+func (p *namespacePool) ensureSnapshotGroup(ctx context.Context, tenant, syncTopic string) (_ poolMember, err error) {
 	home, err := p.homeOf(ctx, tenant)
 	if err != nil {
 		return poolMember{}, err
@@ -378,6 +383,8 @@ func (p *namespacePool) ensureSnapshotGroup(ctx context.Context, tenant, syncTop
 		return poolMember{}, fmt.Errorf("failed to take the namespace placement lock: %w", err)
 	}
 	defer lock.release()
+	ctx = lock.context()
+	defer func() { err = placementErr(ctx, err) }()
 
 	i, piece, home, err := p.pieceHolding(ctx, tenant)
 	if err != nil {
@@ -491,7 +498,7 @@ func (p *namespacePool) lookup(ctx context.Context, tenant, topic string) (poolM
 
 // release takes deleted entities off the counts and, with forget, drops the
 // tenant from the mapping.
-func (p *namespacePool) release(ctx context.Context, tenant string, removed map[string]int, forget bool) error {
+func (p *namespacePool) release(ctx context.Context, tenant string, removed map[string]int, forget bool) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	lock, err := p.backend.lock(ctx)
@@ -499,6 +506,8 @@ func (p *namespacePool) release(ctx context.Context, tenant string, removed map[
 		return fmt.Errorf("failed to take the namespace placement lock: %w", err)
 	}
 	defer lock.release()
+	ctx = lock.context()
+	defer func() { err = placementErr(ctx, err) }()
 
 	round, err := p.newRound(ctx, lock)
 	if err != nil {
@@ -1094,6 +1103,7 @@ func (b *azurePoolBackend) lock(ctx context.Context) (placementLock, error) {
 		return nil, err
 	}
 
+	lockCtx, lose := context.WithCancelCause(ctx)
 	renewCtx, stopRenew := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -1102,22 +1112,45 @@ func (b *azurePoolBackend) lock(ctx context.Context) (placementLock, error) {
 			callCtx, cancel := context.WithTimeout(renewCtx, sessionRenewTimeout)
 			err := session.RenewSessionLock(callCtx, nil)
 			cancel()
-			if err != nil && renewCtx.Err() == nil {
-				slog.Warn("Failed to renew the namespace placement lock", "error", err)
+			if err == nil || renewCtx.Err() != nil {
+				continue
 			}
+			if lockGone(err, session.LockedUntil(), time.Now()) {
+				slog.Error("Lost the namespace placement lock; stopping this placement", "error", err)
+				lose(errPlacementLockLost)
+				return
+			}
+			slog.Warn("Failed to renew the namespace placement lock", "error", err)
 		}
 	}()
 
-	return &sessionLock{session: session, stop: func() {
+	return &sessionLock{session: session, ctx: lockCtx, stop: func() {
 		stopRenew()
 		<-done
+		lose(nil)
 	}}, nil
+}
+
+// lockGone reports a failed renewal or a lock that has expired.
+func lockGone(err error, lockedUntil, now time.Time) bool {
+	return isLockLostErr(err) || !now.Before(lockedUntil)
+}
+
+// placementErr names a lost lock as the reason a placement stopped.
+func placementErr(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), errPlacementLockLost) {
+		return fmt.Errorf("%w: %w", errPlacementLockLost, err)
+	}
+	return err
 }
 
 type sessionLock struct {
 	session *azservicebus.SessionReceiver
+	ctx     context.Context
 	stop    func()
 }
+
+func (l *sessionLock) context() context.Context { return l.ctx }
 
 func (l *sessionLock) release() {
 	l.stop()

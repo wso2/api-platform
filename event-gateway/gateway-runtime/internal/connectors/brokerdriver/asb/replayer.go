@@ -242,9 +242,7 @@ func (e *ASBBrokerDriver) Replay(ctx context.Context, topic string, handler conn
 			return
 		}
 		replayed++
-		if err := handler(ctx, &connectors.Message{Topic: topic, Key: []byte(key), Value: value}); err != nil {
-			handlerErr = fmt.Errorf("replay handler failed for key %q: %w", key, err)
-		}
+		handlerErr = replayKey(ctx, topic, key, value, handler)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to replay snapshot for topic %s: %w", topic, err)
@@ -253,6 +251,15 @@ func (e *ASBBrokerDriver) Replay(ctx context.Context, topic string, handler conn
 		return handlerErr
 	}
 	slog.Info("ASB snapshot replay complete", "topic", topic, "keys", replayed)
+	return nil
+}
+
+// replayKey hands one snapshot key to handler. The error names the key by hash,
+// because a sync key carries the subscriber's callback URL.
+func replayKey(ctx context.Context, topic, key string, value []byte, handler connectors.MessageHandler) error {
+	if err := handler(ctx, &connectors.Message{Topic: topic, Key: []byte(key), Value: value}); err != nil {
+		return fmt.Errorf("replay handler failed for key %s: %w", shortHash(key), err)
+	}
 	return nil
 }
 

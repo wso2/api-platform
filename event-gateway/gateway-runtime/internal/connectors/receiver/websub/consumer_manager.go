@@ -166,7 +166,7 @@ func (cm *ConsumerManager) RemoveSubscription(callbackURL, kafkaTopic string) er
 		deleteCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := deleter.DeleteSubscription(deleteCtx, groupID, kafkaTopic); err != nil {
 			slog.Error("Failed to delete broker subscription on unsubscribe",
-				"broker", cm.brokerDriver.Type(), "callback", callbackURL, "topic", kafkaTopic, "error", err)
+				"broker", cm.brokerDriver.Type(), "callback", safeCallback(callbackURL), "topic", kafkaTopic, "error", err)
 		}
 		cancel()
 	}

@@ -332,3 +332,48 @@ func TestSpanNames_CarryTheReadableLabelAcrossTheBroker(t *testing.T) {
 		t.Errorf("label after receive = %q, want orders/v1/created", got)
 	}
 }
+
+func TestCacheObserverDeliver_KeepsCallbackSecretsOutOfTheLog(t *testing.T) {
+	const key = "orders:https://sub.example.com/hook?token=SECRET123"
+	failing := func(context.Context, *connectors.Message) error { return errors.New("store unavailable") }
+	o := newCacheObserver(observerState(nil), "cache-obs", failing)
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	o.deliver(context.Background(), &connectors.Message{Topic: "cache-obs", Key: []byte(key)})
+
+	if !strings.Contains(logs.String(), "Compacted-topic observer handler failed") {
+		t.Fatalf("observer failure log line not captured: %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "SECRET123") {
+		t.Errorf("callback token leaked into the log: %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), shortHash(key)) {
+		t.Errorf("log lost the key hash that matches it to other lines: %q", logs.String())
+	}
+}
+
+func TestReplayKey_KeepsCallbackSecretsOutOfTheError(t *testing.T) {
+	const key = "orders:https://sub.example.com/hook?token=SECRET123"
+	cause := errors.New("store unavailable")
+	failing := func(context.Context, *connectors.Message) error { return cause }
+
+	err := replayKey(context.Background(), "orders", key, []byte(`{}`), failing)
+
+	if err == nil {
+		t.Fatal("replayKey returned nil for a failing handler")
+	}
+	if strings.Contains(err.Error(), "SECRET123") {
+		t.Errorf("callback token leaked into the error: %q", err)
+	}
+	if !strings.Contains(err.Error(), shortHash(key)) || !errors.Is(err, cause) {
+		t.Errorf("error lost the key hash or the handler's cause: %q", err)
+	}
+	if err := replayKey(context.Background(), "orders", key, nil,
+		func(context.Context, *connectors.Message) error { return nil }); err != nil {
+		t.Errorf("replayKey returned %v for a handler that succeeded", err)
+	}
+}

@@ -647,7 +647,7 @@ func (o *cacheObserver) replay(ctx context.Context, cache map[string][]byte) {
 func (o *cacheObserver) deliver(ctx context.Context, msg *connectors.Message) {
 	if err := o.handler(ctx, msg); err != nil {
 		slog.Error("Compacted-topic observer handler failed",
-			"topic", o.topic, "key", string(msg.Key), "error", err)
+			"topic", o.topic, "key_hash", shortHash(string(msg.Key)), "error", err)
 	}
 }
 

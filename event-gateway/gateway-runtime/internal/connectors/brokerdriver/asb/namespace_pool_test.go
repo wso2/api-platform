@@ -27,8 +27,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus/admin"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 )
@@ -42,11 +44,12 @@ type fakeNamespace struct {
 // fakePoolBackend stands in for Azure. Namespaces are keyed by name, and a
 // connection config carries the name in Namespace so calls can be routed.
 type fakePoolBackend struct {
-	mu         sync.Mutex
-	namespaces map[string]*fakeNamespace
-	created    []string
-	locks      int
-	onLock     func()
+	mu               sync.Mutex
+	namespaces       map[string]*fakeNamespace
+	created          []string
+	locks            int
+	onLock           func()
+	loseLockOnCounts bool
 
 	state  map[string][]byte
 	counts int      // exact counts asked of Azure
@@ -77,7 +80,10 @@ func (f *fakePoolBackend) namespaceReady(_ context.Context, name string) (bool, 
 	return ok, nil
 }
 
-func (f *fakePoolBackend) createNamespace(_ context.Context, name string) error {
+func (f *fakePoolBackend) createNamespace(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created = append(f.created, name)
@@ -102,7 +108,10 @@ func (f *fakePoolBackend) entities(_ context.Context, cfg ConnectionConfig) (int
 	return f.ns(cfg).entities, nil
 }
 
-func (f *fakePoolBackend) createTopic(_ context.Context, cfg ConnectionConfig, topic string) error {
+func (f *fakePoolBackend) createTopic(ctx context.Context, cfg ConnectionConfig, topic string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ns := f.ns(cfg)
@@ -119,7 +128,10 @@ func (f *fakePoolBackend) readState(_ context.Context, session string) ([]byte, 
 	return f.state[session], nil
 }
 
-func (f *fakePoolBackend) writeState(_ context.Context, session string, state []byte) error {
+func (f *fakePoolBackend) writeState(ctx context.Context, session string, state []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state[session] = state
@@ -166,7 +178,7 @@ func (f *fakePoolBackend) piece(i int) storedPiece {
 	return piece
 }
 
-func (f *fakePoolBackend) lock(context.Context) (placementLock, error) {
+func (f *fakePoolBackend) lock(ctx context.Context) (placementLock, error) {
 	f.mu.Lock()
 	f.locks++
 	onLock := f.onLock
@@ -174,20 +186,31 @@ func (f *fakePoolBackend) lock(context.Context) (placementLock, error) {
 	if onLock != nil {
 		onLock()
 	}
-	return fakeLock{f}, nil
+	lockCtx, lose := context.WithCancelCause(ctx)
+	return fakeLock{f: f, ctx: lockCtx, lose: lose}, nil
 }
 
-type fakeLock struct{ f *fakePoolBackend }
+type fakeLock struct {
+	f    *fakePoolBackend
+	ctx  context.Context
+	lose context.CancelCauseFunc
+}
 
 func (l fakeLock) state(ctx context.Context) ([]byte, error) {
-	return l.f.readState(ctx, placementLockSession)
+	state, err := l.f.readState(ctx, placementLockSession)
+	if l.f.loseLockOnCounts {
+		l.lose(errPlacementLockLost)
+	}
+	return state, err
 }
 
 func (l fakeLock) setState(ctx context.Context, state []byte) error {
 	return l.f.writeState(ctx, placementLockSession, state)
 }
 
-func (fakeLock) release() {}
+func (l fakeLock) release() { l.lose(nil) }
+
+func (l fakeLock) context() context.Context { return l.ctx }
 
 func newTestPool(t *testing.T, backend *fakePoolBackend) *namespacePool {
 	t.Helper()
@@ -807,5 +830,72 @@ func TestNamespaceHost(t *testing.T) {
 		if strings.Contains(got, "c2VjcmV0") {
 			t.Errorf("namespaceHost leaked the key into a metric label: %q", got)
 		}
+	}
+}
+
+func TestPlacement_StopsWritingOnceTheLockIsLost(t *testing.T) {
+	ops := map[string]func(*namespacePool) error{
+		"ensureChannels": func(p *namespacePool) error {
+			_, err := p.ensureChannels(context.Background(), "siem-v1", []string{"siem-alerts"})
+			return err
+		},
+		"ensureSnapshotGroup": func(p *namespacePool) error {
+			_, err := p.ensureSnapshotGroup(context.Background(), "siem-v1", "siem-sync")
+			return err
+		},
+		"release": func(p *namespacePool) error {
+			return p.release(context.Background(), "acme-v1", map[string]int{"egw-events": 4}, true)
+		},
+	}
+	for name, op := range ops {
+		for _, lost := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lost=%v", name, lost), func(t *testing.T) {
+				backend := newFakePoolBackend()
+				backend.add("egw-events", 50)
+				pool := newTestPool(t, backend)
+				if _, err := pool.ensureChannels(context.Background(), "acme-v1", []string{"acme-login"}); err != nil {
+					t.Fatal(err)
+				}
+				before := len(backend.ops)
+				backend.loseLockOnCounts = lost
+
+				err := op(pool)
+
+				if !lost {
+					if err != nil || len(backend.ops) == before {
+						t.Fatalf("with the lock held: err = %v, ops %v; want success and a write", err, backend.ops[before:])
+					}
+					return
+				}
+				if !errors.Is(err, errPlacementLockLost) {
+					t.Fatalf("err = %v, want it to name the lost lock", err)
+				}
+				if len(backend.ops) != before {
+					t.Fatalf("wrote after the lock was lost: %v", backend.ops[before:])
+				}
+			})
+		}
+	}
+}
+
+func TestLockGone(t *testing.T) {
+	now := time.Now()
+	lockLost := &azservicebus.Error{Code: azservicebus.CodeLockLost}
+	tests := []struct {
+		name        string
+		err         error
+		lockedUntil time.Time
+		want        bool
+	}{
+		{"a transient failure before expiry keeps the lock", errors.New("link detached"), now.Add(40 * time.Second), false},
+		{"Azure reports the lock lost", lockLost, now.Add(40 * time.Second), true},
+		{"the expiry has passed", errors.New("link detached"), now.Add(-time.Second), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := lockGone(tt.err, tt.lockedUntil, now); got != tt.want {
+				t.Errorf("lockGone = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

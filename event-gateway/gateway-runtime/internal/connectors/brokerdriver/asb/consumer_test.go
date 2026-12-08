@@ -905,13 +905,25 @@ func TestCacheObserver_StoppedObserverStopsReceiving(t *testing.T) {
 func TestCacheObserver_FullQueueDoesNotBlockTheTail(t *testing.T) {
 	state := observerState(nil)
 	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	blocked := func(context.Context, *connectors.Message) error {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		<-release
 		return nil
 	}
 	o := newCacheObserver(state, state.topic, blocked)
 	_ = o.Start(context.Background())
 	t.Cleanup(func() { close(release); _ = o.Stop(context.Background()) })
+
+	state.fanOutToObservers(&connectors.Message{Topic: state.topic, Key: []byte("k"), Value: []byte(`{}`)})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the observer never took the first message")
+	}
 
 	done := make(chan struct{})
 	go func() {
