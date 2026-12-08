@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -20,8 +22,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
@@ -39,6 +43,8 @@ func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)"$`, s.sendOnce)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the header "([^"]*)" set to "([^"]*)"$`, s.sendOnceWithHeader)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with a JSON body of (\d+) bytes$`, s.sendOnceWithJSONBody)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after (\d+) seconds with status (\d+)$`, s.sendUntilTimedOut)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response header "([^"]*)" is "([^"]*)"$`, s.sendUntilHeader)
 	sc.Step(`^the response header "([^"]*)" should (be|not be|contain) "([^"]*)"$`, s.assertResponseHeader)
 	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, s.storeResponseHeader)
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
@@ -74,6 +80,47 @@ func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string,
 	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Body: body, ContentType: "application/json"})
 }
 
+// sendUntilHeader sends a data-plane request until the answer carries a header with the value, so a
+// scenario can wait for a route that only its own operation serves.
+func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value string) error {
+	want, err := expandCloudValue(ctx, value)
+	if err != nil {
+		return err
+	}
+	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
+		got, _ := headerValue(response.Headers, name)
+		return got == want
+	}, fmt.Sprintf("to answer with %s: %s", name, want))
+}
+
+// timeoutTolerance is how much sooner than the timeout an answer may arrive and still count as one.
+const timeoutTolerance = 0.05
+
+// timeoutOverhead is how much later than the timeout an answer may arrive: the client's round trip
+// through the cloud edge to the gateway and back.
+const timeoutOverhead = 3 * time.Second
+
+// sendUntilTimedOut sends a data-plane request until the gateway answers with the status after at
+// least the given number of seconds, less timeoutTolerance: a timeout the gateway waited out, not an
+// immediate refusal.
+func (s *Steps) sendUntilTimedOut(ctx context.Context, method, target string, seconds, want int) error {
+	if seconds <= 0 {
+		return fmt.Errorf("a timeout must be a positive number of seconds, got %d", seconds)
+	}
+	floor, ceiling := timeoutWindow(seconds)
+	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
+		return response.StatusCode == want && response.Elapsed >= floor && response.Elapsed <= ceiling
+	}, fmt.Sprintf("to time out after %ds with status %d", seconds, want))
+}
+
+// timeoutWindow is how long a timeout of the given seconds may take to be answered: no sooner than
+// the timeout less timeoutTolerance, and no later than the timeout plus timeoutOverhead for the
+// request's own round trip, so a timeout that doubled does not pass.
+func timeoutWindow(seconds int) (floor, ceiling time.Duration) {
+	timeout := time.Duration(seconds) * time.Second
+	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + timeoutOverhead
+}
+
 // jsonBodyOfSize returns a JSON object of exactly size bytes.
 func jsonBodyOfSize(size int) ([]byte, error) {
 	const frame = `{"padding":""}`
@@ -99,8 +146,15 @@ func publishedHeader(ctx context.Context, name string) (string, bool, *httpx.Res
 	if err != nil {
 		return "", false, nil, err
 	}
-	values := response.Headers.Values(name)
-	return strings.Join(values, ", "), len(values) > 0, response, nil
+	got, present := headerValue(response.Headers, name)
+	return got, present, response, nil
+}
+
+// headerValue returns a header's values joined as one, as a header sent on one line would read, and
+// whether it was present.
+func headerValue(headers http.Header, name string) (string, bool) {
+	values := headers.Values(name)
+	return strings.Join(values, ", "), len(values) > 0
 }
 
 func (s *Steps) assertResponseHeader(ctx context.Context, name, relation, expected string) error {

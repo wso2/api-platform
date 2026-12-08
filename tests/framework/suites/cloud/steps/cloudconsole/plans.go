@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -29,6 +31,7 @@ import (
 
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
 const (
@@ -98,7 +101,9 @@ func (s *Steps) submitPlan(ctx context.Context, label string, table *godog.Table
 }
 
 // submitDuplicatePlan sends a create that reuses the id of the plan named by label. The id is
-// already registered for cleanup, so nothing new is.
+// registered for cleanup again first: when the label's own create was refused, this create may be
+// the one that stores the plan. A repeated registration is ignored, and a plan already gone is
+// deleted.
 func (s *Steps) submitDuplicatePlan(ctx context.Context, label string, table *godog.Table) error {
 	httpx.ClearPublished(ctx)
 	id, err := planID(ctx, label)
@@ -108,6 +113,11 @@ func (s *Steps) submitDuplicatePlan(ctx context.Context, label string, table *go
 	body, err := s.planBodyFrom(ctx, id, "Duplicate", table)
 	if err != nil {
 		return err
+	}
+	if err := cleanup.Register(ctx, cleanup.Resource{
+		Kind: cleanup.KindSubscriptionPlan, ID: id, Actor: resourceActor, Description: "subscription plan " + id,
+	}); err != nil {
+		return fmt.Errorf("registering subscription plan %q for cleanup: %w", id, err)
 	}
 	_, err = s.doAuthenticated(ctx, http.MethodPost, subscriptionPlansCollection, body)
 	return err
@@ -303,6 +313,16 @@ func (s *Steps) planBodyFrom(ctx context.Context, id, name string, table *godog.
 		body[key] = parsed
 	}
 	return body, nil
+}
+
+// forgetScenarioPlans drops the plan labels and the plan word an earlier scenario of the runner left
+// in its context, so each scenario names its own plans and searches its own word.
+func forgetScenarioPlans(ctx context.Context) {
+	for _, key := range tcontext.Keys(ctx) {
+		if key == keyPlanWord || strings.HasPrefix(key, keyPlanPrefix) {
+			tcontext.Remove(ctx, key)
+		}
+	}
 }
 
 // scenarioPlanWord returns the scenario's plan word, generating it on first use.
