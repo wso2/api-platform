@@ -1219,6 +1219,9 @@ response_body = false
 # it is not a standalone switch. Setting only exclude_fields, with every
 # request_*/response_* toggle left at its false default, still logs no headers
 # or bodies at all.
+# Excluding an audit field (eventId, seq, gateway, auth, decision, guardrail, ai,
+# mcp, a2a, error, errorType), or a path inside one, is honoured, but the policy
+# engine logs a WARN at startup naming those entries: the audit trail is degraded.
 exclude_fields = []
 # exclude_fields = ["requestBody", "responseBody"]
 # A multi-level path is useful when a properties entry below exposes a whole CEL

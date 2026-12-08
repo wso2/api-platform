@@ -123,6 +123,16 @@ func NewLog(logCfg *config.TrafficLoggingConfig) (*Log, error) {
 		}
 	}
 
+	// exclude_fields may drop audit fields — honoured, not refused, since an operator may
+	// have a reason (a downstream that already holds the identity, a privacy rule) — but
+	// the audit trail is then degraded, which must not go unnoticed.
+	if logCfg.Enabled {
+		if dropped := excludedAuditFields(logCfg.ExcludeFields); len(dropped) > 0 {
+			slog.Warn("traffic_logging.exclude_fields removes audit fields from every traffic-log line; the audit trail is degraded",
+				"excluded", dropped)
+		}
+	}
+
 	// Only build sinks when traffic logging is on: Publish is a no-op otherwise,
 	// so opening a file or starting a sender goroutine would be pure waste — and
 	// would create the log file on disk for a feature nobody enabled.
