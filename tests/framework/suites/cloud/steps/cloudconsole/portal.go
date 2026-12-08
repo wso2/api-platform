@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -42,6 +44,9 @@ const (
 	// keyAPIPortalID names the managed API Portal the scenarios act on: the shared portal the starter
 	// prepared, or the one a creation scenario built for itself.
 	keyAPIPortalID = "cloudAPIPortalID"
+	// keyPreparedPortalID is the managed API Portal the starter prepared for the run, which
+	// keyAPIPortalID is not: a scenario can point that at a portal it created for itself.
+	keyPreparedPortalID = "cloudPreparedPortalID"
 	// keyAPIPortalURL is the public URL of that portal, known once it is active.
 	keyAPIPortalURL = "cloudAPIPortalURL"
 	// keyRefusedAPIPortalID names the portal whose creation the scenario expects to be refused.

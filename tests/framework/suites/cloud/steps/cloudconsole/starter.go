@@ -275,11 +275,28 @@ func (s *Starter) Register(sc *godog.ScenarioContext) {
 		if err := s.checkScenario(ctx, scenario.Name, needs); err != nil {
 			return ctx, err
 		}
+		if slices.Contains(needs, preAPIPortal) {
+			if err := s.handPreparedPortal(ctx); err != nil {
+				return ctx, err
+			}
+		}
 		if slices.Contains(needs, prePortalAdmin) {
 			return ctx, s.handPortalAdmin(ctx)
 		}
 		return ctx, nil
 	})
+}
+
+// handPreparedPortal gives a scenario that asks for the managed API Portal the one the starter
+// prepared, so the scenario acts on that portal and never on another the organisation lists later.
+func (s *Starter) handPreparedPortal(ctx context.Context) error {
+	s.mu.Lock()
+	id := s.portal.ID
+	s.mu.Unlock()
+	if id == "" {
+		return errors.New("cloud run starter: the managed API Portal precondition was met, but no portal was kept")
+	}
+	return tcontext.Set(ctx, keyPreparedPortalID, id)
 }
 
 // handPortalAdmin gives a scenario that asks for it the portal administrator the starter made, so

@@ -285,6 +285,10 @@ func listPages(
 	ctx context.Context, call func(context.Context, string, string, any) (*httpx.Response, error), path string, query url.Values,
 ) (items []map[string]any, found bool, err error) {
 	for offset := 0; ; offset += listPageSize {
+		if offset >= maxListPages*listPageSize {
+			// A collection that ignores the page it is asked for would otherwise be read forever.
+			return items, true, fmt.Errorf("%s holds more than %d pages; the rest were not read", path, maxListPages)
+		}
 		page := url.Values{}
 		for key, values := range query {
 			page[key] = values

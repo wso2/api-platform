@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -32,6 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,7 +80,7 @@ func (s *Steps) registerPortalWebhookSteps(sc stepRegistrar) {
 	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery for "([^"]*)" that is "([^"]*)"(?: with HTTP status (\d+))?$`,
 		s.awaitPortalDelivery)
 	sc.Step(`^I store the webhook secret hash of "([^"]*)" as "([^"]*)"$`, s.storeWebhookSecretHash)
-	sc.Step(`^the webhook receiver's deliveries containing "([^"]*)" should be (\d+), each carrying its event headers and envelope$`,
+	sc.Step(`^the webhook receiver's deliveries containing "([^"]*)" should be (\d+) of types "([^"]*)", each carrying its event headers and envelope$`,
 		s.assertWebhookEnvelopes)
 	sc.Step(`^the webhook receiver's event field "([^"]*)" should decrypt to "([^"]*)" with "([^"]*)"$`, s.assertWebhookFieldDecrypts)
 	sc.Step(`^the portal webhook event "([^"]*)" should reach status "([^"]*)"$`, s.awaitPortalEventStatus)
@@ -129,13 +132,24 @@ func (d webhookDelivery) header(name string) string {
 }
 
 // awaitDeliveries asks the scenario's partition of the mock for its deliveries of an event type
-// until accept finds one, and returns that delivery.
+// until accept finds one, and returns that delivery. A type ending in ".*", such as
+// "subscription.*", matches every event type with that prefix.
 func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, accept func(webhookDelivery) bool) (webhookDelivery, error) {
 	base, partition, err := webhookReceiver(ctx)
 	if err != nil {
 		return webhookDelivery{}, err
 	}
 	endpoint := base + "/" + url.PathEscape(partition) + "/test/deliveries?eventType=" + url.QueryEscape(eventType)
+	if prefix, family := strings.CutSuffix(eventType, "*"); family && strings.HasSuffix(prefix, ".") {
+		endpoint = base + "/" + url.PathEscape(partition) + "/test/deliveries"
+		matches := accept
+		accept = func(d webhookDelivery) bool {
+			var envelope struct {
+				EventType string `json:"event_type"`
+			}
+			return json.Unmarshal(d.Body, &envelope) == nil && strings.HasPrefix(envelope.EventType, prefix) && matches(d)
+		}
+	}
 	type found struct {
 		delivery webhookDelivery
 		ok       bool
@@ -417,7 +431,7 @@ func webhookSecretHash(secret string) string {
 // assertWebhookEnvelopes waits until the scenario's partition holds want deliveries whose body
 // holds the marker, then checks that there are exactly that many and that each carries its event
 // in its headers and the event envelope in its body.
-func (s *Steps) assertWebhookEnvelopes(ctx context.Context, marker string, want int) error {
+func (s *Steps) assertWebhookEnvelopes(ctx context.Context, marker string, want int, types string) error {
 	marker, err := expandCloudValue(ctx, marker)
 	if err != nil {
 		return err
@@ -450,7 +464,36 @@ func (s *Steps) assertWebhookEnvelopes(ctx context.Context, marker string, want 
 	if len(matched) != want {
 		return fmt.Errorf("%d deliveries contain %q, want %d", len(matched), marker, want)
 	}
-	return checkWebhookEnvelopes(matched)
+	if err := checkWebhookEnvelopes(matched); err != nil {
+		return err
+	}
+	if types == "" {
+		return nil
+	}
+	return checkWebhookEventTypes(matched, strings.Split(types, ","))
+}
+
+// checkWebhookEventTypes checks that the deliveries are exactly one of each event type, in any
+// order, so two of one type cannot stand in for a missing one.
+func checkWebhookEventTypes(deliveries []webhookDelivery, want []string) error {
+	var got []string
+	for _, delivery := range deliveries {
+		var envelope struct {
+			EventType string `json:"event_type"`
+		}
+		_ = json.Unmarshal(delivery.Body, &envelope)
+		got = append(got, envelope.EventType)
+	}
+	expected := make([]string, 0, len(want))
+	for _, eventType := range want {
+		expected = append(expected, strings.TrimSpace(eventType))
+	}
+	slices.Sort(got)
+	slices.Sort(expected)
+	if !slices.Equal(got, expected) {
+		return fmt.Errorf("the deliveries are of types %v, want %v", got, expected)
+	}
+	return nil
 }
 
 // checkWebhookEnvelopes checks that each delivery is a JSON event envelope (event_id, event_type,

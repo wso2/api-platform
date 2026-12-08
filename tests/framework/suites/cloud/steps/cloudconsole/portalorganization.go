@@ -118,21 +118,17 @@ func organizationRestoreSettings(org map[string]any) map[string]any {
 	return settings
 }
 
-// portalOrganizationDeleter is the cleanup handler of kindPortalOrganization: it signs the portal
-// administrator in when the scenario's session is gone and puts the recorded settings back.
+// portalOrganizationDeleter is the cleanup handler of kindPortalOrganization: it puts the recorded
+// settings back as the portal administrator, signing in again when the scenario's session is gone
+// or has ended.
 func portalOrganizationDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
 	return func(ctx context.Context, resource cleanup.Resource) error {
 		var record portalOrganizationRestore
 		if err := json.Unmarshal([]byte(resource.ID), &record); err != nil {
 			return fmt.Errorf("reading the organization settings to restore: %w", err)
 		}
-		browser, err := portalAdminBrowser(ctx)
-		if err != nil {
-			if browser, err = signIn(ctx); err != nil {
-				return fmt.Errorf("signing the portal administrator in to restore organization %q: %w", record.Org, err)
-			}
-		}
-		resp, err := browser.apiRequest(ctx, http.MethodPut, organizationPath(record.Org), record.Settings)
+		// The session signs the administrator in again when the scenario's session has ended.
+		resp, err := (&adminCleanupSession{signIn: signIn}).call(ctx, http.MethodPut, organizationPath(record.Org), record.Settings)
 		if err != nil {
 			return err
 		}
