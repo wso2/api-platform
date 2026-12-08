@@ -366,6 +366,10 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 	}, fmt.Sprintf("to return %d", want))
 }
 
+// keyCountedRequests holds how many requests a wait for a counted route sent that the gateway
+// counted.
+const keyCountedRequests = "cloudCountedRequests"
+
 // sendCountedRequestUntilStatus is sendRequestUntilStatus for a request the gateway counts, such as
 // one under a rate limit: an answer lost in transit fails the step instead of repeating the request,
 // since the gateway may have counted it and the scenario's count would then be off.
@@ -377,11 +381,18 @@ func (s *Steps) sendCountedRequestUntilStatus(ctx context.Context, request httpx
 	if err != nil {
 		return err
 	}
+	// Every answer but the router's 404 for a route it does not hold yet came through the API, so
+	// the gateway counted it; the count is kept for the steps that use up what the limit allows.
+	counted := 0
+	defer func() { _ = tcontext.Set(ctx, keyCountedRequests, strconv.Itoa(counted)) }()
 	return retry.Await(ctx, retry.Options{Timeout: propagationTimeout(s.topo)},
 		func(ctx context.Context) (*httpx.Response, error) {
 			response, sendErr := s.funnel.Send(ctx, request)
 			if sendErr != nil {
 				return nil, fmt.Errorf("the answer to a counted request was lost, so the gateway may have counted it: %w", sendErr)
+			}
+			if response.StatusCode != http.StatusNotFound {
+				counted++
 			}
 			return response, nil
 		},

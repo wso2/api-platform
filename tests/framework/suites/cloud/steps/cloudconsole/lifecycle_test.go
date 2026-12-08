@@ -513,6 +513,30 @@ func TestCountedRequestIsNeverRepeatedAfterALostAnswer(t *testing.T) {
 	require.ErrorContains(t, steps.sendCountedRequestUntilStatus(ctx, httpx.Request{Method: http.MethodPost, URL: server.URL}, 42), "invalid HTTP status")
 }
 
+func TestCountedWaitKeepsTheRequestsTheGatewayCounted(t *testing.T) {
+	answers := []int{http.StatusNotFound, http.StatusNotFound, http.StatusServiceUnavailable, http.StatusOK}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(answers[calls.Add(1)-1])
+	}))
+	defer server.Close()
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	steps := &Steps{funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+		dataPlaneURLResolver: func(_ context.Context, target string) (string, error) { return target, nil }}
+
+	require.NoError(t, steps.sendCountedRequestUntilStatus(ctx, httpx.Request{Method: http.MethodPost, URL: server.URL}, http.StatusOK))
+	require.Equal(t, "2", optionalValue(ctx, keyCountedRequests), "the router's 404s were not counted; the 503 and the 200 were")
+
+	// What is left of the limit is checked before a request is sent.
+	local, ok := tcontext.LocalOf(ctx)
+	require.True(t, ok)
+	local.Set(keyCountedRequests, "4")
+	require.ErrorContains(t, steps.useUpGraphQLRateLimit(ctx, "{ hello }", 3), "spent 4 requests, past the limit of 3")
+	local.Set(keyCountedRequests, "3")
+	require.NoError(t, steps.useUpGraphQLRateLimit(ctx, "{ hello }", 3), "a wait that used up the limit leaves nothing to send")
+	require.Equal(t, int32(4), calls.Load())
+}
+
 func TestSendUntilStatusRejectsUnapprovedDestination(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
