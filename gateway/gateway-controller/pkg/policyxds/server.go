@@ -298,6 +298,13 @@ func (cb *serverCallbacks) OnStreamResponse(ctx context.Context, streamID int64,
 
 // OnFetchRequest is called when a fetch request is received
 func (cb *serverCallbacks) OnFetchRequest(ctx context.Context, req *discoverygrpc.DiscoveryRequest) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("Policy xDS fetch request rejected: peer identity not authorized",
+				slog.String("type_url", req.GetTypeUrl()), slog.Any("error", err))
+			return err
+		}
+	}
 	cb.logger.Debug("Policy xDS fetch request",
 		slog.String("type_url", req.GetTypeUrl()),
 		slog.Any("resource_names", req.GetResourceNames()))
@@ -314,6 +321,13 @@ func (cb *serverCallbacks) OnFetchResponse(req *discoverygrpc.DiscoveryRequest, 
 
 // OnDeltaStreamOpen is called when a delta stream is opened
 func (cb *serverCallbacks) OnDeltaStreamOpen(ctx context.Context, streamID int64, typeURL string) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("Policy xDS delta stream rejected: peer identity not authorized",
+				slog.Int64("stream_id", streamID), slog.Any("error", err))
+			return err
+		}
+	}
 	cb.logger.Debug("Policy xDS delta stream opened",
 		slog.Int64("stream_id", streamID),
 		slog.String("type_url", typeURL))

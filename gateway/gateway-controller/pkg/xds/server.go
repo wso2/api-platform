@@ -296,6 +296,13 @@ func (cb *serverCallbacks) OnStreamResponse(ctx context.Context, id int64, req *
 }
 
 func (cb *serverCallbacks) OnFetchRequest(ctx context.Context, req *discoverygrpc.DiscoveryRequest) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("xDS fetch request rejected: peer identity not authorized",
+				slog.String("type_url", req.GetTypeUrl()), slog.Any("error", err))
+			return err
+		}
+	}
 	cb.logger.Debug("xDS fetch request", slog.String("type_url", req.TypeUrl))
 	return nil
 }
@@ -308,6 +315,13 @@ func (cb *serverCallbacks) OnFetchResponse(req *discoverygrpc.DiscoveryRequest, 
 }
 
 func (cb *serverCallbacks) OnDeltaStreamOpen(ctx context.Context, id int64, typ string) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("xDS delta stream rejected: peer identity not authorized",
+				slog.Int64("stream_id", id), slog.Any("error", err))
+			return err
+		}
+	}
 	return nil
 }
 
