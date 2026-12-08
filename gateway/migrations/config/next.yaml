@@ -45,6 +45,54 @@ spec:
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
+            - key: controller.vault.resolvers
+              type: list
+              default: '[]'
+            - key: controller.vault.startup_wait
+              type: duration
+              default: '"60s"'
+          action: |
+            set - only to enable OpenBao KV v2 references in the core gateway.
+            Give the resolver a read-only token scoped to its assigned KV paths.
+
+              [[controller.vault.resolvers]]
+              name = "customer"
+              type = "openbao"
+              address = "https://openbao.example:8200"
+
+              [controller.vault.resolvers.auth]
+              token_file = "/var/run/secrets/openbao/token"
+
+            Helm: supply only the vault TOML fragment through gateway.config_toml and
+            mount the token file in the controller.
+          detail: >-
+            Local handles continue to use the encrypted database. External values
+            are read at render time and only the reference is stored. Use a
+            reachable active or forwarding endpoint because the gateway refuses
+            redirects. Set startup_wait to zero to defer external secret reads
+            until after startup.
+        - keys:
+            - key: controller.vault.resolvers.auth.approle
+              type: map
+              default: '{}'
+            - key: controller.vault.resolvers.auth.kubernetes
+              type: map
+              default: '{}'
+          action: |
+            set - only if a resolver should log in with AppRole or Kubernetes.
+            Configure one auth method for the resolver. Use a scoped read policy
+            and keep the token's default self-lookup permission. AppRole also
+            needs self-renewal permission for renewable tokens.
+
+              [controller.vault.resolvers.auth.approle]
+              role_id = "gateway-role-id"
+              secret_id_file = "/run/secrets/openbao-secret-id"
+
+            For Kubernetes, set auth.kubernetes.role and mount the projected
+            service-account token when it differs from jwt_file's default path.
+            Helm: provide the resolver through gateway.config_toml and mount the
+            Secret ID or projected token in the controller.
+        - keys:
             - key: controller.server.network_security.access_control.mode
               type: string
               default: '"deny"'

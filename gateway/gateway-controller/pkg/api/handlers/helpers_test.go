@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"fmt"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -203,4 +205,62 @@ func TestMapRenderError_AccessControlRefusalIs400WithFieldOnly(t *testing.T) {
 	assert.Contains(t, body, "spec.upstream.main.url")
 	assert.NotContains(t, body, "metadata-api")
 	assert.NotContains(t, body, "169.254")
+}
+
+type unavailableResolver struct{}
+
+func (unavailableResolver) Resolve(string) (string, error) {
+	return "", fmt.Errorf("%w: openbao returned HTTP 503", vault.ErrUnavailable)
+}
+
+func TestMapRenderError_SecretStoreOutageIs503(t *testing.T) {
+	type spec struct {
+		APIKey string `json:"apiKey"`
+	}
+	type cfg struct {
+		Spec spec `json:"spec"`
+	}
+	stored := &models.StoredConfig{Handle: "outage-api", Kind: "RestApi", DesiredState: models.StateDeployed,
+		Configuration: cfg{Spec: spec{APIKey: `{{ secret "kv://bao/apps/llm" }}`}}}
+	err := templateengine.RenderSpec(stored, unavailableResolver{}, nil)
+	require.Error(t, err)
+
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.NotEmpty(t, w.Header().Get("Retry-After"))
+	assert.NotContains(t, w.Body.String(), "kv://bao")
+}
+
+type deniedResolver struct{}
+
+func (deniedResolver) Resolve(string) (string, error) {
+	return "", fmt.Errorf("%w: kv://bao/apps/llm#value", vault.ErrAccessDenied)
+}
+
+func TestMapRenderError_DeniedSecretReadIs400(t *testing.T) {
+	type spec struct {
+		APIKey string `json:"apiKey"`
+	}
+	type cfg struct {
+		Spec spec `json:"spec"`
+	}
+	stored := &models.StoredConfig{Handle: "rejected-api", Kind: "RestApi", DesiredState: models.StateDeployed,
+		Configuration: cfg{Spec: spec{APIKey: `{{ secret "kv://bao/apps/llm" }}`}}}
+	err := templateengine.RenderSpec(stored, deniedResolver{}, nil)
+	require.Error(t, err)
+
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
+	assert.Contains(t, w.Body.String(), "access to secret denied")
+}
+
+func TestMapRenderError_RejectedVaultLoginIs400(t *testing.T) {
+	err := &templateengine.RenderError{Cause: fmt.Errorf("openbao login: %w", vault.ErrAuthRejected)}
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
 }

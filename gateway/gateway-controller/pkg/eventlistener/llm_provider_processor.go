@@ -19,6 +19,7 @@
 package eventlistener
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -69,6 +70,9 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	// from the database so every replica rebuilds from the same canonical payload.
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM provider configuration from database",
 			slog.String("provider_id", entityID),
 			slog.Any("error", err))
@@ -81,9 +85,19 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 	if err := l.hydrateLLMConfig(storedConfig); err != nil {
+		if errors.Is(err, utils.ErrLLMDependencyRead) && l.retryIfLoadFailed(event, err) {
+			return
+		}
+		l.clearRetry(event)
 		l.logger.Error("Failed to hydrate LLM provider configuration from source",
 			slog.String("provider_id", entityID),
 			slog.Any("error", err))
+		return
+	}
+
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
 		return
 	}
 
@@ -91,6 +105,9 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for LLM provider",
@@ -138,6 +155,7 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after LLM provider replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM provider create/update event",
 		slog.String("provider_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -153,6 +171,9 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM proxy configuration from database",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
@@ -165,9 +186,19 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 	if err := l.hydrateLLMConfig(storedConfig); err != nil {
+		if errors.Is(err, utils.ErrLLMDependencyRead) && l.retryIfLoadFailed(event, err) {
+			return
+		}
+		l.clearRetry(event)
 		l.logger.Error("Failed to hydrate LLM proxy configuration from source",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
+		return
+	}
+
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
 		return
 	}
 
@@ -175,6 +206,9 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for LLM proxy",
@@ -212,6 +246,7 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after LLM proxy replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM proxy create/update event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -278,6 +313,7 @@ func (l *EventListener) handleLLMProviderDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM provider delete event",
 		slog.String("provider_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -311,17 +347,18 @@ func (l *EventListener) handleLLMProxyDelete(event eventhub.Event) {
 			slog.Any("error", err))
 	}
 
-	if existingConfig != nil && l.apiKeyXDSManager != nil {
-		apiName, apiVersion := extractAPINameVersion(existingConfig)
-		if apiName != "" {
-			if err := l.apiKeyXDSManager.RemoveAPIKeysByAPI(entityID, apiName, apiVersion, event.EventID); err != nil {
-				l.logger.Warn("Failed to remove LLM proxy API keys from policy engine after deletion",
-					slog.String("proxy_id", entityID),
-					slog.String("api_name", apiName),
-					slog.String("api_version", apiVersion),
-					slog.String("event_id", event.EventID),
-					slog.Any("error", err))
-			}
+	if l.apiKeyXDSManager != nil {
+		var apiName, apiVersion string
+		if existingConfig != nil {
+			apiName, apiVersion = extractAPINameVersion(existingConfig)
+		}
+		if err := l.apiKeyXDSManager.RemoveAPIKeysByAPI(entityID, apiName, apiVersion, event.EventID); err != nil {
+			l.logger.Warn("Failed to remove LLM proxy API keys from policy engine after deletion",
+				slog.String("proxy_id", entityID),
+				slog.String("api_name", apiName),
+				slog.String("api_version", apiVersion),
+				slog.String("event_id", event.EventID),
+				slog.Any("error", err))
 		}
 	}
 
@@ -335,6 +372,7 @@ func (l *EventListener) handleLLMProxyDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM proxy delete event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))
