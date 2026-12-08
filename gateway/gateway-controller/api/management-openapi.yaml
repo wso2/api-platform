@@ -6254,7 +6254,7 @@ components:
                 example: http://prod-backend-1:5000
               weight:
                 type: integer
-                description: Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1. The weight applies to each address the gateway's DNS lookup returns for the host name, which are its IPv4 addresses, or its IPv6 addresses when it has none. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.
+                description: Relative weight of this endpoint. Omitted or 0 counts as 1. The gateway gives this weight to each address its DNS lookup returns for the endpoint's host name, which are the name's IPv4 addresses, or its IPv6 addresses when it has none, and spreads requests across all of the Backend's addresses in proportion to their weights. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.
                 minimum: 0
                 maximum: 100
                 example: 80

@@ -124,7 +124,8 @@ it as the shared policy fault `960006` (`FaultCodeNoBackendAvailable`): no allow
 a templated Backend without a valid key or whose key expands its host to a hostname the network
 access control denies. The policy checks that host exactly as the engine does, so a Backend that
 `backendExpression` chose never gets the engine's `key_rejected` or `host_refused` answer. The
-caller can't tell these apart, so it can't probe which Backends exist. The engine's own `905008` has the same status, `error` and `message`, and
+response never says which of these happened, so a caller can't tell a Backend that doesn't exist
+from one the API may not reach. The engine's own `905008` has the same status, `error` and `message`, and
 adds an `error_id`.
 
 `905008` covers the decision the policy engine makes. Once it has answered, Envoy routes the
