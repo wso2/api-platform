@@ -42,13 +42,14 @@ const keyScenarioProject = "cloudScenarioProject"
 var suiteProjects = []string{projectOne, projectTwo}
 
 // projectOneFeatures are the feature files that work in projectOne: those of the runners apip-basic
-// (with its GraphQL and subscription plan features), apip-deploy, apip-gateway, apip-gateway-config,
-// apip-secrets and apip-self-hosted-gateway-runtime.
+// (with its GraphQL and subscription plan features), apip-deploy (with the managed gateway runtime
+// feature), apip-gateway, apip-gateway-config, apip-secrets and apip-self-hosted-gateway-runtime.
 var projectOneFeatures = []string{
 	"apip_basic.feature",
 	"apip_deploy.feature",
 	"apip_gateway.feature",
 	"apip_gateway_config.feature",
+	"apip_gateway_runtime.feature",
 	"apip_graphql.feature",
 	"apip_secrets.feature",
 	"apip_subscription_plan.feature",
