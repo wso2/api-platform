@@ -3543,7 +3543,11 @@
     "defaultMessage": "Define the conditions, pricing and availability of this plan."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.edit": {
-    "defaultMessage": "Update the conditions and availability of this plan."
+    "defaultMessage": "Update the description, conditions and availability of this plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.editLocked": {
+    "defaultMessage": "Only the description can change: this plan is published to a portal or has subscriptions.",
+    "description": "Subtitle of the edit dialog when the name, conditions and expiry are read-only."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.view": {
     "defaultMessage": "The conditions, pricing and availability of this deprecated plan."

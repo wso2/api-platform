@@ -1478,6 +1478,7 @@ describe('SubscriptionPlanFormDialog conditions', () => {
     const { user } = lockedSetup({ drafts: 1, nameLocked: true });
 
     expect(await screen.findByText(NAME_REASON)).toBeInTheDocument();
+    expect(screen.getByText('Update the description, conditions and availability of this plan.')).toBeInTheDocument();
     expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Add condition' })).toBeEnabled();
     expect(screen.queryByText(CONDITIONS_REASON)).not.toBeInTheDocument();
@@ -1523,6 +1524,9 @@ describe('SubscriptionPlanFormDialog conditions', () => {
 
     expect(await screen.findByText(NAME_REASON)).toBeInTheDocument();
     expect(screen.getByText(CONDITIONS_REASON)).toBeInTheDocument();
+    expect(
+      screen.getByText('Only the description can change: this plan is published to a portal or has subscriptions.'),
+    ).toBeInTheDocument();
     expect(screen.getByText(EXPIRY_REASON)).toBeInTheDocument();
     expect(screen.getByLabelText(/Plan name/)).toBeDisabled();
     await expectConditionsReadOnly(user);

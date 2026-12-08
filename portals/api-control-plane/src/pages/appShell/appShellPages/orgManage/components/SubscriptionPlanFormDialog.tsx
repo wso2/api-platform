@@ -198,7 +198,12 @@ const messages = defineMessages({
   },
   subtitleEdit: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.edit',
-    defaultMessage: 'Update the conditions and availability of this plan.',
+    defaultMessage: 'Update the description, conditions and availability of this plan.',
+  },
+  subtitleEditLocked: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.subtitle.editLocked',
+    defaultMessage: 'Only the description can change: this plan is published to a portal or has subscriptions.',
+    description: 'Subtitle of the edit dialog when the name, conditions and expiry are read-only.',
   },
   closeView: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.action.closeView',
@@ -502,9 +507,12 @@ export function SubscriptionPlanFormDialog({
               <FormattedMessage
                 {...(deprecated
                   ? messages.subtitleView
-                  : isEdit
-                    ? messages.subtitleEdit
-                    : messages.subtitleCreate)}
+                  : !isEdit
+                    ? messages.subtitleCreate
+                    : // A publication or a subscription locks the name, conditions and expiry together.
+                      conditionsLocked && nameLocked
+                      ? messages.subtitleEditLocked
+                      : messages.subtitleEdit)}
               />
             </Typography>
           </Box>
