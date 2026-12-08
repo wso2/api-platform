@@ -33,7 +33,7 @@ const dep = (rel) => path.resolve(__dirname, rel);
 
 const API = {
     uuid: 'api-uuid-1', handle: 'orders-api', name: 'Orders', version: 'v1', ref_id: 'cp-orders', type: 'RestApi',
-    subscription_plans: [{ uuid: 'plan-uuid-gold', handle: 'Gold', display_name: 'Gold', ref_id: 'cp-gold' }],
+    subscription_plans: [{ uuid: 'plan-uuid-gold', handle: 'Gold', display_name: 'Gold Tier', ref_id: 'cp-gold' }],
 };
 
 /**
@@ -175,6 +175,8 @@ test('the same plan twice without a name creates two subscriptions, each with it
     assert.notStrictEqual(first.body.subscriptionId, second.body.subscriptionId);
     assert.notStrictEqual(first.body.subscriptionToken, second.body.subscriptionToken);
     assert.strictEqual(first.body.name, null);
+    assert.strictEqual(first.body.subscriptionPlanId, 'Gold', 'the plan ID, as subscriptionPlanId is sent on create');
+    assert.strictEqual(first.body.subscriptionPlanName, 'Gold Tier');
     assert.deepStrictEqual(calls.create.map((c) => c.opts), [{ name: null }, { name: null }]);
     assert.deepStrictEqual(calls.published.map((p) => [p.eventType, p.payload.subscription_id, p.payload.name]),
         [['subscription.created', 'sub-1', null], ['subscription.created', 'sub-2', null]]);

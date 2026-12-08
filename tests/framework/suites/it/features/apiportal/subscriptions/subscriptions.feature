@@ -233,6 +233,7 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     When a developer subscription for API "${CTX:apiId}" using plan "Gold" named "Mobile app" is created and stored as "secondSubscriptionId"
     Then the response status code should be 201
     And the JSON response field "name" should be "Mobile app"
+    And the JSON response field "subscriptionPlanId" should be "Gold"
     And the JSON response field "subscriptionPlanName" should be "Gold"
     And the JSON response field "subscriptionId" should not equal "${CTX:firstSubscriptionId}"
     And the JSON response field "subscriptionToken" should not equal "${CTX:firstToken}"
@@ -245,6 +246,7 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     And the JSON response array field "list" should have 3 items
     And the JSON response array "list" item with "subscriptionId" equal to "${CTX:firstSubscriptionId}" should have "name" equal to "Mobile app"
     And the JSON response array "list" item with "subscriptionId" equal to "${CTX:secondSubscriptionId}" should have "name" equal to "Mobile app"
+    And the JSON response array "list" item with "subscriptionId" equal to "${CTX:secondSubscriptionId}" should have "subscriptionPlanId" equal to "Gold"
 
     # Renaming changes only that subscription's name, and a null name removes it
     When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:firstSubscriptionId}" as "developer" with JSON values:

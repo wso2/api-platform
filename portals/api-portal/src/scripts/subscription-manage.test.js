@@ -901,7 +901,7 @@ test('refresh: a redrawn subscription keeps its plan ID, so a plan named apart f
     const page = loadPage({ pageScript: null, subs: [] });
     page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
     page.respond = async () => json(200, {
-        list: [{ subscriptionId: 'sub-5', policyName: 'gold', subscriptionPlanName: 'Gold Tier', status: 'ACTIVE', maskedToken: 'tok5****' }],
+        list: [{ subscriptionId: 'sub-5', subscriptionPlanId: 'gold', subscriptionPlanName: 'Gold Tier', status: 'ACTIVE', maskedToken: 'tok5****' }],
     });
     await page.window.refreshLandingPageSubscriptions();
     assert.strictEqual(page.window.existingSubscriptions[0].policyName, 'gold');

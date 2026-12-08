@@ -1615,6 +1615,7 @@ paths:
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
                 name: Mobile app
+                subscriptionPlanId: Gold
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -5398,6 +5399,7 @@ components:
             artifactId: weather-api-v1
             subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
             name: Mobile app
+            subscriptionPlanId: Gold
             subscriptionPlanName: Gold
             status: ACTIVE
             createdBy: alice@example.com
@@ -5427,6 +5429,7 @@ components:
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
                 name: Mobile app
+                subscriptionPlanId: Gold
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -6676,8 +6679,16 @@ components:
           nullable: true
           description: The subscriber's name for the subscription, or null when it has none.
           example: Mobile app
+        subscriptionPlanId:
+          type: string
+          nullable: true
+          description: >-
+            ID of the subscription plan, as `subscriptionPlanId` takes it when creating a subscription. Null if the
+            plan no longer exists.
+          example: Gold
         subscriptionPlanName:
           type: string
+          description: Display name of the subscription plan.
           example: Gold
         status:
           type: string

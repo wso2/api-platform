@@ -176,6 +176,7 @@ function formatSubscriptionResponse(sub, audit) {
         status: sub.status,
         artifactId: api.handle || sub.api_uuid,
         name: sub.display_name || null,
+        subscriptionPlanId: plan.handle || null,
         subscriptionPlanName: plan.display_name || null,
         ...audit,
     };

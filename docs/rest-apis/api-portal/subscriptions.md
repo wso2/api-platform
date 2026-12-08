@@ -55,6 +55,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:create`
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
   "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -179,6 +180,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
       "artifactId": "weather-api-v1",
       "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
       "name": "Mobile app",
+      "subscriptionPlanId": "Gold",
       "subscriptionPlanName": "Gold",
       "status": "ACTIVE",
       "createdBy": "alice@example.com",
@@ -234,7 +236,8 @@ Status Code **200**
 |»» artifactId|string|false|none|API ID.|
 |»» subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
 |»» name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
-|»» subscriptionPlanName|string|false|none|none|
+|»» subscriptionPlanId|string¦null|false|none|ID of the subscription plan, as `subscriptionPlanId` takes it when creating a subscription. Null if the plan no longer exists.|
+|»» subscriptionPlanName|string|false|none|Display name of the subscription plan.|
 |»» status|string|false|none|none|
 |»» createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
 |»» updatedBy|string|false|none|Identity of the user who last updated the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses only, omitted on list items.|
@@ -296,6 +299,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
   "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -387,6 +391,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
   "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -619,6 +624,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
   "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -735,6 +741,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:manage`
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
   "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",

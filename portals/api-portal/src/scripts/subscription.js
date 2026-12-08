@@ -240,12 +240,12 @@ async function refreshLandingPageSubscriptions() {
         window.existingSubscriptions = existing.map(function(s) {
             return {
                 subscriptionId: s.subscriptionId, subscriptionPlanName: s.subscriptionPlanName,
-                policyName: s.policyName, name: s.name || null, createdAt: s.createdAt || null, status: s.status,
+                policyName: s.subscriptionPlanId, name: s.name || null, createdAt: s.createdAt || null, status: s.status,
             };
         });
         window.__tokenMeta = window.__tokenMeta || {};
         existing.forEach(function(sub) {
-            window.__tokenMeta[sub.subscriptionId] = { maskedToken: sub.maskedToken, subscriptionPlanName: sub.subscriptionPlanName, policyName: sub.policyName, status: sub.status };
+            window.__tokenMeta[sub.subscriptionId] = { maskedToken: sub.maskedToken, subscriptionPlanName: sub.subscriptionPlanName, policyName: sub.subscriptionPlanId, status: sub.status };
         });
 
         // Re-render existing subscriptions table
