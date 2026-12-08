@@ -310,11 +310,16 @@ func TestSyncEventType(t *testing.T) {
 
 // newOnPremSyncTestClient returns a client in on-prem mode whose control plane lists
 // remote from GET /deployments and fails every fetch-batch call (counted in fetches).
-func newOnPremSyncTestClient(t *testing.T, remote []models.ControlPlaneDeployment) (*Client, *mockStorageForDeletion, *int32) {
+// onList, if given, runs while GET /deployments is being served.
+func newOnPremSyncTestClient(t *testing.T, remote []models.ControlPlaneDeployment, onList ...func(*mockStorageForDeletion)) (*Client, *mockStorageForDeletion, *int32) {
 	t.Helper()
 	var fetches int32
+	client, _, db, _ := createDeletionTestClient()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/deployments" {
+			for _, f := range onList {
+				f(db)
+			}
 			_ = json.NewEncoder(w).Encode(models.ControlPlaneDeploymentsResponse{Deployments: remote})
 			return
 		}
@@ -323,7 +328,6 @@ func newOnPremSyncTestClient(t *testing.T, remote []models.ControlPlaneDeploymen
 	}))
 	t.Cleanup(srv.Close)
 
-	client, _, db, _ := createDeletionTestClient()
 	client.state = &ConnectionState{}
 	client.gatewayPath = "/internal/data/v1"
 	client.apiUtilsService = utils.NewAPIUtilsService(utils.PlatformAPIConfig{BaseURL: srv.URL, Token: "t"}, srv.Client(), client.logger)
@@ -366,6 +370,23 @@ func TestSyncDeployments_OnPrem_BottomUpArtifactMatchedByCPArtifactID(t *testing
 
 	assert.Equal(t, models.StateDeployed, db.configs["local-1"].DesiredState, "must not be treated as an orphan")
 	assert.Zero(t, atomic.LoadInt32(fetches), "must not be fetched again under the APIM UUID")
+	assert.Zero(t, db.upsertCallCount)
+}
+
+// An API deployed while GET /deployments is in flight is missing from the remote list; it must
+// not be treated as an orphan and undeployed.
+func TestSyncDeployments_OnPrem_DeployDuringRemoteFetchIsNotUndeployed(t *testing.T) {
+	client, db, _ := newOnPremSyncTestClient(t, nil, func(store *mockStorageForDeletion) {
+		deployedAt := time.Now().Truncate(time.Millisecond)
+		store.configs["new-api"] = &models.StoredConfig{
+			UUID: "new-api", Handle: "new", DisplayName: "New", Version: "1.0.0", Kind: models.KindRestApi,
+			DesiredState: models.StateDeployed, DeploymentID: "dep-new", DeployedAt: &deployedAt, Origin: models.OriginControlPlane,
+		}
+	})
+
+	client.syncDeployments("test-gateway")
+
+	assert.Equal(t, models.StateDeployed, db.configs["new-api"].DesiredState)
 	assert.Zero(t, db.upsertCallCount)
 }
 

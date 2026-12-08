@@ -64,7 +64,17 @@ func (c *Client) syncDeployments(gatewayID string) {
 		return
 	}
 
-	// 1. Fetch expected deployments from platform-API (full sync — no since filter)
+	// 1. Get local control-plane-originated configs from DB (gateway-API configs are excluded).
+	//    Read before the remote list, so an artifact deployed in between is never seen as an orphan.
+	localConfigs, err := c.db.GetAllConfigsByOrigin(models.OriginControlPlane)
+	if err != nil {
+		c.logger.Error("Failed to get local configs for sync diff",
+			slog.Any("error", err),
+		)
+		return
+	}
+
+	// 2. Fetch expected deployments from the control plane (full sync — no since filter)
 	remoteDeployments, err := c.apiUtilsService.FetchControlPlaneDeployments(nil)
 	if err != nil {
 		if errors.Is(err, utils.ErrDeploymentSyncNotSupported) {
@@ -82,15 +92,6 @@ func (c *Client) syncDeployments(gatewayID string) {
 	c.logger.Info("Fetched remote deployments for sync",
 		slog.Int("count", len(remoteDeployments)),
 	)
-
-	// 2. Get local control-plane-originated configs from DB (gateway-API configs are excluded)
-	localConfigs, err := c.db.GetAllConfigsByOrigin(models.OriginControlPlane)
-	if err != nil {
-		c.logger.Error("Failed to get local configs for sync diff",
-			slog.Any("error", err),
-		)
-		return
-	}
 
 	// Match bottom-up synced artifacts by their local UUID, as resolveLocalArtifactID does for
 	// live events; otherwise each is fetched as new and also treated as an orphan.
