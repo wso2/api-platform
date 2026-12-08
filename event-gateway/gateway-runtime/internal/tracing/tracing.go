@@ -188,11 +188,11 @@ func APIAttributes(name, version, context, mode string) []attribute.KeyValue {
 		attribute.String("api_name", name),
 		attribute.String("api_version", version),
 		attribute.String("api_context", context),
-		attribute.String("api_type", apiType(mode)),
+		attribute.String("api_type", APIType(mode)),
 	}
 }
 
-func apiType(mode string) string {
+func APIType(mode string) string {
 	switch mode {
 	case "websub":
 		return "WebSubApi"

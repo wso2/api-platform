@@ -94,6 +94,7 @@ func NewReceiver(cfg connectors.ReceiverConfig, opts Options) (connectors.Receiv
 		return nil, fmt.Errorf("failed to create deliverer: %w", err)
 	}
 	deliverer.apiAttrs = tracing.APIAttributes(cfg.Channel.Name, cfg.Channel.Version, cfg.Channel.Context, cfg.Channel.Mode)
+	deliverer.api = analyticsAPI(cfg.Channel)
 	deliverer.topicChannels = make(map[string]string, len(cfg.Channel.Channels))
 	for channel, topic := range cfg.Channel.Channels {
 		deliverer.topicChannels[topic] = channel
@@ -200,8 +201,11 @@ func (e *WebSubReceiver) Start(ctx context.Context) error {
 	basePath := binding.WebSubApiBasePath(e.channel.Context, e.channel.Version)
 	if e.mux != nil {
 		apiAttrs := tracing.APIAttributes(e.channel.Name, e.channel.Version, e.channel.Context, e.channel.Mode)
-		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", apiAttrs, e.hubHandler))
-		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", apiAttrs, e.webhookHandler))
+		api := analyticsAPI(e.channel)
+		e.mux.Handle(basePath+"/hub", traceRequests(basePath+"/hub", apiAttrs,
+			recordHubRequests(api, e.opts.DefaultLeaseSeconds, e.hubHandler)))
+		e.mux.Handle(basePath+"/webhook-receiver", traceRequests(basePath+"/webhook-receiver", apiAttrs,
+			recordReceivedMessages(api, e.webhookHandler)))
 	}
 
 	slog.Info("WebSub receiver started",

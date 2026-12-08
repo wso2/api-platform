@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -48,6 +49,7 @@ type Config struct {
 	Logging      LoggingConfig      `koanf:"logging"`
 	HTTPClient   HTTPClientConfig   `koanf:"http_client"`
 	Tracing      TracingConfig      `koanf:"tracing"`
+	Analytics    AnalyticsConfig    `koanf:"analytics"`
 	RuntimeID    string             `koanf:"runtime_id"`
 }
 
@@ -151,6 +153,31 @@ type TracingConfig struct {
 	BatchTimeout       time.Duration     `koanf:"batch_timeout"`
 	MaxExportBatchSize int               `koanf:"max_export_batch_size"`
 	ResourceAttributes map[string]string `koanf:"resource_attributes"`
+}
+
+// AnalyticsPublisherMoesif names the Moesif publisher in enabled_publishers.
+const AnalyticsPublisherMoesif = "moesif"
+
+// AnalyticsConfig turns on publishing of WebSub and WebBroker events.
+type AnalyticsConfig struct {
+	Enabled           bool                      `koanf:"enabled"`
+	EnabledPublishers []string                  `koanf:"enabled_publishers"`
+	Publishers        AnalyticsPublishersConfig `koanf:"publishers"`
+}
+
+// AnalyticsPublishersConfig holds each publisher's settings.
+type AnalyticsPublishersConfig struct {
+	Moesif MoesifPublisherConfig `koanf:"moesif"`
+}
+
+// MoesifPublisherConfig configures the Moesif client.
+type MoesifPublisherConfig struct {
+	ApplicationID      string `koanf:"application_id"`
+	BaseURL            string `koanf:"moesif_base_url"`
+	PublishInterval    int    `koanf:"publish_interval"`
+	EventQueueSize     int    `koanf:"event_queue_size"`
+	BatchSize          int    `koanf:"batch_size"`
+	TimerWakeupSeconds int    `koanf:"timer_wakeup_seconds"`
 }
 
 // HTTPClientConfig configures the shared outbound *http.Client used by WebSub's
@@ -286,6 +313,18 @@ func DefaultConfig() *Config {
 		Tracing: TracingConfig{
 			SamplingRate: 1.0,
 		},
+		Analytics: AnalyticsConfig{
+			EnabledPublishers: []string{AnalyticsPublisherMoesif},
+			Publishers: AnalyticsPublishersConfig{
+				Moesif: MoesifPublisherConfig{
+					BaseURL:            "https://api.moesif.net",
+					PublishInterval:    5,
+					EventQueueSize:     10000,
+					BatchSize:          50,
+					TimerWakeupSeconds: 3,
+				},
+			},
+		},
 		Logging: LoggingConfig{
 			Level:  "info",
 			Format: "text",
@@ -382,6 +421,7 @@ func Load(path string) (*Config, map[string]interface{}, error) {
 		"websocket_tls_enabled", cfg.Server.WebSocketTLSEnabled,
 		"admin_port", cfg.Server.AdminPort,
 		"kafka_brokers", cfg.Kafka.Brokers,
+		"analytics_enabled", cfg.Analytics.Enabled,
 		"log_level", cfg.Logging.Level,
 		"log_format", cfg.Logging.Format,
 	)
@@ -416,6 +456,10 @@ func mapEnvKey(key string) string {
 		return "server." + strings.TrimPrefix(name, "server_")
 	case strings.HasPrefix(name, "tracing_"):
 		return "tracing." + strings.TrimPrefix(name, "tracing_")
+	case strings.HasPrefix(name, "analytics_publishers_moesif_"):
+		return "analytics.publishers.moesif." + strings.TrimPrefix(name, "analytics_publishers_moesif_")
+	case strings.HasPrefix(name, "analytics_"):
+		return "analytics." + strings.TrimPrefix(name, "analytics_")
 	case strings.HasPrefix(name, "kafka_"):
 		return "kafka." + strings.TrimPrefix(name, "kafka_")
 	case strings.HasPrefix(name, "asb_"):
@@ -440,7 +484,7 @@ func mapEnvValue(path, value string) interface{} {
 	value = strings.TrimSpace(value)
 
 	switch path {
-	case "kafka.brokers":
+	case "kafka.brokers", "analytics.enabled_publishers":
 		return splitCSV(value)
 	case "server.websub_http_port",
 		"server.websub_https_port",
@@ -491,6 +535,10 @@ func validate(cfg *Config) error {
 	}
 
 	if err := validateTracingConfig(cfg.Tracing); err != nil {
+		return err
+	}
+
+	if err := validateAnalyticsConfig(cfg.Analytics); err != nil {
 		return err
 	}
 
@@ -809,6 +857,57 @@ func validateTracingConfig(cfg TracingConfig) error {
 	if cfg.SamplingRate <= 0 || cfg.SamplingRate > 1 {
 		return fmt.Errorf("tracing.sampling_rate must be greater than 0 and at most 1 when tracing is enabled, got %v",
 			cfg.SamplingRate)
+	}
+	return nil
+}
+
+// validateAnalyticsConfig refuses analytics that is on but could publish nothing.
+func validateAnalyticsConfig(cfg AnalyticsConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	if len(cfg.EnabledPublishers) == 0 {
+		return fmt.Errorf("analytics.enabled_publishers must name at least one publisher when analytics is enabled")
+	}
+	seen := make(map[string]bool, len(cfg.EnabledPublishers))
+	for _, name := range cfg.EnabledPublishers {
+		if name != AnalyticsPublisherMoesif {
+			return fmt.Errorf("analytics.enabled_publishers: unknown publisher %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("analytics.enabled_publishers lists %q more than once", name)
+		}
+		seen[name] = true
+	}
+	return validateMoesifPublisherConfig(cfg.Publishers.Moesif)
+}
+
+func validateMoesifPublisherConfig(cfg MoesifPublisherConfig) error {
+	if strings.TrimSpace(cfg.ApplicationID) == "" {
+		return fmt.Errorf("analytics.publishers.moesif.application_id is required when the moesif publisher is enabled")
+	}
+	if cfg.BaseURL != "" {
+		if u, err := url.Parse(cfg.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("analytics.publishers.moesif.moesif_base_url must be a valid URL such as https://api.moesif.net")
+		}
+	}
+	for _, field := range []struct {
+		key   string
+		value int
+	}{
+		{"publish_interval", cfg.PublishInterval},
+		{"event_queue_size", cfg.EventQueueSize},
+		{"batch_size", cfg.BatchSize},
+		{"timer_wakeup_seconds", cfg.TimerWakeupSeconds},
+	} {
+		if field.value < 1 {
+			return fmt.Errorf("analytics.publishers.moesif.%s must be at least 1, got %d", field.key, field.value)
+		}
+	}
+	// The Moesif client restarts its timer on every event, so it only sends a
+	// part batch if the gap between hand-offs is longer than that timer.
+	if cfg.TimerWakeupSeconds >= cfg.PublishInterval {
+		return fmt.Errorf("analytics.publishers.moesif.timer_wakeup_seconds (%d) must be less than publish_interval (%d)", cfg.TimerWakeupSeconds, cfg.PublishInterval)
 	}
 	return nil
 }

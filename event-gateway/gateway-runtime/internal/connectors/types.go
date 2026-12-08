@@ -80,6 +80,7 @@ type BrokerDriver interface {
 // ChannelInfo is the read-only view of a channel binding passed to receivers.
 // It contains only the information receivers need — no policy chain keys.
 type ChannelInfo struct {
+	APIID             string
 	Name              string
 	Mode              string
 	Context           string

@@ -578,3 +578,137 @@ func TestValidateASBConfig_NamespacePool(t *testing.T) {
 		}
 	}
 }
+
+func validAnalyticsConfig() AnalyticsConfig {
+	cfg := DefaultConfig().Analytics
+	cfg.Enabled = true
+	cfg.Publishers.Moesif.ApplicationID = "test-app-id"
+	return cfg
+}
+
+func TestValidateAnalyticsConfig_RefusesAnalyticsThatCannotPublish(t *testing.T) {
+	cases := map[string]struct {
+		change  func(*AnalyticsConfig)
+		wantErr string
+	}{
+		"enabled with every setting in place": {func(*AnalyticsConfig) {}, ""},
+		"disabled ignores a missing ID":       {func(c *AnalyticsConfig) { c.Enabled = false; c.Publishers.Moesif.ApplicationID = "" }, ""},
+		"no publishers":                       {func(c *AnalyticsConfig) { c.EnabledPublishers = nil }, "analytics.enabled_publishers"},
+		"unknown publisher":                   {func(c *AnalyticsConfig) { c.EnabledPublishers = []string{"moesif", "datadog"} }, `unknown publisher "datadog"`},
+		"publisher listed twice":              {func(c *AnalyticsConfig) { c.EnabledPublishers = []string{"moesif", "moesif"} }, "more than once"},
+		"missing application ID":              {func(c *AnalyticsConfig) { c.Publishers.Moesif.ApplicationID = "" }, "application_id"},
+		"blank application ID":                {func(c *AnalyticsConfig) { c.Publishers.Moesif.ApplicationID = "   " }, "application_id"},
+		"base URL without a host":             {func(c *AnalyticsConfig) { c.Publishers.Moesif.BaseURL = "api.moesif.net" }, "moesif_base_url"},
+		"empty base URL uses the default":     {func(c *AnalyticsConfig) { c.Publishers.Moesif.BaseURL = "" }, ""},
+		"zero event queue":                    {func(c *AnalyticsConfig) { c.Publishers.Moesif.EventQueueSize = 0 }, "event_queue_size"},
+		"zero batch size":                     {func(c *AnalyticsConfig) { c.Publishers.Moesif.BatchSize = 0 }, "batch_size"},
+		"zero timer":                          {func(c *AnalyticsConfig) { c.Publishers.Moesif.TimerWakeupSeconds = 0 }, "timer_wakeup_seconds"},
+		"zero publish interval":               {func(c *AnalyticsConfig) { c.Publishers.Moesif.PublishInterval = 0 }, "publish_interval"},
+		"timer as long as the interval":       {func(c *AnalyticsConfig) { c.Publishers.Moesif.TimerWakeupSeconds = 5 }, "less than publish_interval"},
+	}
+	for name, tc := range cases {
+		cfg := validAnalyticsConfig()
+		tc.change(&cfg)
+		err := validateAnalyticsConfig(cfg)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: unexpected error: %v", name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: error = %v, want one naming %s", name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestValidateAnalyticsConfig_NeverEchoesTheApplicationID(t *testing.T) {
+	cfg := validAnalyticsConfig()
+	cfg.Publishers.Moesif.BatchSize = 0
+	err := validateAnalyticsConfig(cfg)
+	if err == nil || strings.Contains(err.Error(), "test-app-id") {
+		t.Fatalf("error = %v, want one that leaves out the application ID", err)
+	}
+}
+
+func TestLoadReadsAnalyticsFromTheFileWithDefaultsForTheRest(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`
+[analytics]
+enabled = true
+
+[analytics.publishers.moesif]
+application_id = "file-app-id"
+moesif_base_url = "https://eu.moesif.example"
+`), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, _, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	want := AnalyticsConfig{
+		Enabled:           true,
+		EnabledPublishers: []string{"moesif"},
+		Publishers: AnalyticsPublishersConfig{Moesif: MoesifPublisherConfig{
+			ApplicationID:      "file-app-id",
+			BaseURL:            "https://eu.moesif.example",
+			PublishInterval:    5,
+			EventQueueSize:     10000,
+			BatchSize:          50,
+			TimerWakeupSeconds: 3,
+		}},
+	}
+	if !reflect.DeepEqual(cfg.Analytics, want) {
+		t.Fatalf("analytics = %+v, want %+v", cfg.Analytics, want)
+	}
+}
+
+func TestLoadAppliesAnalyticsEnvironmentOverrides(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED_PUBLISHERS", "moesif")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID", "env-app-id")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_MOESIF_BASE_URL", "https://moesif.example")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_EVENT_QUEUE_SIZE", "2000")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_BATCH_SIZE", "25")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_TIMER_WAKEUP_SECONDS", "7")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_PUBLISH_INTERVAL", "10")
+
+	cfg, _, err := Load("")
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	want := AnalyticsConfig{
+		Enabled:           true,
+		EnabledPublishers: []string{"moesif"},
+		Publishers: AnalyticsPublishersConfig{Moesif: MoesifPublisherConfig{
+			ApplicationID:      "env-app-id",
+			BaseURL:            "https://moesif.example",
+			PublishInterval:    10,
+			EventQueueSize:     2000,
+			BatchSize:          25,
+			TimerWakeupSeconds: 7,
+		}},
+	}
+	if !reflect.DeepEqual(cfg.Analytics, want) {
+		t.Fatalf("analytics = %+v, want %+v", cfg.Analytics, want)
+	}
+}
+
+func TestLoadSplitsEnabledPublishersFromTheEnvironment(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED_PUBLISHERS", "moesif, datadog")
+	t.Setenv("APIP_EGW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID", "env-app-id")
+
+	if _, _, err := Load(""); err == nil || !strings.Contains(err.Error(), `unknown publisher "datadog"`) {
+		t.Fatalf("Load = %v, want datadog reported on its own", err)
+	}
+}
+
+func TestLoadRefusesAnalyticsEnabledWithoutAnApplicationID(t *testing.T) {
+	t.Setenv("APIP_EGW_ANALYTICS_ENABLED", "true")
+
+	if _, _, err := Load(""); err == nil || !strings.Contains(err.Error(), "application_id") {
+		t.Fatalf("Load = %v, want an application_id error", err)
+	}
+}

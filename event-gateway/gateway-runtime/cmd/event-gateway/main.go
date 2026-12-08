@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wso2/api-platform/common/apikey"
 	"github.com/wso2/api-platform/common/webhooksecret"
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/analytics/setup"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/runtime"
@@ -60,6 +61,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer shutdownTracing()
+
+	shutdownAnalytics, err := setup.Init(cfg.Analytics)
+	if err != nil {
+		slog.Error("Failed to initialise analytics", "error", err)
+		os.Exit(1)
+	}
+	defer shutdownAnalytics()
 
 	// Build connector registry — all connector types are registered here.
 	registry := connectors.NewRegistry()

@@ -788,3 +788,36 @@ func equalStrings(got, want []string) bool {
 	}
 	return true
 }
+
+func TestAddBinding_GivesTheReceiverTheAPIID(t *testing.T) {
+	rt, _ := newUpdateTestRuntime(t)
+	rt.wsMux = NewDynamicMux()
+	got := map[string]string{}
+	capture := func(cfg connectors.ReceiverConfig) (connectors.Receiver, error) {
+		got[cfg.Channel.Mode] = cfg.Channel.APIID
+		return &flakyReceiver{}, nil
+	}
+	rt.registry.RegisterReceiver("websub", capture)
+	rt.registry.RegisterReceiver("websocket-broker-api", capture)
+
+	wsb := ordersAPI("created")
+	wsb.APIID = "websub-api-id"
+	if err := rt.AddWebSubApiBinding(wsb); err != nil {
+		t.Fatalf("AddWebSubApiBinding: %v", err)
+	}
+	wbb := binding.WebBrokerApiBinding{
+		APIID:        "webbroker-api-id",
+		Name:         "chat",
+		Context:      "/chat",
+		Version:      "v1",
+		BrokerDriver: binding.BrokerDriverSpec{Type: "kafka"},
+	}
+	if err := rt.AddWebBrokerApiBinding(wbb); err != nil {
+		t.Fatalf("AddWebBrokerApiBinding: %v", err)
+	}
+
+	want := map[string]string{"websub": "websub-api-id", "protocol-mediation": "webbroker-api-id"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("receivers got API IDs %v, want %v", got, want)
+	}
+}

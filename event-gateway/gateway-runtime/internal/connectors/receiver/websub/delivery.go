@@ -33,6 +33,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/analytics"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/config"
 	"github.com/wso2/api-platform/event-gateway/gateway-runtime/internal/connectors"
 	"github.com/wso2/api-platform/httpkit/httpclient"
@@ -58,6 +59,7 @@ type Deliverer struct {
 
 	apiAttrs      []attribute.KeyValue
 	topicChannels map[string]string
+	api           analytics.API
 }
 
 // NewDeliverer creates a new Deliverer. The delivery HTTP client is built
@@ -94,8 +96,11 @@ func (d *Deliverer) Deliver(ctx context.Context, callbackURL, secret string, msg
 
 func (d *Deliverer) deliverWithRetry(ctx context.Context, callbackURL, secret string, msg *connectors.Message) (err error) {
 	ctx, span := d.startDeliverySpan(ctx, callbackURL, msg.Topic)
-	attempts := 0
-	defer func() { endDeliverySpan(span, attempts, err) }()
+	attempts, status := 0, 0
+	defer func() {
+		endDeliverySpan(span, attempts, err)
+		d.recordDelivery(ctx, callbackURL, msg.Topic, status, attempts, err)
+	}()
 
 	delay := time.Duration(d.config.InitialDelayMs) * time.Millisecond
 	maxDelay := time.Duration(d.config.MaxDelayMs) * time.Millisecond
@@ -116,12 +121,13 @@ func (d *Deliverer) deliverWithRetry(ctx context.Context, callbackURL, secret st
 		}
 
 		attempts++
-		if err := d.doDeliver(ctx, callbackURL, secret, msg, attempt); err != nil {
-			lastErr = err
+		var attemptErr error
+		if status, attemptErr = d.doDeliver(ctx, callbackURL, secret, msg, attempt); attemptErr != nil {
+			lastErr = attemptErr
 			slog.Warn("Delivery attempt failed",
 				"callback", callbackURL,
 				"attempt", attempt+1,
-				"error", err,
+				"error", attemptErr,
 			)
 			continue
 		}
@@ -130,15 +136,16 @@ func (d *Deliverer) deliverWithRetry(ctx context.Context, callbackURL, secret st
 	return lastErr
 }
 
-func (d *Deliverer) doDeliver(ctx context.Context, callbackURL, secret string, msg *connectors.Message, attempt int) (err error) {
+// doDeliver makes one attempt and returns the subscriber's status, or 0 when no
+// response arrived.
+func (d *Deliverer) doDeliver(ctx context.Context, callbackURL, secret string, msg *connectors.Message, attempt int) (status int, err error) {
 	ctx, span := startAttemptSpan(ctx, callbackURL, attempt)
-	status := 0
 	defer func() { endClientSpan(span, status, err) }()
 
 	body := msg.Value
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, callbackURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("failed to create delivery request: %w", err)
+		return 0, fmt.Errorf("failed to create delivery request: %w", err)
 	}
 
 	// Forward application-level headers only. Skip RFC 2616 hop-by-hop headers
@@ -174,16 +181,16 @@ func (d *Deliverer) doDeliver(ctx context.Context, callbackURL, secret string, m
 
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("delivery request failed: %w", err)
+		return 0, fmt.Errorf("delivery request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("delivery failed: subscriber returned status %d", resp.StatusCode)
+		return status, fmt.Errorf("delivery failed: subscriber returned status %d", resp.StatusCode)
 	}
 
-	return nil
+	return status, nil
 }
 
 // hopByHopHeaders contains the RFC 2616 hop-by-hop headers that must never be

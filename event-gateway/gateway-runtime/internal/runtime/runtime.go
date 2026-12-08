@@ -186,6 +186,7 @@ func (r *Runtime) LoadChannels(channelsPath string) error {
 		}
 
 		ch := connectors.ChannelInfo{
+			APIID:             b.APIID,
 			Name:              b.Name,
 			Mode:              b.Mode,
 			Context:           b.Context,
@@ -266,6 +267,7 @@ func (r *Runtime) LoadChannels(channelsPath string) error {
 		hasWebSub = true
 
 		ch := connectors.ChannelInfo{
+			APIID:            wsb.APIID,
 			Name:             wsb.Name,
 			Mode:             "websub",
 			Context:          wsb.Context,
@@ -365,6 +367,7 @@ func (r *Runtime) LoadChannels(channelsPath string) error {
 		hasWS = true
 
 		ch := connectors.ChannelInfo{
+			APIID:   wbb.APIID,
 			Name:    wbb.Name,
 			Mode:    "protocol-mediation",
 			Context: wbb.Context,
@@ -1179,6 +1182,7 @@ func (r *Runtime) AddWebSubApiBinding(wsb binding.WebSubApiBinding) error {
 	r.bindingTopics[wsb.Name] = allTopics
 
 	ch := connectors.ChannelInfo{
+		APIID:            wsb.APIID,
 		Name:             wsb.Name,
 		Mode:             "websub",
 		Context:          wsb.Context,
@@ -1418,6 +1422,7 @@ func (r *Runtime) AddWebBrokerApiBinding(wbb binding.WebBrokerApiBinding) error 
 	r.activeBrokerDrivers[wbb.Name] = brokerDriver
 
 	ch := connectors.ChannelInfo{
+		APIID:   wbb.APIID,
 		Name:    wbb.Name,
 		Mode:    "protocol-mediation",
 		Context: wbb.Context,
