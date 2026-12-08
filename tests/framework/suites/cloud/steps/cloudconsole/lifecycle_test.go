@@ -43,6 +43,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -11007,6 +11008,28 @@ func TestPortalAdminCleanupSignsTheAdministratorInAgainWhenTheSessionEnded(t *te
 
 	require.NoError(t, registry.Sweep(ctx), "an ended session is replaced, not a cleanup failure")
 	require.Empty(t, site.consumer.resources, "both the resource by id and the one by name are deleted")
+}
+
+func TestPortalAdminCleanupSignsTheAdministratorInAgainAfterASignOut(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t, []string{"displayName", "By id"})))
+	browser, err := portalAdminBrowser(ctx)
+	require.NoError(t, err)
+	browser.jar, err = cookiejar.New(nil)
+	require.NoError(t, err)
+	_, err = browser.apiRequest(ctx, http.MethodDelete, "/views/x", nil)
+	require.ErrorIs(t, err, errNoConsumerSession, "a browser without a CSRF token refuses to send a write")
+
+	require.NoError(t, registry.Sweep(ctx), "a signed-out browser is replaced, not a cleanup failure")
+	require.Empty(t, site.consumer.resources)
 }
 
 func TestPortalIdentityProviderURLIsTheOneTheAdministratorSignedInThrough(t *testing.T) {
