@@ -112,6 +112,10 @@ func repoRoot(t *testing.T) string {
 }
 
 // TestCloudSuite runs the externally hosted cloud suite declared in YAML.
+// staleGatewaySweepBudget bounds the end-of-run sweep of gateways earlier runs left; a later run
+// removes what it could not.
+const staleGatewaySweepBudget = 5 * time.Minute
+
 func TestCloudSuite(t *testing.T) {
 	if selection.CloudEnvironment == "" {
 		t.Skip("cloud suite requires -cloud-env; external cloud coverage is opt-in")
@@ -176,16 +180,6 @@ func TestCloudSuite(t *testing.T) {
 		if err != nil {
 			t.Errorf("cloud run finalizer left resources in the organisation: %v", err)
 		}
-		// A run that was interrupted never reached its finalizer, so the gateways its scenarios
-		// requested stay in the organisation. Any later run removes them once they are old enough to
-		// be no running run's. A gateway it cannot remove is reported, and does not fail the run.
-		stale, err := finalizer.SweepStaleGateways(ctx, time.Now())
-		for _, resource := range stale {
-			t.Logf("cloud run gateway sweep removed a gateway an earlier run left: %s", resource)
-		}
-		if err != nil {
-			t.Logf("cloud run gateway sweep could not remove every stale gateway: %v", err)
-		}
 		// After the finalizer has unpublished the run's listings, the portal administrator removes
 		// what every run left on the shared portal. A leftover it cannot remove is reported, and
 		// does not fail the run.
@@ -195,6 +189,20 @@ func TestCloudSuite(t *testing.T) {
 		}
 		if err != nil {
 			t.Logf("cloud run portal sweep could not remove every leftover: %v", err)
+		}
+		// A run that was interrupted never reached its finalizer, so the gateways its scenarios
+		// requested stay in the organisation. Any later run removes them once they are old enough to
+		// be no running run's. It runs last, with a budget of its own, so refused deletes cannot take
+		// the time of the sweeps above. A gateway it cannot remove is reported, and does not fail the
+		// run.
+		gatewayCtx, cancelGateways := context.WithTimeout(context.Background(), staleGatewaySweepBudget)
+		defer cancelGateways()
+		stale, err := finalizer.SweepStaleGateways(gatewayCtx, time.Now())
+		for _, resource := range stale {
+			t.Logf("cloud run gateway sweep removed a gateway an earlier run left: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run gateway sweep could not remove every stale gateway: %v", err)
 		}
 	})
 
