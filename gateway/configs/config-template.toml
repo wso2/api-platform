@@ -1253,9 +1253,14 @@ exclude_fields = []
 #              response_body_stream). response_body_stream is a policy that
 #              ended a streamed response mid-flight: the client may already
 #              have received a 2xx status, so decision, not status, is the
-#              record of the refusal.
+#              record of the refusal. When the engine stamped no attribution
+#              (e.g. a response guardrail that rejected by overriding the
+#              status) deniedBy {policy, phase} is taken from error.policy /
+#              error.policyPhase for a gateway-side policy failure, with no
+#              terminalReason or version; the engine's own stamps always win.
 #   errorType / error   gateway fault classification
-#   guardrail  {hit, name}
+#   guardrail  {hit, name}; when no guardrail policy reported one, taken from
+#              error.guardrail (hit true, its name)
 #   ai         provider, providerVersion, model, requestModel, token counts, cost
 #   mcp        JSON-RPC method, id, capability, name, resourceUri, sessionId,
 #              clientInfo, isError, errorCode, resultType, serverInfo

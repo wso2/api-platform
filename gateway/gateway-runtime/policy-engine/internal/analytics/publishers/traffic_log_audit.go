@@ -378,3 +378,91 @@ func buildDecisionBlock(props map[string]interface{}) *TrafficLogDecision {
 	}
 	return d
 }
+
+// Fault sources (policy.FaultSource* in the SDK) a derived deniedBy may come from. A
+// backend, router or noRoute failure is not a policy's refusal even if a policy name were
+// present, so only the gateway's own failures — or a fault that reported no source — qualify.
+const (
+	faultSourceGateway = "gateway"
+)
+
+// faultPhaseToDeniedPhase maps dto.Error.PolicyPhase — FaultContext.PolicyPhase, one of the
+// SDK's policy.PolicyPhase* values — onto the decision.deniedBy.phase vocabulary the kernel
+// stamps (kernel.DeniedPhase*). The four phases a policy can be attributed in are spelled
+// identically in both. response_body_stream has no fault-flow counterpart: a mid-stream
+// failure attributes no policy and names no phase, so it is never derived. Any value not
+// listed is left out of the derived block rather than guessed at.
+var faultPhaseToDeniedPhase = map[string]string{
+	"request_headers":  "request_headers",
+	"request_body":     "request_body",
+	"response_headers": "response_headers",
+	"response_body":    "response_body",
+}
+
+// guardrailFromFault derives the guardrail block from the fault flow's error object. The
+// error carries a guardrail only when a guardrail's intervention is what failed the
+// request, so hit is true; the name is the intervening guardrail's, when it reported one.
+// Action and reason stay on the error object, where they already are. Nil when the error
+// describes no guardrail.
+func guardrailFromFault(e *dto.Error) *TrafficLogGuardrail {
+	if e == nil || e.Guardrail == nil {
+		return nil
+	}
+	return &TrafficLogGuardrail{Hit: true, Name: e.Guardrail.Name}
+}
+
+// deniedByFromFault derives decision.deniedBy from the fault flow's error object, and only
+// for a policy denial: the error names the policy that produced the failure (Policy is
+// empty for an infrastructure failure, by the SDK's contract) and the failure is the
+// gateway's own rather than a backend's, router's or unmatched route's. The phase is
+// mapped through faultPhaseToDeniedPhase and omitted when it does not map. The error object
+// has no policy version, so none is derived.
+func deniedByFromFault(e *dto.Error) *TrafficLogDeniedBy {
+	if e == nil || e.Policy == "" {
+		return nil
+	}
+	if e.Source != "" && e.Source != faultSourceGateway {
+		return nil
+	}
+	return &TrafficLogDeniedBy{Policy: e.Policy, Phase: faultPhaseToDeniedPhase[e.PolicyPhase]}
+}
+
+// reconcileFaultAttribution fills the decision and guardrail blocks from the fault flow's
+// error object where the engine's own attribution is missing. Precedence, highest first:
+//
+//  1. The kernel-stamped facts (x-wso2-terminal-reason, x-wso2-denied-by-*, and the
+//     guardrail keys a guardrail policy reports) are authoritative. When present they are
+//     kept as-is, even where the error object disagrees — the kernel recorded what the
+//     engine did, while the error is what the fault chain reported afterwards.
+//  2. Only where they are absent — a failure that never passed through the kernel's
+//     short-circuit attribution, such as a response guardrail that rejected by overriding
+//     the status, which reaches the fault chain as an outgoing response — is the error
+//     object consulted: guardrail{hit,name} from error.guardrail, and decision.deniedBy
+//     {policy,phase} from error.policy/error.policyPhase for a policy denial (see
+//     deniedByFromFault). A derived decision carries no terminalReason: the engine did not
+//     state one, and a status override is not the same outcome as an ImmediateResponse
+//     denial, so none is invented.
+//  3. The error object itself is never modified: it is shared read-only by every publisher.
+//
+// A decision the kernel stamped as policy_denied without naming the policy (it found no
+// ImmediateResponse result to attribute) counts as absent for deniedBy only; its
+// terminalReason is kept.
+func reconcileFaultAttribution(tl *TrafficLogEvent, e *dto.Error) {
+	if e == nil {
+		return
+	}
+	if tl.Guardrail == nil {
+		tl.Guardrail = guardrailFromFault(e)
+	}
+	missingDeniedBy := tl.Decision == nil ||
+		(tl.Decision.TerminalReason == constants.TerminalReasonPolicyDenied && tl.Decision.DeniedBy == nil)
+	if !missingDeniedBy {
+		return
+	}
+	if deniedBy := deniedByFromFault(e); deniedBy != nil {
+		if tl.Decision == nil {
+			tl.Decision = &TrafficLogDecision{}
+		}
+		tl.Decision.DeniedBy = deniedBy
+	}
+}

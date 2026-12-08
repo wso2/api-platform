@@ -206,6 +206,9 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 	tl.ErrorType = event.ErrorType
 	tl.Error = event.Error
 	tl.Guardrail = buildGuardrailBlock(event.Properties)
+	// The fault flow's error object fills decision/guardrail only where the kernel's own
+	// attribution is absent; see reconcileFaultAttribution for the precedence.
+	reconcileFaultAttribution(tl, event.Error)
 	tl.AI = buildAIBlock(event.Properties)
 	tl.MCP = buildMCPBlock(event.Properties)
 	tl.A2A = buildA2ABlock(event.Properties)
