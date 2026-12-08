@@ -160,15 +160,30 @@ func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, valu
 	if !found {
 		return fmt.Errorf("%s holds no item with %s %q (%s)", listPath, field, value, response.Describe())
 	}
-	values, err := tableValues(table)
+	differing, err := itemDifferences(ctx, item, table)
 	if err != nil {
 		return err
+	}
+	if len(differing) > 0 {
+		return fmt.Errorf("the %s item with %s %q does not report the expected fields: %s", listPath, field, value,
+			strings.Join(differing, "; "))
+	}
+	return nil
+}
+
+// itemDifferences compares an item's fields with a field-and-value table, and returns each field
+// that differs, sorted. A cell is compared as the JSON value it spells, and a text field also as
+// the cell's text.
+func itemDifferences(ctx context.Context, item any, table *godog.Table) ([]string, error) {
+	values, err := tableValues(table)
+	if err != nil {
+		return nil, err
 	}
 	var differing []string
 	for path, raw := range values {
 		want, err := expandCloudValue(ctx, raw)
 		if err != nil {
-			return fmt.Errorf("expanding %q: %w", path, err)
+			return nil, fmt.Errorf("expanding %q: %w", path, err)
 		}
 		got, present := documentPath(item, path)
 		// A cell is compared as the text it spells, or as the JSON value it spells.
@@ -176,12 +191,8 @@ func (s *Steps) assertListItemReports(ctx context.Context, listPath, field, valu
 			differing = append(differing, fmt.Sprintf("%s is %v, want %s", path, got, want))
 		}
 	}
-	if len(differing) > 0 {
-		sort.Strings(differing)
-		return fmt.Errorf("the %s item with %s %q does not report the expected fields: %s", listPath, field, value,
-			strings.Join(differing, "; "))
-	}
-	return nil
+	sort.Strings(differing)
+	return differing, nil
 }
 
 // reportsValue reports whether a field's value is the one a table spells; "null" spells a field
