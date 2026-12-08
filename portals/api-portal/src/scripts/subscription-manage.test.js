@@ -890,7 +890,7 @@ test('refresh: the landing page redraws its subscriptions with their names', asy
         list: [{ subscriptionId: 'sub-5', subscriptionPlanName: 'gold', name: 'Prod', status: 'ACTIVE', maskedToken: 'tok5****' }],
     });
     await page.window.refreshLandingPageSubscriptions();
-    assert.strictEqual(page.requests[0].url, '/subscriptions?artifactId=api-1');
+    assert.deepStrictEqual(page.requests.map((r) => r.url), ['/subscriptions?artifactId=api-1&limit=100&offset=0']);
     assert.deepStrictEqual(page.window.existingSubscriptions[0].name, 'Prod');
     const card = page.doc.querySelector('.aov-plan-card[data-policy-name="gold"]');
     assert.strictEqual(card.classList.contains('aov-plan-card--subscribed'), true);
@@ -910,7 +910,69 @@ test('refresh: a redrawn subscription keeps its plan ID, so a plan named apart f
     assert.strictEqual(card.classList.contains('aov-plan-card--subscribed'), true);
 });
 
+// The list endpoint serves one page at a time, as toPaginatedList does: `total` across every
+// page, at most `limit` items from `offset`.
+function pagedSubscriptions(count) {
+    const all = Array.from({ length: count }, (_, i) => ({
+        subscriptionId: 'sub-' + (i + 1), subscriptionPlanId: 'gold', subscriptionPlanName: 'gold',
+        name: 'App ' + (i + 1), status: 'ACTIVE', maskedToken: 'tok' + (i + 1) + '****',
+    }));
+    return async (url) => {
+        const q = new URL(url, 'http://portal').searchParams;
+        const limit = Number(q.get('limit') || 20);
+        const offset = Number(q.get('offset') || 0);
+        const list = all.slice(offset, offset + limit);
+        return json(200, { count: list.length, list, pagination: { limit, offset, total: all.length } });
+    };
+}
+
+test('refresh: every page of subscriptions is read, so none past the first page drops from view', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    page.respond = pagedSubscriptions(205);
+    await page.window.refreshLandingPageSubscriptions();
+    assert.deepStrictEqual(page.requests.map((r) => r.url), [
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+        '/subscriptions?artifactId=api-1&limit=100&offset=100',
+        '/subscriptions?artifactId=api-1&limit=100&offset=200',
+    ]);
+    assert.strictEqual(page.window.existingSubscriptions.length, 205);
+    assert.strictEqual(page.window.existingSubscriptions[204].name, 'App 205');
+    assert.strictEqual(page.window.__tokenMeta['sub-205'].maskedToken, 'tok205****');
+    assert.strictEqual(page.doc.querySelectorAll('#subscriptionPlans .existing-subscriptions tbody tr').length, 205);
+    assert.strictEqual(page.reloads, 0);
+});
+
+test('refresh: a page that fails reloads instead of showing part of the list', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    const pages = pagedSubscriptions(150);
+    page.respond = async (url) => (url.endsWith('offset=100') ? json(500, {}) : pages(url));
+    await page.window.refreshLandingPageSubscriptions();
+    assert.strictEqual(page.requests.length, 2);
+    assert.strictEqual(page.reloads, 1);
+});
+
 /* ── The subscription dialog of other pages ────────────────────────────────── */
+
+test('subscription dialog: lists subscriptions from every page', async () => {
+    const page = loadPage({ pageScript: null, scripts: ['subscription-modal.js'], subs: [] });
+    page.doc.body.innerHTML = `
+      <div id="planModal-api-1" class="modal custom-modal" data-org-id="org-1">
+        <div class="subscription-plans-body"></div>
+        <div id="subscriptionContent-api-1"></div>
+      </div>`;
+    page.respond = pagedSubscriptions(101);
+    await page.window.prepareSubscriptionModal('planModal-api-1');
+    assert.deepStrictEqual(page.requests.map((r) => r.url), [
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+        '/subscriptions?artifactId=api-1&limit=100&offset=100',
+    ]);
+    const rows = page.doc.querySelectorAll('#subscriptionContent-api-1 tbody tr');
+    assert.strictEqual(rows.length, 101);
+    assert.strictEqual(rows[100].children[1].textContent, 'App 101');
+    assert.strictEqual(page.window.existingSubscriptions.length, 101);
+});
 
 test('subscription dialog: lists each subscription with its name', async () => {
     const page = loadPage({ pageScript: null, scripts: ['subscription-modal.js'], subs: [] });
@@ -928,5 +990,6 @@ test('subscription dialog: lists each subscription with its name', async () => {
     await page.window.prepareSubscriptionModal('planModal-api-1');
     const rows = page.doc.querySelectorAll('#subscriptionContent-api-1 tbody tr');
     assert.deepStrictEqual(rows.map((r) => r.children[1].textContent), ['Prod', '—']);
-    assert.deepStrictEqual(page.window.existingSubscriptions.map((s) => s.name), ['Prod', null]);
+    // Array.from: the list is built in the page's context, whose Array is not this file's.
+    assert.deepStrictEqual(Array.from(page.window.existingSubscriptions, (s) => s.name), ['Prod', null]);
 });

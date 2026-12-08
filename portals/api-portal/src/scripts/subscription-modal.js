@@ -77,12 +77,11 @@ async function prepareSubscriptionModal(modalId) {
     }
 
     try {
-        const resp = await fetch(apiPortalApi.root(`/subscriptions?artifactId=${encodeURIComponent(apiRefId)}`), { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
-        if (!resp.ok) throw new Error('Failed to fetch subscriptions');
-        const data = await resp.json();
+        // Every page of this API's subscriptions (subscription.js).
+        const data = await fetchAllSubscriptions(apiRefId);
 
         // data may contain list (existing subscriptions) and subscriptionPlans
-        const existing = data.list || data || [];
+        const existing = data.list;
         const plans = data.subscriptionPlans || data.plans || [];
 
         // expose token meta and org id for other helpers

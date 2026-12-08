@@ -222,6 +222,31 @@ function refreshModalOrReload(orgId) {
     window.location.reload();
 }
 
+// GET /subscriptions returns one page at a time (20 items unless asked for more, 100 at
+// most). A developer can hold any number of subscriptions to one API, so read every page:
+// a page that replaced its list with only the first would drop the rest from view.
+// Resolves to the first page's body with `list` holding every subscription; rejects if any
+// page fails.
+var SUBSCRIPTION_PAGE_SIZE = 100;
+async function fetchAllSubscriptions(apiId) {
+    var first = null;
+    var all = [];
+    for (var offset = 0; ; offset += SUBSCRIPTION_PAGE_SIZE) {
+        var resp = await fetch(apiPortalApi.root('/subscriptions?artifactId=' + encodeURIComponent(apiId)
+            + '&limit=' + SUBSCRIPTION_PAGE_SIZE + '&offset=' + offset),
+            { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
+        if (!resp.ok) throw new Error('Failed to fetch subscriptions');
+        var page = await resp.json();
+        var items = (page && page.list) || [];
+        if (!first) first = page || {};
+        all = all.concat(items);
+        var total = page && page.pagination ? page.pagination.total : undefined;
+        // An empty page also ends the loop, so a total that grows meanwhile cannot spin it.
+        if (items.length === 0 || typeof total !== 'number' || all.length >= total) break;
+    }
+    return Object.assign({}, first, { list: all });
+}
+
 async function refreshLandingPageSubscriptions() {
     var planBtn = document.querySelector('#subscriptionPlans [data-api-id]');
     var orgId = window.__subscriptionOrgId || (planBtn && planBtn.dataset.orgId);
@@ -231,10 +256,8 @@ async function refreshLandingPageSubscriptions() {
     if (!apiId) { window.location.reload(); return; }
 
     try {
-        var resp = await fetch(apiPortalApi.root('/subscriptions?artifactId=' + encodeURIComponent(apiId)), { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
-        if (!resp.ok) { window.location.reload(); return; }
-        var data = await resp.json();
-        var existing = data.list || data || [];
+        var data = await fetchAllSubscriptions(apiId);
+        var existing = data.list;
 
         // Update window state
         window.existingSubscriptions = existing.map(function(s) {
