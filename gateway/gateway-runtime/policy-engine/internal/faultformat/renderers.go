@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"strconv"
+	"strings"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -316,10 +317,26 @@ type openAIError struct {
 	// Param and Code are pointers so they render as null rather than as "" — OpenAI sends
 	// null for both when it has nothing to say, and an SDK checking for null would read an
 	// empty string as a value.
-	Param     *string         `json:"param"`
-	Code      *string         `json:"code"`
-	ErrorID   string          `json:"error_id,omitempty"`
-	Guardrail *guardrailBlock `json:"guardrail,omitempty"`
+	Param     *string               `json:"param"`
+	Code      *string               `json:"code"`
+	ErrorID   string                `json:"error_id,omitempty"`
+	Guardrail *openAIGuardrailBlock `json:"guardrail,omitempty"`
+}
+
+// openAIGuardrailBlock is guardrailBlock plus the side the guardrail rejected (REQUEST or
+// RESPONSE), which an LLM client needs to tell a refused prompt from a withheld completion.
+type openAIGuardrailBlock struct {
+	guardrailBlock
+	Direction string `json:"direction,omitempty"`
+}
+
+// openAIGuardrailFor returns the guardrail block for e, or nil when e describes no guardrail.
+func openAIGuardrailFor(e policy.FaultDetails) *openAIGuardrailBlock {
+	g := guardrailFor(e)
+	if g == nil {
+		return nil
+	}
+	return &openAIGuardrailBlock{guardrailBlock: *g, Direction: strings.ToUpper(e.Direction)}
 }
 
 func (openAIRenderer) Render(in RenderInput) []byte {
@@ -333,7 +350,7 @@ func (openAIRenderer) Render(in RenderInput) []byte {
 		Type:      openAIErrorTypeFor(in.Status),
 		Code:      code,
 		ErrorID:   in.ErrorID,
-		Guardrail: guardrailFor(e),
+		Guardrail: openAIGuardrailFor(e),
 	}})
 	if err != nil {
 		// Only the guardrail assessments can fail to marshal — they are whatever the
