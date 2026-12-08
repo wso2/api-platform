@@ -81,9 +81,13 @@ func (s *Steps) uploadPortalArtifact(ctx context.Context, actor, method, kind, p
 		return err
 	}
 	var resource cleanup.Resource
+	// added says this upload registered the API, so a refusal takes back only that registration and
+	// never the one of an API an earlier step created.
+	added := false
 	if method == http.MethodPost {
 		resource = cleanup.Resource{Kind: kindPortalAdminResource, ID: "/apis/" + apiID, Actor: portalAdminActor,
 			Description: "portal api " + apiID}
+		added = !resourcePending(ctx, resource)
 		if err := registerConsumerResource(ctx, resource); err != nil {
 			return fmt.Errorf("registering %s for cleanup: %w", resource.Description, err)
 		}
@@ -96,7 +100,9 @@ func (s *Steps) uploadPortalArtifact(ctx context.Context, actor, method, kind, p
 	if method == http.MethodPost {
 		// A conflict says the API exists, which may be one the scenario created before.
 		if refusedCreate(resp) && resp.StatusCode != http.StatusConflict {
-			deregister(ctx, kindPortalAdminResource, resource.ID)
+			if added {
+				deregister(ctx, kindPortalAdminResource, resource.ID)
+			}
 		} else if created := createdPortalAPIID(resp.Body); created != "" && created != apiID {
 			if err := registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: "/apis/" + created,
 				Actor: portalAdminActor, Description: "portal api " + created}); err != nil {

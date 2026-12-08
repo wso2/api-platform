@@ -120,7 +120,9 @@ func organizationRestoreSettings(org map[string]any) map[string]any {
 
 // portalOrganizationDeleter is the cleanup handler of kindPortalOrganization: it puts the recorded
 // settings back as the portal administrator, signing in again when the scenario's session is gone
-// or has ended.
+// or has ended. The organization is shared, so its name is read first: a name that is neither the
+// recorded one nor a synthetic one the scenario wrote was set by someone else since, and the restore
+// is refused and reported rather than written over that change.
 func portalOrganizationDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
 	return func(ctx context.Context, resource cleanup.Resource) error {
 		var record portalOrganizationRestore
@@ -128,7 +130,27 @@ func portalOrganizationDeleter(signIn func(ctx context.Context) (*portalBrowser,
 			return fmt.Errorf("reading the organization settings to restore: %w", err)
 		}
 		// The session signs the administrator in again when the scenario's session has ended.
-		resp, err := (&adminCleanupSession{signIn: signIn}).call(ctx, http.MethodPut, organizationPath(record.Org), record.Settings)
+		session := &adminCleanupSession{signIn: signIn}
+		if original, _ := record.Settings["displayName"].(string); original != "" {
+			resp, err := session.call(ctx, http.MethodGet, organizationPath(record.Org), nil)
+			if err != nil {
+				return err
+			}
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("reading organization %q before restoring it: %w", record.Org, answerError(resp))
+			}
+			var current struct {
+				DisplayName string `json:"displayName"`
+			}
+			if err := json.Unmarshal(resp.Body, &current); err != nil {
+				return fmt.Errorf("decoding organization %q before restoring it: %w", record.Org, err)
+			}
+			if current.DisplayName != original && !strings.HasPrefix(current.DisplayName, syntheticListingPrefix) {
+				return fmt.Errorf("organization %q was renamed to %q after the scenario, so its settings are not put back over that change",
+					record.Org, current.DisplayName)
+			}
+		}
+		resp, err := session.call(ctx, http.MethodPut, organizationPath(record.Org), record.Settings)
 		if err != nil {
 			return err
 		}

@@ -211,23 +211,40 @@ func (s *Steps) assertListLength(ctx context.Context, listPath string, count int
 }
 
 // assertListItemOmits checks that the item of a published list with the field's value does not
-// report a field, such as a credential that must never be listed.
+// report a field, such as a credential that must never be listed. The answer may carry that
+// credential, so no failure quotes its body: each names the list, the item, the field and the status.
 func (s *Steps) assertListItemOmits(ctx context.Context, listPath, field, value, omitted string) error {
 	value, err := expandCloudValue(ctx, value)
 	if err != nil {
 		return err
 	}
-	item, found, response, err := publishedListItem(ctx, listPath, field, value)
+	response, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	if !found {
-		return fmt.Errorf("%s holds no item with %s %q (%s)", listPath, field, value, response.Describe())
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the answer to the %s list is not JSON (HTTP %d)", listPath, response.StatusCode)
 	}
-	if _, present := documentPath(item, omitted); present {
-		return fmt.Errorf("the %s item with %s %q reports %s (%s)", listPath, field, value, omitted, response.Describe())
+	list, present := documentPath(document, listPath)
+	items, ok := list.([]any)
+	if !present || !ok {
+		return fmt.Errorf("the answer has no list %q (HTTP %d)", listPath, response.StatusCode)
 	}
-	return nil
+	for _, entry := range items {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if got, present := item[field]; !present || fmt.Sprint(got) != value {
+			continue
+		}
+		if _, present := documentPath(item, omitted); present {
+			return fmt.Errorf("the %s item with %s %q reports %s (HTTP %d)", listPath, field, value, omitted, response.StatusCode)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s holds no item with %s %q (HTTP %d)", listPath, field, value, response.StatusCode)
 }
 
 // assertFieldMatches checks that a text field of the published response matches a regular
