@@ -2652,9 +2652,9 @@ paths:
         whose endpoint host has a placeholder, is reached only through the policy, and
         only when the policy's `backendKeyExpression` supplies a valid key for the request.
         A REST API whose upstream names a templated Backend deploys with a
-        `BACKEND_TEMPLATED` warning, and its requests get 503. Each change to the
-        Backend's endpoints, weights, base path, TLS settings or timeout is a new revision
-        with its own cluster.
+        `BACKEND_TEMPLATED` warning, and the requests it routes to that Backend as its
+        upstream get 503. Each change to the Backend's endpoints, weights, base path, TLS
+        settings or timeout is a new revision with its own cluster.
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
@@ -6254,7 +6254,7 @@ components:
                 example: http://prod-backend-1:5000
               weight:
                 type: integer
-                description: Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1. The weight applies to each address the endpoint's host name resolves to, so a host name that resolves to two addresses gets twice the share.
+                description: Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1. The weight applies to each address the gateway's DNS lookup returns for the host name, which are its IPv4 addresses, or its IPv6 addresses when it has none. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.
                 minimum: 0
                 maximum: 100
                 example: 80
