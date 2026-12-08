@@ -26,7 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -42,7 +41,7 @@ const LazyResourceTypeBudget = "Budget"
 
 // BudgetLister reads the stored budgets.
 type BudgetLister interface {
-	GetAllConfigsByKind(kind string) ([]*models.StoredConfig, error)
+	GetAllBudgets() ([]*models.StoredConfig, error)
 }
 
 // BudgetPublisher publishes the active budgets to the policy engine as one lazy resource per
@@ -70,7 +69,7 @@ func (p *BudgetPublisher) Publish(correlationID string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	stored, err := p.budgets.GetAllConfigsByKind(models.KindBudget)
+	stored, err := p.budgets.GetAllBudgets()
 	if err != nil {
 		return fmt.Errorf("listing budgets: %w", err)
 	}
@@ -125,13 +124,13 @@ func (p *BudgetPublisher) PublishedNames() map[string]bool {
 	return names
 }
 
-// BudgetKey is what a budget's spend is counted under: its budget-key annotation, or its
-// name when it has none.
-func BudgetKey(metadata api.BudgetMetadata) string {
-	if key := AnnotationValue(metadata.Annotations, constants.AnnotationBudgetKey); key != "" {
-		return key
+// BudgetKey is what a budget's spend is counted under: its spec.budgetKey, or its name when
+// it has none.
+func BudgetKey(budget api.BudgetRequest) string {
+	if budget.Spec.BudgetKey != nil && *budget.Spec.BudgetKey != "" {
+		return *budget.Spec.BudgetKey
 	}
-	return metadata.Name
+	return budget.Metadata.Name
 }
 
 // budgetResource builds the published resource for a stored budget. It reports false for an
@@ -148,9 +147,9 @@ func budgetResource(cfg *models.StoredConfig) (*storage.LazyResource, bool, erro
 		"uuid": cfg.UUID,
 		"name": budget.Metadata.Name,
 	}
-	// Sent only when annotated: the policy engine counts under the name otherwise.
-	if key := AnnotationValue(budget.Metadata.Annotations, constants.AnnotationBudgetKey); key != "" {
-		body["key"] = key
+	// Sent only when the budget has a key: the policy engine counts under the name otherwise.
+	if budget.Spec.BudgetKey != nil && *budget.Spec.BudgetKey != "" {
+		body["key"] = *budget.Spec.BudgetKey
 	}
 	limit, err := plainJSON(budget.Spec.Limit)
 	if err != nil {

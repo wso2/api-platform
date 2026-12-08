@@ -6507,9 +6507,9 @@ components:
         apiVersion:
           type: string
           description: Budget specification version
-          example: gateway.api-platform.choreolabs.com/v1
+          example: gateway.choreolabs.com/v1
           enum:
-            - gateway.api-platform.choreolabs.com/v1
+            - gateway.choreolabs.com/v1
         kind:
           type: string
           description: Budget kind
@@ -6521,7 +6521,7 @@ components:
         spec:
           $ref: '#/components/schemas/BudgetSpec'
       example:
-        apiVersion: gateway.api-platform.choreolabs.com/v1
+        apiVersion: gateway.choreolabs.com/v1
         kind: Budget
         metadata:
           name: research-team-monthly
@@ -6549,9 +6549,9 @@ components:
         apiVersion:
           type: string
           description: Budget specification version
-          example: gateway.api-platform.choreolabs.com/v1
+          example: gateway.choreolabs.com/v1
           enum:
-            - gateway.api-platform.choreolabs.com/v1
+            - gateway.choreolabs.com/v1
         kind:
           type: string
           description: Budget kind
@@ -6679,10 +6679,7 @@ components:
           description: >-
             Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id
             sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one.
-            gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under:
-            1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change
-            afterwards, and no two budgets of the gateway may count under the same key. Other
-            annotations are ignored.
+            Other annotations are ignored.
           additionalProperties:
             type: string
 
@@ -6692,6 +6689,14 @@ components:
       required:
         - limit
       properties:
+        budgetKey:
+          type: string
+          description: >-
+            What the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-'.
+            Without it, the budget's name. It cannot change afterwards, and no two budgets of
+            the gateway may count under the same key.
+          pattern: '^[a-zA-Z0-9._-]{1,64}$'
+          example: research-team-2027
         status:
           type: string
           description: An inactive budget is kept but matches no traffic.
@@ -6716,31 +6721,6 @@ components:
           maxItems: 100
           items:
             $ref: '#/components/schemas/BudgetExemption'
-        displayName:
-          type: string
-          description: >-
-            Accepted for compatibility with the control plane's Budget; ignored by the
-            gateway (not validated, stored or returned).
-        description:
-          type: string
-          description: >-
-            Accepted for compatibility with the control plane's Budget; ignored by the
-            gateway (not validated, stored or returned).
-        warnings:
-          type: object
-          description: >-
-            Accepted for compatibility with the control plane's Budget, which sends its
-            warnings to notification channels; ignored by the gateway (not validated,
-            stored or returned).
-          properties:
-            thresholds:
-              type: array
-              items:
-                type: integer
-            channels:
-              type: array
-              items:
-                type: string
 
     BudgetLimit:
       type: object

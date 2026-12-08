@@ -103,13 +103,21 @@ CREATE TABLE IF NOT EXISTS graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
--- Budgets: the Budget kind as JSON (artifacts row of kind 'Budget') (added in schema version 7)
+-- Budgets: spend limits on LLM traffic (added in schema version 7).
+-- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
+-- last changed a budget it owns.
 CREATE TABLE IF NOT EXISTS budgets (
-    uuid TEXT NOT NULL,
-    gateway_id TEXT NOT NULL,
-    configuration TEXT NOT NULL,
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    origin VARCHAR(20) NOT NULL,
+    configuration BLOB NOT NULL,
+    cp_updated_at DATETIME,
+    data_version VARCHAR(20) NOT NULL DEFAULT '1.0',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (gateway_id, uuid),
-    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+    UNIQUE (gateway_id, handle)
 );
 
 -- Note: Policy definitions are no longer stored in the database.

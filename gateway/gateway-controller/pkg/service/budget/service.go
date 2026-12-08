@@ -39,18 +39,22 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
-// budgetVersion is the artifacts.version of every budget; budgets are not versioned.
-const budgetVersion = "v1"
-
 // Publisher sends the stored budgets to the policy engine.
 type Publisher interface {
 	Publish(correlationID string) error
 }
 
+// Store is what budgets need of the gateway database: their own table, and the LLM
+// providers a budget names.
+type Store interface {
+	storage.BudgetStore
+	GetConfigByKindAndHandle(kind string, handle string) (*models.StoredConfig, error)
+}
+
 // Service stores budgets in the gateway database, publishes them to this
 // replica's policy engine and tells the other replicas through the event hub.
 type Service struct {
-	db        storage.Storage
+	db        Store
 	publisher Publisher
 	eventHub  eventhub.EventHub
 	gatewayID string
@@ -139,7 +143,7 @@ func (s *Service) Usage(name string) (*PeriodUsage, error) {
 		return nil, err
 	}
 	req, _ := cfg.SourceConfiguration.(api.BudgetRequest)
-	totals, err := s.readSpend(budgetspend.CounterIDPrefix(utils.BudgetKey(req.Metadata)))
+	totals, err := s.readSpend(budgetspend.CounterIDPrefix(utils.BudgetKey(req)))
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +160,7 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 	}
 	start := budgetspend.PeriodStart(string(req.Spec.Limit.Period), now())
 	usage := PeriodUsage{PeriodStart: start}
-	prefix := budgetspend.CounterIDPrefix(utils.BudgetKey(req.Metadata))
+	prefix := budgetspend.CounterIDPrefix(utils.BudgetKey(req))
 	window := start.Unix()
 	byID := map[string]*UsageEntry{}
 	row := func(id string) *UsageEntry {
@@ -196,7 +200,7 @@ func (s *Service) UsageOf(cfg *models.StoredConfig, totals SpendTotals) PeriodUs
 }
 
 // NewService returns a Service.
-func NewService(db storage.Storage, publisher Publisher, eventHub eventhub.EventHub, gatewayID string, logger *slog.Logger) *Service {
+func NewService(db Store, publisher Publisher, eventHub eventhub.EventHub, gatewayID string, logger *slog.Logger) *Service {
 	if db == nil {
 		panic("budget.Service requires non-nil storage")
 	}
@@ -246,13 +250,9 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 	}
 	now := time.Now()
 	cfg := &models.StoredConfig{
-		UUID:   id,
-		Kind:   models.KindBudget,
-		Handle: budget.Metadata.Name,
-		// artifacts is unique on (kind, display_name, version), and budget
-		// display names need not be unique, so the handle stands in.
-		DisplayName:         budget.Metadata.Name,
-		Version:             budgetVersion,
+		UUID:                id,
+		Kind:                models.KindBudget,
+		Handle:              budget.Metadata.Name,
 		Configuration:       *budget,
 		SourceConfiguration: *budget,
 		DesiredState:        models.StateDeployed,
@@ -265,11 +265,11 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 			return nil, err
 		}
 	}
-	if err := s.checkKeyFree(budget.Metadata); err != nil {
+	if err := s.checkKeyFree(*budget); err != nil {
 		return nil, err
 	}
 
-	if err := s.db.SaveConfig(cfg); err != nil {
+	if err := s.db.SaveBudget(cfg); err != nil {
 		if storage.IsConflictError(err) {
 			return nil, &ConflictError{Field: "metadata.name",
 				Err: fmt.Errorf("%w: a budget named %q already exists", storage.ErrConflict, budget.Metadata.Name)}
@@ -285,7 +285,7 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 
 // Get returns the budget with the given name.
 func (s *Service) Get(name string) (*models.StoredConfig, error) {
-	cfg, err := s.db.GetConfigByKindAndHandle(models.KindBudget, name)
+	cfg, err := s.db.GetBudgetByHandle(name)
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			return nil, fmt.Errorf("%w: %q", ErrNotFound, name)
@@ -297,7 +297,7 @@ func (s *Service) Get(name string) (*models.StoredConfig, error) {
 
 // List returns every budget on the gateway, active and inactive.
 func (s *Service) List() ([]*models.StoredConfig, error) {
-	cfgs, err := s.db.GetAllConfigsByKind(models.KindBudget)
+	cfgs, err := s.db.GetAllBudgets()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
 	}
@@ -350,8 +350,7 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 	updated := *existing
 	updated.Configuration = *budget
 	updated.SourceConfiguration = *budget
-	updated.UpdatedAt = time.Now()
-	if err := s.db.UpdateConfig(&updated); err != nil {
+	if err := s.db.UpdateBudget(&updated); err != nil {
 		return nil, fmt.Errorf("failed to update budget: %w", err)
 	}
 
@@ -372,7 +371,7 @@ func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 	if existing.Origin == models.OriginControlPlane {
 		return ErrReadOnly
 	}
-	if err := s.db.DeleteConfig(existing.UUID); err != nil {
+	if err := s.db.DeleteBudget(existing.UUID); err != nil {
 		if storage.IsNotFoundError(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, name)
 		}
@@ -414,14 +413,14 @@ func (s *Service) publish(action, name, correlationID string, log *slog.Logger) 
 	return nil
 }
 
-// checkIDFree rejects an artifact-id annotation that names an artifact already stored,
-// of any kind: the database would refuse the row, and the conflict is the ID, not the name.
+// checkIDFree rejects an artifact-id annotation that names a budget already stored: the
+// database would refuse the row, and the conflict is the ID, not the name.
 func (s *Service) checkIDFree(id string) error {
-	existing, err := s.db.GetConfig(id)
+	existing, err := s.db.GetBudget(id)
 	if err == nil && existing != nil {
 		return &ConflictError{Field: "metadata.annotations." + constants.AnnotationArtifactID,
-			Err: fmt.Errorf("%w: artifact ID %q is already used by %s %q",
-				storage.ErrConflict, id, existing.Kind, existing.Handle)}
+			Err: fmt.Errorf("%w: artifact ID %q is already used by budget %q",
+				storage.ErrConflict, id, existing.Handle)}
 	}
 	if err != nil && !storage.IsNotFoundError(err) {
 		return fmt.Errorf("failed to check budget ID %q: %w", id, err)
@@ -431,19 +430,19 @@ func (s *Service) checkIDFree(id string) error {
 
 // checkKeyFree rejects a new budget that would count under another budget's key. A budget
 // of the same name is left to the save, which reports the name.
-func (s *Service) checkKeyFree(metadata api.BudgetMetadata) error {
+func (s *Service) checkKeyFree(budget api.BudgetRequest) error {
 	stored, err := s.List()
 	if err != nil {
 		return err
 	}
-	key := utils.BudgetKey(metadata)
+	key := utils.BudgetKey(budget)
 	for _, cfg := range stored {
 		other, ok := cfg.SourceConfiguration.(api.BudgetRequest)
-		if !ok || cfg.Handle == metadata.Name || utils.BudgetKey(other.Metadata) != key {
+		if !ok || cfg.Handle == budget.Metadata.Name || utils.BudgetKey(other) != key {
 			continue
 		}
 		field := "metadata.name"
-		if utils.AnnotationValue(metadata.Annotations, constants.AnnotationBudgetKey) != "" {
+		if budget.Spec.BudgetKey != nil {
 			field = keyField
 		}
 		return &ConflictError{Field: field,
@@ -478,14 +477,14 @@ func artifactID(metadata api.BudgetMetadata) string {
 }
 
 // fixedFieldChanges lists the fields that differ but cannot change after
-// creation: the artifact-id annotation, the budget key, period, splitBy and filters.
+// creation: the artifact-id annotation, spec.budgetKey, period, splitBy and filters.
 func fixedFieldChanges(stored, updated api.BudgetRequest) []config.ValidationError {
 	const message = MsgChange
 	var errs []config.ValidationError
 	if artifactID(stored.Metadata) != artifactID(updated.Metadata) {
 		errs = append(errs, config.ValidationError{Field: "metadata.annotations." + constants.AnnotationArtifactID, Message: message})
 	}
-	if utils.BudgetKey(stored.Metadata) != utils.BudgetKey(updated.Metadata) {
+	if utils.BudgetKey(stored) != utils.BudgetKey(updated) {
 		errs = append(errs, config.ValidationError{Field: keyField, Message: message})
 	}
 	if stored.Spec.Limit.Period != updated.Spec.Limit.Period {
@@ -551,16 +550,16 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 	log = log.With(slog.String("uuid", in.BudgetID), slog.String("handle", budget.Metadata.Name))
 	changedAt := in.UpdatedAt.UTC()
 
-	existing, err := s.db.GetConfig(in.BudgetID)
+	existing, err := s.db.GetBudget(in.BudgetID)
 	if err != nil && !storage.IsNotFoundError(err) {
 		return fmt.Errorf("failed to read budget %s: %w", in.BudgetID, err)
 	}
 	if existing != nil && err == nil {
-		if existing.Kind != models.KindBudget || existing.Origin != models.OriginControlPlane {
-			return fmt.Errorf("%w: %s is this gateway's own %s", storage.ErrConflict, in.BudgetID, existing.Kind)
+		if existing.Origin != models.OriginControlPlane {
+			return fmt.Errorf("%w: %s is this gateway's own budget", storage.ErrConflict, in.BudgetID)
 		}
-		// The control plane's change time is kept in DeployedAt, as for the artifacts it
-		// deploys: the database stamps updated_at itself.
+		// The control plane's change time is kept in DeployedAt (cp_updated_at): the
+		// database stamps updated_at itself.
 		if existing.DeployedAt != nil && !in.UpdatedAt.After(*existing.DeployedAt) {
 			log.Debug("Ignoring a control-plane budget no newer than the stored copy")
 			return nil
@@ -568,9 +567,8 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 		updated := *existing
 		updated.Configuration = *budget
 		updated.SourceConfiguration = *budget
-		updated.UpdatedAt = time.Now()
 		updated.DeployedAt = &changedAt
-		if err := s.db.UpdateConfig(&updated); err != nil {
+		if err := s.db.UpdateBudget(&updated); err != nil {
 			return fmt.Errorf("failed to update control-plane budget: %w", err)
 		}
 		log.Info("Control-plane budget updated")
@@ -581,8 +579,6 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 		UUID:                in.BudgetID,
 		Kind:                models.KindBudget,
 		Handle:              budget.Metadata.Name,
-		DisplayName:         budget.Metadata.Name,
-		Version:             budgetVersion,
 		Configuration:       *budget,
 		SourceConfiguration: *budget,
 		DesiredState:        models.StateDeployed,
@@ -591,10 +587,10 @@ func (s *Service) ApplyControlPlaneBudget(in utils.ControlPlaneBudget, correlati
 		UpdatedAt:           time.Now(),
 		DeployedAt:          &changedAt,
 	}
-	if err := s.checkKeyFree(budget.Metadata); err != nil {
+	if err := s.checkKeyFree(*budget); err != nil {
 		return err
 	}
-	if err := s.db.SaveConfig(cfg); err != nil {
+	if err := s.db.SaveBudget(cfg); err != nil {
 		if storage.IsConflictError(err) {
 			// The gateway has its own budget of that name, and a name exists once here.
 			return fmt.Errorf("%w: this gateway already has a budget named %q", storage.ErrConflict, cfg.Handle)
@@ -614,18 +610,18 @@ func (s *Service) DeleteControlPlaneBudget(budgetID, correlationID string, log *
 	if log == nil {
 		log = s.logger
 	}
-	existing, err := s.db.GetConfig(budgetID)
+	existing, err := s.db.GetBudget(budgetID)
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			return nil
 		}
 		return fmt.Errorf("failed to read budget %s: %w", budgetID, err)
 	}
-	if existing.Kind != models.KindBudget || existing.Origin != models.OriginControlPlane {
+	if existing.Origin != models.OriginControlPlane {
 		log.Warn("Not deleting: not a control-plane budget", slog.String("uuid", budgetID))
 		return nil
 	}
-	if err := s.db.DeleteConfig(budgetID); err != nil && !storage.IsNotFoundError(err) {
+	if err := s.db.DeleteBudget(budgetID); err != nil && !storage.IsNotFoundError(err) {
 		return fmt.Errorf("failed to delete control-plane budget: %w", err)
 	}
 	log.Info("Control-plane budget deleted", slog.String("uuid", budgetID), slog.String("handle", existing.Handle))
@@ -634,7 +630,7 @@ func (s *Service) DeleteControlPlaneBudget(budgetID, correlationID string, log *
 
 // ControlPlaneBudgetIDs lists the stored control-plane budgets.
 func (s *Service) ControlPlaneBudgetIDs() ([]string, error) {
-	configs, err := s.db.GetAllConfigsByKind(models.KindBudget)
+	configs, err := s.db.GetAllBudgets()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list budgets: %w", err)
 	}

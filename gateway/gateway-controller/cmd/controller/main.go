@@ -441,7 +441,7 @@ func main() {
 
 	// Publish the stored active budgets so a restart enforces them before any
 	// request is served, with or without the control plane.
-	budgets := utils.NewBudgetPublisher(db, lazyResourceXDSManager)
+	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
 	if cfg.AICostManagement.Budgets.Enabled {
 		if err := budgets.Publish(""); err != nil {
 			log.Error("Refusing to start: budgets could not be published", slog.Any("error", err))
@@ -1378,11 +1378,11 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 	var memory *counters.Memory
 	if !cfg.Counters.Redis.Enabled {
 		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
-		memory = counters.NewMemory(cfg.Counters.Retention)
+		memory = counters.NewMemory(counters.DefaultRetention)
 		shared = memory
 	} else {
 		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
-		redisStore := counters.NewRedisStore(cfg.Counters.Redis, cfg.Counters.Retention, log)
+		redisStore := counters.NewRedisStore(cfg.Counters.Redis, counters.DefaultRetention, log)
 		shared, inRedis = redisStore, redisStore.Redis
 	}
 	if !cfg.AICostManagement.Tracking.Enabled {

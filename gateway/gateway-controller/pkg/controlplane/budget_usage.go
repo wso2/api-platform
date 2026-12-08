@@ -212,7 +212,7 @@ func (r *BudgetUsageReporter) readBudgets() (map[string]gatewayBudget, map[strin
 		if !ok {
 			continue
 		}
-		b := gatewayBudget{key: utils.BudgetKey(req.Metadata),
+		b := gatewayBudget{key: utils.BudgetKey(req),
 			window: budgetspend.PeriodStart(string(req.Spec.Limit.Period), r.now()).Unix()}
 		byName[cfg.Handle], nameOf[b.key] = b, cfg.Handle
 	}

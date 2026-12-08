@@ -645,7 +645,7 @@ func main() {
 
 	// Budgets are an AI gateway feature: the event gateway keeps none, so its publisher
 	// only ever publishes an empty set. The shared listener and API server require one.
-	budgets := utils.NewBudgetPublisher(db, lazyResourceXDSManager)
+	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
 
 	// Event listener — multi-replica sync, with this binary's own webhook-secret handler wired in.
 	evtListener := coreeventlistener.NewEventListener(

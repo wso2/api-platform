@@ -36,13 +36,18 @@ import (
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 )
 
-// DefaultRetention is how long a counter is kept after its last add when the
-// configuration gives none.
+// DefaultRetention is how long a counter is kept after its last add.
 const DefaultRetention = 40 * 24 * time.Hour
 
 // DefaultChangedRetention is how long the list of changed counters is kept without a
-// gateway-controller reading it, when the configuration gives none.
+// gateway-controller reading it. The counters themselves stay.
 const DefaultChangedRetention = time.Hour
+
+// dialTimeout bounds connecting to Redis.
+const dialTimeout = 5 * time.Second
+
+// DefaultRetry is the wait between attempts to reach Redis again.
+var DefaultRetry = RetryConfig{InitialDuration: time.Second, ProgressionFactor: 2, MaxDuration: 30 * time.Second}
 
 // AppliedReportTTL is how long a ReportID is remembered so a resent report is not
 // applied twice. Engines resend within seconds.
@@ -51,58 +56,25 @@ const AppliedReportTTL = 10 * time.Minute
 // Config is [counters.redis]: the Redis (or Valkey) every gateway that should see the
 // same totals shares.
 type Config struct {
-	Enabled     bool          `koanf:"enabled"`
-	Address     string        `koanf:"address"` // host:port
-	Username    string        `koanf:"username"`
-	Password    string        `koanf:"password"`
-	DB          int           `koanf:"db"`
-	KeyPrefix   string        `koanf:"key_prefix"`
-	TLS         bool          `koanf:"tls"`
-	DialTimeout time.Duration `koanf:"dial_timeout"`
-	// ChangedRetention is how long the list of changed counters is kept without a
-	// gateway-controller reading it; 0 means 1h. The counters themselves stay.
-	ChangedRetention time.Duration `koanf:"changed_retention"`
-	// Retry is the reconnect while Redis cannot be reached; counting goes on in memory.
-	Retry RetryConfig `koanf:"retry_config"`
+	Enabled   bool   `koanf:"enabled"`
+	Address   string `koanf:"address"` // host:port
+	Username  string `koanf:"username"`
+	Password  string `koanf:"password"`
+	DB        int    `koanf:"db"`
+	KeyPrefix string `koanf:"key_prefix"`
+	TLS       bool   `koanf:"tls"`
 }
 
 // DefaultConfig is [counters.redis] as it is unless configured: not used. Every gateway
 // process takes its defaults from here, so they agree on the keys.
 func DefaultConfig() Config {
-	return Config{
-		Address:          "localhost:6379",
-		KeyPrefix:        "{apip}:",
-		DialTimeout:      5 * time.Second,
-		ChangedRetention: DefaultChangedRetention,
-		Retry:            RetryConfig{InitialDuration: time.Second, ProgressionFactor: 2, MaxDuration: 30 * time.Second},
-	}
+	return Config{Address: "localhost:6379", KeyPrefix: "{apip}:"}
 }
 
-// ValidateSettings checks [counters] retention and [counters.redis].
-func ValidateSettings(retention time.Duration, c Config) error {
-	// Redis expiries are whole seconds: under a second would delete counters at once.
-	if retention < 0 || (retention > 0 && retention < time.Second) {
-		return fmt.Errorf("counters.retention must be 0 (40 days) or at least 1s, got %s", retention)
-	}
+// ValidateSettings checks [counters.redis].
+func ValidateSettings(c Config) error {
 	if c.Enabled && strings.TrimSpace(c.Address) == "" {
 		return fmt.Errorf("counters.redis.address is required when counters.redis.enabled is true")
-	}
-	if !c.Enabled {
-		return nil
-	}
-	// Under a minute the list could expire before a connected controller reads it.
-	if c.ChangedRetention != 0 && c.ChangedRetention < time.Minute {
-		return fmt.Errorf("counters.redis.changed_retention must be 0 (1h) or at least 1m, got %s", c.ChangedRetention)
-	}
-	r := c.Retry
-	if r.InitialDuration <= 0 {
-		return fmt.Errorf("counters.redis.retry_config.initial_duration must be positive, got: %s", r.InitialDuration)
-	}
-	if r.ProgressionFactor < 1 {
-		return fmt.Errorf("counters.redis.retry_config.progression_factor must be at least 1, got: %g", r.ProgressionFactor)
-	}
-	if r.MaxDuration < r.InitialDuration {
-		return fmt.Errorf("counters.redis.retry_config.max_duration (%s) must be at least counters.redis.retry_config.initial_duration (%s)", r.MaxDuration, r.InitialDuration)
 	}
 	return nil
 }
@@ -112,9 +84,9 @@ func ValidateSettings(retention time.Duration, c Config) error {
 // ProgressionFactor after every attempt, up to MaxDuration; attempts go on until Redis is
 // back.
 type RetryConfig struct {
-	InitialDuration   time.Duration `koanf:"initial_duration"`   // Wait before the first attempt (default: 1s)
-	ProgressionFactor float64       `koanf:"progression_factor"` // Factor the wait is multiplied by after each attempt; 1 = constant (default: 2)
-	MaxDuration       time.Duration `koanf:"max_duration"`       // Longest wait between attempts (default: 30s)
+	InitialDuration   time.Duration // Wait before the first attempt
+	ProgressionFactor float64       // Factor the wait is multiplied by after each attempt; 1 = constant
+	MaxDuration       time.Duration // Longest wait between attempts
 }
 
 // A counter is one field of a hash: a hash holds the counters of one budget usage in one
@@ -304,24 +276,20 @@ func NewRedis(cfg Config, retention time.Duration) (*Redis, error) {
 		Username:    cfg.Username,
 		Password:    cfg.Password,
 		DB:          cfg.DB,
-		DialTimeout: cfg.DialTimeout,
+		DialTimeout: dialTimeout,
 	}
 	if cfg.TLS {
 		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	setRedisLog.Do(func() { redis.SetLogger(redisLog{}) })
 	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.DialTimeout+time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout+time.Second)
 	defer cancel()
 	if err := client.Ping(ctx).Err(); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("connecting to the counter store at %s: %w", cfg.Address, err)
 	}
-	store := newRedisWithClient(client, cfg.KeyPrefix, retention)
-	if cfg.ChangedRetention > 0 {
-		store.changedFor = cfg.ChangedRetention
-	}
-	return store, nil
+	return newRedisWithClient(client, cfg.KeyPrefix, retention), nil
 }
 
 func newRedisWithClient(client *redis.Client, prefix string, retention time.Duration) *Redis {

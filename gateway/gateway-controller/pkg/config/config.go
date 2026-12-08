@@ -272,17 +272,12 @@ type BudgetsConfig struct {
 // cost counters (cost tracking) that the engines report to the controller are kept apart,
 // as running totals in its memory.
 type CountersConfig struct {
-	// Retention is how long a counter is kept after its last add; 0 means 40 days.
-	Retention time.Duration       `koanf:"retention"`
-	Redis     CountersRedisConfig `koanf:"redis"`
+	Redis CountersRedisConfig `koanf:"redis"`
 }
 
 // CountersRedisConfig is [counters.redis]: the Redis (or Valkey) every gateway that should
 // see the same totals shares. While it cannot be reached, the controller reconnects.
 type CountersRedisConfig = counterstore.Config
-
-// CountersRedisRetryConfig is [counters.redis.retry_config].
-type CountersRedisRetryConfig = counterstore.RetryConfig
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -1682,8 +1677,7 @@ func defaultConfig() *Config {
 			},
 		},
 		Counters: CountersConfig{
-			Retention: counterstore.DefaultRetention,
-			Redis:     counterstore.DefaultConfig(),
+			Redis: counterstore.DefaultConfig(),
 		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
@@ -3126,5 +3120,5 @@ func (c *Config) validateHTTPListenerConfig() error {
 
 // validate checks the counter store settings.
 func (c CountersConfig) validate() error {
-	return counterstore.ValidateSettings(c.Retention, c.Redis)
+	return counterstore.ValidateSettings(c.Redis)
 }

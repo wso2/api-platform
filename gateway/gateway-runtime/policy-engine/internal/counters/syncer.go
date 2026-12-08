@@ -39,6 +39,9 @@ func init() {
 	encoding.RegisterCodec(counterproto.Codec{})
 }
 
+// DefaultSyncInterval is how often counters are synced.
+const DefaultSyncInterval = time.Second
+
 // Syncer keeps a Service in step with the shared store: every Interval it syncs the
 // counters in use, a batch at a time. With Redis set up it writes and reads Redis itself
 // (redis.go), keeping what it cannot send until Redis answers. Without Redis it sends the

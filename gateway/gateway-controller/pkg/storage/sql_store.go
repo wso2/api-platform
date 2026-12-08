@@ -291,8 +291,6 @@ func kindToResourceTable(kind string) (string, error) {
 		return agentsResourceTable, nil
 	case "GraphQLApi":
 		return "graphql_apis", nil
-	case "Budget":
-		return "budgets", nil
 	default:
 		if table, ok := extraResourceTables[kind]; ok {
 			return table, nil
@@ -400,13 +398,6 @@ func unmarshalSourceConfig(cfg *models.StoredConfig, jsonData string) error {
 		// stored payload is already the deployable shape (see graphql.go's Transform,
 		// which type-asserts cfg.Configuration.(api.GraphQLAPI) directly).
 		var config api.GraphQLAPI
-		if err := json.Unmarshal([]byte(jsonData), &config); err != nil {
-			return fmt.Errorf("failed to unmarshal configuration: %w", err)
-		}
-		cfg.SourceConfiguration = config
-		cfg.Configuration = config
-	case "Budget":
-		var config api.BudgetRequest
 		if err := json.Unmarshal([]byte(jsonData), &config); err != nil {
 			return fmt.Errorf("failed to unmarshal configuration: %w", err)
 		}
@@ -2068,6 +2059,174 @@ func certificateMatchFromJSON(ns sql.NullString) (*models.CertificateMatch, erro
 		return nil, fmt.Errorf("failed to decode stored certificate match: %w", err)
 	}
 	return &match, nil
+}
+
+// BudgetStore stores budgets in their own table: a budget is not an artifact. The SQL
+// backends implement it. It is kept apart from Storage, which only the budget feature
+// would otherwise grow. A budget is returned as a StoredConfig of kind Budget, whose
+// DeployedAt is when the control plane last changed a budget it owns.
+type BudgetStore interface {
+	// SaveBudget stores a new budget; ErrConflict when its name or ID is taken.
+	SaveBudget(cfg *models.StoredConfig) error
+	// UpdateBudget replaces a stored budget's configuration; its name and origin are fixed.
+	UpdateBudget(cfg *models.StoredConfig) error
+	// DeleteBudget removes a budget by ID.
+	DeleteBudget(id string) error
+	// GetBudget returns the budget with the ID; ErrNotFound when there is none.
+	GetBudget(id string) (*models.StoredConfig, error)
+	// GetBudgetByHandle returns the budget with the name; ErrNotFound when there is none.
+	GetBudgetByHandle(handle string) (*models.StoredConfig, error)
+	// GetAllBudgets returns this gateway's budgets, newest first.
+	GetAllBudgets() ([]*models.StoredConfig, error)
+}
+
+var _ BudgetStore = (*sqlStore)(nil)
+
+// budgetColumns is the column list of every budget SELECT, so the scan order cannot drift.
+const budgetColumns = `uuid, handle, origin, configuration, cp_updated_at, data_version, created_at, updated_at`
+
+// budgetRow encodes what a budget's row holds beyond its identity.
+func budgetRow(cfg *models.StoredConfig) (configuration []byte, cpUpdatedAt interface{}, err error) {
+	configuration, err = json.Marshal(cfg.SourceConfiguration)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to marshal budget configuration: %w", err)
+	}
+	if cfg.DeployedAt != nil && !cfg.DeployedAt.IsZero() {
+		cpUpdatedAt = cfg.DeployedAt.UTC()
+	}
+	cfg.DataVersion = models.ComputeDataVersion(models.KindBudget, cfg.GetApiVersion())
+	return configuration, cpUpdatedAt, nil
+}
+
+func (s *sqlStore) SaveBudget(cfg *models.StoredConfig) error {
+	if cfg.Handle == "" {
+		return fmt.Errorf("handle (metadata.name) is required and cannot be empty")
+	}
+	configuration, cpUpdatedAt, err := budgetRow(cfg)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err = s.exec(`
+		INSERT INTO budgets (
+			uuid, gateway_id, handle, origin, configuration, cp_updated_at, data_version,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, cfg.UUID, s.gatewayId, cfg.Handle, string(cfg.Origin), configuration, cpUpdatedAt, cfg.DataVersion, now, now)
+	if err != nil {
+		if s.isUniqueViolation(err) {
+			return fmt.Errorf("%w: budget '%s' already exists", ErrConflict, cfg.Handle)
+		}
+		return fmt.Errorf("failed to insert budget: %w", err)
+	}
+	cfg.CreatedAt, cfg.UpdatedAt = now, now
+	return nil
+}
+
+func (s *sqlStore) UpdateBudget(cfg *models.StoredConfig) error {
+	configuration, cpUpdatedAt, err := budgetRow(cfg)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	result, err := s.exec(`
+		UPDATE budgets
+		SET configuration = ?, cp_updated_at = ?, data_version = ?, updated_at = ?
+		WHERE uuid = ? AND gateway_id = ?
+	`, configuration, cpUpdatedAt, cfg.DataVersion, now, cfg.UUID, s.gatewayId)
+	if err != nil {
+		return fmt.Errorf("failed to update budget: %w", err)
+	}
+	if err := oneBudgetRow(result, cfg.UUID); err != nil {
+		return err
+	}
+	cfg.UpdatedAt = now
+	return nil
+}
+
+func (s *sqlStore) DeleteBudget(id string) error {
+	result, err := s.exec(`DELETE FROM budgets WHERE uuid = ? AND gateway_id = ?`, id, s.gatewayId)
+	if err != nil {
+		return fmt.Errorf("failed to delete budget: %w", err)
+	}
+	return oneBudgetRow(result, id)
+}
+
+// oneBudgetRow is ErrNotFound when a write by ID matched no budget.
+func oneBudgetRow(result sql.Result, id string) error {
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: uuid=%s", ErrNotFound, id)
+	}
+	return nil
+}
+
+func (s *sqlStore) GetBudget(id string) (*models.StoredConfig, error) {
+	cfg, err := scanBudget(s.queryRow(`SELECT `+budgetColumns+` FROM budgets WHERE uuid = ? AND gateway_id = ?`,
+		id, s.gatewayId))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: uuid=%s", ErrNotFound, id)
+	}
+	return cfg, err
+}
+
+func (s *sqlStore) GetBudgetByHandle(handle string) (*models.StoredConfig, error) {
+	cfg, err := scanBudget(s.queryRow(`SELECT `+budgetColumns+` FROM budgets WHERE handle = ? AND gateway_id = ?`,
+		handle, s.gatewayId))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: budget '%s'", ErrNotFound, handle)
+	}
+	return cfg, err
+}
+
+func (s *sqlStore) GetAllBudgets() ([]*models.StoredConfig, error) {
+	rows, err := s.query(`SELECT `+budgetColumns+` FROM budgets WHERE gateway_id = ? ORDER BY created_at DESC`,
+		s.gatewayId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query budgets: %w", err)
+	}
+	defer rows.Close()
+	var budgets []*models.StoredConfig
+	for rows.Next() {
+		cfg, err := scanBudget(rows)
+		if err != nil {
+			return nil, err
+		}
+		budgets = append(budgets, cfg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating budget rows: %w", err)
+	}
+	return budgets, nil
+}
+
+// budgetRowScanner is a *sql.Row or *sql.Rows.
+type budgetRowScanner interface {
+	Scan(dest ...interface{}) error
+}
+
+// scanBudget reads one row of budgetColumns.
+func scanBudget(row budgetRowScanner) (*models.StoredConfig, error) {
+	cfg := &models.StoredConfig{Kind: models.KindBudget, DesiredState: models.StateDeployed}
+	var configuration []byte
+	var cpUpdatedAt sql.NullTime
+	if err := row.Scan(&cfg.UUID, &cfg.Handle, &cfg.Origin, &configuration, &cpUpdatedAt,
+		&cfg.DataVersion, &cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
+		return nil, fmt.Errorf("failed to read budget: %w", err)
+	}
+	var budget api.BudgetRequest
+	if err := json.Unmarshal(configuration, &budget); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal budget configuration: %w", err)
+	}
+	cfg.SourceConfiguration, cfg.Configuration = budget, budget
+	if cpUpdatedAt.Valid {
+		changed := cpUpdatedAt.Time.UTC()
+		cfg.DeployedAt = &changed
+	}
+	return cfg, nil
 }
 
 // certificateCommonColumns is the column list of every certificate SELECT,

@@ -28,7 +28,6 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/wso2/api-platform/common/budgetspend"
-	"github.com/wso2/api-platform/common/constants"
 	adminapi "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/admin"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
@@ -294,7 +293,7 @@ func budgetConflictResponse(err error) api.ErrorResponse {
 		switch conflict.Field {
 		case "metadata.name":
 			message = budget.MsgNameInUse
-		case "metadata.annotations." + constants.AnnotationBudgetKey:
+		case "spec.budgetKey":
 			message = budget.MsgKeyInUse
 		default:
 			message = budget.MsgIDInUse

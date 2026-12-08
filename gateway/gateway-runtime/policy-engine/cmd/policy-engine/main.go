@@ -567,7 +567,7 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 // startCounterSync installs the shared counter service and syncs it in the background
 // until ctx is done.
 func startCounterSync(ctx context.Context, cfg *config.Config, serverAddr string) {
-	service := counters.NewService(uuid.NewString(), cfg.Counters.IdleTimeout)
+	service := counters.NewService(uuid.NewString(), counters.DefaultIdleTimeout)
 	sdkcounters.Install(service)
 	go newCounterSyncer(cfg, service, serverAddr).Run(ctx)
 }
@@ -583,7 +583,7 @@ func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr 
 		Credentials: func() (credentials.TransportCredentials, error) {
 			return xdsclient.TransportCredentials(xdsConfig)
 		},
-		Interval:       cfg.Counters.Sync.Interval,
+		Interval:       counters.DefaultSyncInterval,
 		ConnectTimeout: xdsConfig.ConnectTimeout,
 		Timeout:        xdsConfig.RequestTimeout,
 		InitialBackoff: min(xdsConfig.InitialReconnectDelay, config.MaxCountersSyncReconnectDelay),
@@ -591,9 +591,9 @@ func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr 
 		Logger:         slog.Default(),
 	}
 	if redis := cfg.Counters.Redis; redis.Enabled {
-		syncer.RedisRetry = redis.Retry
+		syncer.RedisRetry = counterstore.DefaultRetry
 		syncer.Redis = func(context.Context) (counters.RedisStore, error) {
-			return counterstore.NewRedis(redis, cfg.Counters.Retention)
+			return counterstore.NewRedis(redis, counterstore.DefaultRetention)
 		}
 	}
 	return syncer

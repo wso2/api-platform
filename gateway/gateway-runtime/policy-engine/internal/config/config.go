@@ -1035,33 +1035,9 @@ type ConfigModeConfig struct {
 // Redis when it is set up and otherwise through the gateway-controller. Budgets keep their
 // spend in them.
 type CountersConfig struct {
-	// Retention is how long a counter is kept in Redis after its last add.
-	Retention time.Duration `koanf:"retention"`
-
 	// Redis is the Redis (or Valkey) the engine and the gateway-controller share; the
 	// same settings as the controller's.
 	Redis counterstore.Config `koanf:"redis"`
-
-	// IdleTimeout is how long a counter keeps being synced after this engine last used
-	// it; 0 means the default, 10 minutes. Longer keeps totals fresh across pauses in
-	// traffic; shorter means fewer reads.
-	IdleTimeout time.Duration `koanf:"idle_timeout"`
-
-	// Sync is how often counters are synced, and the connection to the gateway-controller
-	// that carries them when Redis is not set up.
-	Sync CountersSyncConfig `koanf:"sync"`
-}
-
-// CountersSyncConfig is [counters.sync]: the stream to the gateway-controller. It connects
-// to the same server as xDS, so its timeouts, reconnect delays and TLS identity are those of
-// [policy_engine.xds] (the reconnect delay at most MaxCountersSyncReconnectDelay). There is
-// no keepalive: a request goes out every Interval, so a dead connection shows as a missed
-// response.
-type CountersSyncConfig struct {
-	// Interval is how often spend is reported and totals are read. Shorter shrinks the lag
-	// before other gateways see spend, so a budget is overspent less, at the cost of more
-	// requests to the controller.
-	Interval time.Duration `koanf:"interval"`
 }
 
 // XDSConfig holds xDS client configuration
@@ -1518,12 +1494,7 @@ func defaultConfig() *Config {
 			Properties:      map[string]string{},
 		},
 		Counters: CountersConfig{
-			Retention:   counterstore.DefaultRetention,
-			Redis:       counterstore.DefaultConfig(),
-			IdleTimeout: 10 * time.Minute,
-			Sync: CountersSyncConfig{
-				Interval: time.Second,
-			},
+			Redis: counterstore.DefaultConfig(),
 		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
@@ -1821,13 +1792,6 @@ func (c *Config) Validate() error {
 // within that.
 const MaxCountersSyncReconnectDelay = 5 * time.Minute
 
-func (s CountersSyncConfig) validate() error {
-	if s.Interval <= 0 {
-		return fmt.Errorf("counters.sync.interval must be positive")
-	}
-	return nil
-}
-
 // MinXDSKeepaliveTime is gateway-controller's xDS keepalive
 // EnforcementPolicy.MinTime. A client pinging more often than this is sent
 // GOAWAY "too_many_pings" and loses its connection.
@@ -1859,16 +1823,7 @@ func (c *Config) validateXDSConfig() error {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
 	}
 
-	// Zero falls back to the default (internal/counters.DefaultIdleTimeout).
-	if c.Counters.IdleTimeout < 0 {
-		return fmt.Errorf("counters.idle_timeout must not be negative")
-	}
-
-	if err := counterstore.ValidateSettings(c.Counters.Retention, c.Counters.Redis); err != nil {
-		return err
-	}
-
-	if err := c.Counters.Sync.validate(); err != nil {
+	if err := counterstore.ValidateSettings(c.Counters.Redis); err != nil {
 		return err
 	}
 

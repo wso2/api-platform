@@ -197,10 +197,13 @@ func NewAPIServer(
 	server.agentService = agentService
 	server.budgetPublisher = budgets
 	server.budgetsEnabled = systemConfig.AICostManagement.Budgets.Enabled
-	server.budgetService = budget.NewService(db, budgets, eventHub, gatewayID, logger)
-	if controlPlaneClient != nil && server.budgetsEnabled {
+	if server.budgetsEnabled {
+		// Every gateway database also stores budgets (storage.BudgetStore).
+		server.budgetService = budget.NewService(db.(budget.Store), budgets, eventHub, gatewayID, logger)
 		// Budgets off: no budgets come from the control plane.
-		controlPlaneClient.SetBudgetApplier(server.budgetService)
+		if controlPlaneClient != nil {
+			controlPlaneClient.SetBudgetApplier(server.budgetService)
+		}
 	}
 	server.AgentHandler = NewAgentHandler(agentService, logger)
 

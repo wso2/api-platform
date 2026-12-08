@@ -15,11 +15,19 @@
 -- Steps for the next release. Append below; leave this header in place.
 -- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.
 
--- Budgets (artifacts row of kind 'Budget').
+-- Budgets: spend limits on LLM traffic.
+-- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
+-- last changed a budget it owns.
 CREATE TABLE IF NOT EXISTS budgets (
-    uuid TEXT NOT NULL,
-    gateway_id TEXT NOT NULL,
-    configuration TEXT NOT NULL,
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    origin VARCHAR(20) NOT NULL,
+    configuration BLOB NOT NULL,
+    cp_updated_at DATETIME,
+    data_version VARCHAR(20) NOT NULL DEFAULT '1.0',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (gateway_id, uuid),
-    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+    UNIQUE (gateway_id, handle)
 );

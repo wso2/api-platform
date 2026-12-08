@@ -31,7 +31,6 @@ import (
 	"cel.dev/cel-go/common/types"
 	"github.com/getkin/kin-openapi/openapi3"
 
-	"github.com/wso2/api-platform/common/constants"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
@@ -80,8 +79,6 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 		return nil, fmt.Errorf("failed to decode budget: %w", err)
 	}
 
-	dropControlPlaneFields(value)
-
 	// Read before the schema's defaults fill blockAt in: only a Block budget takes one.
 	blockAtGiven := hasLimitField(value, "blockAt")
 	s, err := requestSchema()
@@ -111,9 +108,6 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 	if errs := labelKeyErrors(budget.Metadata.Labels); len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}
 	}
-	if errs := budgetKeyErrors(budget.Metadata.Annotations); len(errs) > 0 {
-		return nil, &ValidationError{Errors: errs}
-	}
 	if errs := selectionShapes(budget.Spec); len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}
 	}
@@ -121,20 +115,6 @@ func decode(body []byte, contentType string) (*api.BudgetRequest, error) {
 		return nil, &ValidationError{Errors: errs}
 	}
 	return &budget, nil
-}
-
-// controlPlaneOnlyFields are the control plane's Budget fields the gateway has no use
-// for: they are accepted, so the same Budget deploys on either side, and dropped before
-// validation, so they are not checked, stored or returned.
-var controlPlaneOnlyFields = []string{"displayName", "description", "warnings"}
-
-// dropControlPlaneFields removes the control-plane-only fields from the body's spec.
-func dropControlPlaneFields(value any) {
-	doc, _ := value.(map[string]any)
-	spec, _ := doc["spec"].(map[string]any)
-	for _, field := range controlPlaneOnlyFields {
-		delete(spec, field)
-	}
 }
 
 // hasLimitField reports whether the body sets spec.limit.<name>.
@@ -298,6 +278,8 @@ func schemaMessage(field string) string {
 		return MsgAnnotation
 	case f == "status":
 		return MsgStatus
+	case f == "budgetKey":
+		return MsgKey
 	case f == "limit.amount":
 		return MsgAmount
 	case f == "limit.period":
@@ -436,22 +418,8 @@ func labelKeyErrors(labels *[]string) []config.ValidationError {
 	return errs
 }
 
-// keyField is where the budget-key annotation is, in a refusal.
-const keyField = "metadata.annotations." + constants.AnnotationBudgetKey
-
-// budgetKeyWord is a budget key's form: 1-64 letters, digits, '.', '_' or '-'.
-var budgetKeyWord = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
-
-// budgetKeyErrors checks the budget-key annotation, when given.
-func budgetKeyErrors(annotations *map[string]string) []config.ValidationError {
-	if annotations == nil {
-		return nil
-	}
-	if key, given := (*annotations)[constants.AnnotationBudgetKey]; given && !budgetKeyWord.MatchString(key) {
-		return []config.ValidationError{{Field: keyField, Message: MsgKey}}
-	}
-	return nil
-}
+// keyField is where the budget key is, in a refusal.
+const keyField = "spec.budgetKey"
 
 // deref is the string a pointer holds, or empty.
 func deref(p *string) string {

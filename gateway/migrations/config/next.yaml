@@ -125,21 +125,6 @@ spec:
             Helm: gateway.config.ai_cost_management. The chart mounts the pricing file
             into both.
         - keys:
-            - key: counters.retention
-              type: duration
-              default: '"960h"'
-            - key: counters.idle_timeout
-              type: duration
-              default: '"10m"'
-            - key: counters.sync.interval
-              type: duration
-              default: '"1s"'
-          action: >
-            none - used only once budgets or cost tracking is on. retention is how long a
-            counter is kept after its last add, idle_timeout how long a policy engine
-            keeps syncing a counter it no longer uses, and sync.interval how often it
-            syncs.
-        - keys:
             - key: counters.redis.enabled
               type: boolean
               default: false
@@ -161,21 +146,6 @@ spec:
             - key: counters.redis.tls
               type: boolean
               default: false
-            - key: counters.redis.dial_timeout
-              type: duration
-              default: '"5s"'
-            - key: counters.redis.changed_retention
-              type: duration
-              default: '"1h"'
-            - key: counters.redis.retry_config.initial_duration
-              type: duration
-              default: '"1s"'
-            - key: counters.redis.retry_config.progression_factor
-              type: float
-              default: 2
-            - key: counters.redis.retry_config.max_duration
-              type: duration
-              default: '"30s"'
           action: |
             none - Redis is off: counters live in the gateway-controller's memory, shared
             by its own policy engines and lost when it restarts. To keep them and share

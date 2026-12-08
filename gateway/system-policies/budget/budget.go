@@ -393,7 +393,8 @@ type refusedBudget struct {
 // refusalMessage is the refusal's message, in the body and in its fault details.
 const refusalMessage = "Budget used up. Retry after budget(s) resets."
 
-// refusal answers 429 with Retry-After until the last listed budget resets. It is a
+// refusal answers 429 with Retry-After until the last listed budget resets, and tells LLM
+// client libraries not to retry: some would otherwise wait that long. It is a
 // throttling fault: a budget is a custom throttling policy's limit (900806), so fault
 // policies classify it with the other throttling rejections.
 func refusal(exhausted []*budget, now time.Time) policy.ImmediateResponse {
@@ -423,6 +424,8 @@ func refusal(exhausted []*budget, now time.Time) policy.ImmediateResponse {
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			"Retry-After":  strconv.FormatInt(retryAfter, 10),
+			// Honoured by the OpenAI and Anthropic libraries.
+			"x-should-retry": "false",
 		},
 		Body:    encoded,
 		IsFault: true,

@@ -39,10 +39,10 @@ var errRedisAway = errors.New("Redis cannot be reached")
 // RedisStore is this controller's connection to the counters in Redis. Policy engines count
 // there themselves; the controller reads spend and cost. While Redis cannot be reached, at
 // start or later, nothing is counted here: it reconnects, waiting longer after each failed
-// attempt (counters.redis.retry_config).
+// attempt (counterstore.DefaultRetry).
 type RedisStore struct {
 	connect func(ctx context.Context) (*counterstore.Redis, error)
-	retry   config.CountersRedisRetryConfig
+	retry   counterstore.RetryConfig
 	logger  *slog.Logger
 	// sleep waits d or until stop is closed; it reports whether to go on.
 	sleep func(d time.Duration, stop <-chan struct{}) bool
@@ -61,12 +61,12 @@ func NewRedisStore(cfg config.CountersRedisConfig, retention time.Duration, logg
 	if retention <= 0 {
 		retention = DefaultRetention
 	}
-	s := newRedisStore(func(context.Context) (*counterstore.Redis, error) { return counterstore.NewRedis(cfg, retention) }, cfg.Retry, logger)
+	s := newRedisStore(func(context.Context) (*counterstore.Redis, error) { return counterstore.NewRedis(cfg, retention) }, counterstore.DefaultRetry, logger)
 	s.start()
 	return s
 }
 
-func newRedisStore(connect func(context.Context) (*counterstore.Redis, error), retry config.CountersRedisRetryConfig, logger *slog.Logger) *RedisStore {
+func newRedisStore(connect func(context.Context) (*counterstore.Redis, error), retry counterstore.RetryConfig, logger *slog.Logger) *RedisStore {
 	if logger == nil {
 		logger = slog.Default()
 	}
