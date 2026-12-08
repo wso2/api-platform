@@ -5661,7 +5661,11 @@ func TestActiveAPIPortalID(t *testing.T) {
 	_, err = activeAPIPortalID(twoPortals, "apip-test-portal")
 	require.ErrorContains(t, err, `"apip-test-portal" is failed`)
 	_, err = activeAPIPortalID(twoPortals, "no-such-portal")
-	require.ErrorContains(t, err, `names managed API Portal "no-such-portal"`)
+	require.ErrorContains(t, err, `"no-such-portal", which the organisation does not have`)
+	_, err = activeAPIPortalID([]map[string]any{{"id": "apip-test-portal", "status": portalStatusDeleting}}, "apip-test-portal")
+	require.ErrorContains(t, err, `"apip-test-portal", which is being deleted`, "a pin on a deleting portal says why it is not used")
+	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}}, "syn-portal-abc-1")
+	require.ErrorContains(t, err, `"syn-portal-abc-1", which a scenario created`)
 	twoPortals[0]["status"] = "active"
 	id, err = activeAPIPortalID(twoPortals, "apip-test-portal")
 	require.NoError(t, err)
@@ -6384,6 +6388,7 @@ func starterAgainst(t *testing.T, platform *starterPlatform) *Starter {
 	t.Helper()
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	t.Setenv(cloudGatewayPinEnv, "")
+	t.Setenv(cloudAPIPortalPinEnv, "")
 	starter, err := NewStarter()
 	require.NoError(t, err)
 	starter.pollInterval = retry.BaseInterval
