@@ -623,6 +623,61 @@ func TestService_DeleteIsRefusedWhileADeployedAPIsTemplatesCantBeRendered(t *tes
 	assert.True(t, ok, "a refused delete changes nothing")
 }
 
+// Changing a secret doesn't redeploy the APIs that render it: the route in place keeps the
+// Backend the API rendered to when it was applied, while a fresh rendering names the new one. Both
+// are held until the API is applied again. An API only the in-memory store still holds, deleted
+// from the database, holds nothing.
+func TestService_DeleteIsRefusedWhileTheAppliedRouteStillNamesTheBackend(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{"tenant-a", "tenant-b", "tenant-c"} {
+		_, err := f.svc.Create(yamlReq(strings.Replace(tenantA, "name: tenant-a", "name: "+name, 1)))
+		require.NoError(t, err)
+	}
+	const ordersID = "0000-orders-1-0000-000000000000"
+	saveRestAPI(t, f, ordersID, "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr(`{{ secret "orders-backend" }}`)}
+	})
+	// applied is orders-api as the gateway applies it: read from the database, rendered then.
+	applied := func(secret string) *models.StoredConfig {
+		configs, err := f.configs.GetAllConfigsByKind(models.KindRestApi)
+		require.NoError(t, err)
+		require.Len(t, configs, 1)
+		require.Equal(t, ordersID, configs[0].UUID)
+		require.NoError(t, templateengine.RenderSpec(configs[0], secretsOf{"orders-backend": secret}, nil))
+		return configs[0]
+	}
+	store := storage.NewConfigStore()
+	require.NoError(t, store.Add(applied("tenant-a")))
+	goneSpec := api.APIConfigData{DisplayName: "gone-api", Version: "v1.0", Context: "/gone-api"}
+	goneSpec.Upstream.Main = api.Upstream{Ref: api.Ptr("tenant-c")}
+	require.NoError(t, store.Add(&models.StoredConfig{UUID: "0000-gone-1-0000-000000000000", Kind: models.KindRestApi,
+		Handle: "gone-api", DisplayName: "gone-api", Version: "v1.0", DesiredState: models.StateDeployed,
+		Configuration: api.RestAPI{Kind: api.RestAPIKindRestApi, Metadata: api.Metadata{Name: "gone-api"}, Spec: goneSpec}}))
+	inUseBy := func(name string) []Reference {
+		t.Helper()
+		_, err := f.svc.Delete(name, "corr-"+name)
+		var inUse *InUseError
+		require.True(t, errors.As(err, &inUse), "%s: got %v", name, err)
+		return inUse.References
+	}
+	ordersRef := []Reference{{Kind: models.KindRestApi, APIHandle: "orders-api", FieldPath: "spec.upstream.main.ref"}}
+
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, store, secretsOf{"orders-backend": "tenant-a"}, nil)
+	assert.Equal(t, ordersRef, inUseBy("tenant-a"), "rendered now and as applied, the reference is listed once")
+
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, store, secretsOf{"orders-backend": "tenant-b"}, nil)
+	assert.Equal(t, ordersRef, inUseBy("tenant-a"), "the route in place still names tenant-a")
+	assert.Equal(t, ordersRef, inUseBy("tenant-b"), "the next deployment routes to tenant-b")
+	_, err := f.svc.Delete("tenant-c", "corr-c")
+	assert.NoError(t, err, "an API deleted from the database holds nothing")
+
+	require.NoError(t, store.Update(applied("tenant-b")))
+	_, err = f.svc.Delete("tenant-a", "corr-a2")
+	assert.NoError(t, err, "once orders-api is applied again, nothing routes to tenant-a")
+	_, ok := f.store.Get("tenant-b")
+	assert.True(t, ok)
+}
+
 // The guard reads every kind deployed as a REST API, each in that form: a kind stored in its own
 // form is converted on a copy, so the store keeps its own configuration, and one that can't be
 // converted refuses the check rather than letting the delete through.
