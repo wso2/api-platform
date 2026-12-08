@@ -147,6 +147,15 @@ func (a *mcpAdapter) onExternalDepsApplied(ctx context.Context, c client.Client,
 func (a *mcpAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.Mcp)
 
+	// Fingerprint the external dependencies before resolving them, so the
+	// recorded revision is at or older than what is deployed: a Secret or
+	// ConfigMap changed mid-deploy then shows up as drift and is redeployed
+	// (see agentAdapter.Deploy).
+	fp, err := mcpExternalDepsFingerprint(ctx, k8sClient, cr)
+	if err != nil {
+		return DeployResult{}, err
+	}
+
 	spec := *cr.Spec.DeepCopy()
 	if len(spec.Policies) > 0 {
 		apiSpec := &apiv1.APIConfigData{Policies: spec.Policies}
@@ -182,12 +191,6 @@ func (a *mcpAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewa
 		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("build payload: %w", err)}
 	}
 	if err := deployEnvelopeResource(ctx, gatewayEndpoint, gatewayclient.MCPProxiesPath(), cr.Name, body, authFn); err != nil {
-		return DeployResult{}, err
-	}
-	// Compute the fingerprint of the deployed state so it can be written to the
-	// annotation by onExternalDepsApplied without a racy re-computation.
-	fp, err := mcpExternalDepsFingerprint(ctx, k8sClient, cr)
-	if err != nil {
 		return DeployResult{}, err
 	}
 	return DeployResult{Fingerprint: fp}, nil

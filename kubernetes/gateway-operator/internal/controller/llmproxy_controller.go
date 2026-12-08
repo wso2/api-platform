@@ -148,6 +148,15 @@ func (a *llmProxyAdapter) onExternalDepsApplied(ctx context.Context, c client.Cl
 func (a *llmProxyAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.LlmProxy)
 
+	// Fingerprint the external dependencies before resolving them, so the
+	// recorded revision is at or older than what is deployed: a Secret or
+	// ConfigMap changed mid-deploy then shows up as drift and is redeployed
+	// (see agentAdapter.Deploy).
+	fp, err := llmProxyExternalDepsFingerprint(ctx, k8sClient, cr)
+	if err != nil {
+		return DeployResult{}, err
+	}
+
 	spec := *cr.Spec.DeepCopy()
 	for i := range spec.Policies {
 		for j := range spec.Policies[i].Paths {
@@ -206,12 +215,6 @@ func (a *llmProxyAdapter) Deploy(ctx context.Context, k8sClient client.Client, g
 	}
 	if err := deployEnvelopeResource(ctx, gatewayEndpoint, gatewayclient.LLMProxiesPath(), cr.Name, body, authFn); err != nil {
 		return DeployResult{}, rewriteLLMDeployDependencyErrors(err)
-	}
-	// Compute the fingerprint of the deployed state so it can be written to the
-	// annotation by onExternalDepsApplied without a racy re-computation.
-	fp, err := llmProxyExternalDepsFingerprint(ctx, k8sClient, cr)
-	if err != nil {
-		return DeployResult{}, err
 	}
 	return DeployResult{Fingerprint: fp}, nil
 }
