@@ -1126,6 +1126,7 @@
   }
 
   function showPlanForm(saved) {
+    conditionsLocked = false;
     plan = saved || null;
     editPlanId = plan ? plan.planId : null;
     document.getElementById('pln-form-title').textContent = plan ? 'Edit subscription plan' : 'Add subscription plan';
@@ -1146,11 +1147,52 @@
     document.getElementById('pol-pricing-fields').disabled = !!plan;
     syncPlanSave();
     refresh();
+    lockSubscribedPlan(!!plan && plan.subscriptionCount > 0);
     listView.style.display = 'none';
     formView.style.display = 'block';
     // The panel scrolls, so returning from a long list would otherwise open the form halfway down.
     formView.scrollIntoView({ block: 'start' });
-    document.getElementById('pol-display').focus();
+    document.getElementById(plan && plan.subscriptionCount > 0 ? 'pol-desc' : 'pol-display').focus();
+  }
+
+  var FORM_DESC = 'Set the conditions subscribers get on each API and MCP server that offers this plan, and what it costs.';
+  var FORM_DESC_LOCKED = 'This plan has subscriptions, so only its description can change.';
+
+  // A plan with subscriptions keeps its name, reference and conditions for its subscribers: only the
+  // description can change (the server refuses the rest, 409 PLAN_SUBSCRIBED). Its conditions can
+  // still be expanded to read them.
+  var conditionsLocked = false;
+
+  function lockSubscribedPlan(locked) {
+    conditionsLocked = locked;
+    document.getElementById('pln-form-desc').textContent = locked ? FORM_DESC_LOCKED : FORM_DESC;
+    document.getElementById('pol-display').readOnly = locked;
+    document.getElementById('pol-refid').readOnly = locked;
+    var conditions = document.getElementById('pln-conditions-card');
+    conditions.classList.toggle('pln-card--locked', locked);
+    if (!locked) {
+      conditions.querySelectorAll('[data-locked]').forEach(function (el) {
+        el.disabled = false; el.removeAttribute('data-locked');
+      });
+      syncConditions();
+      refreshConditions();
+      return;
+    }
+    applyConditionsLock();
+  }
+
+  // Disables every control of the conditions but the toggles that expand them. Applied again after
+  // each refresh, which sets some of them (refreshConditions).
+  function applyConditionsLock() {
+    var conditions = document.getElementById('pln-conditions-card');
+    conditions.querySelectorAll('input, select, textarea, button').forEach(function (el) {
+      if (el.classList.contains('pln-cond-toggle')) return;
+      el.disabled = true; el.setAttribute('data-locked', '');
+    });
+    document.getElementById('pln-add-cond').hidden = true;
+    document.getElementById('pln-chooser').hidden = true;
+    // An unlimited plan says so instead of offering the condition types.
+    document.getElementById('pln-cond-empty').hidden = condEls().length > 0;
   }
 
   function showPlanList() {
@@ -1254,6 +1296,7 @@
 
   function refresh() {
     refreshConditions();
+    if (conditionsLocked) applyConditionsLock();
   }
 
   var form = document.getElementById('pol-form');

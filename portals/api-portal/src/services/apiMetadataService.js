@@ -1298,6 +1298,7 @@ const updateSubscriptionPlan = async (req, res) => {
         let saved;
         await db.withTransaction(async (t) => {
             await refuseDeprecatedPlanEdit(orgId, subscriptionPlan, !echo, t);
+            await refuseSubscribedPlanEdit(orgId, subscriptionPlan, !echo, t);
             const { subscriptionPlanResponse, statusCode } =  await subscriptionPlanDao.put(orgId, subscriptionPlan, userId, t);
             if (statusCode === 201) checkNewPlanHandle(subscriptionPlan);
             if (subscriptionPlanResponse) {
@@ -1345,6 +1346,7 @@ const updateSubscriptionPlans = async (req, res) => {
             for (const plan of subscriptionPlans) {
                 normalizePlanHandle(plan);
                 await refuseDeprecatedPlanEdit(orgId, plan, !echo, t);
+                await refuseSubscribedPlanEdit(orgId, plan, !echo, t);
                 const result = await subscriptionPlanDao.put(orgId, plan, userId, t);
                 if (result?.statusCode === 201) checkNewPlanHandle(plan);
                 if (!result?.subscriptionPlanResponse) {
@@ -1399,6 +1401,25 @@ async function refuseDeprecatedPlanEdit(orgId, plan, fromPlatformApi, t) {
     if (fromPlatformApi || !plan || !plan.handle) return;
     const current = await subscriptionPlanDao.getByName(orgId, plan.handle, t);
     if (subscriptionPlanDao.isDeprecated(current)) throw planDeprecatedError(current, 'can\'t be edited');
+}
+
+const PLAN_SUBSCRIBED = 'PLAN_SUBSCRIBED';
+
+/**
+ * Refuses (409 PLAN_SUBSCRIBED) an edit of a plan that has subscriptions unless it changes only the
+ * description: its subscribers keep the name, conditions and reference they subscribed to. The
+ * Platform API's own updates are applied: it locks the same fields on its side.
+ */
+async function refuseSubscribedPlanEdit(orgId, plan, fromPlatformApi, t) {
+    if (fromPlatformApi || !plan || !plan.handle) return;
+    const current = await subscriptionPlanDao.getByName(orgId, plan.handle, t);
+    if (!current) return;
+    const changed = subscriptionPlanDao.changedBeyondDescription(current, plan);
+    if (changed.length === 0) return;
+    if (await subscriptionPlanDao.countPlanSubscriptions(orgId, current.uuid, t) === 0) return;
+    throw Object.assign(new CustomError(409,
+        `The plan ${current.display_name || current.handle} has subscriptions, so only its description can be changed.`),
+    { catalogCode: PLAN_SUBSCRIBED });
 }
 
 /**

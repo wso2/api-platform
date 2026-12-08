@@ -217,6 +217,8 @@ curl -k -X PUT https://localhost:9543/api-portal/api/v0.9/subscription-plans \
 
 ## Deprecate a Subscription Plan
 
+Once a plan has subscriptions, only its description can be edited: its subscribers keep the name, reference ID and conditions they subscribed to. The settings page shows those fields read-only, and the API refuses a change to them with `409` and code `PLAN_SUBSCRIBED`. Updates the Platform API sends are applied, since it locks the same fields on its side.
+
 Plans are never deleted. `DELETE` deprecates the plan:
 
 ```bash

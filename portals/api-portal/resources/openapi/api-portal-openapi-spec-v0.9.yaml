@@ -496,7 +496,9 @@ paths:
         created here may carry its `pricing`, saved with it in the same transaction. Pricing is given only when a plan
         is created: a plan that already exists keeps its pricing when it is updated without `pricing`, and the request
         is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists,
-        and with `409` and code `PLAN_DEPRECATED` when the plan is deprecated.
+        with `409` and code `PLAN_DEPRECATED` when the plan is deprecated, and with `409` and code `PLAN_SUBSCRIBED`
+        when the plan has subscriptions and the request changes anything but its description (its display name,
+        `refId` or conditions).
       operationId: putSubscriptionPlans
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionPlanBody"
@@ -5002,7 +5004,8 @@ components:
     SubscriptionPlanPutConflict:
       description: >-
         The request conflicts with an existing plan. Code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan
-        that already exists, and `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited.
+        that already exists, `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited, and
+        `PLAN_SUBSCRIBED` when the plan has subscriptions and the request changes anything but its description.
       content:
         application/json:
           schema:
@@ -5020,6 +5023,12 @@ components:
                 status: error
                 code: PLAN_DEPRECATED
                 message: The plan Gold is deprecated and can't be edited.
+            planSubscribed:
+              summary: The plan has subscriptions and the request changes more than its description
+              value:
+                status: error
+                code: PLAN_SUBSCRIBED
+                message: The plan Gold has subscriptions, so only its description can be changed.
     UnsupportedMediaType:
       description: Unsupported request media type.
       content:

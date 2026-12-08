@@ -2871,6 +2871,9 @@
 .pln-main { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 
 .pln-card { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); padding: 22px 24px; }
+/* A plan with subscriptions: its conditions can be expanded and read, not changed (plan-editor.js lockSubscribedPlan). */
+.pln-card--locked .pln-cond-delete,
+.pln-card--locked .pln-add-cond { display: none; }
 .pln-card .cfg-form-group { margin-bottom: 16px; }
 .pln-card .cfg-form-group:last-child { margin-bottom: 0; }
 .pln-card-head { margin-bottom: 16px; }

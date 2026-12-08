@@ -480,6 +480,44 @@ const countSubscriptionsByPlan = async (orgId) => {
   return new Map(rows.map((row) => [row.plan_uuid, Number(row.n)]));
 };
 
+/** How many subscriptions the plan (by uuid) has, across every API. */
+const countPlanSubscriptions = async (orgId, planUuid, t) => {
+  const exec = t || db;
+  const row = await exec.queryOne(
+    'SELECT COUNT(*) AS n FROM subscriptions WHERE plan_uuid = ? AND org_uuid = ? AND portal_id = ?',
+    [planUuid, orgId, getPortalId()]
+  );
+  return Number(row ? row.n : 0);
+};
+
+/** JSON with object keys sorted, so two conditions with the same values compare equal. */
+const stableJson = (value) => JSON.stringify(value, (key, v) => (v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.keys(v).sort().reduce((out, k) => { out[k] = v[k]; return out; }, {})
+  : v));
+
+/**
+ * What an update (`plan`, as update() takes it) would change on the saved plan (`current`, from
+ * getByName) other than its description: any of 'name', 'refId' and 'conditions'. Pricing is
+ * refused on its own (applyNewPlanPricing) and the handle can't change.
+ */
+const changedBeyondDescription = (current, plan) => {
+  const changed = [];
+  if ((plan.displayName ?? null) !== (current.display_name ?? null)) changed.push('name');
+  if (plan.refId !== undefined && (plan.refId ?? null) !== (current.ref_id ?? null)) changed.push('refId');
+  let next;
+  if (plan.conditions !== undefined && plan.conditions !== null) {
+    next = planConditions.normalizeConditions(plan.conditions);
+  } else if (Object.prototype.hasOwnProperty.call(plan, 'limits')) {
+    next = planConditions.normalizeConditions(
+      planConditions.conditionsFromLimits(current.conditions || [], normalizeLimits(plan.limits), { strict: true }));
+  }
+  if (next !== undefined
+      && stableJson(next) !== stableJson(planConditions.normalizeConditions(current.conditions || []))) {
+    changed.push('conditions');
+  }
+  return changed;
+};
+
 /**
  * How many subscriptions each of the plans has to the API, as a Map of plan uuid to count (a plan
  * with none is absent). Given a transaction `t`, on PostgreSQL and SQL Server the plan rows are
@@ -574,6 +612,8 @@ module.exports = {
     listByApi,
     countApiSubscriptions,
     countSubscriptionsByPlan,
+    countPlanSubscriptions,
+    changedBeyondDescription,
     list,
     attachConditions,
     createApiMapping,
