@@ -13302,6 +13302,12 @@ func TestPortalArtifactUploadRegistersItsAPIBeforeTheCall(t *testing.T) {
 	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
 	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
 	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource), "a refused upload leaves nothing registered")
+
+	// A refused upload for an API an earlier step created keeps that API's registration.
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource), "the API created earlier is still cleaned up")
 }
 
 func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {

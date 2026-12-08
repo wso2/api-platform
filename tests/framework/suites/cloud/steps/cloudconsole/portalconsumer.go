@@ -267,16 +267,28 @@ func answerError(resp *httpx.Response) error {
 
 // registerConsumerResource registers a resource for cleanup unless it is already registered.
 func registerConsumerResource(ctx context.Context, resource cleanup.Resource) error {
+	if resourcePending(ctx, resource) {
+		return nil
+	}
 	registry, err := cleanup.Of(ctx)
 	if err != nil {
 		return err
 	}
+	return registry.Register(resource)
+}
+
+// resourcePending reports whether a resource of the same kind and id is waiting to be cleaned up.
+func resourcePending(ctx context.Context, resource cleanup.Resource) bool {
+	registry, err := cleanup.Of(ctx)
+	if err != nil {
+		return false
+	}
 	for _, pending := range registry.Pending() {
 		if pending.Kind.Name == resource.Kind.Name && pending.ID == resource.ID {
-			return nil
+			return true
 		}
 	}
-	return registry.Register(resource)
+	return false
 }
 
 // listPages reads every page of a portal list through call. found is false when the portal answers
