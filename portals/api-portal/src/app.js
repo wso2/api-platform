@@ -52,6 +52,7 @@ const { HealthChecker } = require('./health/checker');
 const { createDatabaseCheck } = require('./health/databaseCheck');
 const { parseAllowedClients } = require('./health/allowedClients');
 const { registerHealthRoutes } = require('./health/routes');
+const { securityHeaders } = require('./middlewares/securityHeaders');
 
 const app = express();
 // Do not advertise Express in response headers.
@@ -60,6 +61,8 @@ app.disable('x-powered-by');
 // server.https.enabled is false). Trusting that one hop lets req.secure and req.protocol
 // follow its X-Forwarded-Proto, which the session and XSRF cookies' Secure flag rely on.
 app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
+// Standard security headers on every response, set before any route can answer.
+app.use(securityHeaders);
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
