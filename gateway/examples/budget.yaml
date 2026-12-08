@@ -11,7 +11,7 @@
 # --------------------------------------------------------------------
 # Budget: a spend limit on LLM traffic
 #
-# Needs [ai_cost_management.budgets] enabled = true in config.toml.
+# Needs [ai_cost.budgets] enabled = true in config.toml.
 #
 # Each API key of openai-provider (openai-provider.yaml) may spend $50 a
 # day; requests from a key are refused (429) once it has spent $45

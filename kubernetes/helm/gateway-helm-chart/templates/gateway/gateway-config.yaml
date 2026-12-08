@@ -869,12 +869,12 @@ data:
     append_resource_path_to_backend = {{ .Values.gateway.config.mcp.append_resource_path_to_backend }}
     {{- end }}
 
-    {{- with .Values.gateway.config.ai_cost_management }}
+    {{- with .Values.gateway.config.ai_cost }}
 
-    [ai_cost_management.tracking]
+    [ai_cost.tracking]
     enabled = {{ (default (dict) .tracking).enabled | default false }}
 
-    [ai_cost_management.budgets]
+    [ai_cost.budgets]
     enabled = {{ (default (dict) .budgets).enabled | default false }}
     {{- end }}
 

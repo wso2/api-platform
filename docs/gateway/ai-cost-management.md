@@ -26,16 +26,16 @@ the `admin` user. Replace *`<password>`* with that user's password.
 Add this to `configs/config.toml` and restart the gateway:
 
 ```toml
-[ai_cost_management.budgets]
+[ai_cost.budgets]
 enabled = true
 ```
 
-With the Helm chart, set `gateway.config.ai_cost_management.budgets.enabled`.
+With the Helm chart, set `gateway.config.ai_cost.budgets.enabled`.
 
 The gateway then checks budgets on every LLM provider, and on every LLM proxy that uses a single
 provider. You attach no policy yourself.
 
-A second switch, `[ai_cost_management.tracking]`, reports what all LLM traffic costs to a control
+A second switch, `[ai_cost.tracking]`, reports what all LLM traffic costs to a control
 plane. Budgets don't need it.
 
 ## Create a budget that blocks
@@ -153,13 +153,20 @@ Retry-After: 49192
 x-should-retry: false
 
 {
-  "code": "900806",
-  "message": "Budget used up. Retry after budget(s) resets.",
-  "budgets": [
-    {"budget": "openai-daily", "limit": "100.00", "period": "day", "resetsAt": "2026-12-09T00:00:00Z"}
-  ]
+  "error": {
+    "message": "Budget used up. Retry after budget(s) resets.",
+    "type": "insufficient_quota",
+    "param": null,
+    "code": "900806",
+    "budgets": [
+      {"budget": "openai-daily", "limit": "100.00", "period": "day", "resetsAt": "2026-12-09T00:00:00Z"}
+    ]
+  }
 }
 ```
+
+The body has OpenAI's error shape. `type` is `insufficient_quota`, which marks a used-up spending
+limit rather than a rate limit, and `budgets` lists every budget that is used up.
 
 `Retry-After` is the number of seconds until the budget resets, which can be hours or days.
 `x-should-retry: false` tells LLM client libraries, such as the OpenAI and Anthropic ones, to

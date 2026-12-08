@@ -764,9 +764,9 @@ gateway:
       # Default (false) forwards to exactly the configured upstream path.
       append_resource_path_to_backend: false
 
-    # LLM cost tracking and budgets ([ai_cost_management.*]). Both keep what they count
+    # LLM cost tracking and budgets ([ai_cost.*]). Both keep what they count
     # in the shared counters (counters below).
-    ai_cost_management:
+    ai_cost:
       tracking:
         # Count every LLM request's cost and report it to the control plane.
         enabled: false

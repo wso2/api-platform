@@ -6,8 +6,8 @@
 # PUT on update) to /api/management/v1/budgets. Deleting the CR removes the
 # budget from the gateway through the finalizer.
 #
-# The gateway must run with ai_cost_management.budgets.enabled = true
-# (APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED); otherwise the CR's Programmed
+# The gateway must run with ai_cost.budgets.enabled = true
+# (APIP_GW_AI_COST_BUDGETS_ENABLED); otherwise the CR's Programmed
 # condition reads False and says so. A gateway in immutable mode takes its
 # budgets from artifact files and refuses the operator's.
 #
