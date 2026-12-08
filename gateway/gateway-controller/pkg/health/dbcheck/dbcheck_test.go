@@ -16,13 +16,16 @@
  * under the License.
  */
 
-package main
+package dbcheck
 
 import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -32,10 +35,88 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 )
+
+// pingFunc adapts a function to the Pool interface, with a pool that is never
+// saturated.
+type pingFunc func(ctx context.Context) error
+
+func (f pingFunc) PingContext(ctx context.Context) error { return f(ctx) }
+
+func (f pingFunc) Stats() sql.DBStats { return sql.DBStats{} }
+
+// databaseSettings returns the default database check settings with the given check
+// timeout.
+func databaseSettings(checkTimeout time.Duration) config.HealthDatabaseConfig {
+	return config.HealthDatabaseConfig{
+		CheckTimeout:   checkTimeout,
+		StartupWait:    5 * time.Minute,
+		FailureWindow:  30 * time.Second,
+		FailureRatio:   0.5,
+		MinAttempts:    5,
+		IdlePeriod:     10 * time.Second,
+		PoolSaturation: 0.9,
+		PoolWaitLimit:  5 * time.Second,
+	}
+}
+
+// idleClock returns a clock that moves past the idle period on every reading, so each
+// evaluation of a database check without traffic pings.
+func idleClock() func() time.Time {
+	var mu sync.Mutex
+	t := time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		t = t.Add(time.Minute)
+		return t
+	}
+}
+
+// newIdleDatabaseCheck returns a database check with no traffic, which pings on every
+// call.
+func newIdleDatabaseCheck(db Pool, checkTimeout time.Duration) health.CheckFunc {
+	return New(db, nil, databaseSettings(checkTimeout), idleClock()).Check
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// newTestChecker returns a checker, evaluating on demand, with only the database check,
+// a short timeout and no caching, so every evaluation pings.
+func newTestChecker(db Pool) *health.Checker {
+	c := health.NewChecker(health.Options{
+		HealthyStatus: "healthy",
+		CacheTTL:      time.Nanosecond,
+	})
+	c.Register("database", newIdleDatabaseCheck(db, 200*time.Millisecond), health.WithTimeout(200*time.Millisecond))
+	return c
+}
+
+type renderedCheck struct {
+	Status string `json:"status"`
+	Error  string `json:"error"`
+	Since  string `json:"since"`
+}
+
+type renderedBody struct {
+	Status string                   `json:"status"`
+	Checks map[string]renderedCheck `json:"checks"`
+}
+
+func evaluate(t *testing.T, c *health.Checker) (renderedBody, string) {
+	t.Helper()
+	raw, err := health.RenderBody(c.Evaluate())
+	require.NoError(t, err)
+	var b renderedBody
+	require.NoError(t, json.Unmarshal(raw, &b))
+	return b, string(raw)
+}
 
 // testClock is a manually advanced clock, safe for concurrent use.
 type testClock struct {
@@ -120,7 +201,7 @@ func newCheckFixture() *checkFixture {
 	clk := newTestClock()
 	settings := databaseSettings(2 * time.Second)
 	f := &checkFixture{clk: clk, pool: &fakePool{}, window: observe.NewWindow(settings.FailureWindow, clk.Now)}
-	f.check = newDatabaseCheck(f.pool, f.window, settings, clk.Now)
+	f.check = New(f.pool, f.window, settings, clk.Now).Check
 	return f
 }
 
@@ -158,7 +239,7 @@ func TestDatabaseCheckFailureRatio(t *testing.T) {
 
 	f.clk.Advance(time.Second)
 	f.traffic(1, driver.ErrBadConn)
-	assert.Equal(t, errDatabaseUnreachable, f.evaluate(), "three failures in six attempts reaches the ratio")
+	assert.Equal(t, ErrUnreachable, f.evaluate(), "three failures in six attempts reaches the ratio")
 	assert.Equal(t, int32(1), f.pool.pings.Load(), "decided from traffic alone")
 }
 
@@ -200,10 +281,10 @@ func TestDatabaseCheckIdlePingsOncePerIdlePeriod(t *testing.T) {
 	f := newCheckFixture()
 	f.pool.setPingErr(errors.New("connection refused"))
 
-	assert.ErrorIs(t, f.evaluate(), errDatabaseUnreachable)
+	assert.ErrorIs(t, f.evaluate(), ErrUnreachable)
 	for i := 0; i < 3; i++ {
 		f.clk.Advance(3 * time.Second)
-		assert.ErrorIs(t, f.evaluate(), errDatabaseUnreachable, "the last decision stands between pings")
+		assert.ErrorIs(t, f.evaluate(), ErrUnreachable, "the last decision stands between pings")
 	}
 	assert.Equal(t, int32(1), f.pool.pings.Load())
 
@@ -227,7 +308,7 @@ func TestDatabaseCheckThinTrafficStillPingsEachIdlePeriod(t *testing.T) {
 		f.traffic(1, driver.ErrBadConn)
 		f.evaluate()
 	}
-	assert.ErrorIs(t, f.evaluate(), errDatabaseUnreachable)
+	assert.ErrorIs(t, f.evaluate(), ErrUnreachable)
 	pings := f.pool.pings.Load()
 	assert.Equal(t, int32(3), pings, "one ping per idle period, not one per evaluation")
 
@@ -266,7 +347,7 @@ func TestDatabaseCheckPoolExhaustion(t *testing.T) {
 	assert.NoError(t, f.evaluate(), "a burst shorter than the wait limit")
 	f.clk.Advance(time.Second)
 	f.pool.wait(1)
-	assert.Equal(t, errPoolExhausted, f.evaluate(), "a warning, not a failure (see health.Warning)")
+	assert.Equal(t, ErrPoolExhausted, f.evaluate(), "a warning, not a failure (see health.Warning)")
 	f.pool.wait(1)
 	assert.EqualError(t, f.evaluate(), "database connection pool exhausted")
 
@@ -334,7 +415,7 @@ func TestDatabaseCheckPoolRuleKeepsConnectionReason(t *testing.T) {
 	f.pool.wait(1)
 	f.traffic(10, driver.ErrBadConn)
 
-	assert.Equal(t, errDatabaseUnreachable, f.evaluate())
+	assert.Equal(t, ErrUnreachable, f.evaluate())
 }
 
 // With a real pool, the check's own ping marks the shared window's last ping time
@@ -348,7 +429,7 @@ func TestDatabaseCheckOwnPingIsNotTraffic(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 	clk.Advance(time.Minute)
-	check := newDatabaseCheck(db.GetDB(), window, settings, clk.Now)
+	check := New(db.GetDB(), window, settings, clk.Now).Check
 
 	before := window.Snapshot(clk.Now())
 	require.NoError(t, check(context.Background()))
@@ -369,3 +450,85 @@ type netTimeout struct{}
 func (*netTimeout) Error() string   { return "i/o timeout" }
 func (*netTimeout) Timeout() bool   { return true }
 func (*netTimeout) Temporary() bool { return true }
+
+func TestDatabaseCheckUp(t *testing.T) {
+	b, raw := evaluate(t, newTestChecker(pingFunc(func(context.Context) error { return nil })))
+
+	assert.Equal(t, "healthy", b.Status)
+	assert.NotContains(t, raw, "component")
+	assert.Equal(t, "up", b.Checks["database"].Status)
+}
+
+func TestDatabaseCheckUnreachableHidesDriverError(t *testing.T) {
+	driverErr := errors.New("failed to connect to host=gw-db.internal user=gateway password=s3cret: connection refused")
+
+	b, raw := evaluate(t, newTestChecker(pingFunc(func(context.Context) error { return driverErr })))
+
+	assert.Equal(t, "unhealthy", b.Status)
+	db := b.Checks["database"]
+	assert.Equal(t, "down", db.Status)
+	assert.Equal(t, "database unreachable", db.Error)
+	assert.NotEmpty(t, db.Since)
+	for _, leak := range []string{"gw-db.internal", "gateway password", "s3cret", "connection refused"} {
+		assert.NotContains(t, raw, leak)
+	}
+}
+
+func TestDatabaseCheckKeepsDriverErrorAsCause(t *testing.T) {
+	driverErr := errors.New("connection refused")
+
+	err := newIdleDatabaseCheck(pingFunc(func(context.Context) error { return driverErr }), time.Second)(context.Background())
+
+	assert.ErrorIs(t, err, ErrUnreachable)
+	assert.ErrorIs(t, err, driverErr)
+}
+
+func TestDatabaseCheckTimeout(t *testing.T) {
+	b, _ := evaluate(t, newTestChecker(pingFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		return errors.New("driver: canceling query due to user request")
+	})))
+
+	assert.Equal(t, renderedCheck{Status: "down", Error: "timed out after 200ms", Since: b.Checks["database"].Since},
+		b.Checks["database"])
+}
+
+func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
+	release := make(chan struct{})
+	var pings atomic.Int32
+	// A driver that ignores its context: the ping blocks until released.
+	check := newIdleDatabaseCheck(pingFunc(func(context.Context) error {
+		pings.Add(1)
+		<-release
+		return nil
+	}), time.Second)
+	call := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		return check(ctx)
+	}
+
+	assert.ErrorIs(t, call(), context.DeadlineExceeded, "first call")
+	assert.ErrorIs(t, call(), context.DeadlineExceeded, "second call while the first ping hangs")
+	assert.Equal(t, int32(1), pings.Load(), "no second ping while the first is still running")
+
+	close(release)
+	require.Eventually(t, func() bool { return call() == nil }, 2*time.Second, 10*time.Millisecond,
+		"the check must recover once the hung ping returns")
+	assert.Equal(t, int32(2), pings.Load(), "exactly one new ping after the hung one returned")
+}
+
+func TestDatabaseCheckReportsHungPingAsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	c := newTestChecker(pingFunc(func(context.Context) error {
+		<-release
+		return nil
+	}))
+
+	for i := 0; i < 3; i++ {
+		b, _ := evaluate(t, c)
+		assert.Equal(t, "down", b.Checks["database"].Status, "evaluation %d", i)
+		assert.Equal(t, "timed out after 200ms", b.Checks["database"].Error, "evaluation %d", i)
+	}
+}
