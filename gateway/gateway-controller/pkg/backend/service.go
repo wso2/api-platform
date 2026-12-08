@@ -385,6 +385,8 @@ func (s *Service) References(name string) ([]Reference, error) {
 		return nil, err
 	}
 	var refs []Reference
+	// An API can be listed twice, rendered now and as applied; each reference is reported once.
+	seen := make(map[Reference]bool)
 	for _, cfg := range configs {
 		restCfg, ok := cfg.Configuration.(api.RestAPI)
 		if !ok || definesUpstream(restCfg.Spec.UpstreamDefinitions, name) {
@@ -400,8 +402,11 @@ func (s *Service) References(name string) ([]Reference, error) {
 			if cfg.Kind != models.KindRestApi {
 				apiRefs[i].FieldPath = ""
 			}
+			if !seen[apiRefs[i]] {
+				seen[apiRefs[i]] = true
+				refs = append(refs, apiRefs[i])
+			}
 		}
-		refs = append(refs, apiRefs...)
 	}
 	sort.SliceStable(refs, func(i, j int) bool { return refs[i].APIHandle < refs[j].APIHandle })
 	return refs, nil
@@ -498,7 +503,10 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 // The database keeps an API's templates ({{ env "..." }}, {{ secret "..." }}) as written, and the
 // gateway routes by what they render to, so each configuration is rendered with secrets, as
 // deployment and every replica render it, before its references are read. One that can't be
-// rendered refuses the check too.
+// rendered refuses the check too. That rendering is what the API's next deployment routes by. The
+// route in place was rendered when the API was applied, and changing a secret doesn't redeploy
+// the API, so for each API the database holds as deployed, the configuration this controller
+// applied (its store copy, already rendered) is checked as well, until the API is deployed again.
 func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secrets funcs.SecretResolver, hydrate HydrateRestAPI) DeployedRestAPIs {
 	return func() ([]*models.StoredConfig, error) {
 		var deployed []*models.StoredConfig
@@ -531,6 +539,15 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 					return nil, fmt.Errorf("can't render the templates of %s '%s': %w", cfg.Kind, cfg.Handle, err)
 				}
 				deployed = append(deployed, &read)
+				if db != nil && store != nil {
+					if applied, err := store.Get(cfg.UUID); err == nil && applied.DesiredState == models.StateDeployed {
+						// Applied configurations are kept rendered, in their REST API form.
+						if _, ok := applied.Configuration.(api.RestAPI); ok {
+							prior := *applied
+							deployed = append(deployed, &prior)
+						}
+					}
+				}
 			}
 		}
 		return deployed, nil
