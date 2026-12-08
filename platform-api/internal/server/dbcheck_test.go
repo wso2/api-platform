@@ -180,6 +180,9 @@ func TestHealthRouteReflectsDatabase(t *testing.T) {
 
 func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDriver := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseDriver)
 	entered := make(chan struct{}, 1)
 	var pings atomic.Int32
 	// A driver that ignores its context: the ping blocks until released.
@@ -196,23 +199,25 @@ func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 		return check(ctx)
 	}
 
-	if err := call(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("first call: err = %v, want a timeout", err)
-	}
-	if err := call(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("second call: err = %v, want a timeout", err)
-	}
-	// The first ping runs on its own goroutine; count only once it has reached the driver.
+	// The second call must come while the first ping is blocked in the driver.
+	first := make(chan error, 1)
+	go func() { first <- call() }()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the first ping never reached the driver")
 	}
+	if err := call(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second call: err = %v, want a timeout", err)
+	}
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first call: err = %v, want a timeout", err)
+	}
 	if n := pings.Load(); n != 1 {
 		t.Fatalf("pings = %d while the first is still running, want 1", n)
 	}
 
-	close(release)
+	releaseDriver()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err := call()

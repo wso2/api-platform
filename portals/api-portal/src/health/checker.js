@@ -118,7 +118,9 @@ class HealthChecker {
 
     /**
      * Stops the background refresher and resolves once a run in progress, if any, has
-     * finished, so nothing touches the checks' dependencies after it resolves. A
+     * finished. A run finishes when each check has settled or hit its timeout, so a
+     * check's own work can still be running after this resolves: draining that work is
+     * the dependency's job (db.close() waits for a health ping still in flight). A
      * stopped checker keeps answering with its last result.
      */
     async stop() {

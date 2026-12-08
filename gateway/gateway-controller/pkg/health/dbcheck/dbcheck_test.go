@@ -495,6 +495,9 @@ func TestDatabaseCheckTimeout(t *testing.T) {
 
 func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDriver := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseDriver)
 	entered := make(chan struct{}, 1)
 	var pings atomic.Int32
 	// A driver that ignores its context: the ping blocks until released.
@@ -511,17 +514,19 @@ func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 		return check(ctx)
 	}
 
-	assert.ErrorIs(t, call(), context.DeadlineExceeded, "first call")
-	assert.ErrorIs(t, call(), context.DeadlineExceeded, "second call while the first ping hangs")
-	// The first ping runs on its own goroutine; count only once it has reached the driver.
+	// The second call must come while the first ping is blocked in the driver.
+	first := make(chan error, 1)
+	go func() { first <- call() }()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the first ping never reached the driver")
 	}
+	assert.ErrorIs(t, call(), context.DeadlineExceeded, "second call while the first ping hangs")
+	assert.ErrorIs(t, <-first, context.DeadlineExceeded, "first call")
 	assert.Equal(t, int32(1), pings.Load(), "no second ping while the first is still running")
 
-	close(release)
+	releaseDriver()
 	require.Eventually(t, func() bool { return call() == nil }, 2*time.Second, 10*time.Millisecond,
 		"the check must recover once the hung ping returns")
 	assert.Equal(t, int32(2), pings.Load(), "exactly one new ping after the hung one returned")
