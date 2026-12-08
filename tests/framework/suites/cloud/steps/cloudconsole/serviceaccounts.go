@@ -363,8 +363,10 @@ func (s *Steps) assertNoAccessToken(ctx context.Context) error {
 	if err := json.Unmarshal(response.Body, &answer); err != nil {
 		return fmt.Errorf("the answer is not a JSON object: %s", response.Describe())
 	}
-	if _, carried := answer[accessTokenField]; carried {
-		return fmt.Errorf("the answer carries an access token: %s", response.Describe())
+	for key := range answer {
+		if strings.EqualFold(key, accessTokenField) {
+			return fmt.Errorf("the answer carries an access token: %s", response.Describe())
+		}
 	}
 	return nil
 }

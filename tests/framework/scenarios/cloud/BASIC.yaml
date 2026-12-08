@@ -199,7 +199,10 @@ scenarios:
     title: "Validating a URL that serves no OpenAPI definition lists its errors and returns no content, while a valid definition validates."
     priority: P1
     cloud:
-      # The cloud counterpart of on-premises APIDEF-011.
+      # The cloud counterpart of on-premises APIDEF-011. Accepted gap: the URL check has no positive
+      # control for the same request, since no URL the cloud can reach serves a valid OpenAPI
+      # document. The testbench's specs mock (G6) is not published in the cloud; add the control
+      # when it is. The valid-definition check validates a file instead.
       status: automated
       refs:
         - feature: suites/cloud/features/apip_basic.feature

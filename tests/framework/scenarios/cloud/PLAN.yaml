@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud Subscription Plans (PLAN).
 #
@@ -41,7 +41,10 @@ scenarios:
     priority: P1
     cloud:
       # The cloud counterpart of the on-premises monetization/priced_plans.feature scenario of the
-      # same name.
+      # same name. Accepted gap: the pricing read's 404 has no positive control, since no plan in the
+      # cloud can have a price while monetization is off (a priced create is refused, and a price
+      # update answers SUBSCRIPTION_PLAN_PRICING_LOCKED). A priced plan's read comes with
+      # monetization (M8).
       status: automated
       refs:
         - feature: suites/cloud/features/apip_subscription_plan.feature

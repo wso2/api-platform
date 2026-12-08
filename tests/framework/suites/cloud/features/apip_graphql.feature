@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud @GRAPHQL
 Feature: APIP cloud GraphQL API lifecycle
@@ -206,6 +206,7 @@ Feature: APIP cloud GraphQL API lifecycle
     Then the cloud API response status code should be 404
     When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
     Then the cloud API response status code should be 200
+    And the GraphQL response should come from the GraphQL backend
 
   # The cloud counterpart of on-premises "A GraphQL API with set-headers correctly mutates the proxied
   # response".
@@ -242,7 +243,9 @@ Feature: APIP cloud GraphQL API lifecycle
     And the response header "Access-Control-Allow-Origin" should be "https://app.example.com"
 
   # The cloud counterpart of on-premises "A GraphQL API with basic-ratelimit enforces its configured
-  # limit". The request that finds the route ready is the first of the three the limit allows.
+  # limit". The request that finds the route ready is the first of the three the limit allows, and a
+  # readiness request whose answer is lost fails the scenario rather than being sent again, since the
+  # gateway may have counted it.
   @ID_APIP_GRAPHQL_014 @type:negative
   Scenario: A basic rate limit on a GraphQL API refuses the request past its limit
     Given I obtain an APIP cloud console token
@@ -252,7 +255,7 @@ Feature: APIP cloud GraphQL API lifecycle
       | policies | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}] |
     And I deploy the synthetic GraphQL API to the active gateway
     Then the synthetic GraphQL API deployment should become DEPLOYED
-    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200, never repeating a request whose answer was lost
     When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
     Then the cloud API response status code should be 200
     When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
