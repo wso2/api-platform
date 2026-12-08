@@ -1,4 +1,4 @@
-module github.com/wso2/api-platform/gateway/system-policies/budget
+module github.com/wso2/api-platform/gateway/system-policies/ai-cost
 
 go 1.26.11
 

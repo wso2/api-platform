@@ -43,7 +43,7 @@ import (
 // again (a snapshot), so totals lost with a connection or a control-plane replica reach
 // the control plane. Totals are running totals: a repeated or lost message is harmless.
 
-// Counter namespaces the budget system policy charges for budget spend. AI cost counters
+// Counter namespaces the AI cost system policy charges for budget spend. AI cost counters
 // are not reported here: they have their own message (cost_report.go).
 const (
 	usageNamespaceSpend    = budgetspend.NamespaceSpend

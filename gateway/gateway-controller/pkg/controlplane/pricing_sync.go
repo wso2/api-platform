@@ -54,7 +54,7 @@ const (
 // things that use prices.
 func (c *Client) pricingEnabled() bool {
 	cfg := c.systemConfig
-	return cfg != nil && cfg.AICostManagement.AnyEnabled()
+	return cfg != nil && cfg.AICost.AnyEnabled()
 }
 
 // pricingFile is the catalog's path: the one the llm-cost policy is configured with, else

@@ -173,13 +173,13 @@ func budgetResource(cfg *models.StoredConfig) (*storage.LazyResource, bool, erro
 	return &storage.LazyResource{ID: budget.Metadata.Name, ResourceType: LazyResourceTypeBudget, Resource: body}, true, nil
 }
 
-// Allocation values of the budget system policy's model.
+// Allocation values of the AI cost system policy's model.
 const (
 	engineAllocationShared   = "shared"
 	engineAllocationSeparate = "separate"
 )
 
-// engineSelection maps the kind's filters and splitBy to the budget system policy's model:
+// engineSelection maps the kind's filters and splitBy to the AI cost system policy's model:
 // one LLM provider resource and a list of consumers, each shared (a condition) or separate
 // (one usage per value). An llmProvider filter is the shared provider resource with that
 // id (several llmProvider filters are its ids: a request to any of them is covered); an

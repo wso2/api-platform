@@ -16,7 +16,7 @@
  * under the License.
  */
 
-package budget
+package aicost
 
 import (
 	"reflect"

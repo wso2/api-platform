@@ -1037,18 +1037,18 @@ max_body_bytes = 16777216
 # the highest total of each source and adds the sources up. With Redis the totals are kept
 # there; without it only in the gateway-controller's memory, so a crash loses what was not
 # sent. Without a control plane token, nothing is sent.
-[ai_cost_management.tracking]
+[ai_cost.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,
-# provider and model. This places the budget system policy (and llm-cost) on every LLM
+# provider and model. This places the AI cost system policy (and llm-cost) on every LLM
 # route. Off (the default), nothing is counted.
-enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_TRACKING_ENABLED" "false" }}'
+enabled = '{{ env "APIP_GW_AI_COST_TRACKING_ENABLED" "false" }}'
 
-[ai_cost_management.budgets]
+[ai_cost.budgets]
 # Enable budget enforcement, gateway budget APIs, and synchronization with the control
 # plane: LLM provider routes and single-provider LLM proxy routes carry the budget system
 # policy. Off (the default), none of this runs and LLM routes stay exactly as configured.
-enabled = '{{ env "APIP_GW_AI_COST_MANAGEMENT_BUDGETS_ENABLED" "false" }}'
+enabled = '{{ env "APIP_GW_AI_COST_BUDGETS_ENABLED" "false" }}'
 
 # =============================================================================
 # SHARED COUNTERS CONFIGURATION
@@ -1491,8 +1491,8 @@ insecure_skip_verify = false
 # POLICY CONFIGURATIONS
 # =============================================================================
 
-# The gateway-controller reads this same file too: when [ai_cost_management.tracking] or
-# [ai_cost_management.budgets] is on, it posts the file, unchanged, to the control plane each
+# The gateway-controller reads this same file too: when [ai_cost.tracking] or
+# [ai_cost.budgets] is on, it posts the file, unchanged, to the control plane each
 # time it connects (so after every start), for the console's Pricing page. Mount the file
 # into both the gateway-controller and the gateway-runtime.
 [policy_configurations.llm_cost_v1]

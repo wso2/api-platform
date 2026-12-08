@@ -442,13 +442,13 @@ func main() {
 	// Publish the stored active budgets so a restart enforces them before any
 	// request is served, with or without the control plane.
 	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
-	if cfg.AICostManagement.Budgets.Enabled {
+	if cfg.AICost.Budgets.Enabled {
 		if err := budgets.Publish(""); err != nil {
 			log.Error("Refusing to start: budgets could not be published", slog.Any("error", err))
 			os.Exit(1)
 		}
 	} else {
-		log.Info("Budgets are disabled (ai_cost_management.budgets.enabled): LLM routes carry no budget policy")
+		log.Info("Budgets are disabled (ai_cost.budgets.enabled): LLM routes carry no AI cost policy")
 	}
 
 	// The SDS secret manager serves the listener certificate, gateway
@@ -658,7 +658,7 @@ func main() {
 	// Budget spend is reported to the control plane only when budgets are on. AI cost is
 	// reported separately (cpClient.ReportCost below).
 	var budgetUsage *controlplane.BudgetUsageReporter
-	if cfg.AICostManagement.Budgets.Enabled {
+	if cfg.AICost.Budgets.Enabled {
 		budgetUsage = controlplane.NewBudgetUsageReporter(log)
 		budgetUsage.SetBudgets(budgets)
 		if inRedis != nil {
@@ -852,7 +852,7 @@ func main() {
 	}
 	// Without an encryption provider, gateway identity uploads are refused.
 	apiServer.SetEncryptionManager(encryptionProviderManager)
-	if cfg.AICostManagement.Budgets.Enabled {
+	if cfg.AICost.Budgets.Enabled {
 		// Budget usage reads spend from the counter store.
 		var reported budget.UsageResender
 		if budgetUsage != nil {
@@ -1370,7 +1370,7 @@ func deprecatedManagementPathMiddleware(newBasePath string) api.MiddlewareFunc {
 // which tells each counter's source; otherwise it is nil. With neither budgets nor cost
 // tracking on, there is no store and every result is nil.
 func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis, *counters.Memory) {
-	if !cfg.AICostManagement.AnyEnabled() {
+	if !cfg.AICost.AnyEnabled() {
 		return nil, nil, nil, nil
 	}
 	var shared counters.Store
@@ -1385,7 +1385,7 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 		redisStore := counters.NewRedisStore(cfg.Counters.Redis, counters.DefaultRetention, log)
 		shared, inRedis = redisStore, redisStore.Redis
 	}
-	if !cfg.AICostManagement.Tracking.Enabled {
+	if !cfg.AICost.Tracking.Enabled {
 		return shared, nil, inRedis, memory
 	}
 	costStore := counters.NewCostStore(log)

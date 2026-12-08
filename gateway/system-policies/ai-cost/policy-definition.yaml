@@ -1,7 +1,8 @@
-name: choreolabs_apip_sys_budget
+name: choreolabs_apip_sys_ai_cost
 version: v1.0.0
 description: |
-  Enforces budgets: spend limits on LLM traffic. Placed by the gateway controller, never by
+  Enforces budgets (spend limits on LLM traffic) and, with cost tracking on, counts what
+  every request cost. Placed by the gateway controller, never by
   an API author, the way llm-cost-based-ratelimit sits: after authentication and just
   before the policy that prices the response. It runs on every LLM provider route and on
   every LLM proxy route with one provider, the first hop a request enters, so it sees the

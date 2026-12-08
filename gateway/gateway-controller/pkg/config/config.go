@@ -76,29 +76,29 @@ type Config struct {
 	ImmutableGateway ImmutableGatewayConfig `koanf:"immutable_gateway"`
 	MCP              MCPConfig              `koanf:"mcp"`
 	Signing          SigningConfig          `koanf:"signing"`
-	AICostManagement AICostManagementConfig `koanf:"ai_cost_management"`
+	AICost           AICostConfig           `koanf:"ai_cost"`
 	Counters         CountersConfig         `koanf:"counters"`
 }
 
-// AICostManagementConfig is the [ai_cost_management] section: cost tracking and budgets,
+// AICostConfig is the [ai_cost] section: cost tracking and budgets,
 // each with its own switch. Budget spend is kept in the shared counters ([counters]); cost
 // tracking counts cost there too with Redis, and otherwise in the controller process's
 // memory; the totals are sent to the control plane.
-type AICostManagementConfig struct {
+type AICostConfig struct {
 	Tracking AICostTrackingConfig `koanf:"tracking"`
 	Budgets  BudgetsConfig        `koanf:"budgets"`
 }
 
 // AnyEnabled reports whether cost tracking or budgets is on: either one places the budget
 // system policy and llm-cost on LLM routes and needs model prices.
-func (c AICostManagementConfig) AnyEnabled() bool {
+func (c AICostConfig) AnyEnabled() bool {
 	return c.Budgets.Enabled || c.Tracking.Enabled
 }
 
-// AICostTrackingConfig is the [ai_cost_management.tracking] section. Enabled counts what
+// AICostTrackingConfig is the [ai_cost.tracking] section. Enabled counts what
 // every LLM request costs, per month and per project, agent, API key, user, provider and
 // model, and reports it to the control plane, independently of budget enforcement. Off by
-// default: it places the budget system policy (and llm-cost) on every LLM route.
+// default: it places the AI cost system policy (and llm-cost) on every LLM route.
 type AICostTrackingConfig struct {
 	Enabled bool `koanf:"enabled"`
 }
@@ -258,7 +258,7 @@ type Controller struct {
 	EventHub     EventHubConfig     `koanf:"event_hub"`
 }
 
-// BudgetsConfig is the [ai_cost_management.budgets] section. Enabled turns budgets on: the budget system
+// BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the budget system
 // policy on LLM routes, the gateway's budget API, budgets from the control plane, and
 // spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
 // as without them. Budgets keep their spend in the shared counters ([counters]).

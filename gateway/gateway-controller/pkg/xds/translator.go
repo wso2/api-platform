@@ -3064,7 +3064,7 @@ func chainCountsBudgetsAsProvider(chain *models.PolicyChain) bool {
 		return false
 	}
 	for _, p := range chain.Policies {
-		if p.Name == constants.BUDGET_SYSTEM_POLICY_NAME && p.Params["role"] == "provider" {
+		if p.Name == constants.AI_COST_SYSTEM_POLICY_NAME && p.Params["role"] == "provider" {
 			return true
 		}
 	}

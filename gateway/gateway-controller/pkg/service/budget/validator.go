@@ -322,13 +322,13 @@ func fieldPath(pointer []string) string {
 	return b.String()
 }
 
-// celEnv is the environment the budget system policy compiles expressions in
-// (system-policies/budget newCELEnv): the policy engine's request, with Auth.
+// celEnv is the environment the AI cost system policy compiles expressions in
+// (system-policies/ai-cost newCELEnv): the policy engine's request, with Auth.
 var celEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)))
 })
 
-// expressionErrors compiles every attribute expression as the budget system policy does,
+// expressionErrors compiles every attribute expression as the AI cost system policy does,
 // so a budget the policy would skip is refused instead: it must compile, and return bool
 // as a condition (a filter or an exemption) or a string or list as the value a split
 // divides the limit by. Claims are dynamic, so most types are known only at run.
@@ -379,8 +379,8 @@ func expressionErrors(spec api.BudgetSpec) []config.ValidationError {
 	return errs
 }
 
-// maxExpressionCost is the budget system policy's cost limit for one expression per request
-// (system-policies/budget maxExpressionCost): above it the policy stops the expression and
+// maxExpressionCost is the AI cost system policy's cost limit for one expression per request
+// (system-policies/ai-cost maxExpressionCost): above it the policy stops the expression and
 // the budget counts nothing.
 const maxExpressionCost = 10000
 

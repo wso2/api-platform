@@ -15,7 +15,7 @@ use (
 	./gateway/sample-policies/transform-payload-case
 	./gateway/system-policies/a2a
 	./gateway/system-policies/analytics
-	./gateway/system-policies/budget
+	./gateway/system-policies/ai-cost
 	./gateway/system-policies/jwks
 	./gateway/system-policies/model
 	./httpkit

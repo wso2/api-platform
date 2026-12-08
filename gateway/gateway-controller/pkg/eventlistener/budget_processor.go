@@ -49,7 +49,7 @@ func (l *EventListener) processBudgetEvent(event eventhub.Event) {
 
 	// With budgets off the policy engine gets none, here as at startup: a restart replays
 	// recent events, which must not bring the stored budgets back.
-	if !l.systemConfig.AICostManagement.Budgets.Enabled {
+	if !l.systemConfig.AICost.Budgets.Enabled {
 		return
 	}
 	err := l.budgets.Publish(event.EventID)

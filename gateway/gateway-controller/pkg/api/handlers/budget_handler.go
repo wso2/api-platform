@@ -313,7 +313,7 @@ func budgetValidationResponse(invalid *budget.ValidationError) api.ErrorResponse
 }
 
 // budgetsAvailable answers 404 when budgets are off on this gateway
-// (ai_cost_management.budgets.enabled) and reports whether the request may go on.
+// (ai_cost.budgets.enabled) and reports whether the request may go on.
 func (s *APIServer) budgetsAvailable(w http.ResponseWriter) bool {
 	if s.budgetsEnabled {
 		return true

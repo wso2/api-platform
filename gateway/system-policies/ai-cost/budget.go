@@ -16,8 +16,8 @@
  * under the License.
  */
 
-// Package budget is the gateway's budget system policy: it enforces spend limits on LLM
-// traffic. The gateway controller attaches it to every LLM provider route, with llm-cost,
+// Package aicost is the gateway's AI cost system policy: it enforces spend limits (budgets) on
+// LLM traffic and, with cost tracking on, counts what every request cost. The gateway controller attaches it to every LLM provider route, with llm-cost,
 // and publishes the active budgets to the policy engine as lazy resources of type Budget.
 // An LLM proxy call reaches its provider's route over the internal loopback, so it is
 // counted there, once.
@@ -31,7 +31,7 @@
 // Spend is counted in the gateway's shared counters (sdk/core/counters): the policy engine
 // reports it to its gateway-controller about once a second and reads back the totals, which
 // every gateway sharing the controller's Redis sees. Admission never waits on the network.
-package budget
+package aicost
 
 import (
 	"context"
@@ -60,7 +60,7 @@ const (
 	// so the provider route the proxy forwards it to does not count it again.
 	paramAdmittedToken = "admittedToken"
 	// paramCostStats is true on a route whose requests' costs are counted for the
-	// control plane's cost stats ([ai_cost_management.tracking] enabled on the gateway).
+	// control plane's cost stats ([ai_cost.tracking] enabled on the gateway).
 	paramCostStats = "costStats"
 
 	roleProxy    = "proxy"
@@ -375,13 +375,24 @@ func unpricedReason(shared *policy.SharedContext) string {
 	return costStatusUsageUnavailable
 }
 
-// refusalBody is the 429 body: each used-up budget once, in name order; usages are
-// never shown.
+// refusalBody is the 429 body: the OpenAI error envelope, which LLM client libraries read,
+// with each used-up budget once, in name order; usages are never shown.
 type refusalBody struct {
+	Error refusalError `json:"error"`
+}
+
+type refusalError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	// Param is always null; OpenAI's envelope has it.
+	Param   *string         `json:"param"`
 	Code    string          `json:"code"`
-	Message string          `json:"message"`
 	Budgets []refusedBudget `json:"budgets"`
 }
+
+// errorTypeQuota is OpenAI's own type for a spend or quota limit that is used up, so clients
+// do not read the 429 as a rate limit.
+const errorTypeQuota = "insufficient_quota"
 
 type refusedBudget struct {
 	Budget   string `json:"budget"`
@@ -398,17 +409,18 @@ const refusalMessage = "Budget used up. Retry after budget(s) resets."
 // throttling fault: a budget is a custom throttling policy's limit (900806), so fault
 // policies classify it with the other throttling rejections.
 func refusal(exhausted []*budget, now time.Time) policy.ImmediateResponse {
-	body := refusalBody{
-		Code:    policy.FaultCodeThrottledCustomPolicy,
+	body := refusalBody{Error: refusalError{
 		Message: refusalMessage,
-	}
+		Type:    errorTypeQuota,
+		Code:    policy.FaultCodeThrottledCustomPolicy,
+	}}
 	var latest time.Time
 	for _, b := range exhausted {
 		resets := periodEnd(b.period, periodStart(b.period, now))
 		if resets.After(latest) {
 			latest = resets
 		}
-		body.Budgets = append(body.Budgets, refusedBudget{
+		body.Error.Budgets = append(body.Error.Budgets, refusedBudget{
 			Budget: b.name, Limit: b.limit, Period: b.period,
 			ResetsAt: resets.Format(time.RFC3339),
 		})
@@ -416,7 +428,8 @@ func refusal(exhausted []*budget, now time.Time) policy.ImmediateResponse {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		slog.Error("Failed to encode the budget refusal", slog.Any("error", err))
-		encoded = []byte(`{"code":"` + policy.FaultCodeThrottledCustomPolicy + `"}`)
+		encoded = []byte(`{"error":{"message":"` + refusalMessage + `","type":"` + errorTypeQuota +
+			`","param":null,"code":"` + policy.FaultCodeThrottledCustomPolicy + `"}}`)
 	}
 	retryAfter := int64(math.Ceil(latest.Sub(now).Seconds()))
 	return policy.ImmediateResponse{

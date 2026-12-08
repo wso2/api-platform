@@ -59,7 +59,7 @@ type ImmutableGW struct {
 }
 
 // SetBudgetService sets what creates Budget artifacts: the budget service, or nil when
-// budgets are disabled ([ai_cost_management.budgets]), in which case a Budget artifact
+// budgets are disabled ([ai_cost.budgets]), in which case a Budget artifact
 // fails the load.
 func (g *ImmutableGW) SetBudgetService(svc *budget.Service) {
 	g.budgetService = svc
@@ -230,7 +230,7 @@ func (g *ImmutableGW) applyArtifact(path, kind, contentType string, data []byte,
 		}
 	case models.KindBudget:
 		if g.budgetService == nil {
-			return fmt.Errorf("failed to apply %s %s: budgets are not enabled ([ai_cost_management.budgets])", kind, path)
+			return fmt.Errorf("failed to apply %s %s: budgets are not enabled ([ai_cost.budgets])", kind, path)
 		}
 		if _, err := g.budgetService.Create(budget.CreateParams{
 			Body:        data,

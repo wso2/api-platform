@@ -125,26 +125,26 @@ spec:
             none - both false, as before: upstream certificates are verified. Turning
             either on disables that for every outbound call the policy engine makes.
         - keys:
-            - key: ai_cost_management.tracking.enabled
+            - key: ai_cost.tracking.enabled
               type: boolean
               default: false
-            - key: ai_cost_management.budgets.enabled
+            - key: ai_cost.budgets.enabled
               type: boolean
               default: false
           action: |
             none - both off: LLM routes stay as configured and nothing is counted. To
             turn on cost tracking, budgets or both:
 
-              [ai_cost_management.tracking]
+              [ai_cost.tracking]
               enabled = true
 
-              [ai_cost_management.budgets]
+              [ai_cost.budgets]
               enabled = true
 
             The gateway-controller then reads the LLM pricing file too, to post it to the
             control plane: mount it there as well as in the gateway runtime.
 
-            Helm: gateway.config.ai_cost_management. The chart mounts the pricing file
+            Helm: gateway.config.ai_cost. The chart mounts the pricing file
             into both.
         - keys:
             - key: counters.redis.enabled

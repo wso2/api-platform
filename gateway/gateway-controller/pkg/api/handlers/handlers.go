@@ -196,7 +196,7 @@ func NewAPIServer(
 
 	server.agentService = agentService
 	server.budgetPublisher = budgets
-	server.budgetsEnabled = systemConfig.AICostManagement.Budgets.Enabled
+	server.budgetsEnabled = systemConfig.AICost.Budgets.Enabled
 	if server.budgetsEnabled {
 		// Every gateway database also stores budgets (storage.BudgetStore).
 		server.budgetService = budget.NewService(db.(budget.Store), budgets, eventHub, gatewayID, logger)

@@ -17,7 +17,7 @@
  */
 
 // Package budgetspend names budget spend and AI cost in the shared counters, for the
-// budget system policy that counts them and the gateway-controller that reports them. A
+// AI cost system policy that counts them and the gateway-controller that reports them. A
 // counter ID is readable and says whose it is: "<budget key>:<who>" for budget spend (the
 // key is the budget's name unless it is given another), "<who>" for AI cost. <who> is
 // type=value parts sorted by type and joined by "|", or "all" when no value sets the
@@ -41,8 +41,8 @@ const (
 	NamespaceUnpriced = "budget-unpriced"
 )
 
-// Counter namespaces of the AI cost stats ([ai_cost_management.tracking]): USD, and
-// requests charged $0 by reason. The budget system policy counts them; the
+// Counter namespaces of the AI cost stats ([ai_cost.tracking]): USD, and
+// requests charged $0 by reason. The AI cost system policy counts them; the
 // gateway-controller sends their running totals to the control plane, from Redis, or from
 // its process memory for what was reported to it (never from its database).
 const (
