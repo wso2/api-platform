@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cucumber/godog"
@@ -86,6 +87,8 @@ func (s *Steps) registerGraphQLSteps(sc stepRegistrar) {
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+), never repeating a request whose answer was lost$`,
 		s.sendCountedGraphQLRequest)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API$`, s.sendGraphQLOnce)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until the (\d+) requests its rate limit allows are used up$`,
+		s.useUpGraphQLRateLimit)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API with header "([^"]*)" set to the (API key|other API key) until status (\d+)$`,
 		s.sendGraphQLRequestWithAPIKey)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until the (GraphQL backend|echo backend) answers$`,
@@ -343,6 +346,31 @@ func (s *Steps) sendGraphQLOnce(ctx context.Context, request string) error {
 		return err
 	}
 	return s.sendDataPlaneOnce(ctx, call)
+}
+
+// useUpGraphQLRateLimit sends the GraphQL request until the limit's requests are used up, counting
+// the requests the wait for the route already spent, and requires each to be served. The next
+// request is then the first past the limit.
+func (s *Steps) useUpGraphQLRateLimit(ctx context.Context, request string, limit int) error {
+	counted := 0
+	if spent := optionalValue(ctx, keyCountedRequests); spent != "" {
+		var err error
+		if counted, err = strconv.Atoi(spent); err != nil {
+			return fmt.Errorf("the counted requests %q are not a number", spent)
+		}
+	}
+	if counted > limit {
+		return fmt.Errorf("the wait for the route spent %d requests, past the limit of %d", counted, limit)
+	}
+	for sent := counted; sent < limit; sent++ {
+		if err := s.sendGraphQLOnce(ctx, request); err != nil {
+			return err
+		}
+		if err := s.assertCloudResponseStatus(ctx, http.StatusOK); err != nil {
+			return fmt.Errorf("request %d of the %d the limit allows: %w", sent+1, limit, err)
+		}
+	}
+	return nil
 }
 
 // sendGraphQLUntilAnsweredBy posts a GraphQL request to the synthetic GraphQL API until the named

@@ -243,9 +243,9 @@ Feature: APIP cloud GraphQL API lifecycle
     And the response header "Access-Control-Allow-Origin" should be "https://app.example.com"
 
   # The cloud counterpart of on-premises "A GraphQL API with basic-ratelimit enforces its configured
-  # limit". The request that finds the route ready is the first of the three the limit allows, and a
-  # readiness request whose answer is lost fails the scenario rather than being sent again, since the
-  # gateway may have counted it.
+  # limit". Every request the wait for the route sends that reaches the API counts against the limit
+  # of three, so the scenario uses up only what the wait left. A readiness request whose answer is
+  # lost fails the scenario rather than being sent again, since the gateway may have counted it.
   @ID_APIP_GRAPHQL_014 @type:negative
   Scenario: A basic rate limit on a GraphQL API refuses the request past its limit
     Given I obtain an APIP cloud console token
@@ -256,11 +256,8 @@ Feature: APIP cloud GraphQL API lifecycle
     And I deploy the synthetic GraphQL API to the active gateway
     Then the synthetic GraphQL API deployment should become DEPLOYED
     And I send the GraphQL request "{ hello }" to the synthetic GraphQL API until status 200, never repeating a request whose answer was lost
-    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
-    Then the cloud API response status code should be 200
-    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
-    Then the cloud API response status code should be 200
-    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API
+    When I send the GraphQL request "{ hello }" to the synthetic GraphQL API until the 3 requests its rate limit allows are used up
+    And I send the GraphQL request "{ hello }" to the synthetic GraphQL API
     Then the cloud API response status code should be 429
 
   # The cloud counterpart of on-premises "A GraphQL API with jwt-auth rejects requests without a token

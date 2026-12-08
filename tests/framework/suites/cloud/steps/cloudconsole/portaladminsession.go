@@ -20,6 +20,7 @@ package cloudconsole
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,6 +61,10 @@ func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 	sc.Step(`^I keep the managed API Portal's identity provider URL as "([^"]*)"$`, s.keepPortalIdentityProviderURL)
 	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named )"([^"]*)" across all pages$`,
 		s.assertPortalListing)
+	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing item "([^"]*)" should not report "([^"]*)" nor contain "([^"]*)" across all pages$`,
+		s.assertPortalListingItemHides)
+	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing item "([^"]*)" should report across all pages:$`,
+		s.assertPortalListingItemReports)
 	sc.Step(`^I sign in to the managed API Portal as the portal administrator$`, s.signInPortalAdmin)
 	sc.Step(`^the (portal administrator|consumer) sends a "(GET|POST|PUT|PATCH|DELETE)" request to "([^"]*)" on the managed API Portal$`,
 		s.portalActorSends)
@@ -394,20 +399,9 @@ func (s *Steps) assertPortalListing(ctx context.Context, actor, collection, verd
 	if err != nil {
 		return err
 	}
-	collection = "/" + strings.Trim(strings.TrimSpace(collection), "/")
-	if collection == "/" || strings.Contains(collection[1:], "/") {
-		return fmt.Errorf("a listing is of a collection such as /labels, got %q", collection)
-	}
-	browser, err := portalActorBrowser(ctx, actor)
+	collection, items, err := portalListing(ctx, actor, collection)
 	if err != nil {
 		return err
-	}
-	items, found, err := listPages(ctx, browser.apiRequest, collection, nil)
-	if err != nil {
-		return fmt.Errorf("listing %s: %w", collection, err)
-	}
-	if !found {
-		return fmt.Errorf("listing %s: the portal answered 404", collection)
 	}
 	field := "id"
 	if named != "" {
@@ -419,6 +413,92 @@ func (s *Steps) assertPortalListing(ctx context.Context, actor, collection, verd
 			actor, collection, len(items), verdict, field, id)
 	}
 	return nil
+}
+
+// portalListing reads every page of a listing of the portal's REST API as the actor: a collection
+// such as /labels, or a list such as /key-managers/metadata.
+func portalListing(ctx context.Context, actor, collection string) (string, []map[string]any, error) {
+	collection = "/" + strings.Trim(strings.TrimSpace(collection), "/")
+	if collection == "/" || strings.ContainsAny(collection, "?#") {
+		return collection, nil, fmt.Errorf("a listing is a path such as /labels, got %q", collection)
+	}
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return collection, nil, err
+	}
+	items, found, err := listPages(ctx, browser.apiRequest, collection, nil)
+	if err != nil {
+		return collection, nil, fmt.Errorf("listing %s: %w", collection, err)
+	}
+	if !found {
+		return collection, nil, fmt.Errorf("listing %s: the portal answered 404", collection)
+	}
+	return collection, items, nil
+}
+
+// assertPortalListingItemReports finds the item with the id on whichever page of a listing it
+// falls, and checks it reports the table's fields.
+func (s *Steps) assertPortalListingItemReports(ctx context.Context, actor, collection, id string, table *godog.Table) error {
+	collection, id, err := expandPair(ctx, collection, id)
+	if err != nil {
+		return err
+	}
+	collection, items, err := portalListing(ctx, actor, collection)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item["id"] != id {
+			continue
+		}
+		differing, err := itemDifferences(ctx, item, table)
+		if err != nil {
+			return err
+		}
+		if len(differing) > 0 {
+			return fmt.Errorf("the %s item %q does not report the expected fields: %s", collection, id, strings.Join(differing, "; "))
+		}
+		return nil
+	}
+	return fmt.Errorf("the %s's listing of %s, %d items on every page, has no item with id %q", actor, collection, len(items), id)
+}
+
+// assertPortalListingItemHides reads every page of a collection as the actor, finds the item with
+// the id, and checks the item reports no field of the name and holds the value nowhere: a secret
+// must stay out of the listing on whatever page the item falls. No failure quotes the item, which
+// could hold the value.
+func (s *Steps) assertPortalListingItemHides(ctx context.Context, actor, collection, id, field, value string) error {
+	collection, id, err := expandPair(ctx, collection, id)
+	if err != nil {
+		return err
+	}
+	if value, err = expandCloudValue(ctx, value); err != nil {
+		return err
+	}
+	if strings.TrimSpace(value) == "" {
+		return errors.New("the value a listing item must not hold is empty")
+	}
+	collection, items, err := portalListing(ctx, actor, collection)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item["id"] != id {
+			continue
+		}
+		if _, reported := documentPath(item, field); reported {
+			return fmt.Errorf("the %s's listing of %s reports %s for %q", actor, collection, field, id)
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), value) {
+			return fmt.Errorf("the %s's listing of %s holds the hidden value in %q", actor, collection, id)
+		}
+		return nil
+	}
+	return fmt.Errorf("the %s's listing of %s, %d items on every page, has no item with id %q", actor, collection, len(items), id)
 }
 
 // portalAdminBody reads a field-and-value table into a JSON object. A cell that spells JSON (an

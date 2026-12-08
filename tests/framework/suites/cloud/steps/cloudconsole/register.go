@@ -367,6 +367,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(cleanup.KindProject, projectDeleter(topo, client)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindWebhookPartition, webhookPartitionDeleter(client)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}

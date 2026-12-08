@@ -55,6 +55,9 @@ const (
 	// syntheticListingPrefix starts the handle of every API a scenario creates, and so of its
 	// listing on a portal.
 	syntheticListingPrefix = "syn-"
+	// syntheticSubscriberPrefix starts the id of every webhook subscriber a scenario creates: the
+	// portal administrator's create generates it from the collection name and sends it.
+	syntheticSubscriberPrefix = "syn-webhook-subscribers-"
 
 	portalListPageSize = 50
 	portalListMaxPages = 200
@@ -576,13 +579,15 @@ func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scop
 		}
 	}
 	// A subscriber a scenario left behind still receives the portal's events, and one that fails
-	// them would mark another run's events as failed.
+	// them would mark another run's events as failed. A scenario's subscriber is known by the id the
+	// suite generates and sends, which the portal keeps; a display name proves nothing, since
+	// anyone can choose one.
 	subscribers, err := browser.listItems(ctx, "/webhook-subscribers")
 	if err != nil {
 		return sweep, err
 	}
 	for _, subscriber := range subscribers {
-		if !strings.HasPrefix(subscriber.ID, syntheticListingPrefix) && !strings.HasPrefix(subscriber.DisplayName, syntheticListingPrefix) {
+		if !strings.HasPrefix(subscriber.ID, syntheticSubscriberPrefix) {
 			continue
 		}
 		if !scope.removable(subscriber) {
