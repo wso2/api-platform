@@ -68,6 +68,22 @@ function deliveryHttpsAgent(cfg) {
     return agentsFor(cfg).https;
 }
 
+/*
+ * The error a failed delivery records. The delivery record is shown to admins, and a
+ * socket error's message names the address it was dialling (e.g. "connect
+ * ECONNREFUSED 10.0.0.5:6379"), so the record gets a fixed category from the error
+ * code and the full message stays in the log.
+ */
+const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ABORT_ERR']);
+function deliveryErrorCategory(err) {
+    const code = (err && err.code) || '';
+    if (code === 'ECONNREFUSED') return 'connection refused';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'host not found';
+    if (TIMEOUT_CODES.has(code) || (err && err.name === 'AbortError')) return 'timed out';
+    if (/^ERR_(TLS|SSL)_|CERT|^UNABLE_TO_/.test(code)) return 'TLS error';
+    return 'delivery failed';
+}
+
 /** The organization to claim work for, or null for every organization (multi-organization mode). */
 async function claimScope() {
     return orgContext.isMultiOrganizationEnabled() ? null : orgContext.getOrgUuid();
@@ -96,7 +112,7 @@ let batchInProgress = false;
  *
  * event.CP_REF_ID must be set by the caller (runBatch) before calling this function.
  *
- * Returns { ok, status, error }.
+ * Returns { ok, status, error }, plus `detail` (the raw message, for the log only) on a socket error.
  */
 async function post(delivery, event) {
     const sub = await getSubscriber(delivery.subscriber_id);
@@ -193,7 +209,8 @@ async function post(delivery, event) {
         req.on('error', (err) => resolve({
             ok: false,
             // A guarded-lookup refusal names no address; keep it generic either way.
-            error: err.code === 'DESTINATION_NOT_ALLOWED' ? 'Destination is not allowed' : err.message,
+            error: err.code === 'DESTINATION_NOT_ALLOWED' ? 'Destination is not allowed' : deliveryErrorCategory(err),
+            detail: err.message,
         }));
         req.write(body);
         req.end();
@@ -248,7 +265,7 @@ async function runBatch() {
         try {
             result = await post(delivery, event);
         } catch (postErr) {
-            await eventDao.markFailed(delivery.uuid, { httpStatus: 0, error: postErr.message });
+            await eventDao.markFailed(delivery.uuid, { httpStatus: 0, error: deliveryErrorCategory(postErr) });
             logger.error('Post threw unexpectedly', {
                 deliveryId: delivery.uuid, error: postErr.message
             });
@@ -265,7 +282,7 @@ async function runBatch() {
             await eventDao.markFailed(delivery.uuid, { httpStatus: result.status, error: result.error });
             logger.warn('[deliveryWorker] failed', {
                 deliveryId: delivery.uuid, subscriberId: delivery.subscriber_id,
-                eventType: event.type, status: result.status, error: result.error
+                eventType: event.type, status: result.status, error: result.error, detail: result.detail
             });
         }
     }
@@ -307,4 +324,4 @@ function stop() {
     }
 }
 
-module.exports = { start, stop, deliveryHttpsAgent, post };
+module.exports = { start, stop, deliveryHttpsAgent, post, deliveryErrorCategory };

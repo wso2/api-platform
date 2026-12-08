@@ -124,3 +124,33 @@ test('the metadata address and non-http schemes are always refused', async (t) =
     assert.deepStrictEqual(await deliver(worker, 'http://169.254.169.254/latest'), { ok: false, error: 'Destination is not allowed' });
     assert.deepStrictEqual(await deliver(worker, 'ftp://hooks.example.com/x'), { ok: false, error: 'Destination is not allowed' });
 });
+
+test('a socket error is recorded as a category that names no address', async (t) => {
+    useAccessControl(t, { enabled: true });
+    // A port that was just released: the dial is refused, and the raw message names it.
+    const server = http.createServer();
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    await new Promise((resolve) => server.close(resolve));
+
+    const failed = await deliver(loadWorker(), `http://127.0.0.1:${port}/hook`);
+    assert.strictEqual(failed.ok, false);
+    assert.strictEqual(failed.error, 'connection refused');
+    assert.match(failed.detail, /ECONNREFUSED/, 'the raw message is kept for the log');
+});
+
+test('error codes map to fixed categories', () => {
+    const { deliveryErrorCategory } = loadWorker();
+    const err = (code, message = `${code} 10.0.0.5:6379`) => Object.assign(new Error(message), { code });
+    assert.strictEqual(deliveryErrorCategory(err('ECONNREFUSED')), 'connection refused');
+    assert.strictEqual(deliveryErrorCategory(err('ENOTFOUND')), 'host not found');
+    assert.strictEqual(deliveryErrorCategory(err('EAI_AGAIN')), 'host not found');
+    assert.strictEqual(deliveryErrorCategory(err('ETIMEDOUT')), 'timed out');
+    assert.strictEqual(deliveryErrorCategory(err('ABORT_ERR')), 'timed out');
+    assert.strictEqual(deliveryErrorCategory(err('CERT_HAS_EXPIRED')), 'TLS error');
+    assert.strictEqual(deliveryErrorCategory(err('DEPTH_ZERO_SELF_SIGNED_CERT')), 'TLS error');
+    assert.strictEqual(deliveryErrorCategory(err('UNABLE_TO_VERIFY_LEAF_SIGNATURE')), 'TLS error');
+    assert.strictEqual(deliveryErrorCategory(err('ERR_TLS_CERT_ALTNAME_INVALID')), 'TLS error');
+    assert.strictEqual(deliveryErrorCategory(err('ECONNRESET')), 'delivery failed');
+    assert.strictEqual(deliveryErrorCategory(new Error('connect to 10.0.0.5 failed')), 'delivery failed');
+});
