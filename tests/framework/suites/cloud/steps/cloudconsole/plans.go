@@ -55,7 +55,7 @@ func (s *Steps) registerPlanSteps(sc stepRegistrar) {
 	sc.Step(`^I update the synthetic subscription plan "([^"]*)" with:$`, s.updatePlan)
 	sc.Step(`^I read the (synthetic subscription plan|pricing of the synthetic subscription plan) "([^"]*)"$`, s.readPlan)
 	sc.Step(`^I list the scenario's synthetic subscription plans with a limit of (\d+)$`, s.listPlans)
-	sc.Step(`^the cloud API response should list (\d+) of (\d+) subscription plans$`, s.assertPlanPage)
+	sc.Step(`^the cloud API response should list (\d+) of (\d+) subscription plans, all of synthetic subscription plans "([^"]*)"$`, s.assertPlanPage)
 	sc.Step(`^the listed synthetic subscription plan "([^"]*)" should allow (\d+) requests per (MINUTE|HOUR|DAY)$`, s.assertListedPlanLimit)
 	sc.Step(`^the subscription plan answer should have (\d+) limits?$`, s.assertPlanLimitCount)
 	sc.Step(`^the subscription plan answer should carry no pricing$`, s.assertPlanHasNoPricing)
@@ -166,14 +166,34 @@ func (s *Steps) listPlans(ctx context.Context, limit int) error {
 	return err
 }
 
-// assertPlanPage checks the size of the published page and the total the platform reports.
-func (s *Steps) assertPlanPage(ctx context.Context, listed, total int) error {
+// assertPlanPage checks the size of the published page and the total the platform reports, and
+// that every listed plan is a different one of the labelled synthetic plans; a page that lists the
+// whole total must list each of them.
+func (s *Steps) assertPlanPage(ctx context.Context, listed, total int, labels string) error {
 	page, response, err := publishedPlanPage(ctx)
 	if err != nil {
 		return err
 	}
 	if len(page.List) != listed || page.Pagination.Total == nil || *page.Pagination.Total != total {
 		return fmt.Errorf("expected %d of %d subscription plans: %s", listed, total, response.Describe())
+	}
+	want := map[string]bool{}
+	for _, label := range strings.Split(labels, ",") {
+		id, err := planID(ctx, strings.TrimSpace(label))
+		if err != nil {
+			return err
+		}
+		want[id] = true
+	}
+	seen := map[string]bool{}
+	for _, plan := range page.List {
+		if !want[plan.ID] || seen[plan.ID] {
+			return fmt.Errorf("the page lists plan %q, which is not one of the scenario's plans or is listed twice: %s", plan.ID, response.Describe())
+		}
+		seen[plan.ID] = true
+	}
+	if listed == len(want) && len(seen) != len(want) {
+		return fmt.Errorf("the page lists %d of the scenario's %d plans: %s", len(seen), len(want), response.Describe())
 	}
 	return nil
 }
