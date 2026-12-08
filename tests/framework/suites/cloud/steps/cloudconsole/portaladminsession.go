@@ -251,7 +251,10 @@ func (a *adminCleanupSession) call(ctx context.Context, method, path string, bod
 		}
 	}
 	resp, err := a.browser.apiRequest(ctx, method, path, body)
-	if err != nil || a.fresh || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
+	// A browser that signed out holds no CSRF token, so a write is refused before it is sent.
+	signedOut := errors.Is(err, errNoConsumerSession)
+	refused := err == nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden)
+	if a.fresh || (!signedOut && !refused) {
 		return resp, err
 	}
 	if err := a.signInAgain(ctx); err != nil {
