@@ -177,9 +177,11 @@ func authContextAuthenticated(props map[string]interface{}) bool {
 
 // buildAuthBlock maps the auth-context properties onto TrafficLogAuth, emitting only
 // the claims named in allowedClaims. Nil when none is present.
-// protectTokenID keeps credential fingerprints out of the log. A token id that is a
-// SHA-256 hex digest is the unsalted hash of a raw credential (api-key-auth, opaque
-// tokens) — the value a key store keeps as its verifier — so it is replaced by
+// protectTokenID keeps credential fingerprints out of the log. It is applied to the
+// token id and the credential id (auth.tokenId / auth.clientId). A value that is a
+// SHA-256 hex digest is the unsalted hash of a credential — of a raw key or opaque token
+// (api-key-auth, opaque tokens; the value a key store keeps as its verifier), or of a
+// client certificate (mtls-auth's CredentialID thumbprint) — so it is replaced by
 // "hmac-sha256:" + hex(HMAC-SHA256(key, id)), or dropped when no key is configured.
 // Any other id (a JWT jti) is a token identifier, not a credential, and passes through.
 func protectTokenID(id string, key []byte) string {

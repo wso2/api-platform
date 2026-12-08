@@ -414,7 +414,9 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 	}
 	if referenced["auth.credential_id"] {
 		if credentialID, ok := event.Properties[dto.PropKeyAuthCredentialID].(string); ok {
-			ctx["auth.credential_id"] = credentialID
+			// A credential fingerprint (mtls-auth's certificate SHA-256 thumbprint) is
+			// HMAC-protected or dropped, exactly as for the auth block's clientId.
+			ctx["auth.credential_id"] = protectTokenID(credentialID, tokenFingerprintKey)
 		}
 	}
 	if referenced["auth.token_id"] {

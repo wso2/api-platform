@@ -1245,7 +1245,12 @@ exclude_fields = []
 #              SHA-256 of an API key or opaque token) only as an HMAC keyed by
 #              token_fingerprint_key below, and omitted when no key is set.
 #              Drop it entirely with exclude_fields = ["auth.tokenId"].
-#              "$ctx:auth.token_id" in properties is protected the same way.
+#              clientId is protected the same way when it is a fingerprint:
+#              mtls-auth (auth.type "mtls") reports the client certificate's
+#              SHA-256 thumbprint as its credential id, so it is HMAC-keyed or
+#              omitted; any other client id is logged as-is.
+#              "$ctx:auth.token_id" and "$ctx:auth.credential_id" in properties
+#              are protected the same way.
 #              Identity is also present on lines for requests a policy denied.
 #   decision   engine attribution: terminalReason, and deniedBy {policy,
 #              version, phase} for a request a policy denied (phase is one of
@@ -1282,9 +1287,10 @@ environment = ""
 audit_claims = ["act"]
 # audit_claims = ["act", "client_id", "ApplicationID"]
 
-# Key for the HMAC that protects credential fingerprints in auth.tokenId. API-key
-# and opaque-token auth report the token id as the unsalted SHA-256 of the raw
-# credential (the verifier a key store keeps), so it is never logged as-is: with a
+# Key for the HMAC that protects credential fingerprints in auth.tokenId and
+# auth.clientId. API-key and opaque-token auth report the token id as the unsalted
+# SHA-256 of the raw credential (the verifier a key store keeps), and mtls-auth the
+# credential id as the certificate's SHA-256 thumbprint, so neither is logged as-is: with a
 # key (>= 32 bytes) it is emitted as "hmac-sha256:" + hex(HMAC-SHA256(key, <sha256
 # hex>)), which a consumer holding the same key and the stored key hashes can join
 # on; without a key it is omitted. Supply the key from a secret, e.g.

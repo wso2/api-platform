@@ -141,3 +141,33 @@ func TestPopulateAuthAnalyticsMetadata_APIKeyLayerWithoutSubject(t *testing.T) {
 		t.Errorf("credential-only layer must be exported, got %v", metadata)
 	}
 }
+
+// TestPopulateAuthAnalyticsMetadata_MTLSLayer pins the shape mtls-auth
+// (github.com/wso2/gateway-controllers, policies/mtls-auth/mtlsauth.go) produces: a
+// subject, the accepted CA entry as issuer, the certificate's SHA-256 thumbprint as
+// CredentialID, string Properties describing the leaf, and no TokenId. The thumbprint is
+// exported as the credential id; the policy engine protects it before it is logged. A
+// failed attempt is an unauthenticated layer and exports nothing.
+func TestPopulateAuthAnalyticsMetadata_MTLSLayer(t *testing.T) {
+	thumbprint := "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	metadata := map[string]any{}
+	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{
+		Authenticated: true, AuthType: "mtls", Subject: "spiffe://acme/billing",
+		Issuer: "acme-client-ca", CredentialID: thumbprint,
+		Properties: map[string]string{"subjectDN": "CN=billing-service", "source": "connection"},
+		Previous:   &policy.AuthContext{Authenticated: false, AuthType: "jwt"},
+	})
+	if metadata[AuthTypeMetadataKey] != "mtls" || metadata[AuthUserIDMetadataKey] != "spiffe://acme/billing" ||
+		metadata[AuthIssuerMetadataKey] != "acme-client-ca" || metadata[AuthCredentialIDMetadataKey] != thumbprint {
+		t.Errorf("mtls layer not exported as expected: %v", metadata)
+	}
+	if _, ok := metadata[AuthTokenIDMetadataKey]; ok {
+		t.Errorf("mtls sets no token id, got %v", metadata)
+	}
+
+	failed := map[string]any{}
+	populateAuthAnalyticsMetadata(failed, &policy.AuthContext{Authenticated: false, AuthType: "mtls"})
+	if len(failed) != 0 {
+		t.Errorf("a failed mtls attempt exports nothing, got %v", failed)
+	}
+}
