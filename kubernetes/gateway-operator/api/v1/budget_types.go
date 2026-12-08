@@ -145,6 +145,14 @@ type BudgetConfigData struct {
 	// +listType=set
 	Labels []BudgetLabel `json:"labels,omitempty"`
 
+	// BudgetKey is what the budget's spend is counted under: 1-64 letters, digits, '.', '_'
+	// or '-'. Without it, the budget's name. It cannot change afterwards, and no two budgets
+	// of the gateway may count under the same key.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._-]{1,64}$`
+	BudgetKey *string `json:"budgetKey,omitempty"`
+
 	// Status: an inactive budget is kept but matches no traffic. Defaults to active.
 	// +optional
 	// +kubebuilder:validation:Enum=active;inactive

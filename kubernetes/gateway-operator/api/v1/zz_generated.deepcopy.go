@@ -847,6 +847,11 @@ func (in *BudgetConfigData) DeepCopyInto(out *BudgetConfigData) {
 		*out = make([]BudgetLabel, len(*in))
 		copy(*out, *in)
 	}
+	if in.BudgetKey != nil {
+		in, out := &in.BudgetKey, &out.BudgetKey
+		*out = new(string)
+		**out = **in
+	}
 	if in.Status != nil {
 		in, out := &in.Status, &out.Status
 		*out = new(string)

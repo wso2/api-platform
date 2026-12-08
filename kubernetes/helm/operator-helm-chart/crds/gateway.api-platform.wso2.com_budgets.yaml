@@ -41,6 +41,14 @@ spec:
           spec:
             description: Spec is the Budget configuration.
             properties:
+              budgetKey:
+                description: |-
+                  BudgetKey is what the budget's spend is counted under: 1-64 letters, digits, '.', '_'
+                  or '-'. Without it, the budget's name. It cannot change afterwards, and no two budgets
+                  of the gateway may count under the same key.
+                maxLength: 64
+                pattern: ^[a-zA-Z0-9._-]{1,64}$
+                type: string
               exemptions:
                 description: Exemptions are matching traffic left out of this budget.
                 items:
