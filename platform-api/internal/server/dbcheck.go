@@ -74,6 +74,10 @@ type databaseCheck struct {
 	// decided is the last decided result, valid once hasDecided is set.
 	decided    error
 	hasDecided bool
+	// generation counts forget calls. An evaluation records the generation it began in
+	// and decides only while no forget has come after it, so a ping still in flight
+	// when forget runs cannot restore the decision forget dropped.
+	generation uint64
 	// pingStarted is when the last ping started. A ping still waiting for a pooled
 	// connection has recorded nothing in the window yet, so this, not only the window's
 	// last ping time, keeps pings to one per idle period.
@@ -109,6 +113,7 @@ func (c *databaseCheck) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.decided, c.hasDecided = nil, false
+	c.generation++
 }
 
 func (c *databaseCheck) check(ctx context.Context) error {
@@ -124,11 +129,14 @@ func (c *databaseCheck) reachability(ctx context.Context) error {
 	if c.window == nil {
 		return c.ping(ctx)
 	}
+	c.mu.Lock()
+	gen := c.generation
+	c.mu.Unlock()
 	now := c.now()
 	snap := c.window.Snapshot(now)
 	if snap.Attempts >= c.settings.MinAttempts {
 		err := c.failureRatio(snap)
-		c.decide(err)
+		c.decide(gen, err)
 		return err
 	}
 
@@ -165,9 +173,14 @@ func (c *databaseCheck) failureRatio(snap observe.Snapshot) error {
 		snap.Failures, snap.Attempts)
 }
 
-func (c *databaseCheck) decide(err error) {
+// decide records err as the decided result, unless forget has run since the evaluation
+// that produced it began in generation gen.
+func (c *databaseCheck) decide(gen uint64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gen != c.generation {
+		return
+	}
 	c.decided, c.hasDecided = err, true
 }
 
@@ -182,12 +195,13 @@ func (c *databaseCheck) decide(err error) {
 func (c *databaseCheck) ping(ctx context.Context) error {
 	c.mu.Lock()
 	c.pingStarted = c.now()
+	gen := c.generation
 	c.mu.Unlock()
 	err := c.pingOnce(ctx)
 	c.mu.Lock()
 	c.lastPingErr = err
 	c.mu.Unlock()
-	c.decide(err)
+	c.decide(gen, err)
 	return err
 }
 

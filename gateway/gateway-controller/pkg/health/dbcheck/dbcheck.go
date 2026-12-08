@@ -85,6 +85,10 @@ type Check struct {
 	// decided is the outcome of the last decision; hasDecided is false until one is made.
 	decided    error
 	hasDecided bool
+	// generation counts Forget calls. A ping records the generation it began in and
+	// decides only while no Forget has come after it, so a ping still in flight when
+	// Forget runs cannot restore the decision Forget dropped.
+	generation uint64
 	// lastPing is when the check last started a ping of its own.
 	lastPing time.Time
 	// lastPingErr is the error of the check's latest own ping, nil when it succeeded.
@@ -117,6 +121,7 @@ func (c *Check) Forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.decided, c.hasDecided = nil, false
+	c.generation++
 }
 
 // Check is the health.CheckFunc: nil when the database is up, ErrPoolExhausted (a
@@ -156,11 +161,14 @@ func (c *Check) decide(ctx context.Context) error {
 		return err
 	}
 	c.lastPing = now
+	gen := c.generation
 	c.mu.Unlock()
 
 	err := c.ping(ctx)
 	c.mu.Lock()
-	c.decided, c.hasDecided = err, true
+	if gen == c.generation {
+		c.decided, c.hasDecided = err, true
+	}
 	c.lastPingErr = err
 	c.mu.Unlock()
 	return err

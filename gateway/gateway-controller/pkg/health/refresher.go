@@ -21,6 +21,7 @@ package health
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -33,7 +34,9 @@ type refresher struct {
 	// trigger wakes the goroutine for an immediate run. Buffered by one, so Invalidate
 	// never blocks and wake-ups arriving during a run collapse into one more run.
 	trigger chan struct{}
-	cancel  context.CancelFunc
+	// ctx is the goroutine's context; Stop cancels it through cancel.
+	ctx    context.Context
+	cancel context.CancelFunc
 	// done is closed once the goroutine has returned.
 	done chan struct{}
 }
@@ -56,6 +59,7 @@ func (c *Checker) Start(ctx context.Context, interval time.Duration) error {
 	c.bg = &refresher{
 		interval: interval,
 		trigger:  make(chan struct{}, 1),
+		ctx:      ctx,
 		cancel:   cancel,
 		done:     make(chan struct{}),
 	}
@@ -126,6 +130,11 @@ func (c *Checker) loop(ctx context.Context, bg *refresher) {
 	timer := time.NewTimer(bg.interval)
 	defer timer.Stop()
 	for {
+		// A run is not started once stopping has been asked for, including before the
+		// first run when Start was given a context that had already ended.
+		if ctx.Err() != nil {
+			return
+		}
 		c.refresh()
 		// Since Go 1.23, Reset discards a value the timer may already have sent.
 		timer.Reset(bg.interval)
@@ -134,11 +143,6 @@ func (c *Checker) loop(ctx context.Context, bg *refresher) {
 			return
 		case <-timer.C:
 		case <-bg.trigger:
-		}
-		// A run is not started once stopping has been asked for, even if the timer or a
-		// trigger was ready at the same time.
-		if ctx.Err() != nil {
-			return
 		}
 	}
 }
@@ -193,7 +197,17 @@ func (c *Checker) stallAfterLocked() time.Duration {
 	for _, chk := range c.checks {
 		longest = max(longest, chk.timeout)
 	}
-	return 2*c.bg.interval + longest
+	return addSaturating(addSaturating(c.bg.interval, c.bg.interval), longest)
+}
+
+// addSaturating returns a+b for non-negative durations, capped at the largest Duration
+// instead of wrapping negative, so very long configured timeouts cannot turn the stall
+// limit negative and report every fresh result as stalled.
+func addSaturating(a, b time.Duration) time.Duration {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // placeholderLocked returns an unhealthy result in which every registered check is down

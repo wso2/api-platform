@@ -19,6 +19,7 @@ package health
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -352,4 +353,40 @@ func TestRefreshDelayStaysWithinTheInterval(t *testing.T) {
 		require.LessOrEqual(t, d, interval)
 	}
 	assert.Equal(t, time.Nanosecond, refreshDelay(time.Nanosecond))
+}
+
+// A Start given a context that has already ended runs no check at all.
+func TestStartWithEndedContextRunsNoCheck(t *testing.T) {
+	c := NewChecker(testOptions())
+	var runs atomic.Int32
+	c.Register("database", func(context.Context) error {
+		runs.Add(1)
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop, err := c.Start(ctx, time.Millisecond)
+	require.NoError(t, err)
+	defer stop()
+
+	select {
+	case <-c.refresher.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresher did not exit with its ended context")
+	}
+	assert.Zero(t, runs.Load(), "no check runs once the context has ended")
+}
+
+// Very long check timeouts must not overflow the stall limit and report a result that
+// was just published as stalled.
+func TestStallLimitDoesNotOverflow(t *testing.T) {
+	c := NewChecker(testOptions())
+	c.Register("database", passing, WithTimeout(time.Duration(math.MaxInt64)))
+	startRefresher(t, c, 3*time.Second)
+
+	waitForResult(t, c, checkedUp)
+	c.mu.Lock()
+	limit := c.stallLimit()
+	c.mu.Unlock()
+	assert.Equal(t, time.Duration(math.MaxInt64), limit)
 }

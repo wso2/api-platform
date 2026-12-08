@@ -495,10 +495,13 @@ func TestDatabaseCheckTimeout(t *testing.T) {
 
 func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	var pings atomic.Int32
 	// A driver that ignores its context: the ping blocks until released.
 	check := newIdleDatabaseCheck(pingFunc(func(context.Context) error {
-		pings.Add(1)
+		if pings.Add(1) == 1 {
+			entered <- struct{}{}
+		}
 		<-release
 		return nil
 	}), time.Second)
@@ -510,6 +513,12 @@ func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 
 	assert.ErrorIs(t, call(), context.DeadlineExceeded, "first call")
 	assert.ErrorIs(t, call(), context.DeadlineExceeded, "second call while the first ping hangs")
+	// The first ping runs on its own goroutine; count only once it has reached the driver.
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first ping never reached the driver")
+	}
 	assert.Equal(t, int32(1), pings.Load(), "no second ping while the first is still running")
 
 	close(release)
@@ -531,4 +540,47 @@ func TestDatabaseCheckReportsHungPingAsTimeout(t *testing.T) {
 		assert.Equal(t, "down", b.Checks["database"].Status, "evaluation %d", i)
 		assert.Equal(t, "timed out after 200ms", b.Checks["database"].Error, "evaluation %d", i)
 	}
+}
+
+// A ping still in flight when Forget runs must not restore the decision Forget dropped:
+// otherwise the next look, inside the idle period, would repeat a stale failure without
+// pinging a database that has since recovered.
+func TestDatabaseCheckForgetIsNotUndoneByAPingInFlight(t *testing.T) {
+	clk := newTestClock()
+	settings := databaseSettings(2 * time.Second)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var pings atomic.Int32
+	var down atomic.Bool
+	down.Store(true)
+	chk := New(pingFunc(func(context.Context) error {
+		if pings.Add(1) == 1 {
+			entered <- struct{}{}
+			<-release
+		}
+		if down.Load() {
+			return errors.New("connection refused")
+		}
+		return nil
+	}), observe.NewWindow(settings.FailureWindow, clk.Now), settings, clk.Now)
+
+	done := make(chan error, 1)
+	go func() { done <- chk.Check(context.Background()) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first ping never started")
+	}
+	chk.Forget()
+	close(release)
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrUnreachable, "the in-flight ping still reports its own result")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the in-flight ping never returned")
+	}
+
+	down.Store(false)
+	assert.NoError(t, chk.Check(context.Background()), "the look after Forget pings afresh")
+	assert.Equal(t, int32(2), pings.Load(), "a fresh ping after Forget")
 }

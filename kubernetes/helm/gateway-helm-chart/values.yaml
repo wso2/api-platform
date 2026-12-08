@@ -364,7 +364,8 @@ gateway:
       # recovers.
       health:
         # How often the checks run in the background. Probes are answered from the latest
-        # result, at most this old, and never wait on the database.
+        # result and never wait on the database; a result older than
+        # 2 x cache_ttl + database.check_timeout is reported as stalled (503).
         cache_ttl: 3s
         # Clients (IPs or CIDRs) allowed to call the admin health and ready endpoints. The
         # default, "*", allows every client. To restrict access, list addresses or ranges; any

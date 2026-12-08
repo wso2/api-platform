@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"time"
 )
@@ -139,6 +140,12 @@ func (c *Checker) refreshLoop(ctx context.Context, r *refresher) {
 		case <-timer.C:
 		case <-r.trigger:
 		}
+		// select picks at random among ready cases, so a run is not started once
+		// stopping has been asked for, including before the first run when Start was
+		// given a context that had already ended.
+		if ctx.Err() != nil {
+			return
+		}
 		c.refreshOnce(ctx, r)
 		timer.Reset(refreshDelay(r.interval))
 	}
@@ -220,7 +227,17 @@ func (c *Checker) stallLimit() time.Duration {
 	for _, chk := range c.checks {
 		longest = max(longest, chk.timeout)
 	}
-	return 2*c.refresher.interval + longest
+	return addSaturating(addSaturating(c.refresher.interval, c.refresher.interval), longest)
+}
+
+// addSaturating returns a+b for non-negative durations, capped at the largest Duration
+// instead of wrapping negative, so very long configured timeouts cannot turn the stall
+// limit negative and report every fresh result as stalled.
+func addSaturating(a, b time.Duration) time.Duration {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // stalledResult reports every check in res as down for errHealthStalled. A check that
