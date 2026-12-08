@@ -186,6 +186,7 @@ type GatewayRepository interface {
 	Delete(gatewayID, organizationID string) error
 	UpdateGateway(gateway *model.Gateway) error
 	UpdateActiveStatus(gatewayId string, isActive bool) error
+	MarkActive(gatewayIDs []string) (int64, error)
 
 	// Gateway association checking operations
 	HasGatewayDeployments(gatewayID, organizationID string) (bool, error)
