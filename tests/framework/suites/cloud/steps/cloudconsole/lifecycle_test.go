@@ -43,6 +43,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -11037,6 +11038,28 @@ func TestPortalAdminCleanupSignsTheAdministratorInAgainWhenTheSessionEnded(t *te
 	require.Empty(t, site.consumer.resources, "both the resource by id and the one by name are deleted")
 }
 
+func TestPortalAdminCleanupSignsTheAdministratorInAgainAfterASignOut(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t, []string{"displayName", "By id"})))
+	browser, err := portalAdminBrowser(ctx)
+	require.NoError(t, err)
+	browser.jar, err = cookiejar.New(nil)
+	require.NoError(t, err)
+	_, err = browser.apiRequest(ctx, http.MethodDelete, "/views/x", nil)
+	require.ErrorIs(t, err, errNoConsumerSession, "a browser without a CSRF token refuses to send a write")
+
+	require.NoError(t, registry.Sweep(ctx), "a signed-out browser is replaced, not a cleanup failure")
+	require.Empty(t, site.consumer.resources)
+}
+
 func TestPortalIdentityProviderURLIsTheOneTheAdministratorSignedInThrough(t *testing.T) {
 	site := newFakePortalSite(t)
 	site.users[portalAdminUsername] = "Right-Pw9!"
@@ -12778,7 +12801,15 @@ func TestListLengthAndOmittedFieldSteps(t *testing.T) {
 	require.ErrorContains(t, steps.assertListLength(ctx, "list", 3), "holds 2 items, want 3")
 	require.ErrorContains(t, steps.assertListLength(ctx, "missing", 0), "has no list")
 	require.NoError(t, steps.assertListItemOmits(ctx, "list", "id", "k-1", "key"))
-	require.ErrorContains(t, steps.assertListItemOmits(ctx, "list", "id", "k-2", "key"), "reports key")
+	err := steps.assertListItemOmits(ctx, "list", "id", "k-2", "key")
+	require.ErrorContains(t, err, "the list item with id \"k-2\" reports key (HTTP 200)")
+	require.NotContains(t, err.Error(), "secret", "the listed credential is never quoted in a failure")
+	err = steps.assertListItemOmits(ctx, "list", "id", "k-3", "key")
+	require.ErrorContains(t, err, "holds no item with id \"k-3\"")
+	require.NotContains(t, err.Error(), "secret")
+	err = steps.assertListItemOmits(ctx, "missing", "id", "k-1", "key")
+	require.ErrorContains(t, err, "has no list")
+	require.NotContains(t, err.Error(), "secret")
 	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "k-1", valuesTable(t, []string{"appId", "null"}, []string{"status", "ACTIVE"})),
 		"null names a field that is present and null")
 	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "k-2", valuesTable(t, []string{"appId", "null"})), "appId is <nil>",
@@ -13120,10 +13151,11 @@ func TestOrganizationDocumentFollowsTheOrganizationTemplate(t *testing.T) {
 func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *testing.T) {
 	var puts []map[string]any
 	var uploads []string
+	currentName := "Acme"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == portalAPIBasePath+"/organizations/acme":
-			writeJSON(w, http.StatusOK, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1",
+			writeJSON(w, http.StatusOK, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": currentName, "cpRefId": "cp-1",
 				"businessOwner": "", "configuration": map[string]any{"theme": "dark"}, "createdAt": "2026-12-07"})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data"):
 			file, header, err := r.FormFile("organization")
@@ -13187,6 +13219,15 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindPortalOrganization, ID: records[0]}))
 	require.Equal(t, 1, signIns)
 	require.Len(t, puts, 2, "the settings are restored with the new session")
+
+	// The scenario's own synthetic name is put back; a name someone else set since is not overwritten.
+	currentName = "syn-handle-abcde234-1"
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindPortalOrganization, ID: records[0]}))
+	require.Len(t, puts, 3)
+	currentName = "Renamed by an administrator"
+	require.ErrorContains(t, deleter(ctx, cleanup.Resource{Kind: kindPortalOrganization, ID: records[0]}),
+		`renamed to "Renamed by an administrator" after the scenario`)
+	require.Len(t, puts, 3, "a later edit is left as it is")
 }
 
 func TestNamedApplicationIsRegisteredForTheConsumersCleanup(t *testing.T) {
