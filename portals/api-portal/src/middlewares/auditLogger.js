@@ -73,15 +73,14 @@ function auditMiddleware(options = {}) {
 }
 
 /**
- * Get client IP address
+ * Get client IP address. Uses req.ip, which Express derives from X-Forwarded-For only as far as
+ * the 'trust proxy' setting allows, so a caller cannot forge the recorded address by sending the
+ * header itself.
  * @param {Object} req - Express request object
  * @returns {string} Client IP address
  */
 function getClientIP(req) {
-    return req.headers['x-forwarded-for'] || 
-           req.headers['x-real-ip'] || 
-           req.socket?.remoteAddress ||
-           'unknown';
+    return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 /**
