@@ -79,6 +79,15 @@ type TrafficLogAI struct {
 	TotalTokens      int `json:"totalTokens,omitempty"`
 	// Cost is a float64 when the llm-cost value parsed as a number, else the raw string.
 	Cost any `json:"cost,omitempty"`
+	// Model gateway facts, present only for a request on a model endpoint: the Model's
+	// handle and the name clients request it by, the Model target that served the
+	// request, and the LlmProvider behind that target (its handle and the template its
+	// wire format follows). All are gateway configuration, never request content.
+	ModelHandle      string `json:"modelHandle,omitempty"`
+	ModelName        string `json:"modelName,omitempty"`
+	ModelTarget      string `json:"modelTarget,omitempty"`
+	ProviderHandle   string `json:"providerHandle,omitempty"`
+	ProviderTemplate string `json:"providerTemplate,omitempty"`
 }
 
 // TrafficLogMCPClientInfo is the client's self-description from an MCP request.
@@ -259,8 +268,11 @@ func decodeAuthClaims(raw string, allowed map[string]bool) map[string]any {
 	return out
 }
 
-// buildAIBlock maps the collector's aiMetadata/aiTokenUsage/requestModel properties.
-// Emitted only when aiMetadata is present; the token-usage hour is not carried.
+// buildAIBlock maps the collector's aiMetadata/aiTokenUsage/requestModel properties and
+// the model gateway facts. Emitted when aiMetadata or the model gateway facts are present
+// — the latter alone for a model endpoint request that failed before a usage was read,
+// so the record still names the Model and provider that were selected. The token-usage
+// hour is not carried.
 func buildAIBlock(props map[string]interface{}) *TrafficLogAI {
 	var meta *dto.AIMetadata
 	switch v := props[aiMetadataProperty].(type) {
@@ -269,16 +281,27 @@ func buildAIBlock(props map[string]interface{}) *TrafficLogAI {
 	case *dto.AIMetadata:
 		meta = v
 	}
+	model, _ := props[modelAnalyticsProperty].(map[string]interface{})
+	ai := &TrafficLogAI{}
+	if model != nil {
+		str := func(key string) string { s, _ := model[key].(string); return s }
+		ai.ModelHandle = str("handle")
+		ai.ModelName = str("name")
+		ai.ModelTarget = str("target")
+		ai.ProviderHandle = str("providerHandle")
+		ai.ProviderTemplate = str("providerTemplate")
+	}
 	if meta == nil {
-		return nil
+		if *ai == (TrafficLogAI{}) {
+			return nil
+		}
+		return ai
 	}
-	ai := &TrafficLogAI{
-		Provider:        meta.VendorName,
-		ProviderVersion: meta.VendorVersion,
-		Model:           meta.Model,
-		RequestModel:    propString(props, constants.RequestModelPropertyKey),
-		Cost:            meta.LLMCost,
-	}
+	ai.Provider = meta.VendorName
+	ai.ProviderVersion = meta.VendorVersion
+	ai.Model = meta.Model
+	ai.RequestModel = propString(props, constants.RequestModelPropertyKey)
+	ai.Cost = meta.LLMCost
 	var usage *dto.AITokenUsage
 	switch v := props[aiTokenUsageProperty].(type) {
 	case dto.AITokenUsage:

@@ -1261,7 +1261,10 @@ exclude_fields = []
 #   errorType / error   gateway fault classification
 #   guardrail  {hit, name}; when no guardrail policy reported one, taken from
 #              error.guardrail (hit true, its name)
-#   ai         provider, providerVersion, model, requestModel, token counts, cost
+#   ai         provider, providerVersion, model, requestModel, token counts, cost;
+#              on a model endpoint also modelHandle, modelName, modelTarget,
+#              providerHandle and providerTemplate (the configured Model, the
+#              target that served the call and the LlmProvider behind it)
 #   mcp        JSON-RPC method, id, capability, name, resourceUri, sessionId,
 #              clientInfo, isError, errorCode, resultType, serverInfo
 #   a2a        the A2A dimensions of an Agent request
