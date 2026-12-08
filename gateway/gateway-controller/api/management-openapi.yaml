@@ -2643,13 +2643,18 @@ paths:
       description: >
         Add a gateway-wide Backend. The gateway turns it into an Envoy cluster,
         `backend_<name>_<revision>`. An API reaches the Backend without being edited or
-        redeployed when its upstream or the dynamic-endpoint policy's `targetUpstream`
-        names it, or when the policy's `backendExpression` returns its name and
-        `availableBackends` allows that name. An API's own upstream definition comes
-        first: when the API has one of the same name, its upstream and `targetUpstream`
-        name that definition, so creating the Backend doesn't change where the API sends
-        its requests. Each change to the Backend's endpoints, weights, base path, TLS
-        settings or timeout is a new revision with its own cluster.
+        redeployed when the dynamic-endpoint policy's `targetUpstream` names it, when the
+        policy's `backendExpression` returns its name and `availableBackends` allows that
+        name, or, for a REST API, when its `upstream.main.ref` or `upstream.sandbox.ref`
+        names it. An API's own upstream definition comes first: when the API has one of
+        the same name, its upstream and `targetUpstream` name that definition, so creating
+        the Backend doesn't change where the API sends its requests. A templated Backend,
+        whose endpoint host has a placeholder, is reached only through the policy, and
+        only when the policy's `backendKeyExpression` supplies a valid key for the request.
+        A REST API whose upstream names a templated Backend deploys with a
+        `BACKEND_TEMPLATED` warning, and its requests get 503. Each change to the
+        Backend's endpoints, weights, base path, TLS settings or timeout is a new revision
+        with its own cluster.
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
@@ -6249,7 +6254,7 @@ components:
                 example: http://prod-backend-1:5000
               weight:
                 type: integer
-                description: Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1.
+                description: Relative weight of this endpoint; requests are spread across all of the Backend's endpoints in proportion to their weights. Omitted or 0 counts as 1. The weight applies to each address the endpoint's host name resolves to, so a host name that resolves to two addresses gets twice the share.
                 minimum: 0
                 maximum: 100
                 example: 80
@@ -10462,7 +10467,7 @@ tags:
   - name: LLM Provider Template Management
     description: CRUD operations for LLM Provider Template configurations
   - name: Backend Management
-    description: Create, read, update, and delete gateway-wide Backends. APIs route to a Backend by naming it in `upstream.main.ref` or `upstream.sandbox.ref`, or through the dynamic-endpoint policy.
+    description: Create, read, update, and delete gateway-wide Backends. A REST API routes to a Backend by naming it in `upstream.main.ref` or `upstream.sandbox.ref`. An API can also route to one through the dynamic-endpoint policy.
   - name: LLM Provider Management
     description: CRUD operations for LLM Provider configurations
   - name: LLM Proxy Management
