@@ -405,6 +405,11 @@ function loadPage(opts) {
     const dialogs = doc.createElement('div');
     dialogs.innerHTML = dialogMarkup(o.kind);
     dialogs.children.slice().forEach((el) => doc.body.appendChild(el));
+    if (o.extraHtml) {
+        const extra = doc.createElement('div');
+        extra.innerHTML = o.extraHtml;
+        extra.children.slice().forEach((el) => doc.body.appendChild(el));
+    }
 
     const page = {
         doc,
@@ -423,7 +428,8 @@ function loadPage(opts) {
         queueMicrotask,
         MutationObserver: FakeMutationObserver,
         navigator: { clipboard: { writeText: async (t) => { page.clipboard.push(t); } } },
-        location: { reload: () => { page.reloads++; } },
+        location: { reload: () => { page.reloads++; }, search: '', pathname: '/api-portal/default/views/default/api/api-1' },
+        URLSearchParams,
         apiPortalApi: { root: (p) => p, csrfToken: () => 'csrf' },
         showAlert: async (message, type) => { page.alerts.push({ message, type }); },
         fetch: (url, options) => {
@@ -943,6 +949,23 @@ test('refresh: every page of subscriptions is read, so none past the first page 
     assert.strictEqual(page.reloads, 0);
 });
 
+test('refresh: the redrawn table names each subscription, so two on one plan can be told apart', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    page.respond = async () => json(200, {
+        list: [
+            { subscriptionId: 'sub-1', subscriptionPlanId: 'gold', subscriptionPlanName: 'Gold', name: 'Mobile app', status: 'ACTIVE' },
+            { subscriptionId: 'sub-2', subscriptionPlanId: 'gold', subscriptionPlanName: 'Gold', status: 'INACTIVE' },
+        ],
+        pagination: { limit: 100, offset: 0, total: 2 },
+    });
+    await page.window.refreshLandingPageSubscriptions();
+    const table = page.doc.querySelector('#subscriptionPlans .existing-subscriptions table');
+    assert.deepStrictEqual(Array.from(table.querySelectorAll('thead th'), (th) => th.textContent), ['Plan', 'Name', 'Status', 'Actions']);
+    assert.deepStrictEqual(Array.from(table.querySelectorAll('tbody tr'), (tr) => [tr.children[0].textContent, tr.children[1].textContent]),
+        [['Gold', 'Mobile app'], ['Gold', '\u2014']]);
+});
+
 test('refresh: a page that fails reloads instead of showing part of the list', async () => {
     const page = loadPage({ pageScript: null, subs: [] });
     page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
@@ -953,7 +976,67 @@ test('refresh: a page that fails reloads instead of showing part of the list', a
     assert.strictEqual(page.reloads, 1);
 });
 
+/* ── Buying a paid plan ─────────────────────────────────────────────────────── */
+
+// A paid plan card and the plan-checkout partial's dialogs, without the template expressions.
+function paidCheckoutMarkup() {
+    const hbs = fs.readFileSync(path.join(__dirname, '..', 'defaultContent', 'partials', 'plan-checkout.hbs'), 'utf8');
+    const dialogs = hbs.slice(hbs.indexOf('<div id="paidSubscribeModal"'), hbs.indexOf('<script')).replace(/\{\{[\s\S]*?\}\}/g, '');
+    return `
+      <div class="aov-plan-card" data-policy-name="platinum" data-paid data-billing-period="MONTH" data-flat-fee>
+        <span class="aov-plan-name">Platinum</span>
+        <span class="aov-plan-price-amount">$10.00</span>
+        <button class="paid-subscribe-btn" data-api-id="api-1" data-plan-id="platinum" data-display-name="Platinum">Subscribe</button>
+      </div>
+      ${dialogs}`;
+}
+
+const EARLIER_PAID = 'Your earlier payment for the Platinum plan went through, and its subscription is ready. '
+    + 'Subscribe again to add another subscription.';
+
+test('paid checkout: an earlier payment that went through is shown, and the page reloads to show its subscription', async () => {
+    const page = loadPage({ pageScript: null, scripts: ['plan-checkout.js'], extraHtml: paidCheckoutMarkup() });
+    page.respond = async () => json(409, { code: 'EARLIER_CHECKOUT_PAID', message: EARLIER_PAID });
+    page.doc.querySelector('.paid-subscribe-btn').click();
+    assert.strictEqual(page.doc.getElementById('paidSubscribeModal').style.display, 'flex');
+    page.doc.getElementById('paidSubscribeContinue').click();
+    await flush();
+    assert.deepStrictEqual(page.requests.map((r) => [r.url, r.options.method]), [['/checkout-sessions', 'POST']]);
+    assert.deepStrictEqual(page.alerts, [{ message: EARLIER_PAID, type: 'success' }]);
+    assert.strictEqual(page.reloads, 1);
+    assert.strictEqual(page.doc.getElementById('paidSubscribeModal').style.display, 'none');
+    assert.strictEqual(page.doc.getElementById('checkoutPayModal').style.display, 'none');
+});
+
+test('paid checkout: any other refusal is shown as an error, without a reload', async () => {
+    const page = loadPage({ pageScript: null, scripts: ['plan-checkout.js'], extraHtml: paidCheckoutMarkup() });
+    page.respond = async () => json(409, { code: 'CONFLICT', message: 'A checkout for this API is being started. Try again in a moment.' });
+    page.doc.querySelector('.paid-subscribe-btn').click();
+    page.doc.getElementById('paidSubscribeContinue').click();
+    await flush();
+    assert.deepStrictEqual(page.alerts, [{
+        message: 'Checkout could not be started: A checkout for this API is being started. Try again in a moment.', type: 'error',
+    }]);
+    assert.strictEqual(page.reloads, 0);
+});
+
 /* ── The subscription dialog of other pages ────────────────────────────────── */
+
+test('subscription dialog: without subscription.js, it still lists the first page', async () => {
+    const page = loadPage({ pageScript: null, scripts: ['subscription-modal.js'], subs: [] });
+    // A theme page that loads the dialog's script alone.
+    page.window.fetchAllSubscriptions = undefined;
+    page.doc.body.innerHTML = `
+      <div id="planModal-api-1" class="modal custom-modal" data-org-id="org-1">
+        <div class="subscription-plans-body"></div>
+        <div id="subscriptionContent-api-1"></div>
+      </div>`;
+    page.respond = async () => json(200, { list: [{ subscriptionId: 's-1', subscriptionPlanName: 'Gold', name: 'Prod', status: 'ACTIVE', maskedToken: 'a****' }] });
+    await page.window.prepareSubscriptionModal('planModal-api-1');
+    assert.deepStrictEqual(page.requests.map((r) => r.url), ['/subscriptions?artifactId=api-1']);
+    const rows = page.doc.querySelectorAll('#subscriptionContent-api-1 tbody tr');
+    assert.deepStrictEqual(rows.map((r) => r.children[1].textContent), ['Prod']);
+});
 
 test('subscription dialog: lists subscriptions from every page', async () => {
     const page = loadPage({ pageScript: null, scripts: ['subscription-modal.js'], subs: [] });

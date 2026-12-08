@@ -733,9 +733,11 @@ paths:
 
         A user has at most one open checkout per API. An open checkout for the same plan is returned again (`201`
         with the same `id`). An open checkout for another plan of the API is ended, and a new one is started. When
-        the earlier checkout turns out to be completed, its subscription is created and the new checkout still
-        starts. A user may hold several subscriptions to an API, paid or free: every paid checkout creates a
-        subscription of its own, without a name, which can be named afterwards with `PUT /subscriptions/{subId}`.
+        the open checkout turns out to have been paid meanwhile, its subscription is created and the start is refused
+        with `409` and the code `EARLIER_CHECKOUT_PAID`, so the user learns of the payment instead of paying again;
+        starting again then opens a new checkout. A user may hold several subscriptions to an API, paid or free:
+        every paid checkout creates a subscription of its own, without a name, which can be named afterwards with
+        `PUT /subscriptions/{subId}`.
       operationId: createCheckoutSession
       requestBody:
         required: true
@@ -787,7 +789,13 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: >-
+            The user's open checkout for this API was paid meanwhile (`code` is `EARLIER_CHECKOUT_PAID`; its
+            subscription is created), or another checkout for the API is being started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "502":

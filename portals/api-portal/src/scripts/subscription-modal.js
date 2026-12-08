@@ -47,6 +47,17 @@ document.addEventListener('keydown', function (e) {
     });
 });
 
+// The user's subscriptions to an API: every page, through subscription.js. A theme page that loads
+// this script without subscription.js gets the first page, as this dialog always fetched.
+async function listApiSubscriptions(apiRefId) {
+    if (typeof fetchAllSubscriptions === 'function') return fetchAllSubscriptions(apiRefId);
+    const resp = await fetch(apiPortalApi.root(`/subscriptions?artifactId=${encodeURIComponent(apiRefId)}`),
+        { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
+    if (!resp.ok) throw new Error('Failed to fetch subscriptions');
+    const data = await resp.json();
+    return { ...data, list: (data && data.list) || [] };
+}
+
 async function prepareSubscriptionModal(modalId) {
     const modal = document.getElementById(modalId);
     if (!modal) return;
@@ -77,8 +88,7 @@ async function prepareSubscriptionModal(modalId) {
     }
 
     try {
-        // Every page of this API's subscriptions (subscription.js).
-        const data = await fetchAllSubscriptions(apiRefId);
+        const data = await listApiSubscriptions(apiRefId);
 
         // data may contain list (existing subscriptions) and subscriptionPlans
         const existing = data.list;

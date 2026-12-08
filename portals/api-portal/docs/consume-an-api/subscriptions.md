@@ -21,7 +21,7 @@ Clicking **Subscribe** on a plan always creates a new subscription, even if you 
 
 Give each subscription a name to tell them apart (for example "Gold - mobile app"). The name is suggested from the plan ("Gold", then "Gold 2", and so on), doesn't have to be unique, and can be changed later: click **Manage**, then the pencil icon next to the name, edit it in place, and press Enter. Leave it empty to remove the name. A subscription without a name is shown with its plan's name.
 
-A paid plan is bought through checkout, which doesn't ask for a name. Once the payment completes, you can name the new subscription from **Manage**.
+A paid plan is bought through checkout, which doesn't ask for a name. Once the payment completes, you can name the new subscription from **Manage**. If an earlier payment for the API went through before the page showed it, subscribing tells you so and shows that subscription instead of opening a new payment; subscribe again to buy another.
 
 > **Note:** Subscription names need the API Portal's updated database schema. Until your administrator applies it, subscriptions are created without names.
 

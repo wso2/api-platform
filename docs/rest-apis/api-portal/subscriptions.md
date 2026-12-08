@@ -427,16 +427,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
-> 409 Response
-
-```json
-{
-  "status": "error",
-  "code": "CONFLICT",
-  "message": "Conflict"
-}
-```
-
 > 500 Response
 
 ```json
@@ -454,7 +444,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="update-a-subscription-responseschema">Response Schema</h3>
@@ -481,7 +470,7 @@ curl -X DELETE https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} 
 
 ```
 
-Unsubscribes. A free subscription is deleted. A paid subscription is first ended with the billing provider; when the provider cannot be reached, the subscription is kept (`409` or `502`). A plan charged by usage ends now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays active until then and is removed when the provider ends it. Unsubscribing again before then gives the same answer, unless `immediate` is true.
+Deletes the subscription and returns a success message.
 
 ### Authentication
 
@@ -496,7 +485,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|immediate|query|boolean|false|Optional, false by default. Applies only to a paid subscription on a flat rate plan: true ends it immediately instead of at the end of its paid period, the provider ends it at once and the subscription is deleted. The rest of the paid period is not refunded. A free subscription, and a paid one charged by usage, are deleted immediately either way, so the parameter changes nothing for them.|
 |subId|path|string|true|none|
 
 > Example responses
@@ -505,8 +493,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 
 ```json
 {
-  "message": "string",
-  "endsAt": "2019-08-24T14:15:22Z"
+  "message": "string"
 }
 ```
 
@@ -520,16 +507,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 }
 ```
 
-> 409 Response
-
-```json
-{
-  "status": "error",
-  "code": "CONFLICT",
-  "message": "Conflict"
-}
-```
-
 > 500 Response
 
 ```json
@@ -540,34 +517,13 @@ Required scopes (the token must carry at least one of): `dp:subscription:delete`
 }
 ```
 
-> 502 Response
-
-```json
-{
-  "status": "error",
-  "code": "BILLING_PROVIDER_UNAVAILABLE",
-  "message": "The billing page could not be opened. Try again later."
-}
-```
-
 <h3 id="delete-a-subscription-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Unsubscribed; `endsAt` is set when a flat rate plan runs to the end of its paid period.|Inline|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|JSON message response.|[MessageResponse](schemas.md#schemamessageresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|502|[Bad Gateway](https://tools.ietf.org/html/rfc7231#section-6.6.3)|A billing provider (such as Stripe or Moesif) could not be reached or failed the request.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-
-<h3 id="delete-a-subscription-responseschema">Response Schema</h3>
-
-Status Code **200**
-
-|Name|Type|Required|Restrictions|Description|
-|---|---|---|---|---|
-|» message|string|false|none|none|
-|» endsAt|string(date-time)|false|none|none|
 
 ## Change subscription plan
 
@@ -587,7 +543,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId}/ch
 
 ```
 
-Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers. A subscription cannot move to or from a paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to the new plan.").
+Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers.
 
 > Payload
 
@@ -660,16 +616,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
-> 409 Response
-
-```json
-{
-  "status": "error",
-  "code": "CONFLICT",
-  "message": "Conflict"
-}
-```
-
 > 500 Response
 
 ```json
@@ -687,7 +633,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="change-subscription-plan-responseschema">Response Schema</h3>

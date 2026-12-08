@@ -290,7 +290,7 @@ async function refreshLandingPageSubscriptions() {
             existingSection.innerHTML = '<div class="container-header mb-4">Subscriptions</div>';
             var table = document.createElement('table');
             table.className = 'table';
-            var headerHtml = '<thead><tr><th>Plan</th><th>Status</th>';
+            var headerHtml = '<thead><tr><th>Plan</th><th>Name</th><th>Status</th>';
             if (isTokenBased) headerHtml += '<th>Subscription Token</th>';
             headerHtml += '<th>Actions</th></tr></thead><tbody></tbody>';
             table.innerHTML = headerHtml;
@@ -302,6 +302,11 @@ async function refreshLandingPageSubscriptions() {
                 var tdPlan = document.createElement('td');
                 tdPlan.textContent = sub.subscriptionPlanName || '';
                 tr.appendChild(tdPlan);
+
+                // Name cell: a user may hold several subscriptions to one plan. User input, so text only.
+                var tdName = document.createElement('td');
+                tdName.textContent = sub.name || '\u2014';
+                tr.appendChild(tdName);
 
                 // Status cell
                 var tdStatus = document.createElement('td');

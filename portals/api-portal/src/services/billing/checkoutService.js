@@ -32,8 +32,11 @@
  * A user may hold any number of subscriptions to an API, paid or free, but has at most one open
  * checkout per API (checked in code, under a lock on the user's customer row):
  *   - Starting a checkout for the same plan again shows the open one.
- *   - Starting one for another plan of the API ends the open checkout first. If that checkout was
- *     paid meanwhile, its subscription is created, and the new checkout starts.
+ *   - Starting one for another plan of the API ends the open checkout first.
+ *   - If the open checkout turns out to have been paid meanwhile, its subscription is created and
+ *     the start is refused (409 EARLIER_CHECKOUT_PAID), so a user whose payment the page has not
+ *     confirmed yet learns of it instead of being asked to pay again. Starting again then opens a
+ *     new checkout.
  *   - Every paid checkout creates its own subscription, which starts without a name; the subscriber
  *     names it afterwards.
  */
@@ -68,6 +71,7 @@ const EXPIRED = 'EXPIRED';
 const START_WAIT_MS = 5000;
 const START_ABANDONED_MS = 2 * 60 * 1000;
 const BEING_STARTED = 'A checkout for this API is being started. Try again in a moment.';
+const EARLIER_CHECKOUT_PAID = 'EARLIER_CHECKOUT_PAID';
 const CHECKOUTS_NOT_ENDED = 'A subscriber\'s open checkout could not be ended in Stripe, so nothing was changed. '
     + 'Try again in a few minutes.';
 
@@ -231,8 +235,9 @@ async function endOpenCheckoutsFor(orgId, { apiUuid, planUuid, planUuids } = {})
 /**
  * The user's open checkout for the API, settled against the payment provider. Resolves to an open
  * checkout for the same plan for the browser to mount again ({ id, clientSecret, status }), or null when a new
- * checkout can start (there was none, it had ended or been paid, or it was for another plan and has
- * been ended).
+ * checkout can start (there was none, it had ended, or it was for another plan and has been ended).
+ * Throws a 409 EARLIER_CHECKOUT_PAID when the open checkout turns out to be paid: its subscription
+ * is created, and the user is told so rather than shown a second payment.
  */
 async function reusableCheckout(orgId, userUuid, apiUuid, planUuid, payments) {
     const open = await startedOpenCheckout(orgId, userUuid, apiUuid);
@@ -245,9 +250,18 @@ async function reusableCheckout(orgId, userUuid, apiUuid, planUuid, payments) {
         if (provider.state === 'OPEN') throw new CheckoutError(409, BEING_STARTED, 'CONFLICT');
     }
     if (provider.state === 'OPEN') return { id: open.uuid, clientSecret: provider.clientSecret, status: STATUS.OPEN };
-    // Paid meanwhile: settling creates its subscription. The user may hold several, so the new
-    // checkout still starts.
-    await settle(open, provider);
+    // Paid meanwhile: settling creates its subscription. The page may not have confirmed that payment
+    // yet (the tab closed, or the confirmation failed), so the user is told it went through instead
+    // of being asked to pay again. They may hold several subscriptions, so starting again opens a
+    // new checkout: by then there is no open one.
+    const settled = await settle(open, provider);
+    if (settled.status === STATUS.COMPLETED) {
+        const paidPlan = await subscriptionPlanDao.getByUuid(orgId, open.plan_uuid).catch(() => null);
+        const planText = paidPlan && (paidPlan.display_name || paidPlan.handle)
+            ? `the ${paidPlan.display_name || paidPlan.handle} plan` : 'this API';
+        throw new CheckoutError(409, `Your earlier payment for ${planText} went through, and its subscription is ready. `
+            + 'Subscribe again to add another subscription.', EARLIER_CHECKOUT_PAID);
+    }
     return null;
 }
 

@@ -256,16 +256,20 @@ async function receive(type, objectId) {
     out.firstAfterSwitch = checkoutRow(out.reuseFirst.body.id);
     out.danOpen = sql("SELECT COUNT(*) AS n FROM billing_checkouts WHERE user_uuid = 'dan' AND subscription_uuid IS NULL")[0].n;
 
-    // The open checkout was paid meanwhile: it is activated, and the new one starts as well.
+    // The open checkout was paid meanwhile: it is activated, and the user is told so instead of
+    // being shown a second payment. Starting again then opens a new checkout.
     Object.assign(sessionOf(out.switched.body.id), { status: 'complete', payment_status: 'paid', subscription: 'sub_dan' });
     before = sessionCount();
     out.paidMeanwhile = await start('dan', 'gold');
     out.paidMeanwhileNewSessions = sessionCount() - before;
     out.switchedAfterPaid = checkoutRow(out.switched.body.id);
     out.danSubscriptions = subscriptionsOf('dan');
+    before = sessionCount();
+    out.paidMeanwhileAgain = await start('dan', 'gold');
+    out.paidMeanwhileAgainNewSessions = sessionCount() - before;
 
     // Paid just as it was being ended for another plan: Stripe will not expire it, so it is
-    // activated, and the checkout for the other plan starts.
+    // activated, and the user is told so. Starting again opens the checkout for the other plan.
     out.erinFirst = await start('erin', 'gold');
     sessionOf(out.erinFirst.body.id).paysOnExpire = 'sub_erin';
     before = sessionCount();
@@ -273,6 +277,9 @@ async function receive(type, objectId) {
     out.erinNewSessions = sessionCount() - before;
     out.erinFirstAfter = checkoutRow(out.erinFirst.body.id);
     out.erinSubscriptions = subscriptionsOf('erin');
+    before = sessionCount();
+    out.erinSwitchAgain = await start('erin', 'silver');
+    out.erinAgainNewSessions = sessionCount() - before;
 
     // Stripe refuses to end the open checkout and it stays open: no checkout for the other plan is
     // sent back, and none is started.
@@ -573,21 +580,37 @@ test('starting a checkout for another plan of the API ends the open one in Strip
     assert.equal(results().danOpen, 1, 'one open checkout per user and API');
 });
 
-test('a checkout paid meanwhile is activated, and the new checkout starts as well', () => {
+test('a checkout paid meanwhile is activated, and the start says so instead of opening a second payment', () => {
     const r = results().paidMeanwhile;
-    assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(results().paidMeanwhileNewSessions, 1);
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'EARLIER_CHECKOUT_PAID');
+    assert.equal(r.body.message, 'Your earlier payment for the silver plan went through, and its subscription is ready. '
+        + 'Subscribe again to add another subscription.');
+    assert.equal(r.body.clientSecret, undefined);
+    assert.equal(results().paidMeanwhileNewSessions, 0);
     assert.equal(results().switchedAfterPaid.status, 'COMPLETED');
     assert.deepEqual(results().danSubscriptions.map((s) => s.handle), ['silver']);
     assert.equal(results().switchedAfterPaid.subscription_uuid, results().danSubscriptions[0].uuid);
 });
 
-test('a checkout paid as it was being ended for another plan is activated, and the checkout for the other plan starts', () => {
-    const r = results().erinSwitch;
+test('after being told an earlier checkout was paid, starting again opens a new checkout', () => {
+    const r = results().paidMeanwhileAgain;
     assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(results().erinNewSessions, 1);
+    assert.ok(r.body.clientSecret);
+    assert.notEqual(r.body.id, results().switched.body.id);
+    assert.equal(results().paidMeanwhileAgainNewSessions, 1);
+});
+
+test('a checkout paid as it was being ended for another plan is activated, and the start says so', () => {
+    const r = results().erinSwitch;
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'EARLIER_CHECKOUT_PAID');
+    assert.equal(results().erinNewSessions, 0);
     assert.equal(results().erinFirstAfter.status, 'COMPLETED');
     assert.deepEqual(results().erinSubscriptions.map((s) => s.handle), ['gold']);
+    const again = results().erinSwitchAgain;
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(results().erinAgainNewSessions, 1);
 });
 
 test('an open checkout for another plan that Stripe will not end is not sent back: the start answers 409', () => {
