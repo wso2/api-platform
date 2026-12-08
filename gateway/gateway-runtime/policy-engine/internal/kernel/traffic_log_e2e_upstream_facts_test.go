@@ -300,3 +300,27 @@ func TestTrafficLogE2E_NoSubscriptionBlockWithoutFacts(t *testing.T) {
 	line := publishThroughPipeline(t, alsEntry(analyticsDataOf(t, resp), corev3.RequestMethod_GET, "/orders", 401))
 	assert.NotContains(t, line, "subscription")
 }
+
+// client.ip is Envoy's downstream_remote_address, which with use_remote_address unset is
+// taken from X-Forwarded-For; client.peerIp is the connection's real peer from the ALS
+// entry's downstream_direct_remote_address, so a spoofed X-Forwarded-For shows as a
+// mismatch.
+func TestTrafficLogE2E_ClientPeerIP(t *testing.T) {
+	data, err := structpb.NewStruct(map[string]interface{}{"x-wso2-api-kind": "RestApi"})
+	require.NoError(t, err)
+	built, err := buildAnalyticsStruct(data.AsMap(), nil)
+	require.NoError(t, err)
+	entry := alsEntry(built, corev3.RequestMethod_GET, "/orders", 200)
+	entry.CommonProperties.DownstreamRemoteAddress = &corev3.Address{Address: &corev3.Address_SocketAddress{
+		SocketAddress: &corev3.SocketAddress{Address: "203.0.113.9"},
+	}}
+	entry.CommonProperties.DownstreamDirectRemoteAddress = &corev3.Address{Address: &corev3.Address_SocketAddress{
+		SocketAddress: &corev3.SocketAddress{Address: "198.51.100.4"},
+	}}
+
+	line := publishThroughPipeline(t, entry)
+
+	client := objOf(t, line["client"])
+	assert.Equal(t, "203.0.113.9", client["ip"])
+	assert.Equal(t, "198.51.100.4", client["peerIp"])
+}

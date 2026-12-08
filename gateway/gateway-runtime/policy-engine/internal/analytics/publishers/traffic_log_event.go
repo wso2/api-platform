@@ -119,7 +119,14 @@ type TrafficLogApplication struct {
 
 // TrafficLogClient holds downstream caller information.
 type TrafficLogClient struct {
-	IP        string `json:"ip,omitempty"`
+	// IP is Envoy's downstream remote address. With use_remote_address unset on the
+	// listener, Envoy takes it from the last X-Forwarded-For entry when one is present,
+	// so a caller connecting directly can choose it.
+	IP string `json:"ip,omitempty"`
+	// PeerIP is the physical TCP peer of the downstream connection, which no header can
+	// change: the caller itself, or the proxy in front of the gateway. A PeerIP that
+	// differs from IP means IP came from X-Forwarded-For.
+	PeerIP    string `json:"peerIp,omitempty"`
 	UserAgent string `json:"userAgent,omitempty"`
 }
 
@@ -188,9 +195,10 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 		}
 	}
 
-	if event.UserIP != "" || event.UserAgentHeader != "" {
+	if event.UserIP != "" || event.UserAgentHeader != "" || event.DownstreamPeerIP != "" {
 		tl.Client = &TrafficLogClient{
 			IP:        event.UserIP,
+			PeerIP:    event.DownstreamPeerIP,
 			UserAgent: event.UserAgentHeader,
 		}
 	}

@@ -555,6 +555,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	event.UserAgentHeader = userAgent
 	event.UserName = userName
 	event.UserIP = userIP
+	event.DownstreamPeerIP = directRemoteIP
 	event.ProxyResponseCode = int(logEntry.GetResponse().GetResponseCode().GetValue())
 	event.RequestTimestamp = logEntry.GetCommonProperties().GetStartTime().AsTime()
 	event.Properties = make(map[string]interface{}, 0)

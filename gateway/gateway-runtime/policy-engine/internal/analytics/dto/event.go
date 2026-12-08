@@ -136,6 +136,14 @@ type Event struct {
 	// separate so Moesif's millisecond units are unaffected. Never serialized
 	// (json:"-") and not sent to other publishers.
 	TrafficLogLatencies *TrafficLogLatencies `json:"-" bson:"-"`
+
+	// DownstreamPeerIP is the physical TCP peer of the downstream connection (the ALS
+	// entry's downstream_direct_remote_address), as opposed to UserIP, which is Envoy's
+	// downstream_remote_address and — with use_remote_address unset on the listener —
+	// is taken from the caller-settable X-Forwarded-For. Carried for the stdout
+	// traffic-logging publisher so the two can be compared. Empty when Envoy did not
+	// report it. Never serialized (json:"-") and not sent to other publishers.
+	DownstreamPeerIP string `json:"-" bson:"-"`
 }
 
 // TrafficLogDirective is the presentation config for the stdout traffic-logging

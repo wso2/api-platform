@@ -1220,7 +1220,8 @@ response_body = false
 # request_*/response_* toggle left at its false default, still logs no headers
 # or bodies at all.
 # Excluding an audit field (eventId, seq, gateway, auth, decision, guardrail, ai,
-# mcp, a2a, graphql, subscription, error, errorType), or a path inside one, is honoured, but the policy
+# mcp, a2a, graphql, subscription, error, errorType, client.peerIp), or a path
+# inside one (or "client", which holds peerIp), is honoured, but the policy
 # engine logs a WARN at startup naming those entries: the audit trail is degraded.
 exclude_fields = []
 # exclude_fields = ["requestBody", "responseBody"]
@@ -1284,6 +1285,11 @@ exclude_fields = []
 #              billing system's opaque ids), planName, status; never the
 #              subscription token. Also present when a later policy (a plan
 #              quota, say) denied the request.
+# The client object carries ip — Envoy's downstream remote address, which the
+# router takes from the last X-Forwarded-For entry when one is present, so a
+# caller connecting directly can choose it — and peerIp, the TCP peer of the
+# connection, which no header can change (the caller, or the proxy in front of
+# the gateway). An ip that differs from peerIp came from X-Forwarded-For.
 gateway_id = ""
 organization = ""
 environment = ""

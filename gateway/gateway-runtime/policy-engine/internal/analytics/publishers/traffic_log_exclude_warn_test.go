@@ -84,5 +84,6 @@ func TestExcludedAuditFields(t *testing.T) {
 		assert.Contains(t, trafficLogFieldClearers, name, "audit field %q is not a TrafficLogEvent key", name)
 	}
 	assert.Equal(t, []string{"auth.tokenId", "error.summary"}, excludedAuditFields([]string{"auth.tokenId", "authx", "error.summary"}))
+	assert.Equal(t, []string{"client", "client.peerIp"}, excludedAuditFields([]string{"client", "client.ip", "client.peerIp", "client.userAgent"}))
 	assert.Nil(t, excludedAuditFields(nil))
 }

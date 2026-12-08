@@ -95,13 +95,18 @@ var auditTrailFields = map[string]bool{
 	"error": true, "errorType": true,
 }
 
+// auditTrailPaths are audit fields nested in a non-audit top-level key: client.peerIp,
+// the TCP peer that shows whether client.ip came from X-Forwarded-For. Excluding the path
+// or its parent drops it.
+var auditTrailPaths = map[string]bool{"client": true, "client.peerIp": true}
+
 // excludedAuditFields returns, in configured order, the exclude_fields entries that drop
 // an audit-trail field or a path inside one. Nil when none does.
 func excludedAuditFields(exclude []string) []string {
 	var out []string
 	for _, name := range exclude {
 		top, _, _ := strings.Cut(name, ".")
-		if auditTrailFields[top] {
+		if auditTrailFields[top] || auditTrailPaths[name] || strings.HasPrefix(name, "client.peerIp.") {
 			out = append(out, name)
 		}
 	}
