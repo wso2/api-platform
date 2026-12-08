@@ -5213,6 +5213,8 @@ func (f *fakePortalSite) serveIdentity(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.URL.Path {
 	case fakeIdentityPrefix + "/oauth2/authorize":
+		// A cookie of the portal session's name, which the portal session checks must never read.
+		http.SetCookie(w, &http.Cookie{Name: "portal.sid", Value: "identity-provider", Path: "/"})
 		http.Redirect(w, r, f.idp.URL+"/gate/signin?executionId=exec-1&authId=auth-1", http.StatusFound)
 	case fakeIdentityPrefix + "/flow/execute":
 		var body map[string]any
@@ -5375,6 +5377,12 @@ func TestSignUpThenSignInKeepsTheConsumersSession(t *testing.T) {
 	require.Equal(t, []any{nil, flowActionSubmit}, flowActions(site.flows))
 	require.NoError(t, steps.assertConsumerSignedIn(ctx))
 	require.ErrorContains(t, steps.assertSignInRefused(ctx), "accepted the sign-in")
+	browser, err := scenarioBrowser(ctx)
+	require.NoError(t, err)
+	for _, line := range browser.setCookies["portal.sid"] {
+		require.NotContains(t, line.raw, "identity-provider", "only the portal's own cookies are recorded")
+		require.True(t, strings.HasPrefix(line.path, "/api-portal"), line.path)
+	}
 }
 
 func TestSignUpContinuesPastThePromptThatConfirmsTheAccount(t *testing.T) {
@@ -10845,6 +10853,34 @@ func TestCheckPortalAdminSkipsWithoutATokenAndFailsWithOne(t *testing.T) {
 	require.NoError(t, starter.checkPortalAdmin())
 }
 
+func TestScenariosStayOnThePortalTheStarterPrepared(t *testing.T) {
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	require.ErrorContains(t, starter.handPreparedPortal(ctx), "no portal was kept")
+	starter.portal = portalOutcome{ID: "suite"}
+	require.NoError(t, starter.handPreparedPortal(ctx))
+	require.Equal(t, "suite", optionalValue(ctx, keyPreparedPortalID))
+
+	t.Setenv(cloudAPIPortalPinEnv, "")
+	portals := []map[string]any{
+		{"id": "suite", "status": portalStatusDeleting, "url": "https://suite.example.test"},
+		{"id": "other", "status": "active", "url": "https://other.example.test"},
+	}
+	steps, stepsCtx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"list": portals})
+	})
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	local.Set(keyPreparedPortalID, "suite")
+	require.ErrorContains(t, steps.findActiveAPIPortal(stepsCtx), `"suite", which is being deleted`,
+		"the prepared portal left the active state, so the step fails rather than choose the other one")
+	require.Empty(t, optionalValue(stepsCtx, keyAPIPortalID))
+	portals[0]["status"] = "active"
+	require.NoError(t, steps.findActiveAPIPortal(stepsCtx))
+	require.Equal(t, "suite", optionalValue(stepsCtx, keyAPIPortalID))
+	require.Equal(t, "https://suite.example.test", optionalValue(stepsCtx, keyAPIPortalURL))
+}
+
 func TestHandPortalAdminGivesTheScenarioTheAdministrator(t *testing.T) {
 	starter, err := NewStarter()
 	require.NoError(t, err)
@@ -10890,6 +10926,8 @@ func TestPortalAdminSignsInSendsAndCreatesWhatCleanupRemoves(t *testing.T) {
 	require.NotContains(t, pendingOf(registry, kindPortalAdminResource), "/views/deleted-here", "what the scenario deleted is not deleted again")
 
 	require.ErrorContains(t, steps.portalAdminCreates(ctx, "/labels", "labelId", valuesTable(t, []string{"refuse", "true"})), "refused")
+	require.ErrorContains(t, steps.portalAdminCreates(ctx, "/labels", "labelId", valuesTable(t, []string{"id", "explicit-id"})),
+		"gets the generated id", "a table cannot name another id than the one registered for cleanup")
 	refused := optionalValue(ctx, "labelId")
 	pending := pendingOf(registry, kindPortalAdminResource)
 	require.Equal(t, []string{"/views/" + id}, pending, "a refused create leaves nothing registered")
@@ -12909,6 +12947,7 @@ func TestSessionWritesCanLeaveOutOrForgeTheCSRFToken(t *testing.T) {
 	require.NotEqual(t, "real-token", forgedCSRFToken)
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusForbidden), "the refusal is published")
 	require.Len(t, browser.setCookies["connect.sid"], 3, "every Set-Cookie line is recorded, in order")
+	require.Equal(t, portalAPIBasePath+"/labels", browser.setCookies["connect.sid"][0].path, "with the path it answered")
 
 	empty, err := newPortalBrowser(steps.client, portal)
 	require.NoError(t, err)
@@ -12924,19 +12963,26 @@ func TestSessionCookieChecks(t *testing.T) {
 	browser, err := newPortalBrowser(steps.client, portal)
 	require.NoError(t, err)
 	local.Set(keyPortalBrowser, browser)
-	good := []string{
-		"connect.sid=before; Path=/api-portal; HttpOnly; Secure",
-		"connect.sid=after; Path=/api-portal; HttpOnly; Secure; SameSite=Lax",
+	page := func(raw string) setCookie { return setCookie{raw: raw, path: "/api-portal/acme/views/default/login"} }
+	callback := func(raw string) setCookie { return setCookie{raw: raw, path: "/api-portal/acme/callback"} }
+	before := page("connect.sid=before; Path=/api-portal; HttpOnly; Secure")
+	good := []setCookie{
+		page("connect.sid=first; Path=/api-portal; HttpOnly; Secure"),
+		before,
+		callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure; SameSite=Lax"),
+		page("connect.sid=rolled; Path=/; SameSite=Lax"),
 	}
 	browser.setCookies["connect.sid"] = good
-	require.NoError(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"))
+	require.NoError(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"),
+		"the callback's cookie is checked, against the one just before it; a later one does not count")
 
-	for name, lines := range map[string][]string{
-		"not HttpOnly":     {good[0], "connect.sid=after; Path=/api-portal; Secure"},
-		"not Secure":       {good[0], "connect.sid=after; Path=/api-portal; HttpOnly"},
-		"its path is":      {good[0], "connect.sid=after; Path=/; HttpOnly; Secure"},
-		"replaced none":    {good[1]},
-		"kept the session": {good[1], good[1]},
+	for name, lines := range map[string][]setCookie{
+		"not HttpOnly":     {before, callback("connect.sid=after; Path=/api-portal; Secure")},
+		"not Secure":       {before, callback("connect.sid=after; Path=/api-portal; HttpOnly")},
+		"its path is":      {before, callback("connect.sid=after; Path=/; HttpOnly; Secure")},
+		"replaced none":    {callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
+		"kept the session": {page("connect.sid=first; Path=/api-portal"), page("connect.sid=after; Path=/api-portal"), callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
+		"callback set no":  {before, page("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
 	} {
 		browser.setCookies["connect.sid"] = lines
 		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), name)
@@ -13018,6 +13064,8 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 				uploads = append(uploads, header.Filename+" "+header.Header.Get("Content-Type")+" "+string(raw))
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "refused"})
+		case r.Method == http.MethodPut && strings.Contains(r.Header.Get("Cookie"), "session=ended"):
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "Unauthorized"})
 		case r.Method == http.MethodPut:
 			var body map[string]any
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
@@ -13060,4 +13108,24 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 	require.Equal(t, "Acme", puts[0]["displayName"])
 	require.Equal(t, map[string]any{"theme": "dark"}, puts[0]["configuration"])
 	require.ErrorContains(t, steps.restorePortalOrganizationAfterScenario(ctx, "a/b"), "named by its handle")
+
+	// The scenario's session has ended by cleanup: the administrator is signed in again, once.
+	ended, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	ended.jar.SetCookies(portal, []*http.Cookie{{Name: portalCSRFCookie, Value: "t", Path: "/"}, {Name: "session", Value: "ended", Path: "/"}})
+	local.Set(keyPortalAdminBrowser, ended)
+	signIns := 0
+	deleter = portalOrganizationDeleter(func(context.Context) (*portalBrowser, error) { signIns++; return admin, nil })
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindPortalOrganization, ID: records[0]}))
+	require.Equal(t, 1, signIns)
+	require.Len(t, puts, 2, "the settings are restored with the new session")
+}
+
+func TestNamedApplicationIsRegisteredForTheConsumersCleanup(t *testing.T) {
+	steps, ctx, local, registry := cloudSteps(t, nil)
+	local.Set("appId", "syn-handle-1")
+	require.NoError(t, steps.registerNamedApplication(ctx, "${CTX:appId}"))
+	require.Equal(t, []string{"syn-handle-1"}, pendingOf(registry, kindConsumerApplication))
+	require.ErrorContains(t, steps.registerNamedApplication(ctx, " "), "by its handle")
+	require.ErrorContains(t, steps.registerNamedApplication(ctx, "a/b"), "by its handle")
 }

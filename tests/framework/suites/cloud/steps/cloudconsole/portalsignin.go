@@ -81,9 +81,16 @@ type portalBrowser struct {
 	authorize *url.URL
 	// refusal is why the identity provider refused the last sign-in, or "" when it accepted it.
 	refusal string
-	// setCookies holds every Set-Cookie line the portal sent, by cookie name and in order, so a
-	// step can check a cookie's attributes and whether sign-in replaced it.
-	setCookies map[string][]string
+	// setCookies holds every Set-Cookie line the portal itself sent (never its identity
+	// provider), by cookie name and in order, with the path each answered, so a step can check a
+	// cookie's attributes and whether sign-in replaced it.
+	setCookies map[string][]setCookie
+}
+
+// setCookie is one Set-Cookie line the portal sent, and the path of the request it answered.
+type setCookie struct {
+	raw  string
+	path string
 }
 
 func newPortalBrowser(client *httpx.Client, portal *url.URL) (*portalBrowser, error) {
@@ -91,7 +98,7 @@ func newPortalBrowser(client *httpx.Client, portal *url.URL) (*portalBrowser, er
 	if err != nil {
 		return nil, fmt.Errorf("creating a cookie jar: %w", err)
 	}
-	return &portalBrowser{client: client, jar: jar, portal: portal, setCookies: map[string][]string{}}, nil
+	return &portalBrowser{client: client, jar: jar, portal: portal, setCookies: map[string][]setCookie{}}, nil
 }
 
 // send makes one request with the cookies for its URL and keeps the cookies the answer sets.
@@ -136,10 +143,12 @@ func (b *portalBrowser) sendWith(ctx context.Context, method, target string, bod
 	if set := (&http.Response{Header: resp.Headers}).Cookies(); len(set) > 0 {
 		b.jar.SetCookies(parsed, set)
 		if b.setCookies == nil {
-			b.setCookies = map[string][]string{}
+			b.setCookies = map[string][]setCookie{}
 		}
-		for _, cookie := range set {
-			b.setCookies[cookie.Name] = append(b.setCookies[cookie.Name], cookie.Raw)
+		if sameOrigin(parsed, b.portal) {
+			for _, cookie := range set {
+				b.setCookies[cookie.Name] = append(b.setCookies[cookie.Name], setCookie{raw: cookie.Raw, path: parsed.Path})
+			}
 		}
 	}
 	return resp, nil

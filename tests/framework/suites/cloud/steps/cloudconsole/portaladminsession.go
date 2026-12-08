@@ -188,29 +188,36 @@ func (s *Steps) portalActorSendsWithCSRF(ctx context.Context, actor, method, pat
 	return err
 }
 
-// assertSessionCookie checks the consumer's portal session cookie: its latest Set-Cookie is
-// HttpOnly, Secure and scoped to path, and sign-in replaced the value the portal set before it.
+// portalCallbackSuffix ends the path of the portal's sign-in callback, the request that turns the
+// visitor's session into a signed-in one.
+const portalCallbackSuffix = "/callback"
+
+// assertSessionCookie checks the consumer's portal session cookie as the sign-in callback set it:
+// HttpOnly, Secure and scoped to path, and a value other than the one the portal held just before
+// the callback, so sign-in replaced the session rather than kept it.
 func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) error {
 	browser, err := scenarioBrowser(ctx)
 	if err != nil {
 		return err
 	}
-	lines := browser.setCookies[name]
-	var values []string
+	var before string
 	var last *http.Cookie
-	for _, line := range lines {
-		cookie, err := http.ParseSetCookie(line)
+	for _, line := range browser.setCookies[name] {
+		cookie, err := http.ParseSetCookie(line.raw)
 		if err != nil {
 			return fmt.Errorf("the portal set cookie %q with a line that does not parse: %w", name, err)
 		}
 		if cookie.Value == "" {
 			continue
 		}
-		values = append(values, cookie.Value)
-		last = cookie
+		if strings.HasSuffix(line.path, portalCallbackSuffix) {
+			last = cookie
+			break
+		}
+		before = cookie.Value
 	}
 	if last == nil {
-		return fmt.Errorf("the portal set no session cookie %q while the consumer signed in", name)
+		return fmt.Errorf("the portal's sign-in callback set no session cookie %q", name)
 	}
 	var problems []string
 	if !last.HttpOnly {
@@ -222,10 +229,10 @@ func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) erro
 	if last.Path != path {
 		problems = append(problems, fmt.Sprintf("its path is %q, want %q", last.Path, path))
 	}
-	if len(values) < 2 {
+	if before == "" {
 		problems = append(problems, "the portal set no session before sign-in, so sign-in replaced none")
-	} else if values[0] == last.Value {
-		problems = append(problems, "sign-in kept the session the portal set before it")
+	} else if before == last.Value {
+		problems = append(problems, "sign-in kept the session the portal held just before its callback")
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("the consumer's session cookie %q: %s", name, strings.Join(problems, "; "))
@@ -448,9 +455,11 @@ func (s *Steps) portalAdminCreates(ctx context.Context, collection, key string, 
 	if err != nil {
 		return err
 	}
-	if _, given := body["id"]; !given {
-		body["id"] = id
+	// The generated id is the one stored, registered and cleaned up, so a table cannot name another.
+	if given, ok := body["id"]; ok {
+		return fmt.Errorf("a resource created here gets the generated id %q; its table names id %v", id, given)
 	}
+	body["id"] = id
 	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor,
 		Description: "portal " + strings.TrimPrefix(collection, "/") + " " + id}
 	if err := registerConsumerResource(ctx, resource); err != nil {

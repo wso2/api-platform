@@ -3370,6 +3370,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And I sign in to the managed API Portal as the consumer
     # A plan whose limit count is zero is refused with the reason and nothing is stored
     Given I generate a portal handle stored as "zeroCountPlanId"
+    And the portal resource "/subscription-plans/${CTX:zeroCountPlanId}" is registered for cleanup
     When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:zeroCountPlanId}         |
       | displayName | Refused ${CTX:zeroCountPlanId} |
@@ -3381,6 +3382,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # A plan whose time amount is zero is refused with the reason and nothing is stored
     Given I generate a portal handle stored as "zeroAmountPlanId"
+    And the portal resource "/subscription-plans/${CTX:zeroAmountPlanId}" is registered for cleanup
     When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:zeroAmountPlanId}         |
       | displayName | Refused ${CTX:zeroAmountPlanId} |
@@ -3392,6 +3394,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # A plan limit with an unknown limit type is refused and nothing is stored
     Given I generate a portal handle stored as "typePlanId"
+    And the portal resource "/subscription-plans/${CTX:typePlanId}" is registered for cleanup
     When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:typePlanId}         |
       | displayName | Refused ${CTX:typePlanId} |
@@ -3403,6 +3406,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # A plan limit with an unknown time unit is refused and nothing is stored
     Given I generate a portal handle stored as "unitPlanId"
+    And the portal resource "/subscription-plans/${CTX:unitPlanId}" is registered for cleanup
     When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:unitPlanId}         |
       | displayName | Refused ${CTX:unitPlanId} |
@@ -3414,6 +3418,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     # A plan limit with a count of -2 is refused and nothing is stored
     Given I generate a portal handle stored as "negativePlanId"
+    And the portal resource "/subscription-plans/${CTX:negativePlanId}" is registered for cleanup
     When the portal administrator sends a "POST" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:negativePlanId}         |
       | displayName | Refused ${CTX:negativePlanId} |
@@ -3428,6 +3433,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | displayName | Shared ${CTX:sharedPlanId}                                       |
       | limits      | [{"limitType":"REQUEST_COUNT","limitCount":100,"timeUnit":"DAY"}] |
     And I generate a portal handle stored as "deniedPlanId"
+    And the portal resource "/subscription-plans/${CTX:deniedPlanId}" is registered for cleanup
     When the consumer sends a "GET" request to "/subscription-plans/${CTX:sharedPlanId}" on the managed API Portal
     Then the cloud API response status code should be 200
     When the consumer sends a "POST" request to "/subscription-plans" on the managed API Portal with:
@@ -4741,13 +4747,32 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | id          | ${CTX:forgedLabelId} |
       | displayName | CSRF Label           |
     Then the cloud API response status code should be 201
-    # The consumer's own session writes are refused the same way
+    # The consumer's own session writes are refused the same way and store nothing
+    Given I generate a portal handle stored as "csrfAppId"
+    And the consumer's application "${CTX:csrfAppId}" is registered for cleanup
     When the consumer sends a "POST" request to "/applications" on the managed API Portal with no CSRF token with:
+      | id          | ${CTX:csrfAppId}     |
       | displayName | CSRF Application     |
       | description | Refused without CSRF |
     Then the cloud API response status code should be 403
     And the cloud API response should report:
       | message | CSRF token missing or invalid |
+    When the consumer sends a "GET" request to "/applications/${CTX:csrfAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer sends a "POST" request to "/applications" on the managed API Portal with an invalid CSRF token with:
+      | id          | ${CTX:csrfAppId}     |
+      | displayName | CSRF Application     |
+      | description | Refused without CSRF |
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | message | CSRF token missing or invalid |
+    When the consumer sends a "GET" request to "/applications/${CTX:csrfAppId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the consumer creates an application on the managed API Portal stored as "csrfAppId" with:
+      | id          | ${CTX:csrfAppId}     |
+      | displayName | CSRF Application     |
+      | description | Refused without CSRF |
+    Then the cloud API response status code should be 201
 
   # The cloud counterpart of on-premises APIP-033's page access, with the consumer for the developer
   # and the portal administrator for the administrator. A managed portal first tries a silent
