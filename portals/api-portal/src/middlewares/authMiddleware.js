@@ -527,8 +527,13 @@ async function authResolver(req, res, next) {
                         { provision: 'bearer', orgNames: orgContext.orgNameClaims(decoded) })
                     : await resolveMissingOrgClaim(req);
                 if (orgErr) return next(orgErr);
-            } else if (decoded.org_handle) {
-                const orgErr = await resolveScopedOrg(req, decoded.org_handle, 'bearer token org_handle');
+            } else {
+                // A locally issued token without org_handle is admitted to the configured
+                // organization, as an IDP token without a claim is above — never left with
+                // req.orgId unset, which would let tenant-scoped queries run unscoped.
+                const orgErr = decoded.org_handle
+                    ? await resolveScopedOrg(req, decoded.org_handle, 'bearer token org_handle')
+                    : await resolveMissingOrgClaim(req);
                 if (orgErr) return next(orgErr);
             }
             const rawSub = decoded[constants.USER_ID];
