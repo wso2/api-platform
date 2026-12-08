@@ -879,15 +879,6 @@ data:
     {{- end }}
 
     {{- with .Values.gateway.config.counters }}
-
-    [counters]
-    retention = {{ .retention | default "960h" | quote }}
-    idle_timeout = {{ .idle_timeout | default "10m" | quote }}
-    {{- with .sync }}
-
-    [counters.sync]
-    interval = {{ .interval | default "1s" | quote }}
-    {{- end }}
     {{- with .redis }}
 
     [counters.redis]
@@ -903,15 +894,6 @@ data:
     db = {{ .db | default 0 | int }}
     key_prefix = {{ .key_prefix | default "{apip}:" | quote }}
     tls = {{ .tls | default false }}
-    dial_timeout = {{ .dial_timeout | default "5s" | quote }}
-    changed_retention = {{ .changed_retention | default "1h" | quote }}
-    {{- with .retry_config }}
-
-    [counters.redis.retry_config]
-    initial_duration = {{ .initial_duration | default "1s" | quote }}
-    progression_factor = {{ .progression_factor | default 2 }}
-    max_duration = {{ .max_duration | default "30s" | quote }}
-    {{- end }}
     {{- end }}
     {{- end }}
 

@@ -26,7 +26,7 @@ Add a budget (a spend limit on LLM traffic) to the Gateway.
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -73,7 +73,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -156,7 +156,7 @@ Required roles: `admin`
   "count": 1,
   "budgets": [
     {
-      "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+      "apiVersion": "gateway.choreolabs.com/v1",
       "kind": "Budget",
       "metadata": {
         "name": "research-team-monthly"
@@ -216,9 +216,10 @@ Status Code **200**
 |»» metadata|[BudgetMetadata](schemas.md#schemabudgetmetadata)|true|none|none|
 |»»» name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |»»» labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
+|»»» annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
 |»»»» **additionalProperties**|string|false|none|none|
 |»» spec|[BudgetSpec](schemas.md#schemabudgetspec)|true|none|none|
+|»»» budgetKey|string|false|none|What the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-'. Without it, the budget's name. It cannot change afterwards, and no two budgets of the gateway may count under the same key.|
 |»»» status|string|false|none|An inactive budget is kept but matches no traffic.|
 |»»» limit|[BudgetLimit](schemas.md#schemabudgetlimit)|true|none|none|
 |»»»» amount|string|true|none|A positive amount with up to 2 decimal places, such as "100.00".|
@@ -238,11 +239,6 @@ Status Code **200**
 |»»»» expression|string|false|none|attribute only. CEL condition over the request.|
 |»»»» id|string|false|none|The project or agent name.|
 |»»»» project|string|false|none|agent only. The agent's project.|
-|»»» displayName|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|»»» description|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|»»» warnings|object|false|none|Accepted for compatibility with the control plane's Budget, which sends its warnings to notification channels; ignored by the gateway (not validated, stored or returned).|
-|»»»» thresholds|[integer]|false|none|none|
-|»»»» channels|[string]|false|none|none|
 |»» status|[BudgetStatus](schemas.md#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
 |»»» id|string|false|none|Unique identifier assigned by the server (equal to metadata.name)|
 |»»» createdAt|string(date-time)|false|none|Timestamp when the budget was first created (UTC)|
@@ -256,7 +252,7 @@ Status Code **200**
 
 |Property|Value|
 |---|---|
-|apiVersion|gateway.api-platform.choreolabs.com/v1|
+|apiVersion|gateway.choreolabs.com/v1|
 |kind|Budget|
 |status|active|
 |status|inactive|
@@ -318,7 +314,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -386,7 +382,7 @@ Update a budget. The artifact-id annotation, the budget key, spec.limit.period, 
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -434,7 +430,7 @@ Required roles: `admin`
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"

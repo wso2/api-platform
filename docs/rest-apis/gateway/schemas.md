@@ -3179,7 +3179,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -3219,7 +3219,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 |Property|Value|
 |---|---|
-|apiVersion|gateway.api-platform.choreolabs.com/v1|
+|apiVersion|gateway.choreolabs.com/v1|
 |kind|Budget|
 
 ## Budget
@@ -3231,7 +3231,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 ```json
 {
-  "apiVersion": "gateway.api-platform.choreolabs.com/v1",
+  "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
     "name": "research-team-monthly"
@@ -3282,7 +3282,7 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 
 |Property|Value|
 |---|---|
-|apiVersion|gateway.api-platform.choreolabs.com/v1|
+|apiVersion|gateway.choreolabs.com/v1|
 |kind|Budget|
 
 ## BudgetStatus
@@ -3439,7 +3439,7 @@ One usage's spend this period
 |---|---|---|---|---|
 |name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
 |labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
-|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. gateway.api-platform.choreolabs.com/budget-key sets what the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-', the budget's name without it. It cannot change afterwards, and no two budgets of the gateway may count under the same key. Other annotations are ignored.|
+|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
 |» **additionalProperties**|string|false|none|none|
 
 ## BudgetSpec
@@ -3451,6 +3451,7 @@ One usage's spend this period
 
 ```json
 {
+  "budgetKey": "research-team-2027",
   "status": "active",
   "limit": {
     "amount": "100.00",
@@ -3477,17 +3478,7 @@ One usage's spend this period
       "id": "string",
       "project": "string"
     }
-  ],
-  "displayName": "string",
-  "description": "string",
-  "warnings": {
-    "thresholds": [
-      0
-    ],
-    "channels": [
-      "string"
-    ]
-  }
+  ]
 }
 
 ```
@@ -3496,15 +3487,11 @@ One usage's spend this period
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
+|budgetKey|string|false|none|What the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-'. Without it, the budget's name. It cannot change afterwards, and no two budgets of the gateway may count under the same key.|
 |status|string|false|none|An inactive budget is kept but matches no traffic.|
 |limit|[BudgetLimit](#schemabudgetlimit)|true|none|none|
 |filters|[[BudgetFilter](#schemabudgetfilter)]|false|none|Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.|
 |exemptions|[[BudgetExemption](#schemabudgetexemption)]|false|none|Matching traffic is left out of this budget.|
-|displayName|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|description|string|false|none|Accepted for compatibility with the control plane's Budget; ignored by the gateway (not validated, stored or returned).|
-|warnings|object|false|none|Accepted for compatibility with the control plane's Budget, which sends its warnings to notification channels; ignored by the gateway (not validated, stored or returned).|
-|» thresholds|[integer]|false|none|none|
-|» channels|[string]|false|none|none|
 
 ##### Enumerated Values
 
