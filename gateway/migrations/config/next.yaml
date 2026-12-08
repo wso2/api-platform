@@ -42,6 +42,28 @@ spec:
             that breaks it is refused with UPSTREAM_URL_NOT_ALLOWED, and a stored
             artifact that breaks it after a config change is undeployed on restart.
 
+        - keys:
+            - key: policy_engine.llm_errors.enable_openai_format
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour. Left on, an error the gateway
+            produces on an LlmProvider or LlmProxy route is returned in the OpenAI error
+            envelope instead of the body the policy or router wrote.
+
+              [policy_engine.llm_errors]
+              enable_openai_format = false
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            New in this release and on by default. A client that parses a guardrail's
+            or another policy's own error body on an LLM route, or Envoy's plain-text
+            reply when the upstream is unreachable, receives
+            {"error":{"message","type","param","code"}} with the same status instead.
+            The provider's own error responses, successful responses and other API
+            kinds are unchanged, and so is a model endpoint that names its own
+            error_format.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
