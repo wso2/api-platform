@@ -372,3 +372,22 @@ func TestPublish_RefusesADeprecatedPlan(t *testing.T) {
 		t.Fatalf("want nothing sent to the API Portal, got %d plan calls", pub.calls)
 	}
 }
+
+// TestLoadActivePlans_Expired: an expired plan can't be selected anew; the live listing's or the draft's
+// may stay, as an inactive one may.
+func TestLoadActivePlans_Expired(t *testing.T) {
+	repo := publicationTestPlans()
+	past := time.Now().Add(-time.Minute)
+	repo.plans["old"] = &model.SubscriptionPlan{UUID: "uuid-old", Handle: "old", Name: "Old",
+		Status: model.SubscriptionPlanStatusActive, ExpiryTime: &past}
+	svc := newPublicationPlanService(repo, nil)
+
+	_, err := svc.loadActivePlans([]string{"gold", "old"}, "org", nil)
+	if !apperror.APIPublicationValidationFailed.Is(err) || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("want a validation error naming the expired plan, got %v", err)
+	}
+	kept := func() ([]string, error) { return []string{"old"}, nil }
+	if _, err := svc.loadActivePlans([]string{"gold", "old"}, "org", kept); err != nil {
+		t.Fatalf("an expired plan the listing keeps: %v", err)
+	}
+}

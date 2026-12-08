@@ -5628,7 +5628,7 @@ type PublicationDraftDetailsInput struct {
 		TechnicalOwnerEmail *openapi_types.Email `json:"technicalOwnerEmail,omitempty" yaml:"technicalOwnerEmail,omitempty"`
 	} `json:"owners,omitempty" yaml:"owners,omitempty"`
 
-	// SubscriptionPlanIds The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
+	// SubscriptionPlanIds The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
 	SubscriptionPlanIds *SubscriptionPlanIdList `json:"subscriptionPlanIds,omitempty" yaml:"subscriptionPlanIds,omitempty"`
 	Tags                *[]string               `json:"tags,omitempty" yaml:"tags,omitempty"`
 	Version             string                  `json:"version" yaml:"version"`
@@ -6334,7 +6334,7 @@ type SubscriptionPlanConditionWindow struct {
 // SubscriptionPlanConditionWindowTimeUnit A MONTH is a calendar month.
 type SubscriptionPlanConditionWindowTimeUnit string
 
-// SubscriptionPlanIdList The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
+// SubscriptionPlanIdList The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
 type SubscriptionPlanIdList = []string
 
 // SubscriptionPlanLimit defines model for SubscriptionPlanLimit.

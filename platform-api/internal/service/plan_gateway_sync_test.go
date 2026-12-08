@@ -225,3 +225,29 @@ func TestValidateSubscriptionPlanHandles_DeprecatedPlans(t *testing.T) {
 		t.Fatalf("keeping a deprecated plan already offered: %v", err)
 	}
 }
+
+// TestValidateSubscriptionPlanHandles_ExpiredPlans: an expired plan, like an inactive one, can't be attached
+// anew, but an artifact that already offers it can still be saved with it.
+func TestValidateSubscriptionPlanHandles_ExpiredPlans(t *testing.T) {
+	plans := newGWSyncPlans()
+	past := time.Now().Add(-time.Hour)
+	plans.plans["old"] = &model.SubscriptionPlan{UUID: "p-old", Handle: "old", Name: "Old", Status: model.SubscriptionPlanStatusActive,
+		ExpiryTime: &past}
+	future := time.Now().Add(24 * time.Hour)
+	plans.plans["soon"] = &model.SubscriptionPlan{UUID: "p-soon", Handle: "soon", Name: "Soon", Status: model.SubscriptionPlanStatusActive,
+		ExpiryTime: &future}
+
+	handles := []string{"gold", "old"}
+	err := validateSubscriptionPlanHandles(plans, &handles, "org-1", nil)
+	if !apperror.ValidationFailed.Is(err) || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("attaching an expired plan anew: err = %v, want a validation error naming the expiry", err)
+	}
+	handles = []string{"gold", "old"}
+	if err := validateSubscriptionPlanHandles(plans, &handles, "org-1", []string{"old"}); err != nil {
+		t.Fatalf("keeping an expired plan already offered: %v", err)
+	}
+	handles = []string{"soon"}
+	if err := validateSubscriptionPlanHandles(plans, &handles, "org-1", nil); err != nil {
+		t.Fatalf("a plan expiring later can be attached: %v", err)
+	}
+}

@@ -106,6 +106,12 @@ const (
 // but closed to changes, new attachments, publications and subscriptions.
 func (p *SubscriptionPlan) Deprecated() bool { return p.DeprecatedAt != nil }
 
+// Expired reports whether the plan's expiry time has passed at now. Like an inactive plan, an expired one
+// stays where it is already offered, but can't be attached or offered anew.
+func (p *SubscriptionPlan) Expired(now time.Time) bool {
+	return p.ExpiryTime != nil && !now.Before(*p.ExpiryTime)
+}
+
 // OriginOrDefault is the plan's origin, with a plan stored before origins read as made here.
 func (p *SubscriptionPlan) OriginOrDefault() string {
 	if p.Origin == "" {

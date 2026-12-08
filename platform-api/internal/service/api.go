@@ -971,10 +971,10 @@ func validateSubscriptionPlanRefs(planRepo repository.SubscriptionPlanRepository
 	return nil
 }
 
-// validateSubscriptionPlanHandles ensures each plan handle exists in the organization, is ACTIVE and
-// isn't deprecated. A handle in kept (a plan the artifact already offers) isn't checked again, so an
-// artifact that offers a plan since deactivated or deprecated can still be saved; it can only be
-// removed. It is shared by every artifact kind that carries subscriptionPlans.
+// validateSubscriptionPlanHandles ensures each plan handle exists in the organization, is ACTIVE,
+// hasn't expired and isn't deprecated. A handle in kept (a plan the artifact already offers) isn't
+// checked again, so an artifact that offers a plan since deactivated, expired or deprecated can still be
+// saved; it can only be removed. It is shared by every artifact kind that carries subscriptionPlans.
 func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanRepository, planHandles *[]string, orgUUID string, kept []string) error {
 	if planHandles == nil || len(*planHandles) == 0 {
 		return nil
@@ -1012,6 +1012,10 @@ func validateSubscriptionPlanHandles(planRepo repository.SubscriptionPlanReposit
 		}
 		if plan.Deprecated() {
 			return apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(plan.Name))
+		}
+		if plan.Expired(time.Now()) {
+			return apperror.ValidationFailed.New(fmt.Sprintf(
+				"Subscription plan %q has expired and can't be attached anew.", handle))
 		}
 	}
 	return nil

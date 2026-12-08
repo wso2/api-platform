@@ -433,7 +433,7 @@ func nonNil(s []string) []string {
 }
 
 // loadActivePlans loads the plans for handles, keyed by handle, rejecting any handle
-// absent from the organization's catalog and any plan that is not ACTIVE or is deprecated. A
+// absent from the organization's catalog and any plan that is not ACTIVE, has expired or is deprecated. A
 // handle in kept (a plan the live publication offers or, for a draft save of a published listing, the
 // draft selects) is
 // only required to exist: a selection keeps a plan since deactivated or deprecated until it is
@@ -455,10 +455,11 @@ func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, k
 		}
 		return slices.Contains(keptHandles, h), nil
 	}
-	var unknown, inactive, deprecated []string
+	now := time.Now()
+	var unknown, inactive, expired, deprecated []string
 	for _, h := range handles {
 		plan, ok := plans[h]
-		if ok && (plan.Deprecated() || plan.Status != model.SubscriptionPlanStatusActive) {
+		if ok && (plan.Deprecated() || plan.Status != model.SubscriptionPlanStatusActive || plan.Expired(now)) {
 			keep, err := isKept(h)
 			if err != nil {
 				return nil, err
@@ -474,6 +475,8 @@ func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, k
 			deprecated = append(deprecated, h)
 		case plan.Status != model.SubscriptionPlanStatusActive:
 			inactive = append(inactive, h)
+		case plan.Expired(now):
+			expired = append(expired, h)
 		}
 	}
 	if len(deprecated) > 0 {
@@ -487,6 +490,10 @@ func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, k
 	if len(inactive) > 0 {
 		return nil, apperror.APIPublicationValidationFailed.New(
 			"subscriptionPlanIds that are not active: " + strings.Join(inactive, ", "))
+	}
+	if len(expired) > 0 {
+		return nil, apperror.APIPublicationValidationFailed.New(
+			"subscriptionPlanIds that have expired and can't be offered anew: " + strings.Join(expired, ", "))
 	}
 	return plans, nil
 }
