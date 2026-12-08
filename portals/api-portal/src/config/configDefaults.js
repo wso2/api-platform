@@ -145,7 +145,8 @@ const DEFAULTS = {
     // each one.
     health: {
         // How often the checks run in the background; a probe is answered from the
-        // latest result, so this is how far a served result lags behind the checks.
+        // latest result, and one older than 2 x cacheTtl + the longest check timeout is
+        // reported as stalled.
         cacheTtl: '3s',
         // Peer addresses (IP or CIDR) allowed to call the endpoints. Empty, or "*"
         // alone, allows every client. A comma-separated string

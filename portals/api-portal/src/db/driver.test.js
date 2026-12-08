@@ -312,3 +312,36 @@ test('close() closes the adapter once, however often it is called', async () => 
     await db.close();
     assert.equal(closes, 1);
 });
+
+test('close() lets a health ping still running settle before closing the adapter', async () => {
+    const { db, adapter } = loadDriver();
+    let finishPing;
+    adapter.healthPing = () => new Promise((resolve) => { finishPing = resolve; });
+    const events = [];
+    adapter.close = async () => { events.push('close'); };
+
+    // The check gives up after 5 ms, but the ping's own query keeps running.
+    await assert.rejects(db.healthPing({ timeoutMs: 5 }), (err) => err.timedOut === true);
+    const closed = db.close();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, [], 'the pool must not close under a running ping');
+
+    events.push('ping settled');
+    finishPing();
+    await closed;
+    assert.deepEqual(events, ['ping settled', 'close']);
+});
+
+test('close() closes the adapter even when the running health ping fails', async () => {
+    const { db, adapter } = loadDriver();
+    let failPing;
+    adapter.healthPing = () => new Promise((_, reject) => { failPing = reject; });
+    let closes = 0;
+    adapter.close = async () => { closes += 1; };
+
+    await assert.rejects(db.healthPing({ timeoutMs: 5 }), (err) => err.timedOut === true);
+    const closed = db.close();
+    failPing(Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }));
+    await closed;
+    assert.equal(closes, 1);
+});

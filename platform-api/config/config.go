@@ -100,8 +100,9 @@ type Logging struct {
 
 // Health holds configuration for platform-api's own health evaluation.
 type Health struct {
-	// CacheTTL is the interval at which the health checks refresh in the background, and so
-	// the maximum age of the result served to a probe, which never waits on a check.
+	// CacheTTL is the interval at which the health checks refresh in the background. Probes
+	// are answered from the latest result and never wait on a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
 	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients lists the IP addresses and CIDR ranges allowed to call the health
 	// endpoints. Empty, or "*" as the only entry, allows every client.

@@ -409,7 +409,7 @@ format = "text"
 # port can see whether the database is up and since when.
 [controller.health]
 allowed_clients = '{{ env "APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS" "*" }}'
-# cache_ttl     = '{{ env "APIP_GW_CONTROLLER_HEALTH_CACHE_TTL" "3s" }}'    # how often the checks run in the background; probes get the latest result, at most this old
+# cache_ttl     = '{{ env "APIP_GW_CONTROLLER_HEALTH_CACHE_TTL" "3s" }}'    # how often the checks run in the background; probes get the latest result and never wait; a result older than 2 x cache_ttl + check_timeout answers 503
 
 # The database check decides from the outcomes of the controller's own database
 # operations, so it adds no database calls while traffic flows. When there are fewer than

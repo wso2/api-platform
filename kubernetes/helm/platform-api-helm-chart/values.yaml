@@ -77,7 +77,10 @@ config:
   # Health checks behind /health (liveness) and /ready (readiness). Health events go to
   # stdout: one line when a check starts failing and one when it recovers.
   health:
-    cacheTtl: 3s                 # how often health checks refresh in the background; max age of a served result
+    # How often the health checks run in the background. Probes are answered from the
+    # latest result and never wait on the database; a result older than
+    # 2 x cacheTtl + the database check_timeout is reported as stalled (503).
+    cacheTtl: 3s
     # Clients (IPs or CIDRs) allowed to call /health and /ready. The default, "*", allows
     # every client. To restrict access, list addresses or ranges; any other client then gets
     # 403. Keep the cluster's pod and node ranges in the list, or kubelet probes are refused

@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -306,10 +307,17 @@ func TestStopWaitsForTheRefresherToExit(t *testing.T) {
 		c.Stop()
 		close(stopped)
 	}()
+	// Stop has begun once it has cancelled the refresher; only then does releasing the
+	// check show that Stop waited for the run in progress.
+	select {
+	case <-c.bg.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop never cancelled the refresher")
+	}
 	select {
 	case <-stopped:
 		t.Fatal("Stop returned while a run was still in progress")
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 	close(release)
 	select {
@@ -329,18 +337,51 @@ func TestStartedRefresherStopsWithItsContext(t *testing.T) {
 	c.Register("database", passing)
 	ctx, cancel := context.WithCancel(context.Background())
 	require.NoError(t, c.Start(ctx, time.Millisecond))
+	t.Cleanup(c.Stop)
 	cancel()
 
-	done := make(chan struct{})
-	go func() {
-		c.Stop()
-		close(done)
-	}()
+	// Without calling Stop: the goroutine must end on its parent context alone.
 	select {
-	case <-done:
+	case <-c.bg.done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the refresher did not stop with its context")
 	}
+}
+
+// A Start given a context that has already ended runs no check at all.
+func TestStartWithEndedContextRunsNoCheck(t *testing.T) {
+	c := NewChecker(testOptions())
+	var runs atomic.Int32
+	c.Register("database", func(context.Context) error {
+		runs.Add(1)
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, c.Start(ctx, time.Millisecond))
+	t.Cleanup(c.Stop)
+
+	select {
+	case <-c.bg.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the refresher did not stop with its ended context")
+	}
+	assert.Zero(t, runs.Load(), "no check runs once the context has ended")
+}
+
+// Very long check timeouts must not overflow the stall limit and report a result that
+// was just published as stalled.
+func TestStallLimitDoesNotOverflow(t *testing.T) {
+	c := NewChecker(testOptions())
+	c.Register("database", passing, WithTimeout(time.Duration(math.MaxInt64)))
+	startChecker(t, c, 3*time.Second)
+
+	require.Eventually(t, func() bool { return c.Evaluate().Healthy }, 2*time.Second, time.Millisecond,
+		"a fresh result is served, not reported as stalled")
+	c.mu.Lock()
+	limit := c.stallAfterLocked()
+	c.mu.Unlock()
+	assert.Equal(t, time.Duration(math.MaxInt64), limit)
 }
 
 func TestStopOnACheckerNeverStartedDoesNothing(t *testing.T) {
@@ -366,9 +407,16 @@ func TestStartTwiceKeepsOneRefresher(t *testing.T) {
 		return nil
 	})
 	startChecker(t, c, time.Hour)
+	c.mu.Lock()
+	first := c.bg
+	c.mu.Unlock()
 	require.NoError(t, c.Start(context.Background(), time.Millisecond))
 
+	c.mu.Lock()
+	second := c.bg
+	c.mu.Unlock()
+	assert.Same(t, first, second, "the second Start keeps the running refresher")
+	assert.Equal(t, time.Hour, second.interval, "the second Start leaves the interval unchanged")
 	require.Eventually(t, func() bool { return c.Evaluate().Healthy }, 2*time.Second, time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	assert.Equal(t, int32(1), runs.Load(), "the second Start neither adds a goroutine nor changes the interval")
+	assert.Equal(t, int32(1), runs.Load(), "one run, from the one refresher")
 }
