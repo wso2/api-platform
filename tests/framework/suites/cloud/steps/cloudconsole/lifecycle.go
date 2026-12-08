@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -362,6 +364,31 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 	return s.sendRequestUntil(ctx, request, func(response *httpx.Response) bool {
 		return response.StatusCode == want
 	}, fmt.Sprintf("to return %d", want))
+}
+
+// sendCountedRequestUntilStatus is sendRequestUntilStatus for a request the gateway counts, such as
+// one under a rate limit: an answer lost in transit fails the step instead of repeating the request,
+// since the gateway may have counted it and the scenario's count would then be off.
+func (s *Steps) sendCountedRequestUntilStatus(ctx context.Context, request httpx.Request, want int) error {
+	if want < 100 || want > 599 {
+		return fmt.Errorf("sending %s request: invalid HTTP status %d", strings.ToUpper(request.Method), want)
+	}
+	request, err := s.prepareDataPlaneRequest(ctx, request)
+	if err != nil {
+		return err
+	}
+	return retry.Await(ctx, retry.Options{Timeout: propagationTimeout(s.topo)},
+		func(ctx context.Context) (*httpx.Response, error) {
+			response, sendErr := s.funnel.Send(ctx, request)
+			if sendErr != nil {
+				return nil, fmt.Errorf("the answer to a counted request was lost, so the gateway may have counted it: %w", sendErr)
+			}
+			return response, nil
+		},
+		func(response *httpx.Response) bool {
+			return response != nil && response.StatusCode == want
+		},
+		fmt.Sprintf("waiting for %s %s to return %d", request.Method, request.URL, want))
 }
 
 // sendRequestUntil sends a data-plane request until the gateway's answer satisfies done.

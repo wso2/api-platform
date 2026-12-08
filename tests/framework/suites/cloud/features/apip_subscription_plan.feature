@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud @PLAN
 Feature: APIP cloud subscription plans
@@ -44,9 +44,9 @@ Feature: APIP cloud subscription plans
     And the cloud API error code should be "SUBSCRIPTION_PLAN_EXISTS"
     When I list the scenario's synthetic subscription plans with a limit of 2
     Then the cloud API response status code should be 200
-    And the cloud API response should list 2 of 3 subscription plans
+    And the cloud API response should list 2 of 3 subscription plans, all of synthetic subscription plans "A, B, C"
     When I list the scenario's synthetic subscription plans with a limit of 100
-    Then the cloud API response should list 3 of 3 subscription plans
+    Then the cloud API response should list 3 of 3 subscription plans, all of synthetic subscription plans "A, B, C"
     And the listed synthetic subscription plan "A" should allow 10 requests per MINUTE
     And the listed synthetic subscription plan "B" should allow 100 requests per HOUR
     When I update the synthetic subscription plan "A" with:
