@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/cucumber/godog"
@@ -56,6 +57,9 @@ var kindPortalAdminNamed = cleanup.Kind{Name: "portal-admin-named", Order: 31}
 
 // registerPortalAdminSteps binds the steps the portal administrator takes on the portal's REST API.
 func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
+	sc.Step(`^I keep the managed API Portal's identity provider URL as "([^"]*)"$`, s.keepPortalIdentityProviderURL)
+	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named )"([^"]*)" across all pages$`,
+		s.assertPortalListing)
 	sc.Step(`^I sign in to the managed API Portal as the portal administrator$`, s.signInPortalAdmin)
 	sc.Step(`^the (portal administrator|consumer) sends a "(GET|POST|PUT|PATCH|DELETE)" request to "([^"]*)" on the managed API Portal$`,
 		s.portalActorSends)
@@ -139,7 +143,7 @@ func (s *Steps) portalAdminCall(ctx context.Context, method, path string, body a
 }
 
 // portalActorCall sends one request of the portal's REST API as the portal administrator or the
-// consumer and publishes the answer.
+// consumer and publishes the answer. A resource a DELETE removed is no longer cleanup's to delete.
 func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string, body any) (*httpx.Response, error) {
 	return s.portalActorCallCSRF(ctx, actor, method, path, body, csrfSession)
 }
@@ -158,6 +162,10 @@ func (s *Steps) portalActorCallCSRF(ctx context.Context, actor, method, path str
 	resp, err := browser.apiRequestCSRF(ctx, method, path, body, csrf)
 	if err != nil {
 		return nil, err
+	}
+	if method == http.MethodDelete && resp.Succeeded() {
+		resource, _, _ := strings.Cut(path, "?")
+		deregister(ctx, kindPortalAdminResource, strings.TrimRight(resource, "/"))
 	}
 	// An answer can carry a credential, a subscription token or an API key's value, so what is
 	// published has both redacted.
@@ -285,19 +293,13 @@ func (s *Steps) registerNamedPortalResources(ctx context.Context, collection, na
 // portalAdminNamedDeleter deletes every resource of a collection with the display name the resource
 // names, with the scenario's administrator browser, or one it signs in.
 func portalAdminNamedDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
-	byID := portalAdminResourceDeleter(signIn)
 	return func(ctx context.Context, resource cleanup.Resource) error {
 		collection, name, ok := strings.Cut(resource.ID, "?")
 		if !ok || collection == "" || name == "" {
 			return fmt.Errorf("named portal resources %q name no collection and display name", resource.ID)
 		}
-		browser, err := portalAdminBrowser(ctx)
-		if err != nil {
-			if browser, err = signIn(ctx); err != nil {
-				return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
-			}
-		}
-		items, found, err := listPages(ctx, browser.apiRequest, collection, nil)
+		session := &adminCleanupSession{signIn: signIn}
+		items, found, err := listPages(ctx, session.call, collection, nil)
 		if err != nil || !found {
 			return err
 		}
@@ -305,11 +307,108 @@ func portalAdminNamedDeleter(signIn func(ctx context.Context) (*portalBrowser, e
 		for _, item := range items {
 			id, _ := item["id"].(string)
 			if listed, _ := item["displayName"].(string); id != "" && listed == name {
-				failed = append(failed, byID(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor}))
+				failed = append(failed, session.delete(ctx, collection+"/"+url.PathEscape(id)))
 			}
 		}
 		return errors.Join(failed...)
 	}
+}
+
+// adminCleanupSession makes cleanup's calls as the portal administrator: with the scenario's
+// browser, or one it signs in when the scenario has none or the portal no longer takes its session.
+type adminCleanupSession struct {
+	signIn  func(ctx context.Context) (*portalBrowser, error)
+	browser *portalBrowser
+	fresh   bool // the browser was signed in by this session, so a refusal is not a stale session
+}
+
+func (a *adminCleanupSession) call(ctx context.Context, method, path string, body any) (*httpx.Response, error) {
+	if a.browser == nil {
+		if browser, err := portalAdminBrowser(ctx); err == nil {
+			a.browser = browser
+		} else if err := a.signInAgain(ctx); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := a.browser.apiRequest(ctx, method, path, body)
+	if err != nil || a.fresh || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
+		return resp, err
+	}
+	if err := a.signInAgain(ctx); err != nil {
+		return nil, err
+	}
+	return a.browser.apiRequest(ctx, method, path, body)
+}
+
+func (a *adminCleanupSession) signInAgain(ctx context.Context) error {
+	browser, err := a.signIn(ctx)
+	if err != nil {
+		return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
+	}
+	a.browser, a.fresh = browser, true
+	return nil
+}
+
+// delete removes one resource, "/<collection>/<escaped id>"; one already gone counts as removed.
+func (a *adminCleanupSession) delete(ctx context.Context, path string) error {
+	resp, err := a.call(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
+		return nil
+	default:
+		return answerError(resp)
+	}
+}
+
+// keepPortalIdentityProviderURL keeps the base URL of the identity provider the portal
+// administrator signed in through: the organisation's own, which publishes a discovery document.
+func (s *Steps) keepPortalIdentityProviderURL(ctx context.Context, key string) error {
+	browser, err := portalAdminBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	if browser.authorize == nil {
+		return errors.New("the portal administrator's sign-in passed no identity provider")
+	}
+	return tcontext.Set(ctx, strings.TrimSpace(key), strings.TrimRight(identityBase(browser.authorize).String(), "/"))
+}
+
+// assertPortalListing checks whether a collection of the portal's REST API, read page by page as
+// the actor, lists an item with the id, or with the display name when named, so items listed before
+// it on a shared portal never hide it.
+func (s *Steps) assertPortalListing(ctx context.Context, actor, collection, verdict, named, id string) error {
+	collection, id, err := expandPair(ctx, collection, id)
+	if err != nil {
+		return err
+	}
+	collection = "/" + strings.Trim(strings.TrimSpace(collection), "/")
+	if collection == "/" || strings.Contains(collection[1:], "/") {
+		return fmt.Errorf("a listing is of a collection such as /labels, got %q", collection)
+	}
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return err
+	}
+	items, found, err := listPages(ctx, browser.apiRequest, collection, nil)
+	if err != nil {
+		return fmt.Errorf("listing %s: %w", collection, err)
+	}
+	if !found {
+		return fmt.Errorf("listing %s: the portal answered 404", collection)
+	}
+	field := "id"
+	if named != "" {
+		field = "displayName"
+	}
+	listed := slices.ContainsFunc(items, func(item map[string]any) bool { return item[field] == id })
+	if listed != (verdict == "contain") {
+		return fmt.Errorf("the %s's listing of %s, %d items on every page, should %s an item with %s %q",
+			actor, collection, len(items), verdict, field, id)
+	}
+	return nil
 }
 
 // portalAdminBody reads a field-and-value table into a JSON object. A cell that spells JSON (an
@@ -371,29 +470,14 @@ func (s *Steps) portalAdminCreates(ctx context.Context, collection, key string, 
 }
 
 // portalAdminResourceDeleter deletes what the portal administrator created, with the scenario's
-// administrator browser, or one it signs in when the scenario has none. A resource already gone is
-// deleted.
+// administrator browser, or one it signs in when the scenario has none or its session has ended. A
+// resource already gone is deleted.
 func portalAdminResourceDeleter(signIn func(ctx context.Context) (*portalBrowser, error)) cleanup.Deleter {
 	return func(ctx context.Context, resource cleanup.Resource) error {
-		browser, err := portalAdminBrowser(ctx)
-		if err != nil {
-			if browser, err = signIn(ctx); err != nil {
-				return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
-			}
-		}
 		collection, id, ok := strings.Cut(strings.TrimPrefix(resource.ID, "/"), "/")
 		if !ok || collection == "" || id == "" {
 			return fmt.Errorf("portal resource %q names no collection and id", resource.ID)
 		}
-		resp, err := browser.apiRequest(ctx, http.MethodDelete, "/"+collection+"/"+url.PathEscape(id), nil)
-		if err != nil {
-			return err
-		}
-		switch resp.StatusCode {
-		case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
-			return nil
-		default:
-			return answerError(resp)
-		}
+		return (&adminCleanupSession{signIn: signIn}).delete(ctx, "/"+collection+"/"+url.PathEscape(id))
 	}
 }
