@@ -35,6 +35,9 @@ func (f *fixed) Total(Key) (float64, bool)  { return f.total, f.ok }
 
 func TestLocalServiceWhenNothingIsInstalled(t *testing.T) {
 	Install(nil)
+	previous := local
+	local = NewMemory()
+	defer func() { local = previous }()
 	key := Key{Namespace: "test", ID: "a", Window: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	other := Key{Namespace: "test", ID: "a", Window: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 
@@ -46,9 +49,6 @@ func TestLocalServiceWhenNothingIsInstalled(t *testing.T) {
 	}
 	if got, _ := Total(other); got != 0 {
 		t.Fatalf("a new window starts at zero, got %v", got)
-	}
-	if Shared() {
-		t.Fatal("the local service is not shared")
 	}
 }
 
@@ -66,7 +66,21 @@ func TestInstalledServiceIsUsed(t *testing.T) {
 	if got, ok := Total(key); got != 7 || ok {
 		t.Fatalf("Total = %v, %v; want the installed service's 7, false", got, ok)
 	}
-	if !Shared() {
-		t.Fatal("an installed service is shared")
+}
+
+func TestMemoryWindowIsAnInstant(t *testing.T) {
+	m := NewMemory()
+	utc := Key{Namespace: "test", ID: "c", Window: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	zoned := utc
+	zoned.Window = utc.Window.In(time.FixedZone("+01", 3600))
+
+	m.Add(utc, 1)
+	m.Describe(utc, map[string]string{"k": "v"})
+
+	if got, _ := m.Total(zoned); got != 1 {
+		t.Fatalf("the same instant in another zone is the same window, got %v", got)
+	}
+	if got := m.Labels(zoned)["k"]; got != "v" {
+		t.Fatalf("labels follow the window, got %q", got)
 	}
 }

@@ -90,11 +90,6 @@ func Install(svc Service) {
 	installed.Store(&serviceHolder{svc: svc})
 }
 
-// Shared reports whether the installed service shares totals beyond this process.
-func Shared() bool {
-	return installed.Load() != nil
-}
-
 func current() Service {
 	if h := installed.Load(); h != nil {
 		return h.svc
@@ -136,18 +131,24 @@ func NewMemory() *Memory {
 	return &Memory{totals: map[Key]float64{}, labels: map[Key]map[string]string{}}
 }
 
+// inUTC makes one instant one map key: a time.Time also compares its time zone.
+func inUTC(key Key) Key {
+	key.Window = key.Window.UTC()
+	return key
+}
+
 // Add adds delta to the counter.
 func (m *Memory) Add(key Key, delta float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.totals[key] += delta
+	m.totals[inUTC(key)] += delta
 }
 
 // Total returns the counter's total; it is always known.
 func (m *Memory) Total(key Key) (float64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.totals[key], true
+	return m.totals[inUTC(key)], true
 }
 
 // Describe records the counter's labels; there is no controller to report them to.
@@ -158,12 +159,12 @@ func (m *Memory) Describe(key Key, labels map[string]string) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.labels[key] = copied
+	m.labels[inUTC(key)] = copied
 }
 
 // Labels returns the counter's labels; useful in tests.
 func (m *Memory) Labels(key Key) map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.labels[key]
+	return m.labels[inUTC(key)]
 }
