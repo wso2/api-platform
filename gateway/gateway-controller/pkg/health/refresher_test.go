@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -288,48 +289,48 @@ func TestStartedStallGuard(t *testing.T) {
 
 // Stop waits for a run in progress and the goroutine to return; nothing runs afterwards.
 func TestStopWaitsForTheRefresherToExit(t *testing.T) {
-	c := NewChecker(testOptions())
-	var runs atomic.Int32
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	c.Register("database", func(context.Context) error {
-		if runs.Add(1) == 1 {
-			close(entered)
-			<-release
+	// In a synctest bubble, synctest.Wait returns only once every other goroutine is
+	// blocked, so the assertion that Stop has not returned cannot run before a broken Stop
+	// would have returned.
+	synctest.Test(t, func(t *testing.T) {
+		c := NewChecker(testOptions())
+		var runs atomic.Int32
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		c.Register("database", func(context.Context) error {
+			if runs.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return nil
+		}, WithTimeout(time.Minute))
+		require.NoError(t, c.Start(context.Background(), time.Millisecond))
+		<-entered
+
+		stopped := make(chan struct{})
+		go func() {
+			c.Stop()
+			close(stopped)
+		}()
+		synctest.Wait()
+		select {
+		case <-c.bg.ctx.Done():
+		default:
+			t.Fatal("Stop never cancelled the refresher")
 		}
-		return nil
-	}, WithTimeout(time.Minute))
-	require.NoError(t, c.Start(context.Background(), time.Millisecond))
-	<-entered
+		select {
+		case <-stopped:
+			t.Fatal("Stop returned while a run was still in progress")
+		default:
+		}
+		close(release)
+		<-stopped
 
-	stopped := make(chan struct{})
-	go func() {
-		c.Stop()
-		close(stopped)
-	}()
-	// Stop has begun once it has cancelled the refresher; only then does releasing the
-	// check show that Stop waited for the run in progress.
-	select {
-	case <-c.bg.ctx.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop never cancelled the refresher")
-	}
-	select {
-	case <-stopped:
-		t.Fatal("Stop returned while a run was still in progress")
-	default:
-	}
-	close(release)
-	select {
-	case <-stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop did not return after the run finished")
-	}
-
-	c.Invalidate()
-	time.Sleep(20 * time.Millisecond)
-	assert.Equal(t, int32(1), runs.Load(), "no run after Stop")
-	c.Stop() // a second Stop is a no-op
+		c.Invalidate()
+		synctest.Wait()
+		assert.Equal(t, int32(1), runs.Load(), "no run after Stop")
+		c.Stop() // a second Stop is a no-op
+	})
 }
 
 func TestStartedRefresherStopsWithItsContext(t *testing.T) {
