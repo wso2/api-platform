@@ -466,7 +466,7 @@ func (s *APIServer) redactConfigDump(response *adminapi.ConfigDumpResponse) ([]b
 	if err != nil {
 		return nil, err
 	}
-	return []byte(redact.Redact(string(jsonBytes), s.store.GetAllSensitiveValues())), nil
+	return []byte(redact.RedactJSON(string(jsonBytes), s.store.GetAllSensitiveValues())), nil
 }
 
 // BuildConfigDumpResponse builds the complete configuration dump response payload.

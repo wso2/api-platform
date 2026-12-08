@@ -19,6 +19,7 @@
 package redact
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -74,4 +75,49 @@ func TestRedact_NoMatch(t *testing.T) {
 	result := Redact(input, []string{"not-present"})
 
 	assert.Equal(t, input, result)
+}
+
+func TestRedactJSON_EscapedSecrets(t *testing.T) {
+	secrets := map[string]string{
+		"double quote": `sk-"quoted"-123`,
+		"backslash":    `sk-back\slash`,
+		"ampersand":    `sk-a&b`,
+		"angle":        `sk-<tag>`,
+		"mixed":        `p"a\s&s<w>d`,
+	}
+	for name, secret := range secrets {
+		t.Run(name, func(t *testing.T) {
+			out, err := json.Marshal(map[string]string{
+				"apiKey": secret,
+				"header": "Bearer " + secret,
+				"name":   "test",
+			})
+			assert.NoError(t, err)
+			escaped, err := json.Marshal(secret)
+			assert.NoError(t, err)
+			inner := string(escaped[1 : len(escaped)-1])
+			assert.Contains(t, string(out), inner, "precondition: secret is present in escaped form")
+
+			result := RedactJSON(string(out), []string{secret})
+
+			assert.NotContains(t, result, inner)
+			assert.NotContains(t, result, secret)
+			assert.Contains(t, result, RedactedPlaceholder)
+			assert.Contains(t, result, "test")
+
+			var decoded map[string]string
+			assert.NoError(t, json.Unmarshal([]byte(result), &decoded), "redacted output must stay valid JSON")
+			assert.Equal(t, RedactedPlaceholder, decoded["apiKey"])
+			assert.Equal(t, "Bearer "+RedactedPlaceholder, decoded["header"])
+		})
+	}
+}
+
+func TestRedactJSON_PlainSecretAndEmpty(t *testing.T) {
+	input := `{"apiKey": "sk-plain-123", "name": "test"}`
+	result := RedactJSON(input, []string{"", "sk-plain-123"})
+
+	assert.NotContains(t, result, "sk-plain-123")
+	assert.Contains(t, result, RedactedPlaceholder)
+	assert.Equal(t, input, RedactJSON(input, nil))
 }
