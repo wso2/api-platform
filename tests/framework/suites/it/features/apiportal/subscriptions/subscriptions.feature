@@ -182,7 +182,7 @@ Feature: Developers subscribe to APIs through the API Portal REST API
 
     # Another user can neither see nor change a developer's subscription
     Given a REST API is created in the API Portal and stored as "apiId"
-    Given a developer subscription for API "${CTX:apiId}" using plan "Gold" is created and stored as "subscriptionId"
+    Given a developer subscription for API "${CTX:apiId}" using plan "Gold" named "Mobile app" is created and stored as "subscriptionId"
     And I store the JSON response field "subscriptionToken" as "originalToken"
     When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "admin"
     Then the response status code should be 200
@@ -191,6 +191,9 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     Then the response status code should be 404
     When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "admin" with JSON values:
       | status | INACTIVE |
+    Then the response status code should be 404
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "admin" with JSON values:
+      | name | Taken over |
     Then the response status code should be 404
     When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/change-plan" as "admin" with JSON values:
       | planId | Silver |
@@ -203,6 +206,7 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "developer"
     Then the response status code should be 200
     And the JSON response field "subscriptionPlanName" should be "Gold"
+    And the JSON response field "name" should be "Mobile app"
     And the JSON response field "status" should be "ACTIVE"
     And the JSON response field "subscriptionToken" should be "${CTX:originalToken}"
 
@@ -222,7 +226,7 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     Then the response status code should be 200
     And the JSON response field "subscriptionToken" should not equal "${CTX:originalToken}"
 
-  @APIP-056 @type:negative @type:security
+  @APIP-056 @type:negative
   Scenario: A developer holds several named subscriptions to one API and plan, and renames them
     # Each subscription to the same API and plan has its own token and name
     Given a REST API is created in the API Portal and stored as "apiId"
@@ -296,11 +300,3 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     Then the JSON response field "name" should be "Mobile app (paused)"
     And the JSON response field "status" should be "INACTIVE"
     And the JSON response field "subscriptionToken" should be "${CTX:secondToken}"
-
-    # Another user cannot rename a developer's subscription
-    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:secondSubscriptionId}" as "admin" with JSON values:
-      | name | Taken over |
-    Then the response status code should be 404
-    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:secondSubscriptionId}" as "developer"
-    Then the response status code should be 200
-    And the JSON response field "name" should be "Mobile app (paused)"
