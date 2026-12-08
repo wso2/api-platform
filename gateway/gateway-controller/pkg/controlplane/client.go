@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -581,7 +581,9 @@ func (c *Client) Connect() error {
 			// Sync secrets before deployments so {{ secret "..." }} placeholders
 			// in API configs resolve correctly during the first render pass.
 			c.syncSecrets()
-			if c.config.DeploymentSyncEnabled && !c.IsOnPrem() {
+			// Pull deployments for every control plane, on-prem APIM included, so a controller
+			// that starts with an empty database gets back the APIs deployed to it.
+			if c.config.DeploymentSyncEnabled {
 				c.syncDeployments(gwID)
 			}
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
