@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -992,7 +992,7 @@ normalizeIdpAudience(config);
 
 // Every artifact type this portal knows how to serve. `artifacts.enabled_types`
 // is an allowlist drawn from this set.
-const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows'];
+const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows', 'agents'];
 
 /**
  * Validates artifacts.enabledTypes against KNOWN_ARTIFACT_TYPES and aborts on

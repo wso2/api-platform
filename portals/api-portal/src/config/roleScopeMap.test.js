@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -215,6 +215,20 @@ test('the shipped platform-api-system role grants exactly the seven publish + se
         'dp:webhook_subscriber:manage',
         'dp:meter:manage',
     ]);
+});
+
+test('the shipped roles grant the agent scopes the way they grant the MCP server ones', () => {
+    // Admins manage agents and subscribers browse them. The platform-api-system role
+    // holds no agent scopes.
+    const map = roleScopeMap.loadRoleScopeMap(SHIPPED_MAPPING_PATH, SPEC_PATH);
+    assert.ok(map.get('dp_admin').includes('dp:agent:manage'));
+    assert.ok(map.get('dp_admin').includes('dp:agent_content:manage'));
+    assert.ok(map.get('dp_subscriber').includes('dp:agent:read'));
+    assert.ok(map.get('dp_subscriber').includes('dp:agent_content:read'));
+    assert.ok(!map.get('dp_subscriber').some((scope) => scope.startsWith('dp:agent:') && scope !== 'dp:agent:read'));
+    assert.ok(!map.get('dp_subscriber').some((scope) => scope.startsWith('dp:agent_content:')
+        && scope !== 'dp:agent_content:read'));
+    assert.ok(!map.get('platform-api-system').some((scope) => scope.startsWith('dp:agent')));
 });
 
 test('the shipped admin role covers every resource the shipped subscriber role touches', () => {

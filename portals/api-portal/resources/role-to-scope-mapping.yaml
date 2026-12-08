@@ -84,6 +84,8 @@ roles:
       - dp:api_content:manage
       - dp:mcp_server:manage
       - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:api_workflow:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
@@ -122,6 +124,8 @@ roles:
       - dp:api_content:read
       - dp:mcp_server:read
       - dp:mcp_server_content:read
+      - dp:agent:read
+      - dp:agent_content:read
       - dp:api_workflow:read
       - dp:subscription_plan:read
       - dp:organization:read

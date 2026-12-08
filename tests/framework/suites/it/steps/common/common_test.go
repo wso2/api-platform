@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -422,6 +422,7 @@ func TestCanonicalResourceTemplates(t *testing.T) {
 	// apiVersion, kind, metadata and spec resource envelope.
 	gatewayKinds := map[string]string{
 		"agent.yaml":                   "Agent",
+		"api-portal-agent.yaml":        "Agent",
 		"api-portal-organization.yaml": "Organization",
 		"graphql-api.yaml":             "GraphQLApi",
 		"llm-provider-template.yaml":   "LlmProviderTemplate",
@@ -704,4 +705,17 @@ func TestCanonicalAgentProxyTemplateRendersTheContractPayload(t *testing.T) {
 	_, err = RenderResourceTemplate(context.Background(), "resources/templates/agent-proxy.yaml", template,
 		templateTable("displayName", "Agent"))
 	require.ErrorContains(t, err, "no value supplied")
+}
+
+func TestStoredJSONMarker(t *testing.T) {
+	require.Equal(t, StoredJSONMarkerKey("value"), StoredJSONMarkerKey("<value>"))
+	require.NotEqual(t, StoredJSONMarkerKey("value"), StoredJSONMarkerKey("other"))
+
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, StoredJSONMarkerKey("value"), "false"))
+	ForgetStoredJSON(ctx, "<value>")
+	_, found := tcontext.Get(ctx, StoredJSONMarkerKey("value"))
+	require.False(t, found)
+	ForgetStoredJSON(ctx, "never-stored")
+	ForgetStoredJSON(context.Background(), "value")
 }
