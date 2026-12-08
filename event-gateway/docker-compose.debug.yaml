@@ -45,7 +45,7 @@ services:
     # Delve manages the entrypoint; clear the base image command override if any
     command: []
     ports:
-      - "2345:2345"   # Delve remote debugger
+      - "127.0.0.1:2345:2345"   # Delve remote debugger
     # Allow Delve to use ptrace (required for process attach inside the container)
     security_opt:
       - seccomp:unconfined

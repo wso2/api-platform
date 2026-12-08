@@ -100,7 +100,7 @@ function start_netty_backend_local() {
         echo "Skipping remote backend start (BACKEND_IN_CLUSTER=${BACKEND_IN_CLUSTER:-0}, BACKEND_SSH=${BACKEND_SSH:-<empty>})"
         return 0
     fi
-    local ssh_opts=(-o StrictHostKeyChecking=no -o ConnectTimeout=10)
+    local ssh_opts=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
     [[ -f "${BACKEND_SSH_KEY}" ]] && ssh_opts+=(-i "${BACKEND_SSH_KEY}")
     if [[ "${BACKEND_IMPL:-jar}" == "compose" || "${BACKEND_IMPL:-jar}" == "docker" ]]; then
         echo "Ensuring container backend is up (impl=${BACKEND_IMPL:-jar}, port=${BACKEND_PORT}) — skip jar reconfigure"
@@ -162,7 +162,7 @@ function initialize() {
     local host
     for host in "${jmeter_ssh_hosts[@]}"; do
         echo "Copying JWT tokens to ${host}..."
-        scp -o StrictHostKeyChecking=no "${key_files[@]}" "${host}:${HOME}/"
+        scp -o StrictHostKeyChecking=accept-new "${key_files[@]}" "${host}:${HOME}/"
     done
 }
 export -f initialize

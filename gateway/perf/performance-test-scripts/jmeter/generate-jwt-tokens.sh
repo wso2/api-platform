@@ -40,7 +40,7 @@ _fetch_mock_tokens_remote() {
     local gw_user="${GATEWAY_SCP_USER:-${GATEWAY_SSH%%@*}}"
     gw_user="${gw_user:-ec2-user}"
     local gw_host="${GATEWAY_PRIVATE_IP:-${GATEWAY_HOST:?Set GATEWAY_HOST or GATEWAY_PRIVATE_IP}}"
-    local ssh_opts=(-o StrictHostKeyChecking=no -o ConnectTimeout=10)
+    local ssh_opts=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 
     if [[ -n "${GATEWAY_SSH_KEY:-}" ]]; then
         [[ -f "${GATEWAY_SSH_KEY}" ]] || {

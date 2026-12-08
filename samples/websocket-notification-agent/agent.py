@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import os
+import ssl
 import sys
 from urllib.parse import urlparse
 
@@ -50,6 +51,20 @@ if urlparse(LLM_URL).scheme != "https":
 if urlparse(MCP_URL).scheme != "https":
     print("[agent] MCP_URL must use https://, so tool calls and results are encrypted in transit.", file=sys.stderr)
     sys.exit(1)
+
+# The gateway's TLS certificate is always verified, so the API key only goes to
+# the real gateway. If it uses a self-signed or private-CA certificate (the
+# self-hosted AI gateway from the guide's Step 3 does by default), point
+# LLM_CA_CERT at a PEM file holding that certificate or its CA.
+LLM_CA_CERT = os.environ.get("LLM_CA_CERT")
+if LLM_CA_CERT:
+    try:
+        TLS_VERIFY = ssl.create_default_context(cafile=LLM_CA_CERT)
+    except (OSError, ssl.SSLError) as err:
+        print(f"[agent] Could not load LLM_CA_CERT ({LLM_CA_CERT}): {err}", file=sys.stderr)
+        sys.exit(1)
+else:
+    TLS_VERIFY = True
 
 
 async def handle_notification(notification, tools_session, gemini_tools, gemini):
@@ -101,19 +116,16 @@ async def handle_notification(notification, tools_session, gemini_tools, gemini)
 
 
 async def run_agent():
-    # verify=False: the self-hosted AI gateway from the guide's Step 3 provisions
-    # a self-signed TLS certificate by default, which Python rejects otherwise.
-    # If you've since put a CA-signed certificate on the gateway, drop this.
     http_options = genai_types.HttpOptions(
         base_url=LLM_URL,
         headers={"X-API-Key": LLM_API_KEY},
-        client_args={"verify": False},
+        client_args={"verify": TLS_VERIFY},
     )
     gemini = genai.Client(api_key="placeholder", http_options=http_options)
 
-    # The MCP proxy is on the same gateway, so it needs the same verify=False.
+    # The MCP proxy is on the same gateway, so it trusts the same certificate.
     # This client takes it directly; the timeouts match the MCP transport's own.
-    mcp_http_client = httpx2.AsyncClient(timeout=httpx2.Timeout(30, read=300), verify=False)
+    mcp_http_client = httpx2.AsyncClient(timeout=httpx2.Timeout(30, read=300), verify=TLS_VERIFY)
 
     async with mcp_http_client, streamable_http_client(MCP_URL, http_client=mcp_http_client) as (read, write):
         async with ClientSession(read, write) as tools_session:
