@@ -173,6 +173,15 @@ func suitePortal(items []map[string]any, pin string) (item map[string]any, found
 				return item, true, nil
 			}
 		}
+		for _, item := range items {
+			if item["id"] != pin {
+				continue
+			}
+			if strings.HasPrefix(pin, syntheticPortalPrefix) {
+				return nil, false, fmt.Errorf("%s names managed API Portal %q, which a scenario created", cloudAPIPortalPinEnv, pin)
+			}
+			return nil, false, fmt.Errorf("%s names managed API Portal %q, which is being deleted", cloudAPIPortalPinEnv, pin)
+		}
 		return nil, false, fmt.Errorf("%s names managed API Portal %q, which the organisation does not have", cloudAPIPortalPinEnv, pin)
 	}
 	switch len(candidates) {
