@@ -674,6 +674,12 @@ func (s *DeploymentService) UndeployDeployment(apiUUID, deploymentID, gatewayID,
 
 // DeleteDeployment permanently deletes an undeployed deployment artifact
 func (s *DeploymentService) DeleteDeployment(apiUUID, deploymentID, orgUUID, actor string) error {
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgUUID); err != nil {
+		return err
+	}
+
 	// Verify deployment exists and belongs to the API
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiUUID, orgUUID)
 	if err != nil {

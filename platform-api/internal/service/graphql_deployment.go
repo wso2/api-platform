@@ -566,6 +566,11 @@ func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deployme
 	if apiModel == nil {
 		return apperror.GraphQLAPINotFound.New()
 	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(apiModel.Origin); err != nil {
+		return err
+	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiModel.ID, orgUUID)
 	if err != nil {

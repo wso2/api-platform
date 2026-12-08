@@ -742,6 +742,11 @@ func (s *MCPDeploymentService) deleteMCPProxyDeployment(proxyUUID string, deploy
 	if mcpProxy == nil {
 		return apperror.MCPProxyNotFound.New()
 	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(mcpProxy.Origin); err != nil {
+		return err
+	}
 
 	// Verify deployment exists and belongs to the MCP proxy
 	deployment, err := s.deploymentRepo.GetWithState(deploymentId, proxyUUID, orgId)
