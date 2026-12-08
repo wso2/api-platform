@@ -2389,6 +2389,22 @@ func TestFindActiveGatewayWithoutAProjectDoesNotFilterByPipeline(t *testing.T) {
 	require.Equal(t, "prod-default", id)
 }
 
+func TestFindActiveGatewayKeepsToTheScenarioProjectsPipelineWhenNoProjectWasLookedUp(t *testing.T) {
+	steps, ctx := gatewayChoiceStub(t, []map[string]any{
+		listedGateway("other-team-default", "other-team", map[string]any{"isDefault": true}),
+		listedGateway("dev-gw", "development", nil),
+	}, nil)
+	local, ok := tcontext.LocalOf(ctx)
+	require.True(t, ok)
+	local.Set(keyProjectID, "")
+	local.Set(keyScenarioProject, "default")
+	require.NoError(t, steps.findActiveGateway(ctx))
+	id, err := tcontext.ResolveString(ctx, keyGatewayID)
+	require.NoError(t, err)
+	require.Equal(t, "dev-gw", id, "another environment's default gateway is not the scenario's to use")
+	require.Empty(t, optionalValue(ctx, keyProjectID), "the project is read, not recorded as looked up")
+}
+
 func TestFindActiveGatewayHonoursAPinnedGateway(t *testing.T) {
 	steps, ctx := gatewayChoiceStub(t, []map[string]any{
 		listedGateway("dev-first", "development", nil),
@@ -4173,6 +4189,18 @@ func TestScenarioGatewayRequestAnsweredWithAnErrorIsNoLongerRegistered(t *testin
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
 	require.Empty(t, registry.Pending(), "a refused request created nothing to clean up")
 	require.Empty(t, syntheticGatewayIDs(ctx))
+}
+
+func TestScenarioGatewayTheCloudAcceptedIsNotNumberedForLaterScenarios(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	steps, ctx, _, registry := cloudSteps(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": "development-sg-abcde234-1", "status": "PROVISIONING"})
+	})
+	require.NoError(t, steps.requestManagedGatewayWith(ctx, map[string]string{
+		"environment": "development", "displayName": "sg-abcde234-1", "handle": "sg-abcde234-1", "version": "latest"}))
+	require.Equal(t, []string{"development-sg-abcde234-1"}, pendingOf(registry, cleanup.KindGateway), "it is still cleaned up")
+	require.Empty(t, syntheticGatewayIDs(ctx), "a scenario's own gateway is not synthetic gateway 1")
+	require.Equal(t, "development-sg-abcde234-1", optionalValue(ctx, keyManagedGatewayID), "the scenario itself works with it")
 }
 
 func TestProbeHandleBudgetReadsTheLimitAndCreatesNothing(t *testing.T) {

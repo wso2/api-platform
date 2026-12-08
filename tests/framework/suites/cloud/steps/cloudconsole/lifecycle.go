@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -109,8 +111,15 @@ func (s *Steps) findGateway(ctx context.Context, extra ...gatewayFilter) error {
 		return fmt.Errorf("decoding APIP gateways: %w", err)
 	}
 	filters := append(gatewayFilters(strings.TrimSpace(os.Getenv(cloudGatewayPinEnv))), extra...)
-	if projectID, resolveErr := tcontext.ResolveString(ctx, keyProjectID); resolveErr == nil && strings.TrimSpace(projectID) != "" {
-		paths, err := s.pipelinePaths(ctx)
+	project := optionalValue(ctx, keyProjectID)
+	if project == "" {
+		// A scenario that never looks its project up still deploys within it, so its gateway stays
+		// in the project's pipeline. Otherwise an environment's default gateway would come first
+		// even when that environment belongs to someone else in the shared organisation.
+		project = optionalValue(ctx, keyScenarioProject)
+	}
+	if project != "" {
+		paths, err := s.projectPipelinePaths(ctx, project)
 		if err != nil {
 			return fmt.Errorf("reading the environments of the project's deployment pipeline: %w", err)
 		}
