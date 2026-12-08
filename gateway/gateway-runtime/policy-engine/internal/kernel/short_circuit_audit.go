@@ -317,9 +317,10 @@ func deniedByResponsePolicy(
 //     tuple, and only when no policy contributed any identity key — never mixed key by
 //     key with another source. The analytics system policy exports identity only in
 //     response phases, which never run after a request-phase ImmediateResponse.
-//  4. The shared metadata is stamped when no policy contributed it, and so are the
-//     subscription keys a valid subscription left in it (a plan's quota denial then
-//     still names the subscription).
+//  4. The shared metadata is stamped when no policy contributed it. Subscription
+//     keys are not taken from it: on a denial the analytics collector in the fault
+//     chain exports them, and a response the gateway answered itself is not
+//     attributed to a billing customer.
 func finishShortCircuitAnalytics(
 	execCtx *PolicyExecutionContext,
 	out map[string]any,
