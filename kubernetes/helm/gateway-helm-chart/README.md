@@ -238,8 +238,8 @@ var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. 
 `config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
 for the controller.
 
-All gateways of one organization must use the same Redis: the control plane keeps the highest total
-reported for a budget or a cost, not the sum of several.
+All gateways of one organization must use the same Redis: a budget's limit is enforced on the
+totals in Redis, so separate Redis servers would each allow the whole limit.
 
 ```bash
 helm install gateway . \
