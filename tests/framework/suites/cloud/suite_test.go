@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloud_test
@@ -173,6 +175,16 @@ func TestCloudSuite(t *testing.T) {
 		}
 		if err != nil {
 			t.Errorf("cloud run finalizer left resources in the organisation: %v", err)
+		}
+		// A run that was interrupted never reached its finalizer, so the gateways its scenarios
+		// requested stay in the organisation. Any later run removes them once they are old enough to
+		// be no running run's. A gateway it cannot remove is reported, and does not fail the run.
+		stale, err := finalizer.SweepStaleGateways(ctx, time.Now())
+		for _, resource := range stale {
+			t.Logf("cloud run gateway sweep removed a gateway an earlier run left: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run gateway sweep could not remove every stale gateway: %v", err)
 		}
 		// After the finalizer has unpublished the run's listings, the portal administrator removes
 		// what every run left on the shared portal. A leftover it cannot remove is reported, and
