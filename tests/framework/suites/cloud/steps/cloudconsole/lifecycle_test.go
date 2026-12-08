@@ -2650,6 +2650,45 @@ func TestRequestManagedGatewayOnceItsNameIsFreeDeletesTheSuffixedGatewayAndTries
 	require.Equal(t, []string{"dev-syn-gw-1"}, pending)
 }
 
+func TestRequestManagedGatewayOnceItsNameIsFreeWaitsOutAConflict(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	gatewayNameReleaseInterval = time.Millisecond
+	defer func() { gatewayNameReleaseInterval = 30 * time.Second }()
+	statuses := []int{http.StatusConflict, http.StatusConflict, http.StatusCreated}
+	requests := 0
+	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method, "a refused name leaves nothing to delete")
+		status := statuses[requests]
+		requests++
+		if status == http.StatusConflict {
+			writeJSON(w, status, map[string]string{"code": "conflict"})
+			return
+		}
+		writeJSON(w, status, map[string]string{"id": "dev-syn-gw-1"})
+	})
+	local.Set(keyManagedGatewayName, "syn-gw-1")
+
+	require.NoError(t, steps.requestManagedGatewayOnceItsNameIsFreeWith(ctx, map[string]string{"environment": "dev"}))
+	require.Equal(t, 3, requests, "each 409 is waited out and the request made again")
+	require.Equal(t, []string{"dev-syn-gw-1"}, pendingOf(registry, cleanup.KindGateway), "only the gateway created is cleaned up")
+}
+
+func TestRequestManagedGatewayOnceItsNameIsFreeStopsOnAnotherRefusal(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	gatewayNameReleaseInterval = time.Millisecond
+	defer func() { gatewayNameReleaseInterval = 30 * time.Second }()
+	requests := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request"})
+	})
+	local.Set(keyManagedGatewayName, "syn-gw-1")
+
+	require.ErrorContains(t, steps.requestManagedGatewayOnceItsNameIsFreeWith(ctx, map[string]string{"environment": "dev"}),
+		"was not accepted")
+	require.Equal(t, 1, requests, "only a held name is waited out")
+}
+
 func TestRequestManagedGatewayRegistersForCleanupAndKeepsOnlyWhatWasCreated(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	status := http.StatusCreated
