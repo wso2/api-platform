@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
@@ -77,6 +78,7 @@ func (s *Steps) registerPortalWebhookSteps(sc stepRegistrar) {
 	sc.Step(`^the webhook receiver should get no "([^"]*)" event containing "([^"]*)"$`, s.assertNoWebhookEvent)
 	sc.Step(`^the webhook receiver's deliveries are cleared$`, s.clearWebhookReceiver)
 	sc.Step(`^the webhook receiver's "([^"]*)" event containing "([^"]*)" should be signed with "([^"]*)"$`, s.assertWebhookSigned)
+	sc.Step(`^the portal webhook subscriber "([^"]*)" should get no "([^"]*)" delivery within (\d+) seconds$`, s.assertNoPortalDelivery)
 	sc.Step(`^the portal webhook subscriber "([^"]*)" should have a "([^"]*)" delivery for "([^"]*)" that is "([^"]*)"(?: with HTTP status (\d+))?$`,
 		s.awaitPortalDelivery)
 	sc.Step(`^I store the webhook secret hash of "([^"]*)" as "([^"]*)"$`, s.storeWebhookSecretHash)
@@ -98,8 +100,14 @@ func webhookReceiver(ctx context.Context) (base, partition string, err error) {
 	return base, partition, nil
 }
 
+// kindWebhookPartition resets a scenario's partition of the webhook mock, which otherwise keeps its
+// deliveries for good. It goes after the subscribers (kindPortalAdminResource), so no delivery
+// arrives once the partition is reset.
+var kindWebhookPartition = cleanup.Kind{Name: "webhook-partition", Order: 32}
+
 // useWebhookReceiver gives the scenario a partition of the webhook mock no other scenario
-// delivers to, and keeps the URL a subscriber delivers to it at.
+// delivers to, keeps the URL a subscriber delivers to it at, and registers the partition to be
+// reset when the scenario ends.
 func (s *Steps) useWebhookReceiver(ctx context.Context) error {
 	base, err := testbenchURL(webhookReceiverEnv, defaultWebhookReceiver)
 	if err != nil {
@@ -112,7 +120,34 @@ func (s *Steps) useWebhookReceiver(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := cleanup.Register(ctx, cleanup.Resource{Kind: kindWebhookPartition, ID: partition, Actor: resourceActor,
+		Description: "webhook mock partition " + partition}); err != nil {
+		return fmt.Errorf("registering webhook mock partition %q for cleanup: %w", partition, err)
+	}
 	return tcontext.Set(ctx, keyWebhookURL, base+"/"+url.PathEscape(partition)+"/webhook")
+}
+
+// resetWebhookPartition empties a partition of the webhook mock.
+func resetWebhookPartition(ctx context.Context, client *httpx.Client, base, partition string) error {
+	resp, err := client.Do(ctx, httpx.Request{Method: http.MethodPost, URL: base + "/" + url.PathEscape(partition) + "/test/reset"}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("resetting webhook mock partition %q: the mock answered %d", partition, resp.StatusCode)
+	}
+	return nil
+}
+
+// webhookPartitionDeleter resets a scenario's partition of the webhook mock.
+func webhookPartitionDeleter(client *httpx.Client) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		base, err := testbenchURL(webhookReceiverEnv, defaultWebhookReceiver)
+		if err != nil {
+			return err
+		}
+		return resetWebhookPartition(ctx, client, base, resource.ID)
+	}
 }
 
 // webhookDelivery is one delivery the webhook mock received.
@@ -238,14 +273,7 @@ func (s *Steps) clearWebhookReceiver(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := s.client.Do(ctx, httpx.Request{Method: http.MethodPost, URL: base + "/" + url.PathEscape(partition) + "/test/reset"}, 0, 0)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("clearing the webhook receiver: the mock answered %d", resp.StatusCode)
-	}
-	return nil
+	return resetWebhookPartition(ctx, s.client, base, partition)
 }
 
 // assertWebhookSigned waits for a delivery of the event type whose body holds the marker and is
@@ -395,6 +423,61 @@ func hasDelivery(resp *httpx.Response, ids map[string]bool, eventType, status, h
 		}
 	}
 	return false
+}
+
+// assertNoPortalDelivery watches a subscriber's deliveries, as the portal administrator, for the
+// given seconds, and fails as soon as one of the event type appears. A type ending in ".*" matches
+// every type with that prefix. A misrouted delivery can be recorded after a correctly routed one,
+// so a single read straight after the positive control proves nothing.
+func (s *Steps) assertNoPortalDelivery(ctx context.Context, subscriber, eventType string, seconds int) error {
+	subscriber, eventType, err := expandPair(ctx, subscriber, eventType)
+	if err != nil {
+		return err
+	}
+	if seconds < 1 {
+		return fmt.Errorf("a subscriber is watched for at least a second, got %d", seconds)
+	}
+	browser, err := portalAdminBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	matches := func(got string) bool { return got == eventType }
+	if prefix, family := strings.CutSuffix(eventType, "*"); family && strings.HasSuffix(prefix, ".") {
+		matches = func(got string) bool { return strings.HasPrefix(got, prefix) }
+	}
+	path := "/webhook-subscribers/" + url.PathEscape(subscriber) + "/deliveries"
+	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	for {
+		resp, err := browser.apiRequest(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("reading subscriber %q's deliveries: %w", subscriber, answerError(resp))
+		}
+		var page struct {
+			List []struct {
+				DeliveryID string `json:"deliveryId"`
+				EventType  string `json:"eventType"`
+			} `json:"list"`
+		}
+		if err := json.Unmarshal(resp.Body, &page); err != nil {
+			return fmt.Errorf("decoding subscriber %q's deliveries: %w", subscriber, err)
+		}
+		for _, delivery := range page.List {
+			if matches(delivery.EventType) {
+				return fmt.Errorf("subscriber %q was sent a %q delivery (%s), which it did not ask for", subscriber, delivery.EventType, delivery.DeliveryID)
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(webhookPollInterval):
+		}
+	}
 }
 
 // expandPair expands two step values.

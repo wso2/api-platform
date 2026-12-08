@@ -1131,7 +1131,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "GET" request to "/webhook-subscribers" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response body should not contain "${CTX:secretValue}"
-    And the portal administrator's "/webhook-subscribers" listing should contain "${CTX:subscriberId}" across all pages
+    And the portal administrator's "/webhook-subscribers" listing item "${CTX:subscriberId}" should not report "secret" nor contain "${CTX:secretValue}" across all pages
     # An update that sends no secret keeps the stored one
     When the portal administrator sends a "PUT" request to "/webhook-subscribers/${CTX:subscriberId}" on the managed API Portal with:
       | displayName | Credential Subscriber                   |
@@ -1347,9 +1347,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | events      | ["application.*"] |
     When the consumer creates a synthetic application on the managed API Portal
     Then the portal webhook subscriber "${CTX:appControlSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
-    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:keySubscriberId}/deliveries" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response body should not contain "application."
+    And the portal webhook subscriber "${CTX:keySubscriberId}" should get no "application.*" delivery within 15 seconds
     # A subscriber with an exact event name receives only that event
     And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "exactSubscriberId" with:
       | displayName | Webhook subscriber     |
@@ -1366,9 +1364,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | description | Renamed                     |
     And the webhook receiver should get an "application.updated" event containing "${CTX:cloudPortalApplicationID}"
     Then the portal webhook subscriber "${CTX:allAppsSubscriberId}" should have a "application.updated" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
-    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:exactSubscriberId}/deliveries" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response body should not contain "application.updated"
+    And the portal webhook subscriber "${CTX:exactSubscriberId}" should get no "application.updated" delivery within 15 seconds
     # An API key's life is delivered, without the key, to a subscriber that has no secret
     And the portal administrator creates a resource at "/webhook-subscribers" on the managed API Portal stored as "keyLifeSubscriberId" with:
       | displayName | Webhook subscriber     |
@@ -1756,9 +1752,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the consumer sends a "POST" request to "/key-managers/discovery" on the managed API Portal with:
       | url | ${CTX:cloudOAuth2MockURL}/.well-known/openid-configuration |
     Then the cloud API response status code should be 403
-    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response's "list" item with "id" "${CTX:metadataKmId}" should report:
+    And the consumer's "/key-managers/metadata" listing item "${CTX:metadataKmId}" should report across all pages:
       | type        | provision          |
       | keyCreation | provide            |
       | displayName | Import Key Manager |
@@ -1800,15 +1794,11 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | consumerSecret | test-secret |
     Then the cloud API response status code should be 200
     And the cloud API response body should contain "mock-token"
-    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    And the consumer's "/key-managers/metadata" listing should contain "${CTX:switchKmId}" across all pages
     When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
       | enabled | false |
     Then the cloud API response status code should be 200
-    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response's "list" should not hold an item with "id" "${CTX:switchKmId}"
+    And the consumer's "/key-managers/metadata" listing should not contain "${CTX:switchKmId}" across all pages
     When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
       | consumerSecret | test-secret |
     Then the cloud API response status code should be 409
@@ -1817,9 +1807,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the portal administrator sends a "PUT" request to "/key-managers/${CTX:switchKmId}" on the managed API Portal with:
       | enabled | true |
     Then the cloud API response status code should be 200
-    When the consumer sends a "GET" request to "/key-managers/metadata" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response's "list" should hold an item with "id" "${CTX:switchKmId}"
+    And the consumer's "/key-managers/metadata" listing should contain "${CTX:switchKmId}" across all pages
     When the consumer sends a "POST" request to "/oauth2-keys/${CTX:switchKeyId}/generate-token" on the managed API Portal with:
       | consumerSecret | test-secret |
     Then the cloud API response status code should be 200

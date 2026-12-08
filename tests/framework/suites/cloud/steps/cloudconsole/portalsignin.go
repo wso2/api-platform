@@ -65,6 +65,9 @@ const (
 	// password stays in runner state and is never logged or published.
 	keyPortalConsumer         = "cloudPortalConsumer"
 	keyPortalConsumerPassword = "cloudPortalConsumerPassword"
+	// keyPortalConsumerConfirmed is set once the runner's consumer is known to exist: its sign-up
+	// or a later sign-in with its credentials succeeded.
+	keyPortalConsumerConfirmed = "cloudPortalConsumerConfirmed"
 )
 
 // portalBrowser stands in for one visitor's browser on a managed API Portal. It keeps the cookies
@@ -578,6 +581,15 @@ func (s *Steps) signUpConsumer(ctx context.Context) error {
 	if err := requireSignInAccepted(ctx); err != nil {
 		return err
 	}
+	return confirmConsumer(ctx, username)
+}
+
+// confirmConsumer records that the runner's consumer exists, and registers the runner's sweep of
+// the consumer's portal items.
+func confirmConsumer(ctx context.Context, username string) error {
+	if err := tcontext.Set(ctx, keyPortalConsumerConfirmed, "true"); err != nil {
+		return err
+	}
 	if err := cleanup.RegisterRunner(ctx, cleanup.Resource{
 		Kind: kindConsumerLeftovers, ID: username, Actor: consumerActor, Description: "the portal items of consumer " + username,
 	}); err != nil {
@@ -589,11 +601,25 @@ func (s *Steps) signUpConsumer(ctx context.Context) error {
 // signInRunnerConsumer signs the runner's consumer in, signing one up first when the runner has
 // none yet, so a scenario selected without the sign-up scenario still has its consumer. Cleanup
 // signs in with signInConsumer instead, so it never creates a user.
+//
+// A sign-up that did not finish leaves its credentials unconfirmed: the identity provider may have
+// refused it, or created the account and lost the answer. Those credentials are tried once, and a
+// refused sign-in signs a new consumer up instead of failing every later scenario.
 func (s *Steps) signInRunnerConsumer(ctx context.Context) error {
 	if _, _, err := consumerCredentials(ctx); err != nil {
 		return s.signUpConsumer(ctx)
 	}
-	return s.signInConsumer(ctx)
+	if optionalValue(ctx, keyPortalConsumerConfirmed) != "" {
+		return s.signInConsumer(ctx)
+	}
+	if err := s.signInConsumer(ctx); err != nil {
+		return s.signUpConsumer(ctx)
+	}
+	username, _, err := consumerCredentials(ctx)
+	if err != nil {
+		return err
+	}
+	return confirmConsumer(ctx, username)
 }
 
 // signInConsumer signs the runner's consumer in with its username and password.
