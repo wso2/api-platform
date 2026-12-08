@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud Managed API Portal and Consumer Sign-in (PORTAL).
 #
@@ -174,7 +174,7 @@ scenarios:
     layer: cloud-owned
     cloud:
       status: known-issue
-      issue: "apim-saas: rotating the shared key always fails. portal_secret.go PATCHes the key hash with Content-Type application/json, but secret-manager-api requires application/merge-patch+json and answers 415, so the rotation cannot be undone and the portal reads failed (observed 2026-11-13). No tracker link yet."
+      issue: "apim-saas: rotating the shared key always fails. portal_secret.go PATCHes the key hash with Content-Type application/json, but secret-manager-api requires application/merge-patch+json and answers 415, so the rotation cannot be undone and the portal reads failed (observed 2026-11-13). Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3749."
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "After the shared key is rotated the control plane still publishes to the portal"
@@ -347,7 +347,7 @@ scenarios:
     layer: cloud-owned
     cloud:
       status: known-issue
-      issue: "apim-saas: PUT and rotate-key on a portal that does not exist answer 500 internal_error instead of 404 not_found; Service.Update and Service.RotateSharedKey return the records client's 404 as is instead of mapping it to NotFoundError as Get and Delete do, so the handler's mapErr falls through to 500 (observed 2026-11-13). No tracker link yet."
+      issue: "apim-saas: PUT and rotate-key on a portal that does not exist answer 500 internal_error instead of 404 not_found; Service.Update and Service.RotateSharedKey return the records client's 404 as is instead of mapping it to NotFoundError as Get and Delete do, so the handler's mapErr falls through to 500 (observed 2026-11-13). Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3750."
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Changing a portal that does not exist returns not found"
@@ -403,8 +403,7 @@ scenarios:
     priority: P1
     layer: cloud-owned
     cloud:
-      status: known-issue
-      issue: "wso2cloud-deployment: the dev apip-platform-api component allowlist (controlplane/common/domains/developers/namespaces/wso2cloud/projects/apip/components/apip-platform-api/component.yaml on upstream/main) has no POST /api/v0.9/managed-api-portals/{apiPortalId}/rotate-key route, so the gateway answers 404 {\"error\":\"Not Found\"} instead of 401 (observed on dev 2026-11-17). The local fork's allowlist has the route. No tracker link yet."
+      status: automated
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The rotate-key route refuses a request <credential>"
