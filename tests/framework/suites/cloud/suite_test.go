@@ -145,10 +145,58 @@ func TestCloudSuite(t *testing.T) {
 		t.Fatalf("building source images: %v", err)
 	}
 
+	finalizer := cloudsteps.NewFinalizer()
+	// The starter makes sure the organisation holds the projects the runners work in first (creating
+	// one it lacks), and checks the rest of what the organisation holds when a scenario first needs
+	// it, so a run of apip-basic alone checks the gateway (reading its project's pipeline binding to
+	// do so) and never looks at the organisation's portals or other environments.
+	starter, err := cloudsteps.NewStarter()
+	if err != nil {
+		t.Fatalf("creating the cloud run starter: %v", err)
+	}
+	// Cleanup runs after every runner has finished, also when a scenario failed or a runner
+	// panicked. The starter says which scenarios the organisation could not support and fails the
+	// run for what it tried to prepare and could not; the finalizer removes what the per-scenario
+	// cleanup left in the shared organisation.
+	t.Cleanup(func() {
+		for _, line := range starter.Report() {
+			t.Logf("cloud run starter: %s", line)
+		}
+		if err := starter.Failures(); err != nil {
+			t.Errorf("cloud run starter could not prepare the organisation: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		removed, err := finalizer.Finalize(ctx)
+		for _, resource := range removed {
+			t.Logf("cloud run finalizer removed a leftover: %s", resource)
+		}
+		if err != nil {
+			t.Errorf("cloud run finalizer left resources in the organisation: %v", err)
+		}
+		// After the finalizer has unpublished the run's listings, the portal administrator removes
+		// what every run left on the shared portal. A leftover it cannot remove is reported, and
+		// does not fail the run.
+		swept, err := starter.SweepPortal(ctx, finalizer.Owns)
+		for _, resource := range swept {
+			t.Logf("cloud run portal sweep removed a leftover: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run portal sweep could not remove every leftover: %v", err)
+		}
+	})
+
 	frameworkruntime.Run(t, narrowed, frameworkruntime.Deps{
 		RepoRoot:    root,
 		FeatureRoot: dir,
 		Steps: func(topo *frameworkruntime.Topology) (frameworkruntime.StepRegistrar, error) {
+			// The organisation must hold what the scenarios rely on, such as a gateway, before
+			// any runner starts; the first runner prepares it and the others share the result.
+			prepare, cancelPrepare := context.WithTimeout(context.Background(), 20*time.Minute)
+			defer cancelPrepare()
+			if err := starter.Start(prepare, topo); err != nil {
+				return nil, fmt.Errorf("preparing the cloud organisation: %w", err)
+			}
 			timeout := topo.PropagationTimeout
 			if timeout <= 0 {
 				timeout = retry.PropagationCeiling
@@ -160,7 +208,8 @@ func TestCloudSuite(t *testing.T) {
 			})
 			funnel := httpx.NewFunnel(client, 3, 2*time.Second)
 			return func(sc *godog.ScenarioContext) {
-				cloudsteps.Register(sc, topo, funnel)
+				finalizer.Register(sc, topo, funnel)
+				starter.Register(sc)
 			}, nil
 		},
 		CleanupDeleters: func(reg *cleanup.Registry, topo *frameworkruntime.Topology) {

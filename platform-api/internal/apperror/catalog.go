@@ -62,6 +62,18 @@ var (
 	ServiceUnavailable  = def(CodeCommonServiceUnavailable, http.StatusServiceUnavailable, "The service is temporarily unavailable.")
 	TooManyRequests     = def(CodeCommonTooManyRequests, http.StatusTooManyRequests, "%s")
 	PayloadTooLarge     = def(CodeCommonPayloadTooLarge, http.StatusRequestEntityTooLarge, "%s")
+	// UnsupportedMediaType is the 415 a body-bearing operation returns when the
+	// request declares a media type it does not accept. It is distinct from
+	// NotAcceptable (406), which is about the media type the client asked to
+	// *receive*.
+	UnsupportedMediaType = def(CodeCommonUnsupportedMediaType, http.StatusUnsupportedMediaType,
+		"This operation accepts application/json only.")
+	// DestinationNotAllowed is the 400 for a tenant- or user-supplied URL that
+	// server.network_security.access_control refuses. Every operation that takes
+	// such a URL already declares 400. It never says which rule refused the URL or
+	// what the host resolved to; that goes to the log only.
+	DestinationNotAllowed = def(CodeCommonDestinationNotAllowed, http.StatusBadRequest,
+		"The URL's destination is not permitted.")
 )
 
 // REST API entries.
@@ -73,6 +85,25 @@ var (
 	RESTAPIDeploymentValidationFailed = def(CodeRESTAPIDeploymentValidationFailed, http.StatusBadRequest, "%s")
 	RESTAPIAPIKeyNotFound             = def(CodeRESTAPIAPIKeyNotFound, http.StatusNotFound, "The specified API key could not be found.")
 	RESTAPIAPIKeyForbidden            = def(CodeRESTAPIAPIKeyForbidden, http.StatusForbidden, "You do not have permission to access this API key.")
+
+	// Invoking a REST API through a gateway. The messages never name the
+	// resolved address or which check refused a request; that goes to the log.
+	RESTAPIInvokeGatewayNotDeployed = def(CodeRESTAPIInvokeGatewayNotDeployed, http.StatusNotFound,
+		"This REST API is not deployed to the selected gateway.")
+	RESTAPIInvokeGatewayNoEndpoint = def(CodeRESTAPIInvokeGatewayNoEndpoint, http.StatusUnprocessableEntity,
+		"The selected gateway has no endpoint configured.")
+	RESTAPIInvokeGatewayUnsupportedScheme = def(CodeRESTAPIInvokeGatewayUnsupportedScheme, http.StatusUnprocessableEntity,
+		"The selected gateway's endpoint is not an http or https address.")
+	RESTAPIInvokeTargetNotAllowed = def(CodeRESTAPIInvokeTargetNotAllowed, http.StatusForbidden,
+		"This gateway cannot be reached from the control plane.")
+	RESTAPIInvokeRequestInvalid = def(CodeRESTAPIInvokeRequestInvalid, http.StatusBadRequest,
+		"This request cannot be sent as written.")
+	RESTAPIInvokeBusy = def(CodeRESTAPIInvokeBusy, http.StatusServiceUnavailable,
+		"Too many test requests are in flight; try again shortly.")
+	RESTAPIInvokeUpstreamTimeout = def(CodeRESTAPIInvokeUpstreamTimeout, http.StatusGatewayTimeout,
+		"The gateway did not respond in time.")
+	RESTAPIInvokeUpstreamUnreachable = def(CodeRESTAPIInvokeUpstreamUnreachable, http.StatusBadGateway,
+		"The gateway could not be reached.")
 )
 
 // LLM provider / proxy entries.
@@ -132,6 +163,14 @@ var (
 	DeploymentGatewayMismatch = def(CodeDeploymentGatewayMismatch, http.StatusBadRequest, "Deployment is bound to a different gateway.")
 	DeploymentActive          = def(CodeDeploymentActive, http.StatusConflict, "Cannot delete an active deployment - undeploy it first.")
 	DeploymentInvalidStatus   = def(CodeDeploymentInvalidStatus, http.StatusBadRequest, "The specified deployment status filter is invalid.")
+	// Args: the control-plane kind name, what the gateway would need (gwversion.Requirement).
+	DeploymentKindUnsupportedByGateway = def(CodeDeploymentKindUnsupportedByGateway, http.StatusBadRequest,
+		"This gateway does not support %s artifacts; %s.")
+	// Raised by the gateway-facing fetch of a deployment whose {{ secret }}
+	// placeholder platform-api had to inline and could not (missing, deprecated
+	// or undecryptable secret). The message names no handle.
+	DeploymentSecretResolutionFailed = def(CodeDeploymentSecretResolutionFailed, http.StatusUnprocessableEntity,
+		"A secret referenced by this deployment could not be resolved for the gateway.")
 )
 
 // MCP proxy entries. MCPProxyUpstreamUnauthorized covers an upstream MCP
@@ -145,6 +184,29 @@ var (
 	MCPProxyDeploymentValidationFailed = def(CodeMCPProxyDeploymentValidationFailed, http.StatusBadRequest, "%s")
 	MCPProxyUpstreamUnauthorized       = def(CodeMCPProxyUpstreamUnauthorized, http.StatusBadRequest,
 		"The MCP server rejected the supplied credentials.")
+)
+
+// Agent proxy entries.
+var (
+	AgentProxyNotFound = def(CodeAgentProxyNotFound, http.StatusNotFound, "The specified Agent proxy could not be found.")
+	AgentProxyExists   = def(CodeAgentProxyExists, http.StatusConflict, "An Agent proxy with this ID already exists.")
+	// AgentProxyUpstreamUnreachable is deliberately a 503 rather than a 500 or a
+	// 404: the Agent proxy exists and the control plane is healthy — it simply
+	// could not reach the upstream to read its Agent Card. Collapsing it into
+	// 500 would leave a client unable to tell a down agent from a broken control
+	// plane, which is exactly the distinction the card-unavailable display state
+	// is built on. The call site supplies a sterile reason sentence; the upstream
+	// URL, its credentials and its raw body never appear in it.
+	AgentProxyUpstreamUnreachable = def(CodeAgentProxyUpstreamUnreachable, http.StatusServiceUnavailable, "%s")
+	// AgentProxyDeploymentValidationFailed is a malformed deployment request
+	// (base, buildId, gatewayId). The call site supplies the sentence.
+	AgentProxyDeploymentValidationFailed = def(CodeAgentProxyDeploymentValidationFailed, http.StatusBadRequest, "%s")
+	// AgentProxyDeploymentNotUndeployed refuses to delete a deployment record
+	// that is not UNDEPLOYED. An active one gets DeploymentActive instead, whose
+	// "undeploy it first" is the actionable answer; this entry covers the states
+	// where undeploying is not the fix (in progress, failed, superseded).
+	AgentProxyDeploymentNotUndeployed = def(CodeAgentProxyDeploymentNotUndeployed, http.StatusConflict,
+		"Only an undeployed deployment can be deleted.")
 )
 
 // Organization / project / application entries.
@@ -189,6 +251,23 @@ var (
 	SecretInUse    = def(CodeSecretInUse, http.StatusConflict, "The secret is in use and cannot be deleted.")
 )
 
+// Webhook secret entries.
+var (
+	WebhookSecretNotFound     = def(CodeWebhookSecretNotFound, http.StatusNotFound, "The specified webhook secret could not be found.")
+	WebhookSecretExists       = def(CodeWebhookSecretExists, http.StatusConflict, "A webhook secret with this id already exists.")
+	WebhookSecretVersionLimit = def(CodeWebhookSecretVersionLimit, http.StatusConflict, "The maximum number of secret versions is reached. Delete a version before rotating.")
+	WebhookSecretLastVersion  = def(CodeWebhookSecretLastVersion, http.StatusConflict, "The last remaining secret version cannot be deleted. Delete the webhook secret instead.")
+)
+
+// Service account entries.
+var (
+	ServiceAccountNotFound = def(CodeServiceAccountNotFound, http.StatusNotFound, "The specified service account could not be found.")
+	ServiceAccountExists   = def(CodeServiceAccountExists, http.StatusConflict, "A service account with this ID already exists.")
+	// Same body for a missing scope and an ungranted one, so it does not list the account's grants.
+	ServiceAccountInvalidScope = def(CodeServiceAccountInvalidScope, http.StatusBadRequest,
+		"The requested scope is missing, or is not granted to this service account.")
+)
+
 // Artifact entries — generic artifact-reference flows and the
 // data-plane-origin guard. The guard produces client-appropriate messages at
 // the call site, so these are passthrough templates.
@@ -214,6 +293,39 @@ var (
 	WebBrokerAPIExists   = def(CodeWebBrokerAPIExists, http.StatusConflict, "A WebBroker API with this ID already exists.")
 )
 
+// GraphQL API entries (GraphQL is a core artifact kind, not a plugin).
+// GraphQLAPISchemaResolveFailed is the generic 422 for both "introspection
+// against upstream.main.url failed" and
+// "the supplied SDL could not be parsed" — the message never echoes the resolved
+// IP, the parser's internal error text, or which specific reason applied
+// (error-handling.md / ssrf-prevention.md).
+var (
+	GraphQLAPINotFound = def(CodeGraphQLAPINotFound, http.StatusNotFound, "The specified GraphQL API could not be found.")
+	// GraphQLAPIExists covers two distinct conflicts (handle, name+version) —
+	// the call site supplies which one, as for RESTAPIExists.
+	GraphQLAPIExists                     = def(CodeGraphQLAPIExists, http.StatusConflict, "%s")
+	GraphQLAPISchemaResolveFailed        = def(CodeGraphQLAPISchemaResolveFailed, http.StatusUnprocessableEntity, "The provided endpoint could not be used to derive a GraphQL schema, or the supplied SDL could not be parsed.")
+	GraphQLAPIDeploymentValidationFailed = def(CodeGraphQLAPIDeploymentValidationFailed, http.StatusBadRequest, "%s")
+
+	// Invoking a GraphQL API through a gateway, as RESTAPIInvoke* do for a REST API.
+	GraphQLAPIInvokeGatewayNotDeployed = def(CodeGraphQLAPIInvokeGatewayNotDeployed, http.StatusNotFound,
+		"This GraphQL API is not deployed to the selected gateway.")
+	GraphQLAPIInvokeGatewayNoEndpoint = def(CodeGraphQLAPIInvokeGatewayNoEndpoint, http.StatusUnprocessableEntity,
+		"The selected gateway has no endpoint configured.")
+	GraphQLAPIInvokeGatewayUnsupportedScheme = def(CodeGraphQLAPIInvokeGatewayUnsupportedScheme, http.StatusUnprocessableEntity,
+		"The selected gateway's endpoint is not an http or https address.")
+	GraphQLAPIInvokeTargetNotAllowed = def(CodeGraphQLAPIInvokeTargetNotAllowed, http.StatusForbidden,
+		"This gateway cannot be reached from the control plane.")
+	GraphQLAPIInvokeRequestInvalid = def(CodeGraphQLAPIInvokeRequestInvalid, http.StatusBadRequest,
+		"This request cannot be sent as written.")
+	GraphQLAPIInvokeBusy = def(CodeGraphQLAPIInvokeBusy, http.StatusServiceUnavailable,
+		"Too many test requests are in flight; try again shortly.")
+	GraphQLAPIInvokeUpstreamTimeout = def(CodeGraphQLAPIInvokeUpstreamTimeout, http.StatusGatewayTimeout,
+		"The gateway did not respond in time.")
+	GraphQLAPIInvokeUpstreamUnreachable = def(CodeGraphQLAPIInvokeUpstreamUnreachable, http.StatusBadGateway,
+		"The gateway could not be reached.")
+)
+
 // HMAC secret entries. The 32-character minimum is a fixed, publicly
 // documented rule, so stating it in the client message reveals nothing the
 // API contract does not already.
@@ -233,6 +345,10 @@ var (
 	// unresolvable plan/document handle, or content over the configured size
 	// ceiling) — same "%s" pattern as RESTAPIDeploymentValidationFailed.
 	APIPublicationValidationFailed = def(CodeAPIPublicationValidationFailed, http.StatusBadRequest, "%s")
+	// APIPublicationTypeUnsupported: the API type has no projection onto the
+	// API Portal's own API types, so no listing can be created for it.
+	APIPublicationTypeUnsupported = def(CodeAPIPublicationTypeUnsupported, http.StatusBadRequest,
+		"APIs of this type cannot be published to an API Portal.")
 	// APIPublicationPortalConflict is a rejection the portal will keep making
 	// (a conflicting handle/display name, active subscriptions/API keys, or
 	// any other portal-side rejection) — never retried, distinct from the
@@ -243,14 +359,54 @@ var (
 	// the portal's own raw error text; falls back to "the conflict is
 	// resolved" (this entry's original, fixed wording) for anything else.
 	APIPublicationPortalConflict = def(CodeAPIPublicationPortalConflict, http.StatusConflict,
-		"The API Portal rejected this request and will keep rejecting it until %s.")
+		"The API Portal cannot accept this request until %s.")
 	APIPublicationPortalUnavailable = def(CodeAPIPublicationPortalUnavailable, http.StatusServiceUnavailable,
 		"The API Portal could not be reached. Please try again.")
 	// APIPublicationStateConflict: the action is not valid for the listing's
-	// current status. %s is the refused action, e.g. "unpublished".
-	APIPublicationStateConflict = def(CodeAPIPublicationStateConflict, http.StatusConflict,
-		"This API's current status on this API Portal does not allow it to be %s.")
+	// current status. %s is the full user-facing sentence saying why, so the
+	// caller can name the state it found (e.g. "already unpublished").
+	APIPublicationStateConflict = def(CodeAPIPublicationStateConflict, http.StatusConflict, "%s")
 	// APIPublicationDraftChanged: the draft was saved during its own publish.
+	// The push is not undone, so the API Portal may hold the earlier copy until
+	// the next publish.
 	APIPublicationDraftChanged = def(CodeAPIPublicationDraftChanged, http.StatusConflict,
-		"The draft was changed while it was being published, so the API Portal may hold an earlier copy. Review the draft and publish again.")
+		"The draft changed while publishing. Review it and publish again.")
+	// APIPublicationPlanPricingConflict: the API Portal has a plan with this handle
+	// whose pricing differs, for example one left there by an earlier publish of a
+	// since-deleted plan. %s is the plan handle.
+	APIPublicationPlanPricingConflict = def(CodeAPIPublicationPlanPricingConflict, http.StatusConflict,
+		"The API Portal already has a plan %s with different pricing. Create a plan with a different handle and offer that instead.")
+	// APIPublicationMeterConflict: the API Portal has a meter with the same id as one a published
+	// plan charges for, but with other settings (made there, or left by an earlier publish of a meter
+	// changed since). Nothing is written. %s is the meter id.
+	APIPublicationMeterConflict = def(CodeAPIPublicationMeterConflict, http.StatusConflict,
+		"The API Portal already has a meter %s with different settings. Create a meter with a different id, price a new plan with it and offer that plan instead.")
+)
+
+// API document entries.
+var (
+	APIDocumentNameExists = def(CodeAPIDocumentNameExists, http.StatusConflict,
+		"A document with this name already exists for this API.")
+)
+
+// Monetization entries. Meters and plan pricing made in the Management Portal are kept here and
+// reach an API Portal with the plans published there; those made in an API Portal are copies kept
+// current by its webhook events.
+var (
+	MeterNotFound = def(CodeMeterNotFound, http.StatusNotFound, "The specified meter could not be found.")
+	// MeterExists refuses a meter whose id the organization already has; %s is the id. It uses the
+	// API Portal's words for the same refusal.
+	MeterExists = def(CodeMeterExists, http.StatusConflict, `A meter with id "%s" already exists in this organization.`)
+	// MeterInUse refuses changing or deleting a meter that a plan's pricing here uses. %s is the
+	// message, which counts the plans that price the meter, in the API Portal's words.
+	MeterInUse                      = def(CodeMeterInUse, http.StatusConflict, "%s")
+	SubscriptionPlanPricingNotFound = def(CodeSubscriptionPlanPricingNotFound, http.StatusNotFound,
+		"This subscription plan has no pricing.")
+	// SubscriptionPlanPricingLocked refuses pricing for a plan that already exists, in a plan update
+	// or an API Portal plan event that would change it: pricing is set once and never changes.
+	SubscriptionPlanPricingLocked = def(CodeSubscriptionPlanPricingLocked, http.StatusConflict,
+		"Pricing can't be updated once a plan is created. Create a new plan with the new pricing.")
+	// SubscriptionPlanInUse refuses deleting a plan, or changing its name or limit, while something
+	// here offers or uses it. %s is the message, which names the plan and counts what uses it.
+	SubscriptionPlanInUse = def(CodeSubscriptionPlanInUse, http.StatusConflict, "%s")
 )

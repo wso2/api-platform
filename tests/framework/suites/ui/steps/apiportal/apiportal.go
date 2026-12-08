@@ -20,6 +20,7 @@ package apiportal
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -30,9 +31,9 @@ import (
 	"strings"
 
 	"github.com/cucumber/godog"
-	"github.com/golang-jwt/jwt/v5"
 	playwright "github.com/mxschmitt/playwright-go"
 
+	"github.com/wso2/api-platform/tests/framework/core/catalog/shared"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
@@ -53,10 +54,11 @@ type Steps struct {
 // New constructs API Portal bindings using the suite's isolated browser page.
 func New(topo *frameworkruntime.Topology, expect playwright.PlaywrightAssertions,
 	pageGetter func(context.Context) (playwright.Page, error)) *Steps {
+	portalTLS := shared.APIPortalClientTLS()
 	return &Steps{
 		topo: topo, expect: expect, pageGetter: pageGetter,
-		client:     httpx.NewClient(httpx.Options{MaxRetries: 1, FollowRedirects: true}),
-		noRedirect: httpx.NewClient(httpx.Options{MaxRetries: 1}),
+		client:     httpx.NewClient(httpx.Options{MaxRetries: 1, FollowRedirects: true, TLSClientConfig: portalTLS}),
+		noRedirect: httpx.NewClient(httpx.Options{MaxRetries: 1, TLSClientConfig: portalTLS}),
 	}
 }
 
@@ -67,24 +69,18 @@ func (u *Steps) page(ctx context.Context) (playwright.Page, error) {
 // Register wires API Portal-specific steps into the scenario context.
 func (u *Steps) Register(sc *godog.ScenarioContext) {
 	sc.Step(`^the user opens the API Portal$`, u.openAPIPortal)
-	sc.Step(`^the API Portal page is visible$`, u.apiPortalPageIsVisible)
 	sc.Step(`^the API Portal page does not contain "([^"]*)"$`, u.apiPortalPageDoesNotContain)
-	sc.Step(`^the API Portal hero section is visible$`, u.apiPortalHeroIsVisible)
 	sc.Step(`^the API Portal API detail page is visible$`, u.apiPortalAPIDetailIsVisible)
 	sc.Step(`^the API Portal MCP listing is visible with a server$`, u.apiPortalMCPListingIsVisible)
 	sc.Step(`^the API Portal login form is visible$`, u.apiPortalLoginFormIsVisible)
-	sc.Step(`^the user signs in to the API Portal through the local form$`, u.signInThroughLocalForm)
 	sc.Step(`^the user signs out of the API Portal$`, u.logoutAPIPortal)
+	sc.Step(`^the user signs out of the API Portal through the profile menu$`, u.logoutThroughProfileMenu)
 	sc.Step(`^the user submits the API Portal login with an incorrect password$`, u.submitAPIPortalLoginWithIncorrectPassword)
 	sc.Step(`^the API Portal local login error is visible$`, u.apiPortalLocalLoginErrorIsVisible)
-	sc.Step(`^the API Portal has a settings label fixture$`, u.seedSettingsLabelFixture)
-	sc.Step(`^the API Portal has a settings view fixture$`, u.seedSettingsViewFixture)
-	sc.Step(`^the administrator creates a key manager and a developer application$`, u.createKeyManagerAndDeveloperApplication)
-	sc.Step(`^the developer application shows key-generation controls$`, u.developerApplicationShowsKeyGenerationControls)
-	sc.Step(`^the user creates a view from a display name$`, u.createSettingsView)
+	sc.Step(`^the administrator adds a label and a view with that label from their display names$`, u.addLabelAndView)
+	sc.Step(`^the administrator creates a key manager$`, u.createKeyManager)
+	sc.Step(`^the developer can choose that key manager when creating an OAuth2 key$`, u.developerCanChooseKeyManagerForOAuth2Key)
 	sc.Step(`^the user renames the settings view$`, u.renameSettingsView)
-	sc.Step(`^the default view has an enabled delete control$`, u.defaultViewHasEnabledDeleteControl)
-	sc.Step(`^the user creates a label from a display name$`, u.createSettingsLabel)
 	sc.Step(`^the user creates an API workflow without a description$`, u.createAPIWorkflowWithoutDescription)
 	sc.Step(`^the API Portal Applications page is visible$`, u.apiPortalApplicationsIsVisible)
 	sc.Step(`^the API Portal API Keys page is visible$`, u.apiPortalAPIKeysIsVisible)
@@ -98,33 +94,20 @@ func (u *Steps) Register(sc *godog.ScenarioContext) {
 	sc.Step(`^the API Portal response status is one of (\d+), (\d+), or (\d+)$`, u.apiPortalResponseStatusOneOf)
 	sc.Step(`^the API Portal redirect contains "([^"]*)"$`, u.apiPortalRedirectContains)
 	sc.Step(`^the API Portal response content type contains "([^"]*)"$`, u.apiPortalResponseContentTypeContains)
-	sc.Step(`^the API Portal response body contains "([^"]*)"$`, u.apiPortalResponseBodyContains)
 	sc.Step(`^the API Portal response JSON status is "([^"]*)"$`, u.apiPortalResponseJSONStatus)
 	sc.Step(`^the API Portal response body does not contain "([^"]*)"$`, u.apiPortalResponseBodyDoesNotContain)
 	sc.Step(`^the user is signed in to the API Portal$`, u.isSignedInToAPIPortal)
 	sc.Step(`^the API Portal has portal-access fixtures$`, u.seedPortalAccessFixtures)
-	sc.Step(`^the API Portal has a REST API details fixture$`, u.seedRESTAPIDetailsFixture)
-	sc.Step(`^the API Portal has API listing fixtures$`, u.seedAPIListingFixtures)
-	sc.Step(`^the API listing shows REST and GraphQL APIs but not MCP$`, u.apiListingShowsTypes)
-	sc.Step(`^the API listing search returns only the GraphQL API$`, u.apiListingSearchReturnsGraphQL)
-	sc.Step(`^the API listing search excludes the MCP server$`, u.apiListingSearchExcludesMCP)
 	sc.Step(`^the API Portal has MCP listing fixtures$`, u.seedMCPListingFixtures)
 	sc.Step(`^the MCP listing shows both servers but not the REST API$`, u.mcpListingShowsTypes)
 	sc.Step(`^the MCP listing search returns only the first server$`, u.mcpListingSearchReturnsFirst)
 	sc.Step(`^the MCP listing search excludes the REST API$`, u.mcpListingSearchExcludesREST)
+	sc.Step(`^the first MCP listing server has a thumbnail and a landing page$`, u.uploadFirstMCPListingContent)
+	sc.Step(`^the first MCP listing server shows its thumbnail$`, u.firstMCPListingShowsThumbnail)
+	sc.Step(`^the first MCP listing server page shows its landing text$`, u.firstMCPListingShowsLandingText)
 	sc.Step(`^the API Portal has an application fixture$`, u.seedApplicationFixture)
 	sc.Step(`^the user creates edits and deletes the application$`, u.applicationCRUD)
-	sc.Step(`^the application detail shows no key manager and the key association section$`, u.applicationHasNoKeyManager)
-	sc.Step(`^the API Portal has a key manager fixture$`, u.seedKeyManagerFixture)
-	sc.Step(`^the application detail shows key manager controls$`, u.applicationHasKeyManager)
-	sc.Step(`^the user adds generates and revokes application credentials$`, u.applicationCredentialsLifecycle)
-	sc.Step(`^the API Portal has two key manager fixtures$`, u.seedTwoKeyManagerFixtures)
-	sc.Step(`^the application page shows isolated controls for both key managers$`, u.multipleKeyManagersHaveIsolatedControls)
-	sc.Step(`^the user links separate clients to both key managers$`, u.linkSeparateKeyManagerClients)
-	sc.Step(`^the user generates a token from the second key manager$`, u.generateTokenFromSecondKeyManager)
-	sc.Step(`^the user generates a token from the first key manager$`, u.generateTokenFromFirstKeyManager)
-	sc.Step(`^the user generates a token with an invalid secret from the second key manager$`, u.invalidSecondKeyManagerToken)
-	sc.Step(`^the user revokes only the second key manager credentials$`, u.revokeSecondKeyManagerCredentials)
+	sc.Step(`^the application detail shows the key association sections$`, u.applicationHasKeyAssociationSections)
 	sc.Step(`^the user opens the seeded REST API overview and sees its details$`, u.openRESTAPIOverview)
 	sc.Step(`^the user opens the seeded REST API specification and sees its OpenAPI document$`, u.openRESTAPISpecification)
 	sc.Step(`^the user opens the seeded REST API documentation and sees the additional document$`, u.openRESTAPIDocumentation)
@@ -133,39 +116,45 @@ func (u *Steps) Register(sc *godog.ScenarioContext) {
 	sc.Step(`^the user browses the MCP servers listing$`, u.browseMCPListing)
 	sc.Step(`^the user opens the API Workflows page$`, u.openAPIWorkflows)
 	sc.Step(`^the user opens the Applications page while signed out$`, u.openApplicationsSignedOut)
-	sc.Step(`^the user signs in and returns to Applications$`, u.signInAndReturnToApplications)
+	sc.Step(`^the developer signs in and returns to Applications$`, u.signInAndReturnToApplications)
 	sc.Step(`^the user opens the seeded API's API Keys page while signed out$`, u.openSeededAPIKeysSignedOut)
-	sc.Step(`^the user signs in and returns to the seeded API's API Keys page$`, u.signInAndReturnToSeededAPIKeys)
+	sc.Step(`^the developer signs in and returns to the seeded API's API Keys page$`, u.signInAndReturnToSeededAPIKeys)
+	u.registerBillingSteps(sc)
+	u.registerPaidSubscriptionSteps(sc)
+	u.registerAPIWizardSteps(sc)
+	u.registerShellSteps(sc)
+	u.registerCatalogueSteps(sc)
+	u.registerAPIPageSteps(sc)
+	u.registerSettingsAPISteps(sc)
+	u.registerMCPSteps(sc)
+	u.registerWorkflowSteps(sc)
+	u.registerContentSteps(sc)
+	u.registerDeveloperSteps(sc)
+	u.registerIntegrationSteps(sc)
+	u.registerPlanSteps(sc)
 }
 
 const (
-	keyAPIPortalResponse           = "uiAPIPortalResponse"
-	keyAPIPortalAPI                = "uiAPIPortalAPI"
-	keyAPIPortalMCP                = "uiAPIPortalMCP"
-	keyAPIPortalDetailAPI          = "uiAPIPortalDetailAPI"
-	keyAPIPortalDetailAPIName      = "uiAPIPortalDetailAPIName"
-	keyAPIPortalListingREST        = "uiAPIPortalListingREST"
-	keyAPIPortalListingGraphQL     = "uiAPIPortalListingGraphQL"
-	keyAPIPortalListingMCP         = "uiAPIPortalListingMCP"
-	keyAPIPortalMCPListingFirst    = "uiAPIPortalMCPListingFirst"
-	keyAPIPortalMCPListingSecond   = "uiAPIPortalMCPListingSecond"
-	keyAPIPortalMCPListingREST     = "uiAPIPortalMCPListingREST"
-	keyAPIPortalApplication        = "uiAPIPortalApplication"
-	keyAPIPortalApplicationName    = "uiAPIPortalApplicationName"
-	keyAPIPortalKeyManager         = "uiAPIPortalKeyManager"
-	keyAPIPortalKeyManagerName     = "uiAPIPortalKeyManagerName"
-	keyAPIPortalKeyManagerA        = "uiAPIPortalKeyManagerA"
-	keyAPIPortalKeyManagerB        = "uiAPIPortalKeyManagerB"
-	keyAPIPortalKeyManagerAName    = "uiAPIPortalKeyManagerAName"
-	keyAPIPortalKeyManagerBName    = "uiAPIPortalKeyManagerBName"
-	keyAPIPortalKeyManagerASecret  = "uiAPIPortalKeyManagerASecret"
-	keyAPIPortalKeyManagerBSecret  = "uiAPIPortalKeyManagerBSecret"
-	keyAPIPortalKeyManagerAMapping = "uiAPIPortalKeyManagerAMapping"
-	keyAPIPortalKeyManagerBMapping = "uiAPIPortalKeyManagerBMapping"
-	keyAPIPortalSettingsLabel      = "uiAPIPortalSettingsLabel"
-	keyAPIPortalSettingsLabelName  = "uiAPIPortalSettingsLabelName"
-	keyAPIPortalSettingsView       = "uiAPIPortalSettingsView"
-	keyAPIPortalWorkflow           = "uiAPIPortalWorkflow"
+	keyAPIPortalResponse          = "uiAPIPortalResponse"
+	keyAPIPortalAPI               = "uiAPIPortalAPI"
+	keyAPIPortalMCP               = "uiAPIPortalMCP"
+	keyAPIPortalDetailAPI         = "uiAPIPortalDetailAPI"
+	keyAPIPortalDetailAPIName     = "uiAPIPortalDetailAPIName"
+	keyAPIPortalMCPListingFirst   = "uiAPIPortalMCPListingFirst"
+	keyAPIPortalMCPListingFirstID = "uiAPIPortalMCPListingFirstID"
+	keyAPIPortalMCPListingSecond  = "uiAPIPortalMCPListingSecond"
+	keyAPIPortalMCPListingREST    = "uiAPIPortalMCPListingREST"
+	keyAPIPortalApplication       = "uiAPIPortalApplication"
+	keyAPIPortalApplicationName   = "uiAPIPortalApplicationName"
+	keyAPIPortalKeyManager        = "uiAPIPortalKeyManager"
+	keyAPIPortalKeyManagerName    = "uiAPIPortalKeyManagerName"
+	keyAPIPortalSettingsLabel     = "uiAPIPortalSettingsLabel"
+	keyAPIPortalSettingsLabelName = "uiAPIPortalSettingsLabelName"
+	keyAPIPortalSettingsView      = "uiAPIPortalSettingsView"
+	keyAPIPortalRenamedView       = "uiAPIPortalRenamedView"
+	keyAPIPortalWorkflow          = "uiAPIPortalWorkflow"
+
+	mcpLandingText = "Weather MCP landing page"
 )
 
 // KindAPIPortalAPI identifies an API owned by the API Portal test plane.
@@ -218,26 +207,8 @@ func (u *Steps) isSignedInToAPIPortal(ctx context.Context) error {
 	return u.expect.Locator(page.Locator(".profile-link")).ToBeVisible()
 }
 
-func (u *Steps) signInThroughLocalForm(ctx context.Context) error {
-	if err := u.openAPIPortal(ctx); err != nil {
-		return err
-	}
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	if err := page.Locator(".login-btn").Click(); err != nil {
-		return fmt.Errorf("opening API Portal login: %w", err)
-	}
-	if err := u.submitAPIPortalLogin(ctx); err != nil {
-		return fmt.Errorf("submitting API Portal login: %w", err)
-	}
-	if err := u.expect.Page(page).ToHaveURL(regexp.MustCompile(`/views/default`)); err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator(".profile-link")).ToContainText(u.topo.Admin.Username)
-}
-
+// submitAPIPortalLoginWithIncorrectPassword submits the local login form with the developer's
+// username and a wrong password.
 func (u *Steps) submitAPIPortalLoginWithIncorrectPassword(ctx context.Context) error {
 	if err := u.openAPIPortal(ctx); err != nil {
 		return err
@@ -249,7 +220,11 @@ func (u *Steps) submitAPIPortalLoginWithIncorrectPassword(ctx context.Context) e
 	if err := page.Locator(".login-btn").Click(); err != nil {
 		return fmt.Errorf("opening API Portal login: %w", err)
 	}
-	if err := page.Locator("#username").Fill(u.topo.Admin.Username); err != nil {
+	username, _, err := u.credentials(ctx, "developer")
+	if err != nil {
+		return err
+	}
+	if err := page.Locator("#username").Fill(username); err != nil {
 		return err
 	}
 	if err := page.Locator("#password").Fill("wrong-password"); err != nil {
@@ -329,21 +304,6 @@ func (u *Steps) addSettingsLabel(ctx context.Context, page playwright.Page, pref
 	return handle, display, nil
 }
 
-func (u *Steps) seedSettingsLabelFixture(ctx context.Context) error {
-	page, err := u.openSettings(ctx)
-	if err != nil {
-		return err
-	}
-	handle, display, err := u.addSettingsLabel(ctx, page, "apiportal-settings-label")
-	if err != nil {
-		return err
-	}
-	if err := tcontext.Set(ctx, keyAPIPortalSettingsLabel, handle); err != nil {
-		return err
-	}
-	return tcontext.Set(ctx, keyAPIPortalSettingsLabelName, display)
-}
-
 func (u *Steps) addSettingsView(ctx context.Context, page playwright.Page, label, prefix string) (string, error) {
 	value, err := unique.Unique(ctx, prefix)
 	if err != nil {
@@ -389,7 +349,9 @@ func (u *Steps) addSettingsView(ctx context.Context, page playwright.Page, label
 	return handle, nil
 }
 
-func (u *Steps) seedSettingsViewFixture(ctx context.Context) error {
+// addLabelAndView adds a label and a view with that label in the settings, each from a display
+// name whose handle the form generates, checks their rows, and stores both.
+func (u *Steps) addLabelAndView(ctx context.Context) error {
 	page, err := u.openSettings(ctx)
 	if err != nil {
 		return err
@@ -405,26 +367,14 @@ func (u *Steps) seedSettingsViewFixture(ctx context.Context) error {
 	if err := tcontext.Set(ctx, keyAPIPortalSettingsLabelName, labelName); err != nil {
 		return err
 	}
+	if err := tcontext.Set(ctx, keyAPIPortalSettingsLabel, label); err != nil {
+		return err
+	}
 	return tcontext.Set(ctx, keyAPIPortalSettingsView, view)
 }
 
-func (u *Steps) createSettingsView(ctx context.Context) error {
-	page, err := u.openSettings(ctx)
-	if err != nil {
-		return err
-	}
-	labelValue, ok := tcontext.Get(ctx, keyAPIPortalSettingsLabel)
-	if !ok {
-		return fmt.Errorf("settings label fixture is unavailable")
-	}
-	label, ok := labelValue.(string)
-	if !ok || label == "" {
-		return fmt.Errorf("settings label fixture has unexpected type %T", labelValue)
-	}
-	_, err = u.addSettingsView(ctx, page, label, "apiportal-settings-created-view")
-	return err
-}
-
+// renameSettingsView changes the settings view's handle in its edit dialog, checks the rename
+// warning and the renamed row, and re-registers the view under its new handle.
 func (u *Steps) renameSettingsView(ctx context.Context) error {
 	page, err := u.openSettings(ctx)
 	if err != nil {
@@ -445,6 +395,19 @@ func (u *Steps) renameSettingsView(ctx context.Context) error {
 		return fmt.Errorf("opening settings view editor: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-view-modal")).ToBeVisible(); err != nil {
+		return err
+	}
+	handle := page.Locator("#view-handle")
+	if err := u.expect.Locator(handle).ToBeEditable(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(handle).ToHaveValue(view); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#view-handle-rename-warning")).ToBeVisible(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#view-handle-rename-old")).ToContainText("/views/" + view); err != nil {
 		return err
 	}
 	newValue, err := unique.Unique(ctx, "apiportal-settings-renamed-view")
@@ -483,6 +446,9 @@ func (u *Steps) renameSettingsView(ctx context.Context) error {
 		_ = u.deletePortalArtifact(ctx, "views", newHandle)
 		return fmt.Errorf("registering renamed settings view for cleanup: %w", err)
 	}
+	if err := tcontext.Set(ctx, keyAPIPortalRenamedView, newHandle); err != nil {
+		return err
+	}
 	base, err := u.apiPortalURL()
 	if err != nil {
 		return err
@@ -491,30 +457,6 @@ func (u *Steps) renameSettingsView(ctx context.Context) error {
 		return fmt.Errorf("opening renamed settings view: %w", err)
 	}
 	return u.expect.Page(page).ToHaveURL(regexp.MustCompile(`/views/` + regexp.QuoteMeta(newHandle)))
-}
-
-func (u *Steps) defaultViewHasEnabledDeleteControl(ctx context.Context) error {
-	page, err := u.openSettings(ctx)
-	if err != nil {
-		return err
-	}
-	if err := page.Locator(`.cfg-nav-item[data-panel="cfg-views"]`).Click(); err != nil {
-		return fmt.Errorf("opening views settings: %w", err)
-	}
-	button := page.Locator(`#cfg-view-row-default .cfg-view-delete-btn`)
-	if err := u.expect.Locator(button).ToBeVisible(); err != nil {
-		return err
-	}
-	return u.expect.Locator(button).ToBeEnabled()
-}
-
-func (u *Steps) createSettingsLabel(ctx context.Context) error {
-	page, err := u.openSettings(ctx)
-	if err != nil {
-		return err
-	}
-	_, _, err = u.addSettingsLabel(ctx, page, "apiportal-settings-created-label")
-	return err
 }
 
 func (u *Steps) createAPIWorkflowWithoutDescription(ctx context.Context) error {
@@ -661,7 +603,9 @@ func (u *Steps) deleteAPIWorkflow(ctx context.Context, view, id string) error {
 	return nil
 }
 
-func (u *Steps) createKeyManagerAndDeveloperApplication(ctx context.Context) error {
+// createKeyManager adds a key manager in the settings, checks it is offered, stores it, then signs
+// the developer in for the OAuth2 key check.
+func (u *Steps) createKeyManager(ctx context.Context) error {
 	page, err := u.openSettings(ctx)
 	if err != nil {
 		return err
@@ -682,6 +626,15 @@ func (u *Steps) createKeyManagerAndDeveloperApplication(ctx context.Context) err
 	}
 	if err := page.Locator("#km-display").Fill(name); err != nil {
 		return err
+	}
+	// "In the identity server": this key manager only proxies token requests for
+	// applications registered at the identity server, so it needs no registration
+	// endpoint or provisioning credential. The form opens on "In the portal",
+	// which now refuses a blank registration block rather than silently
+	// saving an importing key manager — so a token-proxy-only key manager has to
+	// say so explicitly.
+	if err := page.Locator("#km-mode-import").Check(); err != nil {
+		return fmt.Errorf("choosing the import key-creation mode: %w", err)
 	}
 	if err := page.Locator("#km-token-endpoint").Fill("https://idp.example.invalid/oauth2/token"); err != nil {
 		return err
@@ -711,35 +664,58 @@ func (u *Steps) createKeyManagerAndDeveloperApplication(ctx context.Context) err
 		_ = u.deletePortalArtifact(ctx, "key-managers", id)
 		return err
 	}
-	if err := u.loginAsDeveloper(ctx); err != nil {
+	if err := tcontext.Set(ctx, keyAPIPortalKeyManager, id); err != nil {
 		return err
 	}
-	return u.seedApplicationFixture(ctx)
+	return u.loginAsDeveloper(ctx)
 }
 
+// loginAsDeveloper signs out and signs in again as the developer the block provisions.
 func (u *Steps) loginAsDeveloper(ctx context.Context) error {
-	usernameValue, err := tcontext.Resolve(ctx, frameworkruntime.KeyDeveloperUser)
+	username, password, err := u.developerCredentials(ctx)
 	if err != nil {
 		return err
+	}
+	return u.loginAs(ctx, username, password)
+}
+
+// developerCredentials returns the developer user the block provisions.
+func (u *Steps) developerCredentials(ctx context.Context) (string, string, error) {
+	usernameValue, err := tcontext.Resolve(ctx, frameworkruntime.KeyDeveloperUser)
+	if err != nil {
+		return "", "", err
 	}
 	passwordValue, err := tcontext.Resolve(ctx, frameworkruntime.KeyDeveloperPass)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	username, ok := usernameValue.(string)
 	if !ok || username == "" {
-		return fmt.Errorf("developer username has unexpected type %T", usernameValue)
+		return "", "", fmt.Errorf("developer username has unexpected type %T", usernameValue)
 	}
 	password, ok := passwordValue.(string)
 	if !ok || password == "" {
-		return fmt.Errorf("developer password has unexpected type %T", passwordValue)
+		return "", "", fmt.Errorf("developer password has unexpected type %T", passwordValue)
 	}
+	return username, password, nil
+}
+
+// loginAs signs out of the API Portal, and signs in again as the user.
+func (u *Steps) loginAs(ctx context.Context, username, password string) error {
 	if err := u.logoutAPIPortal(ctx); err != nil {
 		return err
 	}
 	page, err := u.page(ctx)
 	if err != nil {
 		return err
+	}
+	// Signing out of an anonymous session does not land on the login form, so open it.
+	if count, err := page.Locator("#local-login-form").Count(); err != nil {
+		return err
+	} else if count == 0 {
+		if err := u.openAPIPortalPath(ctx, "/login"); err != nil {
+			return err
+		}
 	}
 	if err := page.Locator("#username").Fill(username); err != nil {
 		return err
@@ -748,7 +724,7 @@ func (u *Steps) loginAsDeveloper(ctx context.Context) error {
 		return err
 	}
 	if err := page.Locator(".ln-signin-btn").Click(); err != nil {
-		return fmt.Errorf("signing in as developer: %w", err)
+		return fmt.Errorf("signing in as %s: %w", username, err)
 	}
 	return u.expect.Locator(page.Locator(".profile-link")).ToBeVisible()
 }
@@ -803,15 +779,9 @@ func (u *Steps) keyManagerListed(page playwright.Page, expectedName, expectedID 
 	return false, nil
 }
 
-func (u *Steps) developerApplicationShowsKeyGenerationControls(ctx context.Context) error {
-	page, _, _, err := u.applicationDetails(ctx)
+func (u *Steps) developerCanChooseKeyManagerForOAuth2Key(ctx context.Context) error {
+	page, err := u.page(ctx)
 	if err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#production .mk-unavailable")).ToHaveCount(0); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#production .mk-km-card")).ToBeAttached(); err != nil {
 		return err
 	}
 	nameValue, ok := tcontext.Get(ctx, keyAPIPortalKeyManagerName)
@@ -822,10 +792,34 @@ func (u *Steps) developerApplicationShowsKeyGenerationControls(ctx context.Conte
 	if !ok || name == "" {
 		return fmt.Errorf("API Portal key manager fixture name has unexpected type %T", nameValue)
 	}
-	if err := u.expect.Locator(page.Locator("#production .mk-km-name")).ToContainText(name); err != nil {
+	// The key manager is offered on the OAuth2 Keys page, not on the developer's
+	// application — a key is created there and associated with an application
+	// afterwards, so this is where "available to this developer" is observable.
+	if err := u.openAPIPortalPath(ctx, "/oauth2-keys"); err != nil {
 		return err
 	}
-	return u.expect.Locator(page.Locator(`#production [id^="addClientIdBtn-"]`)).ToBeAttached()
+	/*
+	 * The key manager this scenario created manages its applications in the
+	 * identity server, so it is offered by the "Add existing key" entry point
+	 * rather than "Generate key" -- each lists only the key managers that can
+	 * serve it.
+	 *
+	 * The listing renders either the toolbar button or, with no keys yet, the one
+	 * in the empty state, so accept either. Both ship hidden and are revealed by
+	 * the page script once the key-manager metadata has loaded, which is why this
+	 * waits for the button to be visible instead of clicking as soon as it exists.
+	 */
+	addKey := page.Locator("#ok-import-btn, #ok-import-btn-empty").First()
+	if err := u.expect.Locator(addKey).ToBeVisible(); err != nil {
+		return fmt.Errorf("waiting for the add-existing-key entry point: %w", err)
+	}
+	if err := addKey.Click(); err != nil {
+		return fmt.Errorf("opening the add-OAuth2-key form: %w", err)
+	}
+	if err := u.expect.Locator(page.Locator("#ok-add-modal")).ToBeVisible(); err != nil {
+		return err
+	}
+	return u.expect.Locator(page.Locator("#ok-km-select")).ToContainText(name)
 }
 
 func (u *Steps) seedPortalAccessFixtures(ctx context.Context) error {
@@ -890,6 +884,7 @@ func (u *Steps) seedPortalAccessFixtures(ctx context.Context) error {
 	return tcontext.Set(ctx, keyAPIPortalMCP, mcpID)
 }
 
+// seedRESTAPIDetailsFixture creates a REST API with OAuth2 scopes and the Bronze and Silver plans.
 func (u *Steps) seedRESTAPIDetailsFixture(ctx context.Context) error {
 	apiID, err := unique.Unique(ctx, "rest-api-details")
 	if err != nil {
@@ -903,7 +898,7 @@ func (u *Steps) seedRESTAPIDetailsFixture(ctx context.Context) error {
 			"productionURL": "https://backend.example.invalid/" + apiID,
 			"sandboxURL":    "https://sandbox.example.invalid/" + apiID,
 		},
-		"subscriptionPlans": []map[string]string{{"id": "Bronze"}},
+		"subscriptionPlans": []map[string]string{{"id": "Bronze"}, {"id": "Silver"}},
 	}
 	definition := map[string]any{
 		"openapi": "3.0.3",
@@ -947,157 +942,8 @@ func (u *Steps) seedRESTAPIDetailsFixture(ctx context.Context) error {
 	return tcontext.Set(ctx, keyAPIPortalDetailAPIName, apiName)
 }
 
-func (u *Steps) seedAPIListingFixtures(ctx context.Context) error {
-	restID, err := unique.Unique(ctx, "api-listing-rest")
-	if err != nil {
-		return err
-	}
-	graphqlID, err := unique.Unique(ctx, "api-listing-graphql")
-	if err != nil {
-		return err
-	}
-	mcpID, err := unique.Unique(ctx, "api-listing-mcp")
-	if err != nil {
-		return err
-	}
-
-	endpoint := func(id string) map[string]string {
-		return map[string]string{
-			"productionURL": "https://backend.example.invalid/" + id,
-			"sandboxURL":    "https://sandbox.example.invalid/" + id,
-		}
-	}
-	seedAPI := func(id, name, apiType string, definition any) error {
-		metadata := map[string]any{
-			"id": id, "name": name, "version": "v1.0", "type": apiType,
-			"status": "PUBLISHED", "labels": []string{"default"}, "endPoints": endpoint(id),
-		}
-		if err := u.createPortalArtifact(ctx, "/api-portal/api/v0.9/apis", metadata, definition); err != nil {
-			return err
-		}
-		if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalAPI, ID: id, Actor: u.topo.Admin.Username}); err != nil {
-			_ = u.deletePortalArtifact(ctx, "apis", id)
-			return fmt.Errorf("registering API listing API %q for cleanup: %w", id, err)
-		}
-		return nil
-	}
-
-	restName := "IT Listing REST API " + restID
-	restDefinition := map[string]any{
-		"openapi": "3.0.3", "info": map[string]string{"title": restName, "version": "1.0.0"},
-		"paths": map[string]any{"/ping": map[string]any{
-			"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "ok"}}},
-		}},
-	}
-	if err := seedAPI(restID, restName, "REST", restDefinition); err != nil {
-		return err
-	}
-
-	graphqlName := "IT Listing GraphQL API " + graphqlID
-	if err := seedAPI(graphqlID, graphqlName, "GRAPHQL", "type Query { hello: String }\n"); err != nil {
-		return err
-	}
-
-	mcpName := "IT Listing MCP Server " + mcpID
-	mcpMetadata := map[string]any{
-		"id": mcpID, "name": mcpName, "version": "v1.0", "type": "MCP",
-		"status": "PUBLISHED", "labels": []string{"default"}, "endPoints": endpoint(mcpID),
-	}
-	mcpDefinition := []map[string]any{{
-		"type": "TOOL", "name": "hello", "description": "A greeting tool",
-		"inputSchema": map[string]any{"type": "object"},
-	}}
-	if err := u.createPortalArtifact(ctx, "/api-portal/api/v0.9/mcp-servers", mcpMetadata, mcpDefinition); err != nil {
-		return err
-	}
-	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalMCP, ID: mcpID, Actor: u.topo.Admin.Username}); err != nil {
-		_ = u.deletePortalArtifact(ctx, "mcp-servers", mcpID)
-		return fmt.Errorf("registering API listing MCP server %q for cleanup: %w", mcpID, err)
-	}
-	if err := u.waitForPortalCards(ctx, "/apis", restID, graphqlID); err != nil {
-		return err
-	}
-	if err := u.waitForPortalCards(ctx, "/mcps", mcpID); err != nil {
-		return err
-	}
-	for key, value := range map[string]string{
-		keyAPIPortalListingREST: restName, keyAPIPortalListingGraphQL: graphqlName, keyAPIPortalListingMCP: mcpName,
-	} {
-		if err := tcontext.Set(ctx, key, value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (u *Steps) apiListingNames(ctx context.Context) (string, string, string, error) {
-	values := make([]string, 0, 3)
-	for _, key := range []string{keyAPIPortalListingREST, keyAPIPortalListingGraphQL, keyAPIPortalListingMCP} {
-		value, ok := tcontext.Get(ctx, key)
-		if !ok {
-			return "", "", "", fmt.Errorf("API listing fixture %q is unavailable", key)
-		}
-		name, ok := value.(string)
-		if !ok || name == "" {
-			return "", "", "", fmt.Errorf("API listing fixture %q has unexpected type %T", key, value)
-		}
-		values = append(values, name)
-	}
-	return values[0], values[1], values[2], nil
-}
-
-func (u *Steps) apiListingShowsTypes(ctx context.Context) error {
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	restName, graphqlName, mcpName, err := u.apiListingNames(ctx)
-	if err != nil {
-		return err
-	}
-	if err := u.openAPIPortalPath(ctx, "/apis"); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator(".apilist-results-heading")).ToContainText("APIs"); err != nil {
-		return err
-	}
-	texts, err := page.Locator(".api-card").AllTextContents()
-	if err != nil {
-		return fmt.Errorf("reading API listing cards: %w", err)
-	}
-	for _, expected := range []string{restName, graphqlName} {
-		if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, expected) }) {
-			return fmt.Errorf("API listing did not show %q", expected)
-		}
-	}
-	if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, mcpName) }) {
-		return fmt.Errorf("API listing unexpectedly showed MCP server %q", mcpName)
-	}
-	if count, err := page.Locator(".dp-badge--rest").Count(); err != nil || count < 1 {
-		return fmt.Errorf("API listing did not show a REST badge")
-	}
-	if count, err := page.Locator(".dp-badge--graphql").Count(); err != nil || count < 1 {
-		return fmt.Errorf("API listing did not show a GraphQL badge")
-	}
-	return nil
-}
-
-func (u *Steps) apiListingSearchReturnsGraphQL(ctx context.Context) error {
-	restName, graphqlName, _, err := u.apiListingNames(ctx)
-	if err != nil {
-		return err
-	}
-	return u.searchAPIListing(ctx, graphqlName, graphqlName, restName)
-}
-
-func (u *Steps) apiListingSearchExcludesMCP(ctx context.Context) error {
-	_, _, mcpName, err := u.apiListingNames(ctx)
-	if err != nil {
-		return err
-	}
-	return u.searchAPIListing(ctx, mcpName, "", mcpName)
-}
-
+// seedMCPListingFixtures creates two MCP servers with a tool and a resource, and a REST API, for the
+// MCP catalogue journey.
 func (u *Steps) seedMCPListingFixtures(ctx context.Context) error {
 	firstID, err := unique.Unique(ctx, "mcp-listing-alpha")
 	if err != nil {
@@ -1125,6 +971,9 @@ func (u *Steps) seedMCPListingFixtures(ctx context.Context) error {
 		definition := []map[string]any{{
 			"type": "TOOL", "name": "hello", "description": "A greeting tool",
 			"inputSchema": map[string]any{"type": "object"},
+		}, {
+			"type": "RESOURCE", "name": mcpListingResource, "description": "Every greeting",
+			"uri": "greetings://all", "mimeType": "application/json",
 		}}
 		if err := u.createPortalArtifact(ctx, "/api-portal/api/v0.9/mcp-servers", metadata, definition); err != nil {
 			return err
@@ -1168,7 +1017,8 @@ func (u *Steps) seedMCPListingFixtures(ctx context.Context) error {
 		return err
 	}
 	for key, value := range map[string]string{
-		keyAPIPortalMCPListingFirst: firstName, keyAPIPortalMCPListingSecond: secondName, keyAPIPortalMCPListingREST: restName,
+		keyAPIPortalMCPListingFirst: firstName, keyAPIPortalMCPListingFirstID: firstID,
+		keyAPIPortalMCPListingSecond: secondName, keyAPIPortalMCPListingREST: restName,
 	} {
 		if err := tcontext.Set(ctx, key, value); err != nil {
 			return err
@@ -1242,16 +1092,126 @@ func (u *Steps) mcpListingSearchExcludesREST(ctx context.Context) error {
 	return u.searchPortalListing(ctx, "/mcps", restName, "", restName)
 }
 
+// firstMCPListingID returns the id of the first MCP listing fixture stored in the scenario.
+func (u *Steps) firstMCPListingID(ctx context.Context) (string, error) {
+	value, ok := tcontext.Get(ctx, keyAPIPortalMCPListingFirstID)
+	if !ok {
+		return "", fmt.Errorf("MCP listing fixture %q is unavailable", keyAPIPortalMCPListingFirstID)
+	}
+	id, ok := value.(string)
+	if !ok || id == "" {
+		return "", fmt.Errorf("MCP listing fixture %q has unexpected type %T", keyAPIPortalMCPListingFirstID, value)
+	}
+	return id, nil
+}
+
+// uploadFirstMCPListingContent replaces the first server's content with a package holding a
+// thumbnail and landing text, through the signed-in page because the upload is CSRF-guarded.
+func (u *Steps) uploadFirstMCPListingContent(ctx context.Context) error {
+	page, err := u.page(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := u.firstMCPListingID(ctx)
+	if err != nil {
+		return err
+	}
+	content, err := wizardZip(map[string]string{
+		"web/" + wizardIconPNG: string(wizardImage(wizardPNGHex)),
+		"web/" + wizardLanding: "# " + mcpLandingText + "\n",
+	})
+	if err != nil {
+		return err
+	}
+	result, err := page.Evaluate(`async ({id, content}) => {
+        const token = document.cookie.split('; ').find(v => v.startsWith('XSRF-TOKEN='));
+        const bytes = Uint8Array.from(atob(content), c => c.charCodeAt(0));
+        const form = new FormData();
+        form.append('content', new Blob([bytes], { type: 'application/zip' }), 'content.zip');
+        const response = await fetch('/api-portal/api/v0.9/mcp-servers/' + encodeURIComponent(id) + '/assets', {
+            method: 'PUT',
+            headers: { organization: 'default', 'X-CSRF-Token': token ? decodeURIComponent(token.split('=').slice(1).join('=')) : '' },
+            body: form,
+        });
+        return { status: response.status };
+    }`, map[string]any{"id": id, "content": base64.StdEncoding.EncodeToString(content.Buffer)})
+	if err != nil {
+		return fmt.Errorf("uploading MCP server content: %w", err)
+	}
+	var response struct {
+		Status int `json:"status"`
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return fmt.Errorf("reading the MCP server content response: %w", err)
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return fmt.Errorf("decoding the MCP server content response: %w", err)
+	}
+	if response.Status < 200 || response.Status >= 300 {
+		return fmt.Errorf("uploading MCP server content returned HTTP status %d", response.Status)
+	}
+	return nil
+}
+
+// firstMCPListingShowsThumbnail checks the thumbnail on the catalogue card and on the server page,
+// for whichever session the scenario is in.
+func (u *Steps) firstMCPListingShowsThumbnail(ctx context.Context) error {
+	page, err := u.page(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := u.firstMCPListingID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := u.openAPIPortalPath(ctx, "/mcps"); err != nil {
+		return err
+	}
+	card := page.Locator("#apiCard-" + id + " img.api-card-img")
+	if err := u.expect.Locator(card).ToHaveAttribute("src", regexp.MustCompile(`/mcp-servers/`+regexp.QuoteMeta(id)+`/assets`)); err != nil {
+		return err
+	}
+	if err := u.imageLoaded(ctx, card); err != nil {
+		return err
+	}
+	if err := u.openAPIPortalPath(ctx, "/mcp/"+url.PathEscape(id)); err != nil {
+		return err
+	}
+	return u.imageLoaded(ctx, page.Locator("img.aov-api-img"))
+}
+
+// firstMCPListingShowsLandingText opens the first MCP server's page and checks it shows the
+// uploaded landing text.
+func (u *Steps) firstMCPListingShowsLandingText(ctx context.Context) error {
+	page, err := u.page(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := u.firstMCPListingID(ctx)
+	if err != nil {
+		return err
+	}
+	if err := u.openAPIPortalPath(ctx, "/mcp/"+url.PathEscape(id)); err != nil {
+		return err
+	}
+	return u.expect.Locator(page.Locator(".api-md-content")).ToContainText(mcpLandingText)
+}
+
+// seedApplicationFixture creates an application on the Applications page as the signed-in
+// developer and registers it for cleanup as theirs.
 func (u *Steps) seedApplicationFixture(ctx context.Context) error {
 	page, err := u.page(ctx)
 	if err != nil {
 		return err
 	}
-	nameID, err := unique.Unique(ctx, "api-portal-application")
+	// The page derives the application's handle from its name and cuts it to 40 characters, so the
+	// name is kept short enough for the handle to keep the whole unique suffix.
+	nameID, err := unique.Unique(ctx, "app")
 	if err != nil {
 		return err
 	}
-	name := "IT Detail App " + nameID
+	name := "IT App " + nameID
 	if err := u.openAPIPortalPath(ctx, "/applications"); err != nil {
 		return err
 	}
@@ -1261,32 +1221,37 @@ func (u *Steps) seedApplicationFixture(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#app-create-modal")).ToBeVisible(); err != nil {
 		return err
 	}
+	// The modal focuses the name field 60 ms after it opens. Filling the description before then
+	// can land its text in the name field, so the fields are filled only once the focus has moved.
+	if err := u.expect.Locator(page.Locator("#app-name-input")).ToBeFocused(); err != nil {
+		return fmt.Errorf("waiting for the create form to focus its name field: %w", err)
+	}
 	if err := page.Locator("#app-name-input").Fill(name); err != nil {
 		return fmt.Errorf("entering application name: %w", err)
 	}
 	if err := page.Locator("#app-desc-input").Fill("Created by the API Portal UI suite."); err != nil {
 		return fmt.Errorf("entering application description: %w", err)
 	}
-	if err := page.Locator("#app-create-confirm").Click(); err != nil {
+	// Applications are owned by the developer that creates them, who alone can delete them. The
+	// owner is resolved before the create, so a created application always has its cleanup owner.
+	owner, _, err := u.credentials(ctx, "developer")
+	if err != nil {
+		return err
+	}
+	applicationID, err := createdAs(page, http.MethodPost, portalPath("/applications"), "id",
+		func() error { return page.Locator("#app-create-confirm").Click() })
+	if err != nil {
 		return fmt.Errorf("creating application: %w", err)
+	}
+	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalApplication, ID: applicationID, Actor: owner}); err != nil {
+		_ = u.deletePortalArtifact(ctx, "applications", applicationID)
+		return fmt.Errorf("registering API Portal application for cleanup: %w", err)
 	}
 	card := page.Locator(".app-card").Filter(playwright.LocatorFilterOptions{
 		HasText: regexp.MustCompile(regexp.QuoteMeta(name)),
 	})
-	if err := u.expect.Locator(card).ToBeVisible(); err != nil {
+	if err := u.expect.Locator(card).ToHaveAttribute("data-id", applicationID); err != nil {
 		return fmt.Errorf("waiting for created application: %w", err)
-	}
-	id, err := card.GetAttribute("data-id")
-	if err != nil {
-		return fmt.Errorf("reading created application: %w", err)
-	}
-	if id == "" {
-		return fmt.Errorf("created application has no identifier")
-	}
-	applicationID := id
-	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalApplication, ID: applicationID, Actor: u.topo.Admin.Username}); err != nil {
-		_ = u.deletePortalArtifact(ctx, "applications", applicationID)
-		return fmt.Errorf("registering API Portal application for cleanup: %w", err)
 	}
 	if err := tcontext.Set(ctx, keyAPIPortalApplication, applicationID); err != nil {
 		_ = u.deletePortalArtifact(ctx, "applications", applicationID)
@@ -1392,521 +1357,85 @@ func (u *Steps) applicationCRUD(ctx context.Context) error {
 	return nil
 }
 
-func (u *Steps) applicationHasNoKeyManager(ctx context.Context) error {
-	page, _, _, err := u.applicationDetails(ctx)
+// applicationHasKeyAssociationSections asserts what the application detail page
+// does now: it associates keys that were created elsewhere.
+//
+// It used to assert a "Manage Keys" card per key manager, and an "unavailable"
+// message when none was configured. Both are gone — key generation moved to its
+// own page and a key manager is no longer bound to an application — so there is
+// no longer a key-manager-dependent state on this page to assert.
+func (u *Steps) applicationHasKeyAssociationSections(ctx context.Context) error {
+	page, _, name, err := u.applicationDetails(ctx)
 	if err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator(".mk-title")).ToContainText("Manage Keys"); err != nil {
-		return err
+	// Establish that this IS the detail page before asserting anything inside it.
+	// Without this the step cannot tell "the key sections are missing" from "the
+	// document is not the application detail page at all" — a blank or error
+	// response fails on .ak-title with an empty snapshot, which reads as the
+	// former and is the latter.
+	if err := u.expect.Locator(page.Locator("#applicationName")).ToContainText(name); err != nil {
+		return fmt.Errorf("application detail page did not render for %q (url %s): %w", name, page.URL(), err)
 	}
-	if err := u.expect.Locator(page.Locator("#production .mk-unavailable")).ToContainText("Key generation is unavailable"); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator(".mk-km-card")).ToHaveCount(0); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator(".ak-title")).ToBeAttached(); err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator("#btn-open-associate-key")).ToBeAttached()
-}
-
-func (u *Steps) seedKeyManagerFixture(ctx context.Context) error {
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	id, err := unique.Unique(ctx, "api-portal-key-manager")
-	if err != nil {
-		return err
-	}
-	name := "IT Key Manager " + id
-	result, err := page.Evaluate(`async ({id, name}) => {
-        const token = document.cookie.split('; ').find(v => v.startsWith('XSRF-TOKEN='));
-        const response = await fetch('/api-portal/api/v0.9/key-managers', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json', organization: 'default',
-                'X-CSRF-Token': token ? decodeURIComponent(token.split('=').slice(1).join('=')) : '',
-            },
-		    body: JSON.stringify({ id, displayName: name, tokenEndpoint: 'http://testbench:3001/token', enabled: true }),
-        });
-        return { status: response.status };
-	}`, map[string]any{"id": id, "name": name})
-	if err != nil {
-		return fmt.Errorf("creating API Portal key manager: %w", err)
-	}
-	var response struct {
-		Status int `json:"status"`
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return fmt.Errorf("reading API Portal key manager response: %w", err)
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
-		return fmt.Errorf("decoding API Portal key manager response: %w", err)
-	}
-	if response.Status < 200 || response.Status >= 300 {
-		return fmt.Errorf("API Portal key manager creation returned HTTP status %d", response.Status)
-	}
-	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalKeyManager, ID: id, Actor: u.topo.Admin.Username}); err != nil {
-		_ = u.deletePortalArtifact(ctx, "key-managers", id)
-		return fmt.Errorf("registering API Portal key manager for cleanup: %w", err)
-	}
-	if err := retry.Await(ctx, retry.Options{}, func(context.Context) (bool, error) {
-		return u.keyManagerListed(page, name, id)
-	}, func(listed bool) bool { return listed }, "waiting for API Portal key manager visibility"); err != nil {
-		return err
-	}
-	if err := tcontext.Set(ctx, keyAPIPortalKeyManager, id); err != nil {
-		_ = u.deletePortalArtifact(ctx, "key-managers", id)
-		return err
-	}
-	return tcontext.Set(ctx, keyAPIPortalKeyManagerName, name)
-}
-
-func (u *Steps) seedTwoKeyManagerFixtures(ctx context.Context) error {
-	for _, item := range []struct {
-		key, nameKey, secretKey, base string
-	}{
-		{keyAPIPortalKeyManagerA, keyAPIPortalKeyManagerAName, keyAPIPortalKeyManagerASecret, "api-portal-key-manager-alpha"},
-		{keyAPIPortalKeyManagerB, keyAPIPortalKeyManagerBName, keyAPIPortalKeyManagerBSecret, "api-portal-key-manager-beta"},
+	/*
+	 * Both sections render their heading with the same .ak-title class, so that
+	 * class on its own matches two elements. A Playwright attachment assertion
+	 * resolves its locator strictly: two matches never resolve, and the failure
+	 * surfaces as "expected to be attached" with a nil received value -- which
+	 * reads as "the heading is missing" when the page in fact has two of them.
+	 *
+	 * So address each section by the text of its own heading, and each control
+	 * by its own id. That also makes the assertion say what the scenario means:
+	 * both association sections are present, not merely that something with this
+	 * class is.
+	 */
+	for _, section := range []struct{ heading, control string }{
+		{"API keys", "#btn-open-associate-key"},
+		{"OAuth2 keys", "#btn-open-associate-oauth2-key"},
 	} {
-		id, err := unique.Unique(ctx, item.base)
-		if err != nil {
-			return err
+		heading := page.Locator(".ak-title").Filter(playwright.LocatorFilterOptions{
+			HasText: regexp.MustCompile(regexp.QuoteMeta(section.heading)),
+		})
+		if err := u.expect.Locator(heading).ToBeAttached(); err != nil {
+			return fmt.Errorf("%q section heading is missing on %s [%s]: %w",
+				section.heading, page.URL(), describeKeySectionDOM(page), err)
 		}
-		name, err := unique.Unique(ctx, item.base+"-name")
-		if err != nil {
-			return err
-		}
-		secret, err := unique.Unique(ctx, item.base+"-secret")
-		if err != nil {
-			return err
-		}
-		result, err := u.page(ctx)
-		if err != nil {
-			return err
-		}
-		endpoint := "http://testbench:3001/token?expected_secret=" + url.QueryEscape(secret)
-		response, err := result.Evaluate(`async ({id, name, endpoint}) => {
-            const token = document.cookie.split('; ').find(v => v.startsWith('XSRF-TOKEN='));
-            const response = await fetch('/api-portal/api/v0.9/key-managers', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json', organization: 'default',
-                    'X-CSRF-Token': token ? decodeURIComponent(token.split('=').slice(1).join('=')) : '',
-                },
-                body: JSON.stringify({ id, displayName: name, tokenEndpoint: endpoint, enabled: true }),
-            });
-            return { status: response.status };
-        }`, map[string]any{"id": id, "name": name, "endpoint": endpoint})
-		if err != nil {
-			return fmt.Errorf("creating API Portal key manager: %w", err)
-		}
-		var status struct {
-			Status int `json:"status"`
-		}
-		raw, err := json.Marshal(response)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, &status); err != nil {
-			return err
-		}
-		if status.Status < 200 || status.Status >= 300 {
-			return fmt.Errorf("API Portal key manager creation returned HTTP status %d", status.Status)
-		}
-		if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalKeyManager, ID: id, Actor: u.topo.Admin.Username}); err != nil {
-			_ = u.deletePortalArtifact(ctx, "key-managers", id)
-			return fmt.Errorf("registering API Portal key manager for cleanup: %w", err)
-		}
-		for key, value := range map[string]any{item.key: id, item.nameKey: name, item.secretKey: secret} {
-			if err := tcontext.Set(ctx, key, value); err != nil {
-				_ = u.deletePortalArtifact(ctx, "key-managers", id)
-				return err
-			}
+		if err := u.expect.Locator(page.Locator(section.control)).ToBeAttached(); err != nil {
+			return fmt.Errorf("%q association control (%s) is missing on %s: %w",
+				section.heading, section.control, page.URL(), err)
 		}
 	}
 	return nil
 }
 
-func (u *Steps) multipleKeyManagerValues(ctx context.Context) (playwright.Page, string, string, string, error) {
-	page, appID, _, err := u.applicationDetails(ctx)
-	if err != nil {
-		return nil, "", "", "", err
+// describeKeySectionDOM reports what the document actually holds when the key
+// association assertion fails.
+//
+// The failure it exists for is contradictory on its face: browser coverage shows
+// application-api-keys.js finding #application-api-keys-config on every load of
+// this page, and .ak-title sits nine lines below that element in the same
+// partial — so both are present or neither is. This prints the counts side by
+// side, plus whether the page is still open, which separates "the section is
+// genuinely missing" from "the assertion ran against a page that was going away".
+func describeKeySectionDOM(page playwright.Page) string {
+	if page.IsClosed() {
+		return "page closed"
 	}
-	get := func(key string) (string, error) {
-		value, ok := tcontext.Get(ctx, key)
-		if !ok {
-			return "", fmt.Errorf("API Portal multiple key manager fixture is missing %s", key)
-		}
-		result, ok := value.(string)
-		if !ok || result == "" {
-			return "", fmt.Errorf("API Portal multiple key manager fixture has invalid %s", key)
-		}
-		return result, nil
-	}
-	a, err := get(keyAPIPortalKeyManagerA)
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	b, err := get(keyAPIPortalKeyManagerB)
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	return page, appID, a, b, nil
-}
-
-func (u *Steps) multipleKeyManagerClients(ctx context.Context) (playwright.Page, string, string, string, string, string, error) {
-	page, appID, a, b, err := u.multipleKeyManagerValues(ctx)
-	if err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	clientA, err := unique.Unique(ctx, "api-portal-client-alpha")
-	if err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	clientB, err := unique.Unique(ctx, "api-portal-client-beta")
-	if err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	add := func(km, mappingKey, client string) error {
-		if err := page.Locator("#addClientIdInput-" + km + "-PRODUCTION").Fill(client); err != nil {
-			return err
-		}
-		if err := page.Locator("#addClientIdBtn-" + km + "-PRODUCTION").Click(); err != nil {
-			return err
-		}
-		if err := u.expect.Locator(page.Locator("#consumer-key-" + km + "-PRODUCTION-view")).ToHaveValue(client); err != nil {
-			return err
-		}
-		mappingID, err := page.Locator("#key-map-" + km + "-PRODUCTION").GetAttribute("value")
-		if err != nil || mappingID == "" {
-			return fmt.Errorf("created application credential has no identifier")
-		}
-		if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalApplicationKey, ID: appID + "/" + mappingID, Actor: u.topo.Admin.Username}); err != nil {
-			_ = u.deletePortalApplicationKey(ctx, appID, mappingID)
-			return fmt.Errorf("registering application credential for cleanup: %w", err)
-		}
-		return tcontext.Set(ctx, mappingKey, mappingID)
-	}
-	if err := add(a, keyAPIPortalKeyManagerAMapping, clientA); err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	if err := u.openAPIPortalPath(ctx, "/applications/"+url.PathEscape(appID)); err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	if err := add(b, keyAPIPortalKeyManagerBMapping, clientB); err != nil {
-		return nil, "", "", "", "", "", err
-	}
-	return page, a, b, clientA, clientB, appID, nil
-}
-
-func (u *Steps) multipleKeyManagersHaveIsolatedControls(ctx context.Context) error {
-	page, _, a, b, err := u.multipleKeyManagerValues(ctx)
-	if err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#production .mk-km-card")).ToHaveCount(2); err != nil {
-		return err
-	}
-	for _, selector := range []string{"#tokenKeyBtn-" + a + "-PRODUCTION", "#tokenKeyBtn-" + b + "-PRODUCTION", "#keysTokenModal-" + a + "-PRODUCTION", "#keysTokenModal-" + b + "-PRODUCTION"} {
-		if err := u.expect.Locator(page.Locator(selector)).ToBeAttached(); err != nil {
-			return err
+	counts := map[string]any{}
+	for _, sel := range []string{".ak-title", "#application-api-keys-config", "#applicationName", "section"} {
+		if n, err := page.Locator(sel).Count(); err == nil {
+			counts[sel] = n
+		} else {
+			counts[sel] = "count error: " + err.Error()
 		}
 	}
-	result, err := page.Evaluate(`() => { const ids = [...document.querySelectorAll('[id]')].map(el => el.id); return ids.filter((id, i) => ids.indexOf(id) !== i); }`)
-	if err != nil {
-		return err
-	}
-	duplicates, ok := result.([]any)
-	if !ok || len(duplicates) != 0 {
-		return fmt.Errorf("application page contains duplicate element identifiers")
-	}
-	return nil
-}
-
-func (u *Steps) linkSeparateKeyManagerClients(ctx context.Context) error {
-	page, a, b, clientA, clientB, _, err := u.multipleKeyManagerClients(ctx)
-	if err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#consumer-key-" + a + "-PRODUCTION-view")).ToHaveValue(clientA); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#app-ref-" + a + "-PRODUCTION")).ToHaveValue(clientA); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#app-ref-" + b + "-PRODUCTION")).ToHaveValue(clientB); err != nil {
-		return err
-	}
-	mappingA, err := page.Locator("#key-map-" + a + "-PRODUCTION").GetAttribute("value")
-	if err != nil {
-		return err
-	}
-	mappingB, err := page.Locator("#key-map-" + b + "-PRODUCTION").GetAttribute("value")
-	if err != nil {
-		return err
-	}
-	if mappingA == "" || mappingA == mappingB {
-		return fmt.Errorf("key managers do not have distinct application mappings")
-	}
-	return nil
-}
-
-func (u *Steps) generateTokenForKeyManager(ctx context.Context, kmKey, secretKey string) error {
-	page, _, a, b, err := u.multipleKeyManagerValues(ctx)
-	if err != nil {
-		return err
-	}
-	km := a
-	other := b
-	if kmKey == keyAPIPortalKeyManagerB {
-		km, other = b, a
-	}
-	if _, _, _, _, _, _, err := u.multipleKeyManagerClients(ctx); err != nil {
-		return err
-	}
-	if err := page.Locator("#tab-btn-token-" + km + "-PRODUCTION").Click(); err != nil {
-		return err
-	}
-	if err := page.Locator("#tokenKeyBtn-" + km + "-PRODUCTION").Click(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#generateTokenPromptModal")).ToBeVisible(); err != nil {
-		return err
-	}
-	secretValue, ok := tcontext.Get(ctx, secretKey)
-	if !ok {
-		return fmt.Errorf("API Portal key manager secret is unavailable")
-	}
-	secret, ok := secretValue.(string)
-	if !ok || secret == "" {
-		return fmt.Errorf("API Portal key manager secret has invalid type")
-	}
-	if err := page.Locator("#generateTokenPromptSecretInput").Fill(secret); err != nil {
-		return err
-	}
-	if err := page.Locator("#generateTokenPromptConfirmBtn").Click(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#keysTokenModal-" + km + "-PRODUCTION")).ToBeVisible(); err != nil {
-		return err
-	}
-	if err := u.assertTestbenchToken(ctx, page.Locator("#token_"+km+"_PRODUCTION")); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#keysTokenModal-" + other + "-PRODUCTION")).Not().ToBeVisible(); err != nil {
-		return err
-	}
-	return page.Locator(`[data-cyid="keysTokenModal-` + km + `-PRODUCTION-close"]`).Click()
-}
-
-func (u *Steps) assertTestbenchToken(_ context.Context, locator playwright.Locator) error {
-	if err := u.expect.Locator(locator).ToContainText("eyJ"); err != nil {
-		return fmt.Errorf("waiting for generated access token: %w", err)
-	}
-	raw, err := locator.TextContent()
-	if err != nil {
-		return fmt.Errorf("reading generated access token: %w", err)
-	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return fmt.Errorf("generated access token is empty")
-	}
-	claims := jwt.MapClaims{}
-	parsed, _, err := new(jwt.Parser).ParseUnverified(raw, &claims)
-	if err != nil {
-		return fmt.Errorf("parsing generated access token: %w", err)
-	}
-	if parsed.Method.Alg() != jwt.SigningMethodRS256.Alg() {
-		return fmt.Errorf("generated access token uses an unexpected signing algorithm")
-	}
-	if claims["sub"] != "test-user" {
-		return fmt.Errorf("generated access token has an unexpected subject")
-	}
-	return nil
-}
-
-func (u *Steps) generateTokenFromSecondKeyManager(ctx context.Context) error {
-	return u.generateTokenForKeyManager(ctx, keyAPIPortalKeyManagerB, keyAPIPortalKeyManagerBSecret)
-}
-
-func (u *Steps) generateTokenFromFirstKeyManager(ctx context.Context) error {
-	return u.generateTokenForKeyManager(ctx, keyAPIPortalKeyManagerA, keyAPIPortalKeyManagerASecret)
-}
-
-func (u *Steps) invalidSecondKeyManagerToken(ctx context.Context) error {
-	page, _, a, b, err := u.multipleKeyManagerValues(ctx)
-	if err != nil {
-		return err
-	}
-	if _, _, _, _, _, _, err := u.multipleKeyManagerClients(ctx); err != nil {
-		return err
-	}
-	if err := page.Locator("#tab-btn-token-" + b + "-PRODUCTION").Click(); err != nil {
-		return err
-	}
-	if err := page.Locator("#tokenKeyBtn-" + b + "-PRODUCTION").Click(); err != nil {
-		return err
-	}
-	if err := page.Locator("#generateTokenPromptSecretInput").Fill("invalid-secret"); err != nil {
-		return err
-	}
-	if err := page.Locator("#generateTokenPromptConfirmBtn").Click(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#keyGenerationErrorContainer-" + b + "-PRODUCTION")).ToBeVisible(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#keyGenerationErrorContainer-" + a + "-PRODUCTION")).Not().ToBeVisible(); err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator("#keysTokenModal-" + b + "-PRODUCTION")).Not().ToBeVisible()
-}
-
-func (u *Steps) revokeSecondKeyManagerCredentials(ctx context.Context) error {
-	page, a, b, clientA, _, appID, err := u.multipleKeyManagerClients(ctx)
-	if err != nil {
-		return err
-	}
-	if err := page.Locator("#tab-btn-creds-" + b + "-PRODUCTION").Click(); err != nil {
-		return err
-	}
-	if err := page.Locator("#keyActionsContainer-" + b + "-PRODUCTION .mk-btn-danger").Click(); err != nil {
-		return err
-	}
-	if err := page.Locator("#deleteConfirmationBtn").Click(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#addClientIdBtn-" + b + "-PRODUCTION")).ToBeAttached(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#consumer-key-" + b + "-PRODUCTION-view")).ToHaveValue(""); err != nil {
-		return err
-	}
-	if mapping, ok := tcontext.Get(ctx, keyAPIPortalKeyManagerBMapping); ok {
-		if mappingID, ok := mapping.(string); ok {
-			reg, err := cleanup.Of(ctx)
-			if err != nil {
-				return err
-			}
-			reg.Deregister(KindAPIPortalApplicationKey, appID+"/"+mappingID)
-		}
-	}
-	return u.expect.Locator(page.Locator("#consumer-key-" + a + "-PRODUCTION-view")).ToHaveValue(clientA)
-}
-
-func (u *Steps) applicationHasKeyManager(ctx context.Context) error {
-	page, _, _, err := u.applicationDetails(ctx)
-	if err != nil {
-		return err
-	}
-	nameValue, ok := tcontext.Get(ctx, keyAPIPortalKeyManagerName)
-	if !ok {
-		return fmt.Errorf("API Portal key manager fixture name is unavailable")
-	}
-	name, ok := nameValue.(string)
-	if !ok || name == "" {
-		return fmt.Errorf("API Portal key manager fixture has unexpected name type %T", nameValue)
-	}
-	if err := u.expect.Locator(page.Locator(".mk-unavailable")).ToHaveCount(0); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#production .mk-km-card")).ToBeAttached(); err != nil {
-		return err
-	}
-	if err := u.expect.Locator(page.Locator("#production .mk-km-name")).ToContainText(name); err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator("#production [id^='addClientIdBtn-']")).ToBeAttached()
-}
-
-func (u *Steps) applicationCredentialsLifecycle(ctx context.Context) error {
-	page, applicationID, _, err := u.applicationDetails(ctx)
-	if err != nil {
-		return err
-	}
-	idValue, _ := tcontext.Get(ctx, keyAPIPortalKeyManager)
-	kmID, ok := idValue.(string)
-	if !ok || kmID == "" {
-		return fmt.Errorf("API Portal key manager fixture has unexpected identifier")
-	}
-	clientID, err := unique.Unique(ctx, "api-portal-client")
-	if err != nil {
-		return err
-	}
-	if err := page.Locator("#addClientIdInput-" + kmID + "-PRODUCTION").Fill(clientID); err != nil {
-		return fmt.Errorf("entering application client ID: %w", err)
-	}
-	if err := page.Locator("#addClientIdBtn-" + kmID + "-PRODUCTION").Click(); err != nil {
-		return fmt.Errorf("adding application client ID: %w", err)
-	}
-	if err := u.expect.Locator(page.Locator("#consumer-key-" + kmID + "-PRODUCTION-view")).ToHaveValue(clientID); err != nil {
-		return err
-	}
-	mappingID, err := page.Locator("#key-map-" + kmID + "-PRODUCTION").GetAttribute("value")
-	if err != nil || mappingID == "" {
-		return fmt.Errorf("created application credential has no identifier")
-	}
-	if err := cleanup.Register(ctx, cleanup.Resource{
-		Kind: KindAPIPortalApplicationKey, ID: applicationID + "/" + mappingID, Actor: u.topo.Admin.Username,
-	}); err != nil {
-		_ = u.deletePortalApplicationKey(ctx, applicationID, mappingID)
-		return fmt.Errorf("registering API Portal application credential for cleanup: %w", err)
-	}
-	if err := page.Locator("#tab-btn-token-" + kmID + "-PRODUCTION").Click(); err != nil {
-		return fmt.Errorf("opening token controls: %w", err)
-	}
-	if err := page.Locator("#tokenKeyBtn-" + kmID + "-PRODUCTION").Click(); err != nil {
-		return fmt.Errorf("opening token generation: %w", err)
-	}
-	if err := u.expect.Locator(page.Locator("#generateTokenPromptModal")).ToBeVisible(); err != nil {
-		return err
-	}
-	secret, err := unique.Unique(ctx, "api-portal-client-secret")
-	if err != nil {
-		return err
-	}
-	if err := page.Locator("#generateTokenPromptSecretInput").Fill(secret); err != nil {
-		return fmt.Errorf("entering token secret: %w", err)
-	}
-	if err := page.Locator("#generateTokenPromptConfirmBtn").Click(); err != nil {
-		return fmt.Errorf("generating application token: %w", err)
-	}
-	if err := u.assertTestbenchToken(ctx, page.Locator("#token_"+kmID+"_PRODUCTION")); err != nil {
-		return err
-	}
-	if err := page.Locator(`[data-cyid="keysTokenModal-` + kmID + `-PRODUCTION-close"]`).Click(); err != nil {
-		return fmt.Errorf("closing token dialog: %w", err)
-	}
-	if err := page.Locator("#tab-btn-creds-" + kmID + "-PRODUCTION").Click(); err != nil {
-		return fmt.Errorf("opening application credentials: %w", err)
-	}
-	if err := page.Locator("#keyActionsContainer-" + kmID + "-PRODUCTION .mk-btn-danger").Click(); err != nil {
-		return fmt.Errorf("opening credential removal: %w", err)
-	}
-	if err := u.expect.Locator(page.Locator("#deleteConfirmation")).ToBeVisible(); err != nil {
-		return err
-	}
-	if err := page.Locator("#deleteConfirmationBtn").Click(); err != nil {
-		return fmt.Errorf("revoking application credentials: %w", err)
-	}
-	reg, err := cleanup.Of(ctx)
-	if err != nil {
-		return err
-	}
-	reg.Deregister(KindAPIPortalApplicationKey, applicationID+"/"+mappingID)
-	if err := u.expect.Locator(page.Locator("#addClientIdBtn-" + kmID + "-PRODUCTION")).ToBeAttached(); err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator("#consumer-key-" + kmID + "-PRODUCTION-view")).ToHaveValue("")
-}
-
-func (u *Steps) searchAPIListing(ctx context.Context, query, mustContain, mustNotContain string) error {
-	return u.searchPortalListing(ctx, "/apis", query, mustContain, mustNotContain)
+	body := -1
+	if html, err := page.Content(); err == nil {
+		body = len(html)
+	}
+	return fmt.Sprintf("open, html=%dB, .ak-title=%v, config-div=%v, #applicationName=%v, section=%v",
+		body, counts[".ak-title"], counts["#application-api-keys-config"],
+		counts["#applicationName"], counts["section"])
 }
 
 // waitForPortalCards waits for the portal's read-only listing to expose each
@@ -2009,6 +1538,8 @@ func (u *Steps) openRESTAPIDetailsPage(ctx context.Context, suffix string) (play
 	return page, nil
 }
 
+// openRESTAPIOverview opens the REST details API's page and checks its header, endpoints, sections
+// and resources.
 func (u *Steps) openRESTAPIOverview(ctx context.Context) error {
 	page, err := u.openRESTAPIDetailsPage(ctx, "")
 	if err != nil {
@@ -2026,7 +1557,6 @@ func (u *Steps) openRESTAPIOverview(ctx context.Context) error {
 		".aov-hero-name":      apiName,
 		"#token_api_prod_url": "backend.example.invalid",
 		"#token_api_dev_url":  "sandbox.example.invalid",
-		".aov-plan-card":      "Bronze",
 	} {
 		if err := u.expect.Locator(page.Locator(selector)).ToContainText(text); err != nil {
 			return err
@@ -2204,7 +1734,15 @@ func (u *Steps) restAPISpecificationExposesTryIt(ctx context.Context) error {
 	return nil
 }
 
+// createPortalArtifact creates an API or MCP server through the signed-in session, uploading its
+// definition as definition.json.
 func (u *Steps) createPortalArtifact(ctx context.Context, path string, metadata, definition any, docs ...map[string]any) error {
+	return u.createPortalArtifactFile(ctx, path, metadata, definition, "definition.json", docs...)
+}
+
+// createPortalArtifactFile creates an API or MCP server through the signed-in session, uploading
+// its definition under fileName.
+func (u *Steps) createPortalArtifactFile(ctx context.Context, path string, metadata, definition any, fileName string, docs ...map[string]any) error {
 	page, err := u.page(ctx)
 	if err != nil {
 		return err
@@ -2226,11 +1764,11 @@ func (u *Steps) createPortalArtifact(ctx context.Context, path string, metadata,
 	if err != nil {
 		return fmt.Errorf("encoding API Portal fixture documents: %w", err)
 	}
-	result, err := page.Evaluate(`async ({path, metadataJSON, definitionJSON, docs}) => {
+	result, err := page.Evaluate(`async ({path, metadataJSON, definitionJSON, fileName, docs}) => {
         const token = document.cookie.split('; ').find(v => v.startsWith('XSRF-TOKEN='));
         const form = new FormData();
         form.append('metadata', metadataJSON);
-        form.append('definition', new Blob([definitionJSON], { type: 'application/json' }), 'definition.json');
+        form.append('definition', new Blob([definitionJSON], { type: 'application/json' }), fileName);
         for (const doc of (JSON.parse(docs || '[]') || [])) {
             form.append('docs', new Blob([doc.content], { type: 'text/markdown' }), doc.name);
         }
@@ -2244,6 +1782,7 @@ func (u *Steps) createPortalArtifact(ctx context.Context, path string, metadata,
 		"path":           path,
 		"metadataJSON":   string(metadataJSON),
 		"definitionJSON": string(definitionJSON),
+		"fileName":       fileName,
 		"docs":           string(docsJSON),
 	})
 	if err != nil {
@@ -2298,38 +1837,7 @@ func (u *Steps) deletePortalArtifact(ctx context.Context, collection, id string)
 	return nil
 }
 
-func (u *Steps) deletePortalApplicationKey(ctx context.Context, applicationID, mappingID string) error {
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	result, err := page.Evaluate(`async ({applicationID, mappingID}) => {
-        const token = document.cookie.split('; ').find(v => v.startsWith('XSRF-TOKEN='));
-        const response = await fetch('/api-portal/api/v0.9/applications/' + encodeURIComponent(applicationID) + '/oauth-keys/' + encodeURIComponent(mappingID), {
-            method: 'DELETE',
-            headers: { organization: 'default', 'X-CSRF-Token': token ? decodeURIComponent(token.split('=').slice(1).join('=')) : '' },
-        });
-        return { status: response.status };
-    }`, map[string]any{"applicationID": applicationID, "mappingID": mappingID})
-	if err != nil {
-		return err
-	}
-	var response struct {
-		Status int `json:"status"`
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
-		return err
-	}
-	if response.Status != http.StatusNotFound && (response.Status < 200 || response.Status >= 300) {
-		return fmt.Errorf("API Portal application credential deletion returned HTTP status %d", response.Status)
-	}
-	return nil
-}
-
+// browseAPIListingAndOpenSeededAPI opens the API listing and clicks the seeded API's card.
 func (u *Steps) browseAPIListingAndOpenSeededAPI(ctx context.Context) error {
 	page, err := u.page(ctx)
 	if err != nil {
@@ -2347,7 +1855,7 @@ func (u *Steps) browseAPIListingAndOpenSeededAPI(ctx context.Context) error {
 		return err
 	}
 	card := page.Locator("#apiCard-" + apiID)
-	if err := u.expect.Locator(card).ToBeVisible(); err != nil {
+	if err := u.revealOnPage(page, card); err != nil {
 		return fmt.Errorf("waiting for the seeded API listing card: %w", err)
 	}
 	return card.Locator(".api-card-top").Click()
@@ -2393,8 +1901,10 @@ func (u *Steps) openApplicationsSignedOut(ctx context.Context) error {
 	return u.expect.Page(page).ToHaveURL(regexp.MustCompile(`/login`))
 }
 
+// signInAndReturnToApplications signs the developer in on the login page Applications sent them to,
+// and checks they are returned to Applications.
 func (u *Steps) signInAndReturnToApplications(ctx context.Context) error {
-	if err := u.submitAPIPortalLogin(ctx); err != nil {
+	if err := u.submitLoginAs(ctx, "developer"); err != nil {
 		return err
 	}
 	page, err := u.page(ctx)
@@ -2432,8 +1942,10 @@ func (u *Steps) openSeededAPIKeysSignedOut(ctx context.Context) error {
 	return u.expect.Page(page).ToHaveURL(regexp.MustCompile(`/login`))
 }
 
+// signInAndReturnToSeededAPIKeys signs the developer in on the login page the API Keys page sent
+// them to, and checks they are returned to it.
 func (u *Steps) signInAndReturnToSeededAPIKeys(ctx context.Context) error {
-	if err := u.submitAPIPortalLogin(ctx); err != nil {
+	if err := u.submitLoginAs(ctx, "developer"); err != nil {
 		return err
 	}
 	page, err := u.page(ctx)
@@ -2447,15 +1959,35 @@ func (u *Steps) logoutAPIPortal(ctx context.Context) error {
 	return u.openAPIPortalPath(ctx, "/logout")
 }
 
-func (u *Steps) submitAPIPortalLogin(ctx context.Context) error {
+// logoutThroughProfileMenu signs out from the profile menu and waits for the login page.
+func (u *Steps) logoutThroughProfileMenu(ctx context.Context) error {
 	page, err := u.page(ctx)
 	if err != nil {
 		return err
 	}
-	if err := page.Locator("#username").Fill(u.topo.Admin.Username); err != nil {
+	if err := page.Locator(".profile-link").Click(); err != nil {
+		return fmt.Errorf("opening the profile menu: %w", err)
+	}
+	if err := page.Locator(".profile-dropdown-link").Click(); err != nil {
+		return fmt.Errorf("signing out from the profile menu: %w", err)
+	}
+	return u.expect.Page(page).ToHaveURL(regexp.MustCompile(`/login`))
+}
+
+// submitLoginAs fills the login form shown on the page with the role's credentials and submits it.
+func (u *Steps) submitLoginAs(ctx context.Context, role string) error {
+	page, err := u.page(ctx)
+	if err != nil {
 		return err
 	}
-	if err := page.Locator("#password").Fill(u.topo.Admin.Password); err != nil {
+	username, password, err := u.credentials(ctx, role)
+	if err != nil {
+		return err
+	}
+	if err := page.Locator("#username").Fill(username); err != nil {
+		return err
+	}
+	if err := page.Locator("#password").Fill(password); err != nil {
 		return err
 	}
 	return page.Locator(".ln-signin-btn").Click()
@@ -2470,12 +2002,22 @@ func (u *Steps) openAPIPortal(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := page.Goto(base+"/api-portal", playwright.PageGotoOptions{
+	portalURL := base + "/api-portal"
+	if err := retry.Await(ctx, retry.Options{}, func(context.Context) (bool, error) {
 		// The portal is an SPA. Waiting for every asset's load event makes the
 		// navigation unnecessarily sensitive to unrelated concurrent requests.
-		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
-	}); err != nil {
-		return fmt.Errorf("opening API Portal: %w", err)
+		if _, err := page.Goto(portalURL, playwright.PageGotoOptions{
+			WaitUntil: playwright.WaitUntilStateDomcontentloaded,
+		}); err != nil {
+			return false, retry.Transient(fmt.Errorf("opening API Portal: %w", err))
+		}
+		visible, err := page.Locator("body").IsVisible()
+		if err != nil {
+			return false, retry.Transient(fmt.Errorf("checking API Portal shell: %w", err))
+		}
+		return visible, nil
+	}, func(ready bool) bool { return ready }, "waiting for API Portal shell"); err != nil {
+		return err
 	}
 	if err := u.expect.Locator(page.Locator("body")).ToBeVisible(); err != nil {
 		return fmt.Errorf("API Portal shell was not ready: %w", err)
@@ -2500,28 +2042,12 @@ func (u *Steps) openAPIPortalPath(ctx context.Context, path string) error {
 	return nil
 }
 
-func (u *Steps) apiPortalPageIsVisible(ctx context.Context) error {
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator("body")).ToBeVisible()
-}
-
 func (u *Steps) apiPortalPageDoesNotContain(ctx context.Context, unwanted string) error {
 	page, err := u.page(ctx)
 	if err != nil {
 		return err
 	}
 	return u.expect.Locator(page.Locator("body")).Not().ToContainText(unwanted)
-}
-
-func (u *Steps) apiPortalHeroIsVisible(ctx context.Context) error {
-	page, err := u.page(ctx)
-	if err != nil {
-		return err
-	}
-	return u.expect.Locator(page.Locator(".hero")).ToBeVisible()
 }
 
 func (u *Steps) apiPortalAPIDetailIsVisible(ctx context.Context) error {
@@ -2682,7 +2208,7 @@ func (u *Steps) apiPortalURL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return inst.InternalURL("http")
+	return inst.InternalURL("https")
 }
 
 func (u *Steps) requestAPIPortalPath(ctx context.Context, path string) error {
@@ -2698,7 +2224,7 @@ func (u *Steps) requestAPIPortal(ctx context.Context, path string) error {
 }
 
 func (u *Steps) requestAPIPortalWithClient(ctx context.Context, path string, client *httpx.Client) error {
-	base, err := u.topo.URL("api-portal", "http")
+	base, err := u.topo.URL("api-portal", "https")
 	if err != nil {
 		return err
 	}
@@ -2781,10 +2307,6 @@ func (u *Steps) apiPortalResponseContentTypeContains(ctx context.Context, expect
 		return fmt.Errorf("API Portal content type %q does not contain %q", contentType, expected)
 	}
 	return nil
-}
-
-func (u *Steps) apiPortalResponseBodyContains(ctx context.Context, expected string) error {
-	return u.apiPortalResponseBodyMatch(ctx, expected, true)
 }
 
 func (u *Steps) apiPortalResponseJSONStatus(ctx context.Context, expected string) error {

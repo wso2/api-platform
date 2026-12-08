@@ -84,7 +84,10 @@ func New(ctx context.Context, cfg *config.Config) (*Server, error) {
 	// tokens the Platform API's file-based login endpoint signs with these same
 	// mapped claim names. Building it once keeps the two readers from drifting
 	// apart.
-	claims := buildClaimMapping(cfg.Auth.ClaimMappings)
+	claims, err := buildClaimMapping(cfg.Auth.ClaimMappings, cfg.Auth.Authorization)
+	if err != nil {
+		return nil, err
+	}
 
 	primaryTarget, err := url.Parse(cfg.ControlPlane.URL)
 	if err != nil {
@@ -152,6 +155,7 @@ func New(ctx context.Context, cfg *config.Config) (*Server, error) {
 			RedirectURL:           cfg.Auth.OIDC.RedirectURL,
 			PostLogoutRedirectURL: cfg.Auth.OIDC.PostLogoutRedirectURL,
 			Scopes:                cfg.Auth.OIDC.Scopes,
+			Resource:              cfg.Auth.OIDC.Resource,
 		}, claims, cfg.Session.AbsoluteTTL)
 		if err != nil {
 			return nil, err
@@ -240,8 +244,22 @@ func (s *Server) routes() http.Handler {
 // config. Each field overrides the session-package default only when set, so
 // an operator can point a single claim (e.g. the display name) at the right
 // key without re-specifying the rest.
-func buildClaimMapping(c config.ClaimMappingConfig) session.ClaimMapping {
+//
+// It also carries the authorization mode and, in role mode, the loaded role-to-scope
+// grant table; the pair that decides whether a user's effective scopes come from the
+// scope claim or from expanding the roles claim. A grant table that cannot be loaded
+// fails startup rather than degrading to an empty one, which would present a UI in
+// which nothing is permitted.
+func buildClaimMapping(c config.ClaimMappingConfig, authz config.AuthorizationConfig) (session.ClaimMapping, error) {
 	m := session.DefaultClaimMapping()
+	m.AuthzMode = authz.Mode
+	if authz.Mode == config.AuthzModeRole {
+		roleScopeMap, err := session.LoadRoleScopeMap(authz.RoleToScopeMapping)
+		if err != nil {
+			return session.ClaimMapping{}, err
+		}
+		m.RoleScopeMap = roleScopeMap
+	}
 	if c.Username != "" {
 		m.Username = c.Username
 	}
@@ -260,8 +278,14 @@ func buildClaimMapping(c config.ClaimMappingConfig) session.ClaimMapping {
 	if c.OrgName != "" {
 		m.OrgName = c.OrgName
 	}
+	if c.Picture != "" {
+		m.Picture = c.Picture
+	}
+	if c.DisplayName != "" {
+		m.DisplayName = c.DisplayName
+	}
 	if c.OrgHandle != "" {
 		m.OrgHandle = c.OrgHandle
 	}
-	return m
+	return m, nil
 }

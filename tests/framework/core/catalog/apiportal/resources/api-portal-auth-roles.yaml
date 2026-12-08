@@ -82,11 +82,22 @@ roles:
       - dp:subscription_plan:update
       - dp:subscription_plan:manage
       - dp:subscription_plan:delete
+      - dp:meter:create
+      - dp:meter:read
+      - dp:meter:update
+      - dp:meter:manage
+      - dp:meter:delete
+      - dp:billing_configuration:read
+      - dp:billing_configuration:manage
+      - dp:billing_report:read
+      - dp:billing_report:manage
       - dp:key_manager:create
       - dp:key_manager:read
       - dp:key_manager:update
       - dp:key_manager:manage
       - dp:key_manager:delete
+      - dp:key_manager:metadata_read
+      - dp:oauth2_key:manage
       - dp:view:create
       - dp:view:read
       - dp:view:update
@@ -149,6 +160,8 @@ roles:
       - dp:application_key_mapping:read
       - dp:application_key_mapping:create
       - dp:application_key_mapping:manage
+      - dp:key_manager:metadata_read
+      - dp:oauth2_key:manage
       - dp:subscription:create
       - dp:subscription:read
       - dp:subscription:update

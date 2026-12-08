@@ -20,9 +20,11 @@ import { PageTitle } from '@wso2/oxygen-ui';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { Link, useNavigate } from 'react-router-dom';
 
+import { AppPage } from '@/components/AppPage';
 import { useRestApi, useUpdateRestApi, type RestApi } from '@/api/resources/restApis';
 import { useNotifications } from '@/components/Notifications';
 import { ErrorState, LoadingState } from '@/components/StateViews';
+import { useTrackFeature } from '@/featureUsage';
 import { routes } from '@/routes/paths';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { EditApiForm, type ApiBasicInfoFormValues } from './components/EditApiForm';
@@ -87,6 +89,14 @@ const toUpdateBody = (api: RestApi, values: ApiBasicInfoFormValues): RestApi => 
 // No `ScopeGate`: this page is only reachable from the API detail page's own
 // edit button, so it never mounts without an API in scope.
 export function ApiEditPage() {
+  return (
+    <AppPage>
+      <ApiEditPageContent />
+    </AppPage>
+  );
+}
+
+function ApiEditPageContent() {
   const intl = useIntl();
   const navigate = useNavigate();
   const { notify } = useNotifications();
@@ -94,6 +104,7 @@ export function ApiEditPage() {
 
   const apiQuery = useRestApi(params.apiHandler);
   const updateApi = useUpdateRestApi();
+  const trackFeature = useTrackFeature();
 
   const detailPath = routes.api(
     params.orgHandle ?? '',
@@ -123,6 +134,7 @@ export function ApiEditPage() {
   }
 
   const save = (values: ApiBasicInfoFormValues) => {
+    trackFeature('apip.manage-apis.api-update-click', { api_type: 'rest-api' });
     updateApi.mutate(
       { restApiId, body: toUpdateBody(api, values) },
       {

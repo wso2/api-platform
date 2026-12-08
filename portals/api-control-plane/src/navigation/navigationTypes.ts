@@ -18,12 +18,19 @@
 
 import type { ReactNode } from 'react';
 
+import type { FeatureId } from '../config/features';
+import type { PermissionOperation } from '../permissions/evaluate';
 import type { ConsoleScope } from '../scope/ConsoleScopeProvider';
 import type { RequiredScope } from '../scope/ScopeGate';
 
 export type NavigationLevel = 'organization' | 'project' | 'api';
 
 export type NavigationDefinition = {
+  /**
+   * The `disableFeatures` name that hides this item (see `config/features.ts`).
+   * A parent whose children are all hidden this way is hidden too.
+   */
+  disableKey?: FeatureId;
   featureKey?: string;
   /**
     * Divider-separated cluster for sidebar grouping.
@@ -42,6 +49,11 @@ export type NavigationDefinition = {
   match?: (pathname: string) => boolean;
   order: number;
   /**
+   * Operation the user must be allowed for the item to show, decided as `<Can>`
+   * decides it, so the item never leads to a page that only says "forbidden".
+   */
+  permission?: PermissionOperation;
+  /**
    * Pins this item to the sidebar's fixed bottom section (`Sidebar.Footer`)
    * instead of the scrolling main nav list. Used for Settings, which should
    * stay visible at the bottom regardless of how long the nav list gets.
@@ -57,6 +69,17 @@ export type NavigationDefinition = {
    * first child's page, where `ScopeGate` asks for what's missing.
    */
   children?: NavigationDefinition[];
+  /**
+   * Marks a `requires: 'api'` submenu as also revealing its children while a
+   * GraphQL API is in scope, not just a REST one. Set by `submenu()` only
+   * when at least one child was built with a `graphqlTo` — Insights and
+   * Observability, which have no GraphQL-side pages at all, are deliberately
+   * left requiring REST scope only, so they keep behaving exactly as they did
+   * before GraphQL scope existed (hidden, parent links to the REST picker)
+   * rather than revealing children that would resolve to a REST scope-picker
+   * alias while browsing a GraphQL API.
+   */
+  revealsForGraphqlApi?: boolean;
   /**
    * Scope this item's children need. Shares `ScopeGate`'s own union so the
    * sidebar and the page it opens can never disagree about what "in scope" means.

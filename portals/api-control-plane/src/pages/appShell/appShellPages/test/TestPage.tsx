@@ -17,35 +17,47 @@
  */
 
 import { useCallback, useMemo, useState } from 'react';
-import { Card, PageTitle, Stack } from '@wso2/oxygen-ui';
-import { Rocket } from '@wso2/oxygen-ui-icons-react';
+import { Box, Button, Card, PageTitle, Stack } from '@wso2/oxygen-ui';
+import { Download, LucideBookOpenCheck, Rocket, SquareTerminal } from '@wso2/oxygen-ui-icons-react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useNavigate } from 'react-router-dom';
 
+import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { parseSpecContent, useRestApi, useRestApiOpenApi } from '@/api/resources/restApis';
 import { useDeployments } from '@/api/resources/restApis/deployments';
+import { useInvokeApiOnGateway } from '@/api/resources/gatewayRelay';
 import { useRestApiGateways } from '@/api/resources/restApis/apiGateways/apiGateways.hooks';
-import { isTestKeyExpired, testKeyRemainingMs } from './utils/testApiKey';
+import { isTestKeyExpired, KEY_COUNTDOWN_TICK_MS, testKeyRemainingMs } from './utils/testApiKey';
 import { useTestApiKey } from './utils/useTestApiKey';
-import type { Gateway } from '@/api/resources/gateways';
 import { isApiError } from '@/api/core/errors';
-import { ApiDesignerCanvasIllustration } from '@/components/illustrations/ApiDesignerCanvasIllustration';
+import {
+  ApiTestConsole,
+  createDirectTransport,
+  downloadOpenApi,
+  type ConsoleAutoParam,
+  type ConsoleSendRequest,
+} from '@/components/ApiTestConsole';
+import { AppPage } from '@/components/AppPage';
 import { GatewayIllustration } from '@/components/illustrations/GatewayIllustration';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
 import { routes } from '@/routes/paths';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { useNow } from '@/hooks/useNow';
 import { ScopeGate } from '@/scope/ScopeGate';
-import { buildInvokeUrl } from '../apis/overview/InvokeUrlPanel';
-import { gatewayEndpoint } from '../gateways/utils/gatewayDisplay';
-import { MOCK_ENVIRONMENTS } from '../gateways/utils/gatewayEnvironments';
+import { buildInvokeUrl, gatewayEndpoint } from '../gateways/utils/gatewayDisplay';
 import { CurlBuilder } from './curl/CurlBuilder';
+import { useTestCallMode } from './utils/callMode';
 import { deployedGateways as deployedGatewaysOf } from './utils/deployedGateways';
 import { apiKeyAuthOf } from './utils/apiKeyAuth';
+import { gatewayOptionLabel } from './utils/gatewayOptionLabel';
 import { GatewaySection } from './components/GatewaySection';
 import { buildConsoleRequest, firstOperationOf } from './utils/operationRequest';
 import { TestKeySection } from './components/TestKeySection';
 import { emptyRequest, withTarget, type ConsoleRequest, type KeyValueRow } from './utils/types';
+import { CallModeSwitch } from './console/CallModeSwitch';
+import { createRelayTransport } from './console/utils/relayTransport';
+import { toConsoleRequest } from './utils/toConsoleRequest';
+import { useCan } from '@/permissions';
 
 const messages = defineMessages({
   apiNotFound: {
@@ -62,6 +74,11 @@ const messages = defineMessages({
     defaultMessage: 'cURL view',
     description: 'Toggle option showing the command builder.',
   },
+  downloadOpenApi: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.downloadOpenApi',
+    defaultMessage: 'Download OpenAPI',
+    description: 'Button that saves the API’s OpenAPI definition as a file. A command.',
+  },
   deployAction: {
     id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.deployAction',
     defaultMessage: 'Deploy API',
@@ -72,12 +89,6 @@ const messages = defineMessages({
     defaultMessage: 'You must deploy the API to start testing.',
     description:
       'Heading of the empty state shown when the API is not deployed anywhere, so there is no endpoint to send requests to.',
-  },
-  noDefinitionTitle: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.noDefinitionTitle',
-    defaultMessage: 'You must add an API definition to start testing.',
-    description:
-      'Heading of the empty state shown when the API has no stored OpenAPI definition, so there are no resources to test.',
   },
   deploymentUnavailable: {
     id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.deploymentUnavailable',
@@ -95,6 +106,17 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.loading',
     defaultMessage: 'Loading test console',
     description: 'Shown while the API and its definition are being fetched.',
+  },
+  routeDirect: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.routeDirect',
+    defaultMessage: 'direct',
+    description:
+      'Short note beside a response: the request was sent from the browser straight to the gateway.',
+  },
+  routeProxy: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.routeProxy',
+    defaultMessage: 'via proxy',
+    description: 'Short note beside a response: the request was relayed through the portal server.',
   },
   scopePrompt: {
     id: 'apiControlPlane.pages.appShell.appShellPages.test.TestPage.scopePrompt',
@@ -121,26 +143,22 @@ const messages = defineMessages({
   },
 });
 
-/** Refresh the test key countdown every 30 seconds. */
-const KEY_COUNTDOWN_TICK_MS = 30_000;
-
-/** Gateway label as "Name — Environment", matching the Invoke URL panel. */
-const gatewayOptionLabel = (gateway: Gateway): string => {
-  const name = gateway.displayName || gateway.id || '';
-  const environment = MOCK_ENVIRONMENTS.find(
-    (candidate) => candidate.id === gateway.properties?.environment,
-  )?.name;
-  return environment ? `${name} — ${environment}` : name;
-};
+type ConsoleView = 'console' | 'curl';
 
 export function TestPage() {
   const intl = useIntl();
   const { params } = useConsoleScope();
 
   return (
-    <ScopeGate prompt={intl.formatMessage(messages.scopePrompt)} requires="api" to={routes.apiTest}>
-      <TestConsole key={params.apiHandler ?? ''} />
-    </ScopeGate>
+    <AppPage>
+      <ScopeGate
+        prompt={intl.formatMessage(messages.scopePrompt)}
+        requires="api"
+        to={routes.apiTest}
+      >
+        <TestConsole key={params.apiHandler ?? ''} />
+      </ScopeGate>
+    </AppPage>
   );
 }
 
@@ -154,6 +172,7 @@ function TestConsole() {
   const definitionQuery = useRestApiOpenApi(restApiId);
   const gatewaysQuery = useRestApiGateways(restApiId);
   const deploymentsQuery = useDeployments(restApiId);
+  const { mutateAsync: invoke } = useInvokeApiOnGateway({ orgId: params.orgHandle ?? '' });
 
   /** API `api-key-auth` configuration, if present. */
   const apiKeyAuth = useMemo(() => apiKeyAuthOf(apiQuery.data), [apiQuery.data]);
@@ -175,6 +194,18 @@ function TestConsole() {
 
   /** Mint only when a required key has a gateway to use. */
   const testApiKey = useTestApiKey(restApiId, needsApiKey && deploymentReady);
+
+  const [view, setView] = useState<ConsoleView>('console');
+
+  /**
+   * How the Console view sends a request. Persisted, because it tracks which
+   * gateways the user's browser can reach rather than anything about this API.
+   */
+  const [storedCallMode, setCallMode] = useTestCallMode();
+  // The proxy mode relays through the control plane (an InvokeAPIOnGateway
+  // call); a caller who may not relay sends the request from the browser.
+  const canRelay = useCan('InvokeAPIOnGateway');
+  const callMode = canRelay ? storedCallMode : 'direct';
 
   const [selectedGatewayId, setSelectedGatewayId] = useState('');
   const [request, setRequest] = useState<ConsoleRequest | undefined>(undefined);
@@ -301,6 +332,48 @@ function TestConsole() {
     [headerName],
   );
 
+  /** The credentials the page injects, in the console's own terms. Shown locked and masked. */
+  const autoHeaders = useMemo<ConsoleAutoParam[]>(
+    () =>
+      extraHeaders.map((header) => ({
+        name: header.name,
+        secret: header.secret,
+        value: header.value,
+      })),
+    [extraHeaders],
+  );
+  const autoQuery = useMemo<ConsoleAutoParam[]>(
+    () =>
+      extraQueryParams.map((param) => ({
+        name: param.name,
+        secret: param.secret,
+        value: param.value,
+      })),
+    [extraQueryParams],
+  );
+
+  /** How the console's requests leave the browser. Swapped as a whole, never mixed. */
+  const transport = useMemo(
+    () =>
+      callMode === 'direct'
+        ? createDirectTransport(intl)
+        : createRelayTransport({
+            gatewayId: selectedGateway?.id ?? '',
+            intl,
+            invoke,
+            restApiId: restApiId ?? '',
+          }),
+    [callMode, intl, invoke, restApiId, selectedGateway?.id],
+  );
+
+  /** Live sync from the Console view, so the cURL view shows the same request. */
+  const handleConsoleRequestChange = useCallback(
+    (next: ConsoleSendRequest) => {
+      setRequest(toConsoleRequest(next, autoHeaders, autoQuery));
+    },
+    [autoHeaders, autoQuery],
+  );
+
   // Wait for deployment and API state to avoid a console flash without an endpoint.
   if (apiQuery.isPending || deploymentUnknown) {
     return <LoadingState label={intl.formatMessage(messages.loading)} />;
@@ -351,31 +424,66 @@ function TestConsole() {
     return <LoadingState label={intl.formatMessage(messages.loading)} />;
   }
 
-  /** Nothing to test without a contract; no existing-API upload page exists. */
-  if (definitionMissing) {
-    return (
-      <>
-        <PageTitle>{heading}</PageTitle>
-        <EmptyState
-          illustration={<ApiDesignerCanvasIllustration />}
-          title={intl.formatMessage(messages.noDefinitionTitle)}
-        />
-      </>
-    );
-  }
+  /**
+   * Without a definition the Console view has nothing to render, but the API is
+   * deployed and can still be called, so only the cURL view is offered.
+   */
+  const activeView: ConsoleView = definitionMissing ? 'curl' : view;
 
   return (
     <>
       <PageTitle>
         {heading}
         <PageTitle.SubHeader>
-          <FormattedMessage {...messages.subtitleCurlView} />
+          {activeView === 'console' ? (
+            <FormattedMessage {...messages.subtitleConsoleView} />
+          ) : (
+            <FormattedMessage {...messages.subtitleCurlView} />
+          )}
         </PageTitle.SubHeader>
+        {!definitionMissing && (
+          <PageTitle.Actions>
+            <SegmentedControl
+              aria-label={intl.formatMessage(messages.viewLabel)}
+              onChange={setView}
+              options={[
+                {
+                  icon: <LucideBookOpenCheck size={16} />,
+                  label: <FormattedMessage {...messages.consoleView} />,
+                  value: 'console',
+                },
+                {
+                  icon: <SquareTerminal size={16} />,
+                  label: <FormattedMessage {...messages.curlView} />,
+                  value: 'curl',
+                },
+              ]}
+              value={view}
+            />
+          </PageTitle.Actions>
+        )}
       </PageTitle>
 
       <Stack spacing={2}>
         <Card variant="outlined">
           <GatewaySection
+            actions={
+              <Stack alignItems="center" direction="row" flexWrap="wrap" gap={1.5}>
+                {activeView === 'console' && canRelay && (
+                  <CallModeSwitch mode={callMode} onChange={setCallMode} />
+                )}
+                {spec && (
+                  <Button
+                    onClick={() => downloadOpenApi(spec)}
+                    size="small"
+                    startIcon={<Download size={16} />}
+                    variant="outlined"
+                  >
+                    <FormattedMessage {...messages.downloadOpenApi} />
+                  </Button>
+                )}
+              </Stack>
+            }
             endpoint={baseUrl}
             gateways={gateways}
             onSelect={setSelectedGatewayId}
@@ -384,6 +492,7 @@ function TestConsole() {
           />
           {needsApiKey && (
             <TestKeySection
+              artifactKind="rest-api"
               error={Boolean(testApiKey.error)}
               keyName={headerName}
               loading={testApiKey.isPending}
@@ -396,16 +505,43 @@ function TestConsole() {
           )}
         </Card>
 
-        {!spec ? (
+        {!spec && !definitionMissing ? (
           <ErrorState title={intl.formatMessage(messages.definitionUnavailable)} />
         ) : (
-          <CurlBuilder
-            onChange={handleBuilderChange}
-            onRegenerateSecret={testApiKey.regenerate}
-            regenerating={testApiKey.isRegenerating}
-            request={effectiveRequest}
-            spec={spec}
-          />
+          <>
+            {spec && (
+              // Kept mounted while the cURL view is shown, so the selected operation and the
+              // drafts survive a switch of view; it is only hidden.
+              <Box sx={{ display: activeView === 'console' ? 'block' : 'none' }}>
+                <ApiTestConsole
+                  autoHeaders={autoHeaders}
+                  autoQuery={autoQuery}
+                  baseUrl={baseUrl}
+                  // Mirror only while the console is the active view. It stays mounted while
+                  // hidden and rebuilds its request when the gateway or test key changes; a
+                  // mirror then would replace the user's cURL edits with the console's draft.
+                  // The cURL view re-applies the gateway and credentials itself (`withTarget`).
+                  onRequestChange={
+                    activeView === 'console' ? handleConsoleRequestChange : undefined
+                  }
+                  routeLabel={intl.formatMessage(
+                    callMode === 'direct' ? messages.routeDirect : messages.routeProxy,
+                  )}
+                  spec={spec}
+                  transport={transport}
+                />
+              </Box>
+            )}
+            {(!spec || activeView !== 'console') && (
+              <CurlBuilder
+                onChange={handleBuilderChange}
+                onRegenerateSecret={testApiKey.regenerate}
+                regenerating={testApiKey.isRegenerating}
+                request={effectiveRequest}
+                spec={spec}
+              />
+            )}
+          </>
         )}
       </Stack>
     </>

@@ -33,6 +33,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -74,7 +76,9 @@ func extractSecretHandles(body []byte) []string {
 // platformDo performs a single authenticated request against the Platform API,
 // returning the raw response. The caller is responsible for closing the body.
 func (s *Server) platformDo(ctx context.Context, jwt, method, path string, header http.Header, body []byte) (*http.Response, error) {
-	url := strings.TrimRight(s.cfg.ControlPlane.URL, "/") + path
+	// Same mapping the reverse proxy applies, so a server-side call and the proxied
+	// one next to it always address the same upstream.
+	url := strings.TrimRight(s.cfg.ControlPlane.URL, "/") + s.cfg.ControlPlane.UpstreamPath(path)
 	var reqBody io.Reader
 	if len(body) > 0 {
 		reqBody = bytes.NewReader(body)
@@ -107,6 +111,21 @@ func (s *Server) platformClient() *http.Client {
 	return &http.Client{
 		Transport: s.proxy.Transport,
 		Timeout:   platformAPITimeout,
+		// Requests made with this client carry the user's bearer token. Go strips
+		// Authorization when a redirect crosses hosts, but not when it merely drops
+		// the scheme, so an https upstream answering 302 to http://<same host>/…
+		// would put the token on the wire in cleartext. Everything else about
+		// redirect handling is left as the default.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect from https to %s://%s (would send credentials in cleartext)",
+					req.URL.Scheme, req.URL.Host)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 	}
 }
 
@@ -146,6 +165,15 @@ func (s *Server) handleCreateWithSecretCompensation(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// Reaches the Platform API directly, not through handleProxy, so it must resolve
+	// the upstream token the same way.
+	upstreamJWT, exchErr := s.upstreamToken(r.Context(), jwt)
+	if exchErr != nil {
+		slog.Warn("token exchange failed for composite request", "path", resourcePath, "err", exchErr)
+		s.writeExchangeError(w, r, exchErr)
+		return
+	}
+
 	const maxBodyBytes = 1 << 20 // 1 MiB — ample for any LLM provider or MCP server payload
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
@@ -159,7 +187,7 @@ func (s *Server) handleCreateWithSecretCompensation(w http.ResponseWriter, r *ht
 	if q := r.URL.RawQuery; q != "" {
 		path += "?" + q
 	}
-	resp, err := s.platformDo(r.Context(), jwt, http.MethodPost, path, r.Header, body)
+	resp, err := s.platformDo(r.Context(), upstreamJWT, http.MethodPost, path, r.Header, body)
 	if err != nil {
 		slog.Error("bff: platform API call failed", "path", resourcePath, "err", err)
 		writeServerErrorJSON(w, http.StatusBadGateway, "UPSTREAM_REQUEST_FAILED", "upstream request failed", w.Header().Get("X-Request-Id"))
@@ -170,7 +198,7 @@ func (s *Server) handleCreateWithSecretCompensation(w http.ResponseWriter, r *ht
 	// On failure, compensate by deleting every secret that was already created.
 	if resp.StatusCode >= 400 {
 		for _, handle := range extractSecretHandles(body) {
-			s.deleteSecretAsync(jwt, handle, apiBasePath)
+			s.deleteSecretAsync(upstreamJWT, handle, apiBasePath)
 		}
 	}
 
@@ -251,10 +279,22 @@ func (s *Server) handlePublishMCPProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reaches the Platform API directly, not through handleProxy, so it must
+	// resolve the upstream token the same way — platformDo sets whatever it is
+	// given as the bearer verbatim. Without this both calls below carry the
+	// LOGIN token, which the Platform API rejects on issuer mismatch (401), and
+	// which carries no organization scope even where it is accepted.
+	upstreamJWT, exchErr := s.upstreamToken(r.Context(), jwt)
+	if exchErr != nil {
+		slog.Warn("token exchange failed for publish request", "path", r.URL.Path, "err", exchErr)
+		s.writeExchangeError(w, r, exchErr)
+		return
+	}
+
 	base := paths.PlatformAPI + "/api-portals/" + url.PathEscape(apiPortalID) +
 		"/apis/" + mcpProxyAPIType + "/" + url.PathEscape(mcpProxyID)
 
-	draftResp, err := s.platformDo(r.Context(), jwt, http.MethodPut, base+"/draft", r.Header, body)
+	draftResp, err := s.platformDo(r.Context(), upstreamJWT, http.MethodPut, base+"/draft", r.Header, body)
 	if err != nil {
 		slog.Error("bff: platform API call failed", "path", base+"/draft", "err", err)
 		writeServerErrorJSON(w, http.StatusBadGateway, "UPSTREAM_REQUEST_FAILED", "upstream request failed", w.Header().Get("X-Request-Id"))
@@ -271,7 +311,7 @@ func (s *Server) handlePublishMCPProxy(w http.ResponseWriter, r *http.Request) {
 	// connection returns to the pool.
 	_, _ = io.Copy(io.Discard, draftResp.Body)
 
-	publishResp, err := s.platformDo(r.Context(), jwt, http.MethodPost, base+"/publish", nil, nil)
+	publishResp, err := s.platformDo(r.Context(), upstreamJWT, http.MethodPost, base+"/publish", nil, nil)
 	if err != nil {
 		slog.Error("bff: platform API call failed", "path", base+"/publish", "err", err)
 		writeServerErrorJSON(w, http.StatusBadGateway, "UPSTREAM_REQUEST_FAILED", "upstream request failed", w.Header().Get("X-Request-Id"))

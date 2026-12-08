@@ -196,19 +196,29 @@ func (u *Steps) opensProviderFromTemplateCard(ctx context.Context, templateName 
 	if err := cyid(page, "add-new-provider-button").Click(); err != nil {
 		return nil, fmt.Errorf("starting provider creation: %w", err)
 	}
-	// The template picker collapses to its first 8 (alphabetical) entries behind a "See
-	// more" toggle once more templates exist than that, which any organization-created
-	// template can fall past. Expanding it is a no-op when every template already fits.
-	seeMore := page.GetByText("See more", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)})
-	_ = seeMore.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(5000)})
 	// Matching the display name's own text node, not the card's aggregate text: a template
 	// with no bundled logo renders a fallback initials avatar (e.g. "EC") alongside the
 	// name, and that initials text is a sibling within the same card container, so a
 	// HasText filter against the whole card would need to account for it. An exact match
 	// also avoids picking the wrong card when one name is a substring of another's ("OpenAI"
 	// inside "Azure OpenAI").
-	if err := page.GetByText(templateName, playwright.PageGetByTextOptions{
-		Exact: playwright.Bool(true)}).First().Click(); err != nil {
+	template := page.GetByText(templateName, playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First()
+	// The template picker collapses to its first 8 (alphabetical) entries behind a "See
+	// more" toggle once more templates exist than that, which any organization-created
+	// template can fall past. Wait for the picker to show the template or the toggle, and
+	// expand it only when the template is not among the entries shown.
+	seeMore := page.GetByText("See more", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)})
+	if err := template.Or(seeMore).First().WaitFor(); err != nil {
+		return nil, fmt.Errorf("waiting for the template picker: %w", err)
+	}
+	if shown, err := template.IsVisible(); err != nil {
+		return nil, fmt.Errorf("finding the %q template: %w", templateName, err)
+	} else if !shown {
+		if err := seeMore.Click(); err != nil {
+			return nil, fmt.Errorf("showing every template: %w", err)
+		}
+	}
+	if err := template.Click(); err != nil {
 		return nil, fmt.Errorf("picking the %q template: %w", templateName, err)
 	}
 
@@ -265,12 +275,14 @@ func (u *Steps) startAddingProviderFromTemplateVersion(ctx context.Context, temp
 	return nil
 }
 
-func (u *Steps) createProvider(ctx context.Context, name string) error {
+// createProvider submits the provider pointed at the mock LLM. apiKey is optional; without
+// one the suite's own placeholder key is used.
+func (u *Steps) createProvider(ctx context.Context, name, apiKey string) error {
 	upstream, err := u.mockLLMURL()
 	if err != nil {
 		return err
 	}
-	return u.submitProviderForm(ctx, name, &upstream)
+	return u.submitProviderFormForTemplate(ctx, name, &upstream, apiKey, "")
 }
 
 // createProviderFromBuiltInEndpoint is for templates that already bake in their own
@@ -305,16 +317,22 @@ func providerAutoContext(name string) string {
 // upstreamURL is filled only when non-nil; a nil value matches a template whose form has
 // no such field to begin with (ProviderTemplateFormFields.tsx renders it conditionally).
 func (u *Steps) submitProviderForm(ctx context.Context, name string, upstreamURL *string) error {
-	return u.submitProviderFormForTemplate(ctx, name, upstreamURL, "")
+	return u.submitProviderFormForTemplate(ctx, name, upstreamURL, "", "")
 }
+
+// defaultProviderAPIKey is the credential a provider form gets when a step names none.
+const defaultProviderAPIKey = "sk-ui-suite-provider-key"
 
 // submitProviderFormForTemplate submits a provider and, when expectedTemplateID is set,
 // verifies that the selected version was actually submitted. The returned provider is then
 // polled through the management API until the same association is visible there. This keeps
 // the subsequent template-delete assertion about committed product state rather than a
 // browser redirect or an eventually-consistent list.
+//
+// When apiKey is supplied the browser's /secrets call is recorded, so the secret the
+// form creates for the key is registered for cleanup alongside the provider.
 func (u *Steps) submitProviderFormForTemplate(ctx context.Context, name string, upstreamURL *string,
-	expectedTemplateID string) error {
+	apiKey, expectedTemplateID string) error {
 	var err error
 	name, err = expandUIValue(ctx, name)
 	if err != nil {
@@ -350,7 +368,13 @@ func (u *Steps) submitProviderFormForTemplate(ctx context.Context, name string, 
 			return err
 		}
 	}
-	if err := fillCyidInput(page, "provider-api-key-input", "sk-ui-suite-provider-key"); err != nil {
+	trackSecret := apiKey != ""
+	if !trackSecret {
+		apiKey = defaultProviderAPIKey
+	} else if err := u.watchSecretAndProviderCalls(ctx); err != nil {
+		return err
+	}
+	if err := fillCyidInput(page, "provider-api-key-input", apiKey); err != nil {
 		return err
 	}
 	resp, err := page.ExpectResponse(func(r playwright.Response) bool {
@@ -384,6 +408,9 @@ func (u *Steps) submitProviderFormForTemplate(ctx context.Context, name string, 
 	if err := tcontext.Set(ctx, keyLatestProviderID, body.ID); err != nil {
 		return err
 	}
+	if err := rememberProviderID(ctx, name, body.ID); err != nil {
+		return err
+	}
 	if err := cleanup.Register(ctx, cleanup.Resource{
 		Kind: cleanup.KindLLMProvider, ID: body.ID, Actor: u.topo.Admin.Username,
 	}); err != nil {
@@ -392,6 +419,11 @@ func (u *Steps) submitProviderFormForTemplate(ctx context.Context, name string, 
 			return fmt.Errorf("registering provider %q cleanup: %w; best-effort deletion also failed: %v", name, err, deleteErr)
 		}
 		return fmt.Errorf("registering provider %q cleanup: %w; provider was deleted", name, err)
+	}
+	if trackSecret {
+		if err := u.registerFormSecret(ctx); err != nil {
+			return err
+		}
 	}
 	return u.waitForProviderTemplateAssociation(ctx, body.ID, body.Template)
 }
@@ -608,7 +640,11 @@ func (u *Steps) deploysToGateway(ctx context.Context) error {
 	}).First().Click(); err != nil {
 		return fmt.Errorf("opening the deploy screen: %w", err)
 	}
-	if err := page.Locator("button").Filter(playwright.LocatorFilterOptions{
+	card, err := u.blockGatewayCard(ctx, page)
+	if err != nil {
+		return err
+	}
+	if err := card.Locator("button").Filter(playwright.LocatorFilterOptions{
 		HasText: regexp.MustCompile(`^Deploy$`),
 	}).First().Click(); err != nil {
 		return fmt.Errorf("clicking Deploy on the gateway card: %w", err)
@@ -621,10 +657,74 @@ func (u *Steps) seesDeploymentActive(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	card, err := u.blockGatewayCard(ctx, page)
+	if err != nil {
+		return err
+	}
 	// The same row reads "Deployment Status Failed" on a broken deployment, so the
-	// assertion pins the label's own row, not a stray "Active" elsewhere on the page.
-	row := page.GetByText("Deployment Status").First().Locator("xpath=..")
-	return u.expect.Locator(row.GetByText("Active")).ToBeVisible()
+	// assertion pins the label's own row, not a stray "Active" elsewhere on the card.
+	// Exact, because a gateway that is not connected reads "Not Active".
+	row := card.GetByText("Deployment Status").First().Locator("xpath=..")
+	return u.expect.Locator(row.GetByText("Active", playwright.LocatorGetByTextOptions{
+		Exact: playwright.Bool(true),
+	})).ToBeVisible()
+}
+
+// blockGatewayCard returns the deploy screen's card for the block's connected gateway,
+// expanded. The screen lists every registered gateway as a collapsible card and expands only
+// the first, so while another runner has a gateway registered the block's own card can be
+// collapsed, or not be the first card at all.
+func (u *Steps) blockGatewayCard(ctx context.Context, page playwright.Page) (playwright.Locator, error) {
+	name, err := u.connectedGatewayName(ctx)
+	if err != nil {
+		return nil, err
+	}
+	card := page.Locator(".MuiAccordion-root").Filter(playwright.LocatorFilterOptions{
+		Has: page.GetByText(name, playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}),
+	}).First()
+	summary := card.Locator(".MuiAccordionSummary-root").First()
+	expanded, err := summary.GetAttribute("aria-expanded")
+	if err != nil {
+		return nil, fmt.Errorf("finding the deploy card for gateway %q: %w", name, err)
+	}
+	if expanded != "true" {
+		if err := summary.Click(); err != nil {
+			return nil, fmt.Errorf("expanding the deploy card for gateway %q: %w", name, err)
+		}
+	}
+	return card, nil
+}
+
+// connectedGatewayName is the display name of the block's gateway: the registered gateway
+// that is connected to platform-api. Gateways other runners register are never connected.
+func (u *Steps) connectedGatewayName(ctx context.Context) (string, error) {
+	page, base, token, err := u.platformAPI(ctx)
+	if err != nil {
+		return "", err
+	}
+	resp, err := page.Context().Request().Get(base+"/api/v0.9/gateways",
+		playwright.APIRequestContextGetOptions{
+			Headers:           map[string]string{"Authorization": "Bearer " + token},
+			IgnoreHttpsErrors: playwright.Bool(true),
+		})
+	if err != nil {
+		return "", fmt.Errorf("listing gateways: %w", err)
+	}
+	var gateways struct {
+		List []struct {
+			DisplayName string `json:"displayName"`
+			IsActive    bool   `json:"isActive"`
+		} `json:"list"`
+	}
+	if err := resp.JSON(&gateways); err != nil {
+		return "", fmt.Errorf("reading the gateway list: %w", err)
+	}
+	for _, g := range gateways.List {
+		if g.IsActive && g.DisplayName != "" {
+			return g.DisplayName, nil
+		}
+	}
+	return "", fmt.Errorf("no connected gateway is registered")
 }
 
 func (u *Steps) returnsToProviderOverview(ctx context.Context) error {
@@ -768,7 +868,7 @@ func (u *Steps) invokesChatCompletions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	invokeURL, err := page.Locator(`input[value^="http"]`).First().InputValue()
+	invokeURL, err := invokeURLField(page).InputValue()
 	if err != nil {
 		return fmt.Errorf("reading the invoke URL: %w", err)
 	}

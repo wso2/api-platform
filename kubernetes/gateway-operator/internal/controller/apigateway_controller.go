@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
+	apiv2alpha1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v2alpha1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/auth"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/helm"
@@ -125,6 +127,54 @@ type GatewayReconciler struct {
 	Config         *config.OperatorConfig
 	gatewayTracker *GatewayTracker
 	Logger         *slog.Logger
+	// Recorder emits Events on APIGateways; set by SetupWithManager, nil in unit tests.
+	Recorder record.EventRecorder
+	// previousReleaseValues reads a gateway's existing Helm release values; nil uses
+	// helmgateway.PreviousReleaseValues (tests replace it).
+	previousReleaseValues func(gatewayName, namespace string) (map[string]interface{}, bool, error)
+}
+
+// planDefaultAdmin runs planDefaultAdminCredentials for an APIGateway.
+func (r *GatewayReconciler) planDefaultAdmin(ctx context.Context, gw *apiv1.APIGateway, configRefValues string) (defaultAdminPlan, error) {
+	base, err := readBaseValuesFile(r.Config.Gateway.HelmValuesFilePath)
+	if err != nil {
+		return defaultAdminPlan{}, err
+	}
+	releaseValues := r.previousReleaseValues
+	if releaseValues == nil {
+		releaseValues = func(name, namespace string) (map[string]interface{}, bool, error) {
+			return helmgateway.PreviousReleaseValues(ctx, helmgateway.PreviousReleaseInput{
+				Config: r.Config, Client: r.Client, GatewayName: name, Namespace: namespace, FromGatewayAPI: false,
+			})
+		}
+	}
+	return planDefaultAdminCredentials(ctx, defaultAdminInput{
+		Client:             r.Client,
+		Scheme:             r.Scheme,
+		Owner:              gw,
+		GatewayName:        gw.Name,
+		Namespace:          gw.Namespace,
+		HasSpecCredentials: apiv2alpha1.HasAdminCredentials(gw),
+		BaseValuesYAML:     base,
+		ValuesYAML:         configRefValues,
+		ReleaseValues:      func() (map[string]interface{}, bool, error) { return releaseValues(gw.Name, gw.Namespace) },
+	})
+}
+
+// reportGeneratedAdminCredentials logs and emits an Event for a newly generated admin
+// credential. It is called by whichever step created the Secret: usually the reconcile
+// that precedes the first deployment.
+func (r *GatewayReconciler) reportGeneratedAdminCredentials(gw *apiv1.APIGateway, secretName string) {
+	msg := fmt.Sprintf("Generated the management API admin credential in Secret %s", secretName)
+	r.Logger.Info(msg, slog.String("controller", "APIGateway"), slog.String("name", gw.Name))
+	r.recordEvent(gw, corev1.EventTypeNormal, "AdminCredentialsGenerated", msg)
+}
+
+// recordEvent emits an Event on obj when an event recorder is configured.
+func (r *GatewayReconciler) recordEvent(obj runtime.Object, eventType, reason, message string) {
+	if r.Recorder != nil {
+		r.Recorder.Event(obj, eventType, reason, message)
+	}
 }
 
 // NewGatewayReconciler creates a new GatewayReconciler
@@ -143,6 +193,8 @@ func NewGatewayReconciler(client client.Client, scheme *runtime.Scheme, cfg *con
 //+kubebuilder:rbac:groups=gateway.api-platform.wso2.com,resources=apigateways/finalizers,verbs=update
 //+kubebuilder:rbac:groups="",resources=services;persistentvolumeclaims;configmaps,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
+//+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop
 func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -209,7 +261,7 @@ func (r *GatewayReconciler) decideAndProcess(
 	log := r.Logger.With(slog.String("controller", "APIGateway"), slog.String("name", gatewayConfig.Name))
 
 	// Calculate current config hash
-	currentConfigHash := ""
+	configMapValues := ""
 	if gatewayConfig.Spec.ConfigRef != nil {
 		values, err := configMapValuesYAML(ctx, r.Client, gatewayConfig.Spec.ConfigRef.Name, gatewayConfig.Namespace)
 		if err != nil {
@@ -219,27 +271,72 @@ func (r *GatewayReconciler) decideAndProcess(
 			// For now, let's treat it as error so we can retry
 			return ctrl.Result{}, fmt.Errorf("failed to get config map values: %w", err)
 		}
-		currentConfigHash = auth.CalculateConfigHash(values)
+		configMapValues = values
 	}
+	// The revisions of the Secrets holding basic-auth passwords (spec.adminCredentials and
+	// configRef users' passwordSecretRef) are part of the hash, so rotating a password
+	// redeploys the gateway (rolling its controller pod).
+	// A gateway without an admin user of its own gets an operator-generated credential.
+	// Planning it here (creating its Secret on first deployment) puts that Secret in the
+	// hash from the start. A planning error is reported by the deployment itself.
+	generatedSecret := ""
+	if plan, planErr := r.planDefaultAdmin(ctx, gatewayConfig, configMapValues); planErr != nil {
+		log.Warn("Cannot resolve the gateway's admin credential yet", slog.Any("error", planErr))
+	} else {
+		if plan.Mode == defaultAdminGenerated {
+			generatedSecret = plan.SecretName
+			if plan.Created {
+				r.reportGeneratedAdminCredentials(gatewayConfig, plan.SecretName)
+			}
+		}
+		// Show on the APIGateway which Secret holds its generated credential (removed
+		// when it no longer uses one). Informational only, so a failure is just logged.
+		if err := syncAdminCredentialsAnnotation(ctx, r.Client, gatewayConfig, generatedSecret); err != nil {
+			log.Warn("Cannot annotate the gateway with its admin credentials Secret", slog.Any("error", err))
+		}
+	}
+	// The users the chart renders come from the configRef values, or from the operator's
+	// base values file when the configRef lists none.
+	baseValues, err := readBaseValuesFile(r.Config.Gateway.HelmValuesFilePath)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	usersValues, err := renderedUsersValues(baseValues, configMapValues, apiv2alpha1.HasAdminCredentials(gatewayConfig))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	secretsVersion, err := basicAuthSecretsVersion(ctx, r.Client, gatewayConfig, usersValues, generatedSecret)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	currentConfigHash := gatewayConfigHash(configMapValues, secretsVersion, conversionDataFingerprint(gatewayConfig))
 
 	// Check if config has changed
 	configChanged := currentConfigHash != gatewayConfig.Status.ConfigHash
 
-	// Case 1: CR generation == status observed generation and Programmed=True
-	// This means the Gateway is already deployed (or controller restarted after successful deploy)
-	if crGeneration == statusObservedGen && programmedCond != nil && programmedCond.Status == metav1.ConditionTrue {
-		// If config changed, we need to redeploy
+	// Case 1: CR generation == status observed generation.
+	// This means the current generation has already been fully processed for this
+	// generation - either deployed successfully (Programmed=True) or permanently
+	// failed after exhausting retries (Programmed=False, reason=DeploymentFailed;
+	// see handleGatewayDeploymentError, which also sets ObservedGeneration to the
+	// failed generation). A legitimate configuration change must be able to trigger
+	// a fresh deployment attempt in EITHER case - gating this solely on Programmed=True
+	// leaves a permanently-failed Gateway stuck forever, since Case 2 below never fires
+	// again (ObservedGeneration already equals crGeneration).
+	if crGeneration == statusObservedGen && programmedCond != nil {
+		// If config changed, we need to (re)deploy regardless of prior success/failure
 		if configChanged {
 			log.Info("Configuration changed, triggering redeployment",
 				slog.String("oldHash", gatewayConfig.Status.ConfigHash),
-				slog.String("newHash", currentConfigHash))
+				slog.String("newHash", currentConfigHash),
+				slog.String("previousProgrammedReason", programmedCond.Reason))
 
 			// Update status to Programmed=False to trigger a new reconciliation loop
 			// This effectively resets the state machine to "Not Ready"
 			// The next reconciliation will see Programmed=False and trigger processGatewayDeployment
 
-			// Reset tracking status to ConfigChanged with current generation.
-			// This explicitly signals that we are pending a deployment due to config change.
+			// Reset tracking status to ConfigChanged with current generation, clearing any
+			// previous retry count (including one left at maxRetries from a prior permanent failure).
 			r.gatewayTracker.Set(trackingKey, &GatewayTrackingEntry{
 				Generation: crGeneration,
 				Status:     GatewayTrackingStatusConfigChanged,
@@ -252,29 +349,37 @@ func (r *GatewayReconciler) decideAndProcess(
 				Reason:             "ConfigChanged",
 				Message:            "Configuration changed, redeployment pending",
 				LastTransitionTime: metav1.Now(),
-			}, nil, ""); err != nil {
+			}, nil, nil); err != nil {
+				log.Error("failed to update status for configuration change; will retry",
+					slog.String("newHash", currentConfigHash),
+					slog.Any("error", err))
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{Requeue: true}, nil
 		}
 
-		// Already deployed - update tracker and skip
-		r.gatewayTracker.Set(trackingKey, &GatewayTrackingEntry{
-			Generation: crGeneration,
-			Status:     GatewayTrackingStatusDeployed,
-		})
-		log.Debug("APIGateway already deployed, skipping",
-			slog.String("name", gatewayConfig.Name),
-			slog.Int64("generation", crGeneration))
+		if programmedCond.Status == metav1.ConditionTrue {
+			// Already deployed - update tracker and skip
+			r.gatewayTracker.Set(trackingKey, &GatewayTrackingEntry{
+				Generation: crGeneration,
+				Status:     GatewayTrackingStatusDeployed,
+			})
+			log.Debug("APIGateway already deployed, skipping",
+				slog.String("name", gatewayConfig.Name),
+				slog.Int64("generation", crGeneration))
 
-		// Ensure gateway is registered in the in-memory registry (controller may have restarted)
-		if err := r.registerAPIGateway(ctx, gatewayConfig); err != nil {
-			log.Error("failed to register gateway in registry after restart; will retry", slog.Any("error", err))
-			// Return error so reconcile is retried and registration can be re-attempted
-			return ctrl.Result{}, err
+			// Ensure gateway is registered in the in-memory registry (controller may have restarted)
+			if err := r.registerAPIGateway(ctx, gatewayConfig); err != nil {
+				log.Error("failed to register gateway in registry after restart; will retry", slog.Any("error", err))
+				// Return error so reconcile is retried and registration can be re-attempted
+				return ctrl.Result{}, err
+			}
+
+			return ctrl.Result{}, nil
 		}
 
-		return ctrl.Result{}, nil
+		// Programmed=False (e.g. permanently failed with no config change yet) - nothing
+		// to do until the config changes or the CR spec is updated (bumping generation).
 	}
 
 	// Case 2: CR generation > status observed generation
@@ -354,15 +459,6 @@ func (r *GatewayReconciler) decideAndProcess(
 					slog.Int64("crGeneration", crGeneration))
 				return r.processGatewayDeployment(ctx, gatewayConfig, trackingKey, crGeneration, currentConfigHash)
 			}
-
-			// statusObservedGen == crGeneration but condition is not True
-			// Something failed before, retry
-			if statusObservedGen == crGeneration {
-				log.Info("Retrying previously failed deployment",
-					slog.String("name", gatewayConfig.Name),
-					slog.Int64("generation", crGeneration))
-				return r.processGatewayDeployment(ctx, gatewayConfig, trackingKey, crGeneration, currentConfigHash)
-			}
 		}
 	}
 
@@ -418,20 +514,20 @@ func (r *GatewayReconciler) processGatewayDeployment(
 	if err != nil {
 		log.Error("failed to evaluate selected APIs", slog.Any("error", err))
 		return r.handleGatewayDeploymentError(ctx, gatewayConfig, trackingKey, entry,
-			fmt.Errorf("failed to evaluate selected APIs: %w", err), selectedCount)
+			fmt.Errorf("failed to evaluate selected APIs: %w", err), selectedCount, configHash)
 	}
 
 	// Apply the gateway manifest
 	if err := r.applyGatewayManifest(ctx, gatewayConfig, dockerUsername, dockerPassword); err != nil {
 		log.Error("failed to apply gateway manifest", slog.Any("error", err))
-		return r.handleGatewayDeploymentError(ctx, gatewayConfig, trackingKey, entry, err, selectedCount)
+		return r.handleGatewayDeploymentError(ctx, gatewayConfig, trackingKey, entry, err, selectedCount, configHash)
 	}
 
 	// Register the gateway in the registry
 	if err := r.registerAPIGateway(ctx, gatewayConfig); err != nil {
 		log.Error("failed to register gateway in registry", slog.Any("error", err))
 		return r.handleGatewayDeploymentError(ctx, gatewayConfig, trackingKey, entry,
-			fmt.Errorf("failed to register gateway: %w", err), selectedCount)
+			fmt.Errorf("failed to register gateway: %w", err), selectedCount, configHash)
 	}
 
 	// Evaluate readiness
@@ -443,7 +539,7 @@ func (r *GatewayReconciler) processGatewayDeployment(
 	if err != nil {
 		log.Error("failed to evaluate gateway readiness", slog.Any("error", err))
 		return r.handleGatewayDeploymentError(ctx, gatewayConfig, trackingKey, entry,
-			fmt.Errorf("failed to evaluate readiness: %w", err), selectedCount)
+			fmt.Errorf("failed to evaluate readiness: %w", err), selectedCount, configHash)
 	}
 
 	if !ready {
@@ -457,7 +553,7 @@ func (r *GatewayReconciler) processGatewayDeployment(
 			Reason:             apiv1.GatewayProgrammedReasonPending,
 			Message:            readinessMsg,
 			LastTransitionTime: metav1.Now(),
-		}, &selectedCount, ""); err != nil {
+		}, &selectedCount, nil); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -529,14 +625,17 @@ func (r *GatewayReconciler) handleGatewayDeploymentSuccess(
 		Reason:             apiv1.GatewayProgrammedReasonProgrammed,
 		Message:            readinessMsg,
 		LastTransitionTime: metav1.Now(),
-	}, &selectedCount, configHash); err != nil {
+	}, &selectedCount, &configHash); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	return ctrl.Result{}, nil
 }
 
-// handleGatewayDeploymentError handles deployment errors
+// handleGatewayDeploymentError handles deployment errors. configHash is the hash of the
+// configuration this attempt was made against; it is recorded on terminal failure so the
+// config-change detection in decideAndProcess compares against what was actually
+// attempted, not only against the last hash that deployed successfully.
 func (r *GatewayReconciler) handleGatewayDeploymentError(
 	ctx context.Context,
 	gatewayConfig *apiv1.APIGateway,
@@ -544,6 +643,7 @@ func (r *GatewayReconciler) handleGatewayDeploymentError(
 	entry *GatewayTrackingEntry,
 	err error,
 	selectedCount int,
+	configHash string,
 ) (ctrl.Result, error) {
 	log := r.Logger.With(slog.String("controller", "APIGateway"), slog.String("name", gatewayConfig.Name))
 
@@ -567,7 +667,11 @@ func (r *GatewayReconciler) handleGatewayDeploymentError(
 		entry.Status = GatewayTrackingStatusDeployed
 		r.gatewayTracker.Set(trackingKey, entry)
 
-		// Update status with final failure
+		// Update status with final failure, recording the attempted config hash. Without
+		// this the hash stays at the last successfully deployed value (or empty), so the
+		// config-changed branch of Case 1 would fire on every subsequent reconcile, reset
+		// RetryCount to 0 and restart the retry budget indefinitely - making
+		// MaxRetryAttempts non-terminating for a config that can never deploy.
 		if updateErr := r.updateGatewayProgrammedCondition(ctx, gatewayConfig, metav1.Condition{
 			Type:               apiv1.GatewayConditionProgrammed,
 			Status:             metav1.ConditionFalse,
@@ -575,7 +679,7 @@ func (r *GatewayReconciler) handleGatewayDeploymentError(
 			Reason:             apiv1.GatewayProgrammedReasonDeploymentFailed,
 			Message:            fmt.Sprintf("Max retries (%d) exceeded. Last error: %s", maxRetries, err.Error()),
 			LastTransitionTime: metav1.Now(),
-		}, &selectedCount, ""); updateErr != nil {
+		}, &selectedCount, &configHash); updateErr != nil {
 			return ctrl.Result{}, updateErr
 		}
 
@@ -595,6 +699,9 @@ func (r *GatewayReconciler) handleGatewayDeploymentError(
 		slog.Duration("nextRetryIn", backoff),
 		slog.String("error", err.Error()))
 
+	// Deliberately does NOT record configHash: the attempt is still in flight, and
+	// ObservedGeneration 0 keeps Case 2 driving the remaining retries. Only the terminal
+	// failure above settles the hash.
 	if updateErr := r.updateGatewayProgrammedCondition(ctx, gatewayConfig, metav1.Condition{
 		Type:               apiv1.GatewayConditionProgrammed,
 		Status:             metav1.ConditionFalse,
@@ -602,7 +709,7 @@ func (r *GatewayReconciler) handleGatewayDeploymentError(
 		Reason:             apiv1.GatewayProgrammedReasonRetrying,
 		Message:            fmt.Sprintf("Deployment failed, retrying (attempt %d/%d): %s", entry.RetryCount, maxRetries, err.Error()),
 		LastTransitionTime: metav1.Now(),
-	}, &selectedCount, ""); updateErr != nil {
+	}, &selectedCount, nil); updateErr != nil {
 		return ctrl.Result{}, updateErr
 	}
 
@@ -631,8 +738,11 @@ func (r *GatewayReconciler) calculateBackoff(retryCount int) time.Duration {
 	return backoff
 }
 
-// updateGatewayProgrammedCondition updates the Programmed condition and related status fields
-func (r *GatewayReconciler) updateGatewayProgrammedCondition(ctx context.Context, gatewayConfig *apiv1.APIGateway, cond metav1.Condition, selectedCount *int, configHash string) error {
+// updateGatewayProgrammedCondition updates the Programmed condition and related status fields.
+// A nil configHash leaves Status.ConfigHash untouched; a non-nil one is written as-is, including
+// the empty string, so removing spec.configRef clears the stored hash instead of leaving a stale
+// value that makes every later reconcile look like a config change.
+func (r *GatewayReconciler) updateGatewayProgrammedCondition(ctx context.Context, gatewayConfig *apiv1.APIGateway, cond metav1.Condition, selectedCount *int, configHash *string) error {
 	// Re-fetch to get latest version
 	latest := &apiv1.APIGateway{}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: gatewayConfig.Namespace, Name: gatewayConfig.Name}, latest); err != nil {
@@ -661,6 +771,10 @@ func (r *GatewayReconciler) updateGatewayProgrammedCondition(ctx context.Context
 		needsUpdate = true
 	}
 
+	if configHash != nil && *configHash != latest.Status.ConfigHash {
+		needsUpdate = true
+	}
+
 	if !needsUpdate && selectedCount != nil && latest.Status.SelectedAPIs == *selectedCount {
 		return nil
 	}
@@ -681,8 +795,8 @@ func (r *GatewayReconciler) updateGatewayProgrammedCondition(ctx context.Context
 		latest.Status.SelectedAPIs = *selectedCount
 	}
 
-	if configHash != "" {
-		latest.Status.ConfigHash = configHash
+	if configHash != nil {
+		latest.Status.ConfigHash = *configHash
 	}
 
 	now := metav1.Now()
@@ -792,11 +906,13 @@ func (r *GatewayReconciler) deployGatewayWithHelm(ctx context.Context, owner *ap
 		return fmt.Errorf("failed to build CR values overlay: %w", err)
 	}
 
+	configRefValues := ""
 	if owner.Spec.ConfigRef != nil {
 		configMapValues, err := configMapValuesYAML(ctx, r.Client, owner.Spec.ConfigRef.Name, namespace)
 		if err != nil {
 			return fmt.Errorf("failed to get ConfigMap values: %w", err)
 		}
+		configRefValues = configMapValues
 		// Merge order: CR overlay (base) → ConfigMap (higher priority).
 		// MergeValuesYAML delegates to deepMergeValues, which performs a recursive
 		// per-key merge: ConfigMap entries can add or override individual keys inside
@@ -823,20 +939,127 @@ func (r *GatewayReconciler) deployGatewayWithHelm(ctx context.Context, owner *ap
 			slog.String("values_file", valuesFilePath))
 	}
 
+	// spec.adminCredentials is merged last so a ConfigMap cannot override the admin
+	// user; the configRef's other basic-auth users are kept after it. Only the Secret
+	// reference reaches Helm; the password stays in the Secret.
+	// It is served by v2alpha1 and stored on the v1 object by the conversion webhook
+	// (apiv2alpha1.AdminCredentialsOf); an invalid value fails the deployment and never
+	// falls back to another credential.
+	if apiv2alpha1.HasAdminCredentials(owner) {
+		// Fail before installing when spec.adminCredentials is invalid or its Secret is
+		// unusable: the operator could not authenticate to the gateway it is about to deploy.
+		if _, _, err := auth.AdminCredentialsFromSecret(ctx, r.Client, owner); err != nil {
+			r.recordEvent(owner, corev1.EventTypeWarning, "AdminCredentialsUnavailable", err.Error())
+			return fmt.Errorf("admin credentials unavailable: %w", err)
+		}
+		creds, err := apiv2alpha1.AdminCredentialsOf(owner)
+		if err != nil {
+			return fmt.Errorf("admin credentials unavailable: %w", err)
+		}
+		// valuesYAML holds only the CR overlay and the configRef ConfigMap at this point
+		// (the operator's base values file is merged later by the Helm client), so the
+		// users kept next to the admin user are exactly those the configRef lists.
+		adminOverlay, err := buildAdminCredentialsOverlay(owner, valuesYAML)
+		if err != nil {
+			return err
+		}
+		valuesYAML, err = helm.MergeValuesYAML(valuesYAML, adminOverlay)
+		if err != nil {
+			return fmt.Errorf("failed to merge admin credentials overlay: %w", err)
+		}
+		log.Info("Configured gateway admin user from Secret",
+			slog.String("secret", creds.PasswordSecretRef.Name))
+	}
+
+	// Without spec.adminCredentials or users in the values, the operator provides the
+	// admin user itself: a credential it generates on first deployment, or admin/admin
+	// for a gateway an earlier operator deployed with it. The overlay also stops the
+	// gateway chart from generating a credential of its own.
+	plan, err := r.planDefaultAdmin(ctx, owner, configRefValues)
+	if err != nil {
+		r.recordEvent(owner, corev1.EventTypeWarning, "AdminCredentialsUnavailable", err.Error())
+		return fmt.Errorf("admin credentials unavailable: %w", err)
+	}
+	defaultOverlay, err := defaultAdminOverlay(plan)
+	if err != nil {
+		return err
+	}
+	valuesYAML, err = helm.MergeValuesYAML(valuesYAML, defaultOverlay)
+	if err != nil {
+		return fmt.Errorf("failed to merge default admin credentials overlay: %w", err)
+	}
+	generatedSecret := ""
+	switch plan.Mode {
+	case defaultAdminGenerated:
+		generatedSecret = plan.SecretName
+		if plan.Created {
+			r.reportGeneratedAdminCredentials(owner, plan.SecretName)
+		}
+	case defaultAdminLegacy:
+		msg := "This gateway keeps the default admin/admin management API credential it was deployed with by an earlier operator version; set spec.adminCredentials to replace it"
+		log.Warn(msg)
+		r.recordEvent(owner, corev1.EventTypeWarning, "DefaultAdminCredentials", msg)
+	}
+
+	// Roll the gateway-controller pod when a Secret holding a basic-auth password
+	// changes: it reads passwords only at startup, while the operator signs in with the
+	// current Secret value right away.
+	baseValues, err := readBaseValuesFile(valuesFilePath)
+	if err != nil {
+		return err
+	}
+	usersValues, err := renderedUsersValues(baseValues, configRefValues, apiv2alpha1.HasAdminCredentials(owner))
+	if err != nil {
+		return err
+	}
+	secretsVersion, err := basicAuthSecretsVersion(ctx, r.Client, owner, usersValues, generatedSecret)
+	if err != nil {
+		return err
+	}
+	checksumOverlay, err := basicAuthChecksumOverlay(secretsVersion)
+	if err != nil {
+		return err
+	}
+	if checksumOverlay != "" {
+		valuesYAML, err = helm.MergeValuesYAML(valuesYAML, checksumOverlay)
+		if err != nil {
+			return fmt.Errorf("failed to merge basic-auth checksum overlay: %w", err)
+		}
+	}
+
 	log.Info("Deploying gateway using Helm",
 		slog.String("chart_name", r.Config.Gateway.HelmChartName),
 		slog.String("version", r.Config.Gateway.HelmChartVersion),
 		slog.String("namespace", namespace))
 
+	// A password read from a Secret (spec.adminCredentials, the generated credential, or a
+	// passwordSecretRef in the configRef values) needs a gateway chart that renders
+	// passwordSecretRef: an older chart would write the user with an empty password and
+	// the gateway-controller would not start. The check runs before Helm touches the
+	// release, so the running gateway is left as it is.
+	var requiredChartFeatures []string
+	// usersValues covers the base values file too: a base-file user with passwordSecretRef
+	// needs the feature as much as a configRef one.
+	refs, err := configRefSecretRefNames(usersValues)
+	if err != nil {
+		return err
+	}
+	if apiv2alpha1.HasAdminCredentials(owner) || plan.Mode == defaultAdminGenerated || len(refs) > 0 {
+		requiredChartFeatures = []string{helm.FeatureBasicAuthPasswordSecretRef}
+	}
+
 	if err := helmgateway.InstallOrUpgrade(ctx, helmgateway.DeployInput{
-		Logger:         r.Logger,
-		Config:         r.Config,
-		GatewayName:    owner.Name,
-		Namespace:      namespace,
-		ValuesYAML:     valuesYAML,
-		ValuesFilePath: valuesFilePath,
-		DockerUsername: dockerUserName,
-		DockerPassword: dockerPassword,
+		Logger:                r.Logger,
+		Config:                r.Config,
+		GatewayName:           owner.Name,
+		Namespace:             namespace,
+		Client:                r.Client,
+		FromGatewayAPI:        false,
+		ValuesYAML:            valuesYAML,
+		ValuesFilePath:        valuesFilePath,
+		DockerUsername:        dockerUserName,
+		DockerPassword:        dockerPassword,
+		RequiredChartFeatures: requiredChartFeatures,
 	}); err != nil {
 		return fmt.Errorf("failed to install/upgrade Helm chart: %w", err)
 	}
@@ -886,7 +1109,14 @@ func (r *GatewayReconciler) deleteGatewayResources(ctx context.Context, owner *a
 	}
 	registry.GetGatewayRegistry().Unregister(namespace, owner.Name)
 
-	return helmgateway.Uninstall(ctx, r.Logger, r.Config, owner.Name, namespace)
+	return helmgateway.Uninstall(ctx, helmgateway.UninstallInput{
+		Logger:         r.Logger,
+		Config:         r.Config,
+		Client:         r.Client,
+		GatewayName:    owner.Name,
+		Namespace:      namespace,
+		FromGatewayAPI: false,
+	})
 }
 
 // enqueueGatewaysForConfigMap watches for ConfigMap changes and enqueues affected Gateways
@@ -960,6 +1190,9 @@ func (r *GatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		},
 	}
 
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorderFor("gateway-operator")
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(opts).
 		For(&apiv1.APIGateway{}).
@@ -967,6 +1200,10 @@ func (r *GatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueGatewaysForConfigMap),
 			builder.WithPredicates(configMapPred)).
+		// Admin credentials Secrets: creation matters too, so a gateway waiting on a
+		// missing Secret deploys as soon as it appears.
+		Watches(&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.enqueueGatewaysForSecret)).
 		Complete(r)
 }
 

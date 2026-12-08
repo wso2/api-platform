@@ -19,13 +19,23 @@
 package topology
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/wso2/api-platform/tests/framework/core/catalog/shared"
+	"github.com/wso2/api-platform/tests/framework/core/components"
 )
+
+// ErrNothingToRun reports that a policy or component selection left no runner to execute, for
+// example because every selected policy is gated to a newer Gateway release, or no block starts
+// the components a pull request changed. Callers treat it as a skip, not a failure.
+var ErrNothingToRun = errors.New("topology: the selection has nothing to run")
 
 // Selection narrows the blocks, runners, and coverage mode used for a run.
 type Selection struct {
@@ -35,6 +45,15 @@ type Selection struct {
 
 	// SkipBlocks names blocks to exclude, applied after Blocks.
 	SkipBlocks []string
+
+	// Components keeps the blocks that start at least one of these components, such as the
+	// products a pull request changes. Empty means all.
+	Components []string
+
+	// RequireComponents keeps the blocks that start every one of these components, applied
+	// with Components. A released Gateway leg requires platform-gateway, since a block
+	// without a Gateway runs the same on every Gateway version.
+	RequireComponents []string
 
 	// Tags is a Gherkin tag expression applied on top of each runner's own tags, for
 	// selecting a subset such as a smoke run.
@@ -52,11 +71,26 @@ type Selection struct {
 	// Coverage enables instrumented images and runtime coverage collection.
 	Coverage bool
 
-	// GatewayVersion overrides the image version for platform-gateway components.
+	// GatewayVersion overrides the image version for platform-gateway components. A release
+	// such as "1.2.0" pulls that release and uses its configuration and contract. "latest"
+	// pulls the images published nightly from main, and uses the current configuration and
+	// contract, as a source build does.
 	GatewayVersion string
+
+	// GatewayHost overrides the image repository prefix for platform-gateway
+	// controller and runtime images.
+	GatewayHost string
 
 	// CloudEnvironment selects the external cloud environment used by cloud-console.
 	CloudEnvironment string
+
+	// Policies names the policies whose integration runners are taken from the policy tree
+	// by blocks declaring runnersFrom. Empty means every policy that declares runners.
+	Policies []string
+
+	// RepoRoot is the project root that relative policy trees resolve against. It is required
+	// when a block takes its runners from a policy tree.
+	RepoRoot string
 }
 
 // Flags registers selection flags on fs.
@@ -69,19 +103,85 @@ func (s *Selection) Flags(fs *flag.FlagSet) {
 		s.SkipBlocks = append(s.SkipBlocks, splitList(v)...)
 		return nil
 	})
+	fs.Func("components", "comma-separated component names: run only the blocks that start at least one of them (default: all)", func(v string) error {
+		s.Components = append(s.Components, splitList(v)...)
+		return nil
+	})
+	fs.Func("require-components", "comma-separated component names: run only the blocks that start all of them", func(v string) error {
+		s.RequireComponents = append(s.RequireComponents, splitList(v)...)
+		return nil
+	})
 	fs.StringVar(&s.Tags, "feature-tags", "",
 		"godog tag filter applied to every runner: ',' is OR, '&&' is AND, '~' is NOT "+
 			"(e.g. \"@metrics,@certificates\"). NOT cucumber's and/or/not words — those parse "+
 			"as one literal tag name and silently match nothing")
+	fs.Func("policies", "comma-separated policies whose integration runners to run "+
+		"(default: every policy that declares runners)", func(v string) error {
+		s.Policies = append(s.Policies, splitList(v)...)
+		return nil
+	})
 	fs.IntVar(&s.Parallel, "block-parallel", 0, "override how many blocks run concurrently")
 	fs.IntVar(&s.RunnerParallel, "runner-parallel", 0,
 		"override how many runners run concurrently within each block")
 	fs.BoolVar(&s.Coverage, "coverage", false,
 		"build instrumented source images and collect runtime coverage")
 	fs.StringVar(&s.GatewayVersion, "gateway-version", "",
-		"override the platform-gateway image version for this run")
+		"override the platform-gateway image version for this run: a release such as 1.2.0, or latest for the images published nightly from main")
+	fs.StringVar(&s.GatewayHost, "host", "",
+		"override the platform-gateway image repository prefix (requires -gateway-version)")
 	fs.StringVar(&s.CloudEnvironment, "cloud-env", "",
 		"select the cloud environment for external cloud-console components")
+}
+
+func normalizeGatewayHost(raw string) (string, error) {
+	host := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if host == "" {
+		return "", nil
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, " \t\r\n?#") {
+		return "", fmt.Errorf("topology: -host must be an image repository prefix such as registry.example/test-gateway")
+	}
+	return host, nil
+}
+
+func withGatewayHost(def *components.Definition, host string) *components.Definition {
+	if def == nil || host == "" {
+		return def
+	}
+	out := *def
+	out.Image = withGatewayImageHost(def.Image, host)
+	if def.Compose == nil {
+		return &out
+	}
+	compose := *def.Compose
+	if def.Compose.Env != nil {
+		compose.Env = maps.Clone(def.Compose.Env)
+		for key, ref := range compose.Env {
+			if strings.HasSuffix(key, "_IMAGE") {
+				compose.Env[key] = rewriteGatewayImageHost(ref, host)
+			}
+		}
+	}
+	out.Compose = &compose
+	return &out
+}
+
+func withGatewayImageHost(image components.ImageRef, host string) components.ImageRef {
+	image.Ref = rewriteGatewayImageHost(image.Ref, host)
+	if len(image.ByArch) > 0 {
+		image.ByArch = maps.Clone(image.ByArch)
+		for arch, ref := range image.ByArch {
+			image.ByArch[arch] = rewriteGatewayImageHost(ref, host)
+		}
+	}
+	return image
+}
+
+func rewriteGatewayImageHost(ref, host string) string {
+	if !strings.HasPrefix(ref, shared.GatewayReleaseRegistry+"/") {
+		return ref
+	}
+	return host + strings.TrimPrefix(ref, shared.GatewayReleaseRegistry)
 }
 
 func splitList(v string) []string {
@@ -109,6 +209,13 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 	if strings.TrimSpace(s.GatewayVersion) != "" && s.Coverage {
 		return nil, fmt.Errorf("topology: -gateway-version cannot be combined with -coverage; coverage requires framework-built gateway images")
 	}
+	gatewayHost, err := normalizeGatewayHost(s.GatewayHost)
+	if err != nil {
+		return nil, err
+	}
+	if gatewayHost != "" && strings.TrimSpace(s.GatewayVersion) == "" {
+		return nil, fmt.Errorf("topology: -host requires -gateway-version")
+	}
 	out := &Resolved{
 		Name:     resolved.Name,
 		Parallel: resolved.Parallel,
@@ -128,8 +235,15 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 		exclude[b] = true
 	}
 
+	if err := checkComponentNames(resolved, s.Components, s.RequireComponents); err != nil {
+		return nil, err
+	}
+
 	matchedInclude := map[string]bool{}
 	matchedExclude := map[string]bool{}
+	policyRunnersUsed := false
+	componentFiltered := false
+	componentMatched := false
 
 	for i := range resolved.Blocks {
 		block := cloneBlock(resolved.Blocks[i])
@@ -137,10 +251,18 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 			for j := range block.Components {
 				component := &block.Components[j]
 				if component.Def != nil && component.Def.Name == "platform-gateway" {
-					var err error
-					component.Def, err = component.Def.WithReleaseVersion(version)
-					if err != nil {
-						return nil, fmt.Errorf("topology: block %q: %w", block.Name, err)
+					if isLatestGatewayVersion(version) {
+						version = LatestGatewayVersion
+						component.Def = component.Def.WithImageVersion(version)
+					} else {
+						var err error
+						component.Def, err = component.Def.WithReleaseVersion(version)
+						if err != nil {
+							return nil, fmt.Errorf("topology: block %q: %w", block.Name, err)
+						}
+					}
+					if gatewayHost != "" {
+						component.Def = withGatewayHost(component.Def, gatewayHost)
 					}
 					component.Version = version
 					component.BuildFromSource = false
@@ -177,6 +299,12 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 			continue
 		}
 
+		if !startsAny(&block, s.Components) || !startsAll(&block, s.RequireComponents) {
+			componentFiltered = true
+			continue
+		}
+		componentMatched = true
+
 		skipped, err := selectGatewayDatabaseCompatibility(&block)
 		if err != nil {
 			return nil, err
@@ -187,6 +315,25 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 			}
 			out.SkippedBlocks = append(out.SkippedBlocks, *skipped)
 			continue
+		}
+
+		if block.RunnersFrom != "" {
+			if s.RepoRoot == "" {
+				return nil, fmt.Errorf("topology: block %q takes its runners from a policy tree, which needs Selection.RepoRoot", block.Name)
+			}
+			policyRunners, skipped, err := expandPolicyRunners(&block, s.RepoRoot, s.Policies)
+			if err != nil {
+				return nil, fmt.Errorf("topology: block %q: %w", block.Name, err)
+			}
+			policyRunnersUsed = true
+			out.SkippedRunners = append(out.SkippedRunners, skipped...)
+			if len(policyRunners) == 0 {
+				continue
+			}
+			block.Runners = policyRunners
+			if err := validateExpandedRunners(&block); err != nil {
+				return nil, err
+			}
 		}
 
 		runners, skippedRunners, err := selectGatewayVersionRunners(&block)
@@ -214,10 +361,11 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 			}
 			for _, required := range component.Def.External.RequiredParameters {
 				if strings.TrimSpace(parameters[required]) == "" {
-					if len(include) == 0 {
+					if len(include) == 0 && !slices.Contains(s.Components, component.Def.Name) {
 						// External blocks are opt-in. A normal local suite run must not
 						// require cloud credentials or a target environment merely because
-						// the suite declares the cloud coverage block.
+						// the suite declares the cloud coverage block. Naming the block, or
+						// its external component in -components, opts in.
 						skipExternalBlock = true
 						break
 					}
@@ -275,22 +423,21 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 			strings.Join(unmatched, ", "), strings.Join(available, ", "))
 	}
 
+	if len(s.Policies) > 0 && !policyRunnersUsed {
+		return nil, fmt.Errorf("topology: -policies selects policies, but no selected block takes its runners from a policy tree")
+	}
+
 	if len(out.Blocks) == 0 {
-		if len(out.SkippedBlocks) > 0 {
-			reasons := make([]string, 0, len(out.SkippedBlocks))
-			for _, skipped := range out.SkippedBlocks {
-				reasons = append(reasons, fmt.Sprintf("%s: %s", skipped.Block, skipped.Reason))
-			}
-			sort.Strings(reasons)
-			return nil, fmt.Errorf("topology: the selection has no compatible blocks (%s)", strings.Join(reasons, "; "))
+		// A component filter that matches no block is a skip: a pull request that changes only
+		// the API Portal may have nothing to run on a released Gateway leg.
+		if componentFiltered && !componentMatched {
+			return nil, fmt.Errorf("%w: no selected block starts the requested components", ErrNothingToRun)
 		}
-		if len(out.SkippedRunners) > 0 {
-			reasons := make([]string, 0, len(out.SkippedRunners))
-			for _, skipped := range out.SkippedRunners {
-				reasons = append(reasons, fmt.Sprintf("%s/%s: %s", skipped.Block, skipped.Runner, skipped.Reason))
-			}
-			sort.Strings(reasons)
-			return nil, fmt.Errorf("topology: the selection has no compatible runners (%s)", strings.Join(reasons, "; "))
+		// So is a selection whose every block or runner the Gateway release excludes: a pull
+		// request that changes only a gateway-version>1.2.0 feature has nothing to run on the
+		// 1.2.0 leg. The skip names each block or runner and why, so nothing is hidden.
+		if len(s.Policies) > 0 || len(out.SkippedBlocks) > 0 || len(out.SkippedRunners) > 0 {
+			return nil, nothingToRun(out)
 		}
 		return nil, fmt.Errorf("topology: the selection matched no blocks, so the run would test nothing")
 	}
@@ -298,16 +445,108 @@ func (s Selection) Apply(resolved *Resolved) (*Resolved, error) {
 	return out, nil
 }
 
-// combineTags combines runner and selection tag expressions.
+// validateExpandedRunners applies the runner checks of a static block to runners resolved at
+// selection time.
+func validateExpandedRunners(block *ResolvedBlock) error {
+	static := *block
+	static.RunnersFrom = ""
+	return validateBlockRunners(&static, map[string]map[string]featureOwner{})
+}
+
+// nothingToRun describes a policy selection that left no block to run.
+func nothingToRun(out *Resolved) error {
+	reasons := make([]string, 0, len(out.SkippedBlocks)+len(out.SkippedRunners))
+	for _, skipped := range out.SkippedBlocks {
+		reasons = append(reasons, fmt.Sprintf("%s: %s", skipped.Block, skipped.Reason))
+	}
+	for _, skipped := range out.SkippedRunners {
+		reasons = append(reasons, fmt.Sprintf("%s/%s: %s", skipped.Block, skipped.Runner, skipped.Reason))
+	}
+	sort.Strings(reasons)
+	if len(reasons) == 0 {
+		return ErrNothingToRun
+	}
+	return fmt.Errorf("%w (%s)", ErrNothingToRun, strings.Join(reasons, "; "))
+}
+
+// checkComponentNames refuses a component no block in the suite starts, so a misspelt name
+// fails rather than silently selecting nothing.
+func checkComponentNames(resolved *Resolved, lists ...[]string) error {
+	started := map[string]bool{}
+	for i := range resolved.Blocks {
+		for _, component := range resolved.Blocks[i].Components {
+			if component.Def != nil {
+				started[component.Def.Name] = true
+			}
+		}
+	}
+	var unknown []string
+	for _, list := range lists {
+		for _, name := range list {
+			if !started[name] && !slices.Contains(unknown, name) {
+				unknown = append(unknown, name)
+			}
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	available := slices.Sorted(maps.Keys(started))
+	return fmt.Errorf("topology: no block starts component %s (available: %s)",
+		strings.Join(unknown, ", "), strings.Join(available, ", "))
+}
+
+// startsAny reports whether block starts at least one of names. An empty list matches.
+func startsAny(block *ResolvedBlock, names []string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	for _, name := range names {
+		if startsComponent(block, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsAll reports whether block starts every one of names.
+func startsAll(block *ResolvedBlock, names []string) bool {
+	for _, name := range names {
+		if !startsComponent(block, name) {
+			return false
+		}
+	}
+	return true
+}
+
+func startsComponent(block *ResolvedBlock, name string) bool {
+	for _, component := range block.Components {
+		if component.Def != nil && component.Def.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// combineTags requires both the runner's and the selection's tag expression. Godog has no
+// grouping: it splits an expression on "," (OR) and then each alternative on "&&" (AND), so
+// joining the two with "&&" would bind it to their adjacent alternatives only. Each runner
+// alternative is paired with each selection alternative instead.
 func combineTags(runnerTags, selectionTags string) string {
 	switch {
 	case runnerTags == "":
 		return selectionTags
 	case selectionTags == "":
 		return runnerTags
-	default:
-		return runnerTags + " && " + selectionTags
 	}
+	var alternatives []string
+	for _, runner := range strings.Split(runnerTags, ",") {
+		for _, selection := range strings.Split(selectionTags, ",") {
+			alternatives = append(alternatives, strings.TrimSpace(runner)+" && "+strings.TrimSpace(selection))
+		}
+	}
+	return strings.Join(alternatives, ",")
 }
 
 func cloneBlock(block ResolvedBlock) ResolvedBlock {

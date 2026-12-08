@@ -16,6 +16,7 @@
  * under the License.
  */
 
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import type { PluginOption } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -191,5 +192,73 @@ export default defineConfig({
         },
       ]),
     ),
-  }
+  },
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./src/test/setup.ts'],
+    globals: true,
+    testTimeout: 20000,
+    hookTimeout: 20000,
+    // Oxygen UI and MUI ship CSS imports Node cannot load on its own, so Vite
+    // transforms them rather than leaving them to the runtime.
+    server: {
+      deps: {
+        inline: [/@wso2\/oxygen-ui/, /@mui\//],
+      },
+    },
+    coverage: {
+      provider: 'v8',
+      reporter: ['text-summary', 'lcov'],
+      reportsDirectory: './coverage',
+      all: true,
+      // Scoped to the Agent proxy surface. The browser suite stays the source of
+      // coverage for the rest of the portal and Codecov merges the two reports.
+      include: [
+        'src/apis/agent/**/*.ts',
+        'src/contexts/agentProxy/**/*.{ts,tsx}',
+        'src/pages/appShell/appShellPages/agentProxies/**/*.{ts,tsx}',
+        // Shared surfaces this feature extended: the deploy context gained an
+        // agent-proxy resource type, and the project overview lists and deletes
+        // agent proxies alongside the other kinds.
+        'src/contexts/GatewayDeployContext.tsx',
+        'src/pages/appShell/appShellPages/overview/KindDetailPanel.tsx',
+        // The render helper runs in every component test, so it is reported
+        // rather than left to count as uncovered changed lines.
+        'src/test/**/*.{ts,tsx}',
+        // Multi-provider routing added plain-logic modules under utils — what
+        // translates for a provider, what a proxy stores, what a key is named.
+        // A defect in these is silent: a wrong verdict still renders perfectly,
+        // which is why they are unit-tested rather than left to the browser suite.
+        'src/utils/proxyProviders.ts',
+        'src/utils/transformerResolution.ts',
+        'src/utils/apiKeyNaming.ts',
+        // The screens multi-provider routing added. Each decides something a
+        // screenshot cannot check — which provider is primary, what a row
+        // reports about its translator, which entry an edit lands on — so they
+        // are asserted here rather than only driven through the browser.
+        'src/Components/Transformer/**/*.tsx',
+        'src/Components/InboundInterface/**/*.tsx',
+        'src/hooks/useTransformerPolicies.ts',
+        'src/pages/appShell/appShellPages/proxies/LLMProxyProviderTab.tsx',
+        // The proxy screens this feature reworked. Listed by name rather than
+        // by directory: the rest of the folder is the browser suite's ground,
+        // and sweeping it in here would report thousands of lines this suite
+        // never exercises as though nobody had tested them.
+        'src/pages/appShell/appShellPages/proxies/LLMProxyNew.tsx',
+        'src/pages/appShell/appShellPages/proxies/LLMProxyOverview.tsx',
+        'src/pages/appShell/appShellPages/proxies/LLMProxiesList.tsx',
+      ],
+      exclude: [
+        '**/*.test.{ts,tsx}',
+        '**/*.d.ts',
+        '**/index.ts',
+        // Long-form forms whose behaviour is the browser's: field-by-field
+        // entry, drawer transitions, and the save round-trip. The Cypress suite
+        // covers these end to end, and a jsdom re-run of the same ground would
+        // report coverage without adding a check.
+        'src/Components/Transformer/ProviderSettingsDrawer.tsx',
+        'src/Components/Transformer/TransformerDrawer.tsx',
+      ],
+    },
+  },
 })

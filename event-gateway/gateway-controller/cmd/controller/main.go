@@ -56,6 +56,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
 	coreeventlistener "github.com/wso2/api-platform/gateway/gateway-controller/pkg/eventlistener"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/immutable"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/logger"
@@ -181,6 +182,13 @@ func main() {
 		slog.String("storage_type", cfg.Controller.Storage.Type),
 		slog.Bool("event_gateway_enabled", eventGatewayCfg.Enabled),
 	)
+
+	// Install the {{ env }} access policy for artifact specs before anything
+	// renders an artifact; the shared deployment code refuses every read until then.
+	if err := cfg.InstallArtifactEnvAccessPolicy(log); err != nil {
+		log.Error("Invalid artifact env access configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
 
 	if !cfg.Controller.Auth.Basic.Enabled && !cfg.Controller.Auth.IDP.Enabled {
 		log.Warn("No authentication configured: both basic auth and IDP are disabled. Event-Gateway-Controller API will allow all requests without authentication")
@@ -378,21 +386,47 @@ func main() {
 		os.Exit(1)
 	}
 
-	snapshotManager := xds.NewSnapshotManager(configStore, log, &cfg.Router, db, cfg)
+	// A certificate store that fails to load is a startup failure.
+	snapshotManager, err := xds.NewSnapshotManager(configStore, log, &cfg.Router, db, cfg)
+	if err != nil {
+		log.Error("Refusing to start: certificate store failed to initialize", slog.Any("error", err))
+		os.Exit(1)
+	}
 
 	// Wire the WebSub xDS translation hooks into the Envoy translator.
-	snapshotManager.GetTranslator().SetEventGatewayXDSHooks(translator.New(eventGatewayCfg))
-
-	var sdsSecretManager *xds.SDSSecretManager
 	xdsTranslator := snapshotManager.GetTranslator()
-	if xdsTranslator != nil && xdsTranslator.GetCertStore() != nil {
-		sdsSecretManager = xds.NewSDSSecretManager(xdsTranslator.GetCertStore(), snapshotManager.GetCache(), "router-node", log)
-		if err := sdsSecretManager.UpdateSecrets(); err != nil {
-			log.Warn("Failed to initialize SDS secrets", slog.Any("error", err))
-		} else {
-			snapshotManager.SetSDSSecretManager(sdsSecretManager)
-		}
+	xdsTranslator.SetEventGatewayXDSHooks(translator.New(eventGatewayCfg))
+
+	// Publish the client authority pool so the policy engine holds it before
+	// any API is served.
+	clientAuthorities := utils.NewClientAuthorityPublisher(db, lazyResourceXDSManager)
+	if err := clientAuthorities.Publish(""); err != nil {
+		log.Error("Refusing to start: client certificate authorities could not be published", slog.Any("error", err))
+		os.Exit(1)
 	}
+
+	// The SDS secret manager serves the listener certificate, gateway
+	// identities and the upstream trust bundle from the certificate store.
+	// Without an encryption provider, gateway identity secrets fail to build
+	// rather than serve an undecrypted key.
+	certStore := xdsTranslator.GetCertStore()
+	certStore.SetEncryptionManager(encryptionProviderManager)
+	// Same cache and node ID as the main xDS, so Envoy fetches secrets on the
+	// same stream.
+	sdsSecretManager := xds.NewSDSSecretManager(
+		certStore,
+		snapshotManager.GetCache(),
+		"router-node",
+		log,
+		cfg.Router.DownstreamTLS.CertPath,
+		cfg.Router.DownstreamTLS.KeyPath,
+		cfg.Router.HTTPSEnabled,
+	)
+	if err := sdsSecretManager.UpdateSecrets(); err != nil {
+		log.Error("Refusing to start: SDS secrets could not be initialized", slog.Any("error", err))
+		os.Exit(1)
+	}
+	snapshotManager.SetSDSSecretManager(sdsSecretManager)
 
 	// Build the transformer registry and wire it into the Envoy translator before
 	// the initial xDS snapshot below, so the first snapshot already uses the
@@ -407,7 +441,19 @@ func main() {
 	// listener (which dispatches EventTypeAgent), so Agents do reach both the
 	// policy manager and the xDS translator below.
 	agentTransformer := transform.NewAgentTransformer(&cfg.Router, cfg, policyDefinitions)
-	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer)
+	// GraphQLApi's config validator/deploy parser (pkg/utils/graphql_deployment.go)
+	// self-register via init() and are therefore already active in this binary too
+	// (transitively imported via the shared transform/handlers packages) — the
+	// /graphql-apis CRUD and api-key routes are served here by the shared
+	// *handlers.APIServer, but (like /rest-apis) they are not listed in this
+	// binary's generateAuthConfig role map below, so they 403 when auth is
+	// enabled (see common/authenticators/authz.go's deny-on-unlisted-route
+	// behavior) — reachability here means routable, not authorized. Without a
+	// transformer wired in, a created GraphQLApi would accept and store but
+	// silently fail to ever deploy; build one exactly the way restTransformer
+	// is built above so it actually can.
+	graphqlTransformer := transform.NewGraphQLAPITransformer(&cfg.Router, cfg, policyDefinitions)
+	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 
 	// Derived from the registry rather than hand-listed, for the same reason the
 	// gateway controller derives it: a hand-written map beside the registry's own
@@ -464,9 +510,27 @@ func main() {
 	policyManager.SetTransformers(transformerRegistry)
 
 	loadedAPIs := configStore.GetAll()
-	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup); err != nil {
+	persistEnvRefusedUndeploy := utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log)
+	envRefusedUndeployed := 0
+	onEnvRefused := func(c *models.StoredConfig) error {
+		envRefusedUndeployed++
+		return persistEnvRefusedUndeploy(c)
+	}
+	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
+	}
+	// The initial router snapshot above was built before the loader undeployed
+	// artifacts that read a refused environment variable; rebuild it so their
+	// routes are dropped along with their policy chains.
+	if envRefusedUndeployed > 0 {
+		log.Info("Refreshing xDS snapshot after undeploying artifacts that read refused environment variables",
+			slog.Int("undeployed", envRefusedUndeployed))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
+			log.Warn("Failed to refresh xDS snapshot after startup undeploys", slog.Any("error", err))
+		}
+		cancel()
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
@@ -506,7 +570,7 @@ func main() {
 	}
 
 	validator := coreconfig.NewAPIValidator()
-	policyValidator := coreconfig.NewPolicyValidator(policyDefinitions)
+	policyValidator := coreconfig.NewPolicyValidator(policyDefinitions, nil)
 	validator.SetPolicyValidator(policyValidator)
 
 	// Build the single shared outbound *http.Client used by every control-plane /
@@ -550,15 +614,13 @@ func main() {
 	restAPIService.SetWebSubTopicDeregistrar(hubtopic.New(apiSvc, httpClient, eventGatewayCfg).Deregister)
 
 	// Agents are core-kind artifacts, so this binary serves them exactly as the
-	// gateway-controller does, including the DP->CP push wiring that stays off
-	// until the control plane models the Agent kind.
+	// gateway-controller does, including the DP->CP push wiring.
 	agentSvc := agentservice.NewAgentService(
 		configStore, db, coreconfig.NewParser(),
-		coreconfig.NewAgentValidator().WithPolicyValidator(coreconfig.NewPolicyValidator(policyDefinitions)),
+		coreconfig.NewAgentValidator().WithPolicyValidator(coreconfig.NewPolicyValidator(policyDefinitions, nil)),
 		log, eventHubInstance, secretsService, gatewayID,
 	)
-	agentSvc.SetControlPlanePusher(cpClient,
-		agentservice.ControlPlanePushSupported && cfg.Controller.ControlPlane.DeploymentSyncEnabled)
+	agentSvc.SetControlPlanePusher(cpClient, cfg.Controller.ControlPlane.DeploymentSyncEnabled)
 
 	igw := immutable.NewImmutableGW(cfg.ImmutableGateway, restAPIService, llmSvc, mcpSvc, agentSvc)
 
@@ -584,7 +646,7 @@ func main() {
 	// Event listener — multi-replica sync, with this binary's own webhook-secret handler wired in.
 	evtListener := coreeventlistener.NewEventListener(
 		eventHubInstance, configStore, db, snapshotManager, subscriptionSnapshotManager,
-		apiKeyXDSManager, lazyResourceXDSManager, policyManager, &cfg.Router, log, cfg,
+		apiKeyXDSManager, lazyResourceXDSManager, clientAuthorities, policyManager, &cfg.Router, log, cfg,
 		policyDefinitions, secretsService, policyVersionResolver,
 	)
 	if webhookSecretService != nil {
@@ -596,7 +658,7 @@ func main() {
 	}
 
 	apiServer, err := handlers.NewAPIServer(
-		configStore, db, snapshotManager, policyManager, lazyResourceXDSManager, log, cpClient,
+		configStore, db, snapshotManager, policyManager, lazyResourceXDSManager, clientAuthorities, log, cpClient,
 		policyDefinitions, templateDefinitions, validator, apiKeyXDSManager, cfg, eventHubInstance,
 		subscriptionSnapshotManager, secretsService, restAPIService, httpClient, agentSvc,
 	)
@@ -604,6 +666,8 @@ func main() {
 		log.Error("Failed to create API server", slog.Any("error", err))
 		os.Exit(1)
 	}
+	// Without an encryption provider, gateway identity uploads are refused.
+	apiServer.SetEncryptionManager(encryptionProviderManager)
 
 	eventGatewayHandler := handler.NewWebSubServer(handler.Deps{
 		Store:                configStore,
@@ -686,7 +750,13 @@ func main() {
 		adminProtect := func(next http.Handler) http.Handler {
 			return authMiddleWare(adminAuthz(next))
 		}
-		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, apiServer, adminProtect, log)
+		healthClients, err := health.ParseAllowedClients("controller.health", cfg.Controller.Health.AllowedClients)
+		if err != nil {
+			log.Error("Invalid health configuration", slog.Any("error", err))
+			os.Exit(1)
+		}
+		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, newHealthHandler(healthClients), adminProtect, log)
+		controllerAdminServer.SetAPIServer(apiServer)
 		go func() {
 			if err := controllerAdminServer.Start(); err != nil {
 				log.Error("Controller admin server failed", slog.Any("error", err))

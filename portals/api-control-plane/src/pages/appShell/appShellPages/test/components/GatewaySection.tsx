@@ -16,6 +16,7 @@
  * under the License.
  */
 
+import type { ReactNode } from 'react';
 import {
   Box,
   FormControl,
@@ -32,6 +33,7 @@ import { Server } from '@wso2/oxygen-ui-icons-react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 
 import type { Gateway } from '@/api/resources/gateways';
+import { SecondaryText } from '@/components/common/SecondaryText';
 import { CopyButton } from '../curl/components/CopyButton';
 
 const messages = defineMessages({
@@ -65,6 +67,8 @@ const messages = defineMessages({
 });
 
 type GatewaySectionProps = {
+  /** Controls for the section's top-right corner: how requests are sent, downloading the definition. */
+  actions?: ReactNode;
   endpoint: string;
   gateways: Gateway[];
   onSelect: (gatewayId: string) => void;
@@ -73,21 +77,22 @@ type GatewaySectionProps = {
 };
 
 /**
- * Picks which deployed gateway the console targets, and shows the resulting
- * invoke URL.
+ * Renders the gateway selector, request transport controls, and invoke URL.
  *
- * A section rather than a card: this and `TestKeySection` describe one thing
- * between them — where a request goes and what it carries — and two bordered
- * boxes side by side read as two unrelated settings. The page seats both in a
- * single card, which is why nothing here draws a border or a background of its
- * own beyond the endpoint well.
+ * This component is rendered as a section within the page card. Together with
+ * `TestKeySection`, it describes the request destination and credentials
+ * without introducing an additional card boundary.
  *
- * There is no health badge, and the "Deployed" one this used to carry went with
- * the redesign. `Gateway` has no health or status field to read, and deployment
- * is already implied: the page renders its deploy-first empty state instead of
- * this card when the API is deployed nowhere.
+ * The proxy/direct transport control is colocated with the endpoint because it
+ * specifies how that endpoint is reached. The endpoint caption describes the
+ * effect of the selected transport mode.
+ *
+ * The component does not render a health or deployment-status indicator.
+ * Deployment availability is represented by the page-level empty state when
+ * no gateways are deployed.
  */
 export function GatewaySection({
+  actions,
   endpoint,
   gateways,
   onSelect,
@@ -99,19 +104,28 @@ export function GatewaySection({
   return (
     <Box sx={{ px: 2, py: 2 }}>
       <Stack spacing={1.5}>
-        <Stack alignItems="center" direction="row" spacing={1}>
-          <Box sx={{ color: 'primary.main', display: 'flex' }}>
-            <Server size={18} />
-          </Box>
-          <Typography variant="subtitle2">
-            <FormattedMessage {...messages.title} />
-          </Typography>
+        <Stack
+          alignItems="center"
+          direction="row"
+          justifyContent="space-between"
+          spacing={1}
+          sx={{ minHeight: 36 }}
+        >
+          <Stack alignItems="center" direction="row" spacing={1}>
+            <Box sx={{ color: 'primary.main', display: 'flex' }}>
+              <Server size={18} />
+            </Box>
+            <Typography variant="subtitle2">
+              <FormattedMessage {...messages.title} />
+            </Typography>
+          </Stack>
+          {actions}
         </Stack>
 
         {gateways.length === 0 ? (
-          <Typography color="text.secondary" variant="body2">
+          <SecondaryText variant="body2">
             <FormattedMessage {...messages.noGateways} />
-          </Typography>
+          </SecondaryText>
         ) : (
           <Grid container spacing={1}>
             <Grid size={{ sm: 4, xs: 12 }}>

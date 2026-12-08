@@ -27,13 +27,14 @@ import {
 import AutoLoginPage from './pages/login/AutoLoginPage';
 import AppShellMain from './pages/appShell/appShellMain';
 import { AppShellProvider } from './contexts/AppShellContext';
+import { ResourceLimitsProvider } from './hooks/useResourceLimits';
 import { RoleProvider } from './contexts/RoleContext';
 import PageErrorBoundary from './Components/common/PageErrorBoundary';
 import { AIWorkspaceSnackbarProvider } from './contexts/AIWorkspaceSnackbarContext';
 import OrgProvisioningPage from './pages/register/OrgProvisioningPage';
 import { checkOrganizationExists, registerOrganization } from './apis/platformApis';
 import { forceLogoutAndRedirect } from './auth/logout';
-import { DEFAULT_ORG_REGION } from './config.env';
+import { DEFAULT_ORG_REGION, isFeatureEnabled } from './config.env';
 
 // App Shell Pages
 import Overview from './pages/appShell/appShellPages/overview/Overview';
@@ -71,18 +72,28 @@ import GatewaysLayout from './pages/appShell/appShellPages/gateways/GatewaysLayo
 import CustomPoliciesList from './pages/appShell/appShellPages/gateways/CustomPoliciesList';
 import OrgRegisterPage from './pages/register/OrgRegisterPage';
 import Insights from './pages/appShell/appShellPages/insights/Main';
-import QuickStart from './pages/appShell/appShellPages/quickStart/Main';
+import QuickStartWizard from './pages/appShell/appShellPages/quickStartWizard/Main';
 import Settings, { SettingsIndexRedirect } from './pages/appShell/appShellPages/settings/Main';
 import ProviderTemplatesList from './pages/appShell/appShellPages/providerTemplate/ProviderTemplatesList';
 import ExternalServersList from './pages/appShell/appShellPages/externalServers/ExternalServersList';
+import AgentProxyLayout from './pages/appShell/appShellPages/agentProxies/AgentProxyLayout';
+import AgentProxiesList from './pages/appShell/appShellPages/agentProxies/AgentProxiesList';
+import AgentProxiesNew from './pages/appShell/appShellPages/agentProxies/AgentProxiesNew';
+import AgentProxyOverview from './pages/appShell/appShellPages/agentProxies/AgentProxyOverview';
+import EditAgentProxy from './pages/appShell/appShellPages/agentProxies/EditAgentProxy';
+import AgentProxiesDeploy from './pages/appShell/appShellPages/agentProxies/AgentProxiesDeploy';
 import ExternalServersNew from './pages/appShell/appShellPages/externalServers/ExternalServersNew';
 import ExternalServersOverview from './pages/appShell/appShellPages/externalServers/ExternalServersOverview';
 import ExternalServersDeploy from './pages/appShell/appShellPages/externalServers/ExternalServersDeploy';
 import EditExternalServer from './pages/appShell/appShellPages/externalServers/EditExternalServer';
 import { MCPServerValidationProvider } from './contexts/MCP';
-import { LLMProvidersProvider } from './contexts/llmProvider';
+import {
+  LLMProvidersProvider,
+  ProviderTemplatesProvider,
+} from './contexts/llmProvider';
+import { GuardrailsProvider } from './contexts/GuardrailsContext';
 import React, { useRef, useState, type ReactNode } from 'react';
-import { ChoreoUserProvider } from './contexts/ChoreoUserContext';
+import { PlatformUserProvider } from './contexts/PlatformUserContext';
 import { useAppAuth } from './contexts/AppAuthContext';
 import { ProductActivation } from './hooks/ProductActivation';
 import { Box, Button, Stack, Typography } from '@wso2/oxygen-ui';
@@ -99,6 +110,8 @@ import {
   AI_WORKSPACE_MCP_DEPLOY_SLOT,
   AI_WORKSPACE_LLM_PROXY_DEPLOY_SLOT,
   AI_WORKSPACE_LLM_PROVIDER_DEPLOY_SLOT,
+  AI_WORKSPACE_AGENT_PROXY_DEPLOY_SLOT,
+  AI_WORKSPACE_QUICKSTART_SLOT,
 } from './extensions';
 import { Hideable, HiddenRegionsProvider, useSlot } from './slots';
 import { usePort } from './hostPort';
@@ -122,12 +135,41 @@ function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * Shown when the BFF is up and the session is valid, but it cannot currently mint
+ * the token it forwards upstream. Deliberately not the login page: the session is
+ * not the problem, and signing in again runs the very same exchange in the OIDC
+ * callback, so it would fail identically and look like a broken login instead of a
+ * temporary outage. The provider retries on its own; this button is the impatient path.
+ */
+function SessionUnavailableScreen({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh', p: 3 }}>
+      <Stack spacing={2} alignItems="center" sx={{ maxWidth: 420, textAlign: 'center' }}>
+        <Typography variant="h6">Signing you in is temporarily unavailable</Typography>
+        <Typography variant="body2" color="text.secondary">
+          Your session is still valid. We could not reach the identity provider just
+          now, so this will resolve on its own — retrying shortly.
+        </Typography>
+        <Button variant="outlined" size="small" onClick={onRetry}>Retry now</Button>
+      </Stack>
+    </Box>
+  );
+}
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAppAuth();
+  const { isAuthenticated, isLoading, sessionUnavailable, refreshSession } = useAppAuth();
   const location = useLocation();
 
   if (isLoading) {
     return null;
+  }
+
+  // Checked before the redirect below, and that order is the whole point: a 502
+  // leaves `isAuthenticated` false because nothing could be hydrated, so falling
+  // through would bounce a live session to /login over a transient IDP blip.
+  if (sessionUnavailable && !isAuthenticated) {
+    return <SessionUnavailableScreen onRetry={() => { void refreshSession(); }} />;
   }
 
   if (!isAuthenticated) {
@@ -264,14 +306,21 @@ function ProtectedAppShell() {
   const { user } = useAppAuth();
   const userName = user?.name ?? undefined;
   const userEmail = user?.email ?? undefined;
+  const userPicture = user?.picture ?? undefined;
 
   return (
     <PostSignInInit>
       <ProductActivation />
       <RoleProvider>
         <AIWorkspaceSnackbarProvider>
-          <AppShellProvider userName={userName} userEmail={userEmail}>
-            <AppShellMain />
+          <AppShellProvider
+            userName={userName}
+            userEmail={userEmail}
+            userPicture={userPicture}
+          >
+            <ResourceLimitsProvider>
+              <AppShellMain />
+            </ResourceLimitsProvider>
           </AppShellProvider>
         </AIWorkspaceSnackbarProvider>
       </RoleProvider>
@@ -333,6 +382,22 @@ function InsightsRoute() {
   );
 }
 
+// The first-run onboarding wizard, mounted full-screen (outside the app shell —
+// see appShellMain.tsx) at organizations/:orgSlug/quickstart. Same Slot/Hideable
+// split as the page overrides above; the built-in wizard is what a plain build
+// gets, and a deployment that wants its own onboarding registers against
+// AI_WORKSPACE_QUICKSTART_SLOT.
+function QuickStartWizardRoute() {
+  const port = usePort();
+  const [override] = useSlot<AIWorkspacePageOverride>(AI_WORKSPACE_QUICKSTART_SLOT);
+  if (override) return <>{override.render(port)}</>;
+  return (
+    <Hideable name={AI_WORKSPACE_QUICKSTART_SLOT}>
+      <QuickStartWizard />
+    </Hideable>
+  );
+}
+
 // The per-artifact Deploy pages follow the same Slot/Hideable split as
 // GatewaysRoute, with one difference: the replacement needs to know WHICH artifact
 // it is deploying, and only the route knows that. The handle is read here and
@@ -382,6 +447,29 @@ function LLMProviderDeployRoute() {
   );
 }
 
+function AgentProxyDeployRoute() {
+  const { agentProxyId } = useParams<{ agentProxyId: string }>();
+  // Unlike `handle`, which the cloud override's own render takes as an
+  // argument, `projectHandle` is read off the Port — an Agent Proxy belongs
+  // to a project, and the override has no other way to learn which one. The
+  // organization-scoped copy of this route (reachable by a direct/bookmarked
+  // URL; every in-app link already goes to the project-scoped one) carries no
+  // project segment, so the Port falls back to whatever project is currently
+  // selected and may have none. Selecting the override without a resolved
+  // project would show it "Open an API within a project to deploy it."
+  // instead of the native page's own project-selection fallback, so this
+  // falls back to the native page until a project is actually known.
+  const { projectHandle } = usePort();
+  return (
+    <ArtifactDeployRoute
+      slot={AI_WORKSPACE_AGENT_PROXY_DEPLOY_SLOT}
+      handle={projectHandle ? agentProxyId : undefined}
+    >
+      <AgentProxiesDeploy />
+    </ArtifactDeployRoute>
+  );
+}
+
 
 export type AppProps = {
   extensions?: readonly AIWorkspaceCloudEntry[];
@@ -398,7 +486,7 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
   ));
 
   return (
-    <ChoreoUserProvider>
+    <PlatformUserProvider>
       <Routes>
         {/* OAuth callback — react-oidc-context processes the ?code= param here */}
         <Route path="/signin" element={<SigninCallbackRoute />} />
@@ -600,6 +688,50 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
                 </WithPageBoundary>
               }
             />
+            {isFeatureEnabled('agent-proxy') && (
+              <Route path="agent-proxy" element={<AgentProxyLayout />}>
+                <Route
+                  index
+                  element={
+                    <WithPageBoundary>
+                      <AgentProxiesList />
+                    </WithPageBoundary>
+                  }
+                />
+                <Route
+                  path="create"
+                  element={
+                    <WithPageBoundary>
+                      <AgentProxiesNew />
+                    </WithPageBoundary>
+                  }
+                />
+                <Route
+                  path=":agentProxyId"
+                  element={
+                    <WithPageBoundary>
+                      <AgentProxyOverview />
+                    </WithPageBoundary>
+                  }
+                />
+                <Route
+                  path=":agentProxyId/edit"
+                  element={
+                    <WithPageBoundary>
+                      <EditAgentProxy />
+                    </WithPageBoundary>
+                  }
+                />
+                <Route
+                  path=":agentProxyId/deploy"
+                  element={
+                    <WithPageBoundary>
+                      <AgentProxyDeployRoute />
+                    </WithPageBoundary>
+                  }
+                />
+              </Route>
+            )}
             <Route
               path="mcp-proxy/create"
               element={
@@ -642,12 +774,18 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
                 </WithPageBoundary>
               }
             />
+            {/* Full-screen first-run onboarding. Organization-scoped only: the
+                wizard picks the project itself when it creates an MCP server. */}
             <Route
-              path="quick-start"
+              path="quickstart"
               element={
                 <WithPageBoundary>
                   <LLMProvidersProvider>
-                    <QuickStart />
+                    <ProviderTemplatesProvider>
+                      <GuardrailsProvider>
+                        <QuickStartWizardRoute />
+                      </GuardrailsProvider>
+                    </ProviderTemplatesProvider>
                   </LLMProvidersProvider>
                 </WithPageBoundary>
               }
@@ -861,6 +999,50 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
                   </WithPageBoundary>
                 }
               />
+              {isFeatureEnabled('agent-proxy') && (
+                <Route path="agent-proxy" element={<AgentProxyLayout />}>
+                  <Route
+                    index
+                    element={
+                      <WithPageBoundary>
+                        <AgentProxiesList />
+                      </WithPageBoundary>
+                    }
+                  />
+                  <Route
+                    path="create"
+                    element={
+                      <WithPageBoundary>
+                        <AgentProxiesNew />
+                      </WithPageBoundary>
+                    }
+                  />
+                  <Route
+                    path=":agentProxyId"
+                    element={
+                      <WithPageBoundary>
+                        <AgentProxyOverview />
+                      </WithPageBoundary>
+                    }
+                  />
+                  <Route
+                    path=":agentProxyId/edit"
+                    element={
+                      <WithPageBoundary>
+                        <EditAgentProxy />
+                      </WithPageBoundary>
+                    }
+                  />
+                  <Route
+                    path=":agentProxyId/deploy"
+                    element={
+                      <WithPageBoundary>
+                        <AgentProxyDeployRoute />
+                      </WithPageBoundary>
+                    }
+                  />
+                </Route>
+              )}
               <Route
                 path="mcp-proxy/create"
                 element={
@@ -896,16 +1078,6 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
                 }
               />
               <Route
-                path="quick-start"
-                element={
-                  <WithPageBoundary>
-                    <LLMProvidersProvider>
-                      <QuickStart />
-                    </LLMProvidersProvider>
-                  </WithPageBoundary>
-                }
-              />
-              <Route
                 path="insights"
                 element={
                   <WithPageBoundary>
@@ -932,7 +1104,7 @@ function WorkspaceRoutes({ extensions = [] }: AppProps) {
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </ChoreoUserProvider>
+    </PlatformUserProvider>
   );
 }
 

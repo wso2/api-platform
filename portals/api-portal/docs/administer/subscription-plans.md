@@ -58,6 +58,43 @@ curl -k -X POST https://localhost:9543/api-portal/api/v0.9/subscription-plans \
 | `spec.type` | Yes | `requestcount` (rate-limited) or `eventcount` |
 | `spec.requestCount` | No | Maximum requests allowed. Use `-1` for unlimited |
 | `spec.description` | No | Additional description shown to developers |
+| `spec.pricing` | No | A paid plan's pricing: the same fields as `pricing` in JSON, under the same rules. A plan without it is free |
+
+A paid plan carries its pricing in `spec.pricing`. Pricing is given only when the plan is created and can't be updated after that. Write amounts as quoted decimals, as in JSON. A usage price names an existing meter by its id in `meterId`; create the meter first.
+
+```yaml
+# paid-plans.yaml
+apiVersion: api-portal.api-platform.wso2.com/v1
+kind: SubscriptionPlanList
+items:
+  - metadata:
+      name: starter
+    spec:
+      displayName: Starter
+      type: requestcount
+      requestCount: 10000
+      pricing:
+        pricingType: FLAT_RATE
+        currency: USD
+        billingPeriod: MONTH
+        flatAmount: "29.00"
+  - metadata:
+      name: pay-as-you-go
+    spec:
+      displayName: Pay as you go
+      pricing:
+        pricingType: USAGE_BASED
+        currency: USD
+        billingPeriod: MONTH
+        prices:
+          - meterId: successful-calls
+            pricingModel: PER_UNIT
+            unitAmount: "0.002"
+            filters:
+              - field: HTTP method
+                operator: IN
+                values: [GET, POST]
+```
 
 ### Bulk Create
 
@@ -137,11 +174,13 @@ curl -k -X DELETE "https://localhost:9543/api-portal/api/v0.9/subscription-plans
   -H "Authorization: Bearer $TOKEN"
 ```
 
-> **Note:** Deleting a plan that has active subscriptions will prevent those subscriptions from renewing. Verify there are no active subscribers before deleting a plan.
+> **Note:** A plan that has subscriptions cannot be deleted. The request is refused with `409` and code `PLAN_IN_USE`, for example "The plan Gold is in use and can't be deleted." Suspended subscriptions, and paid subscriptions that run until the end of their billing period, still count.
 
 ---
 
 ## Attaching Plans to APIs
 
 When you [publish an API](../publish-apis/publishing-apis.md), specify which subscription plans are available for it in the `spec.subscriptionPlans` list. Developers see these plans when they subscribe. If no plans are specified, the API is accessible without a subscription plan.
+
+Entries in `spec.subscriptionPlans` are plan **IDs**, not display names. The ID of each plan is shown in the **ID** column of the Subscription Plans page and returned by `GET /subscription-plans`. When you add a plan in the portal, the **ID** field is suggested from the plan name (for example `Gold Plan` becomes `gold-plan`); you can edit it (up to 40 characters), or clear it to have the portal generate a UUID. An ID can't be changed after the plan is created. The built-in plans use their name as the ID (for example `Gold`). If an API references a plan ID that does not exist, publishing fails with a `400` error that lists every unknown plan ID.
 

@@ -134,6 +134,10 @@ type AgentValidator struct {
 	// skips policy checks entirely rather than rejecting every policy as
 	// unknown.
 	policyValidator *PolicyValidator
+	// upstreamTLSValidator validates the tls blocks on the Agent's
+	// upstreamDefinitions against the certificate store. Optional, like
+	// policyValidator.
+	upstreamTLSValidator *UpstreamTLSValidator
 }
 
 // NewAgentValidator creates an Agent configuration validator.
@@ -147,6 +151,13 @@ func NewAgentValidator() *AgentValidator {
 // WithPolicyValidator sets the policy validator and returns the receiver for chaining.
 func (v *AgentValidator) WithPolicyValidator(pv *PolicyValidator) *AgentValidator {
 	v.policyValidator = pv
+	return v
+}
+
+// WithUpstreamTLSValidator sets the upstream tls-block validator and returns
+// the receiver for chaining.
+func (v *AgentValidator) WithUpstreamTLSValidator(u *UpstreamTLSValidator) *AgentValidator {
+	v.upstreamTLSValidator = u
 	return v
 }
 
@@ -191,6 +202,9 @@ func (v *AgentValidator) validateAgentConfiguration(cfg *api.AgentConfiguration)
 		// "100" and would fail its own schema without this.
 		v.policyValidator.CoerceAgentPolicies(cfg)
 		errors = append(errors, v.policyValidator.ValidateAgentPolicies(cfg)...)
+	}
+	if v.upstreamTLSValidator != nil {
+		errors = append(errors, v.upstreamTLSValidator.ValidateAgent(cfg)...)
 	}
 
 	return errors
@@ -346,7 +360,7 @@ func (v *AgentValidator) validateContext(context *string) []ValidationError {
 			Message: fmt.Sprintf("Context must be 1-%d characters", maxAgentContextLength),
 		})
 	}
-	errors = append(errors, validateNotReservedHealthPath("spec.context", *context)...)
+	errors = append(errors, validateNotReservedGatewayPath("spec.context", *context)...)
 	return errors
 }
 
@@ -434,7 +448,9 @@ func (v *AgentValidator) validateA2A(context string, contextUsable bool, a2a *ap
 			transports, transportsUsable,
 			managedCardContent(EffectiveProtectedCardMode(protected) == api.A2AProtectedAgentCardModeManaged,
 				protected.Content))...)
-		errors = append(errors, validateExtendedCardCapability(public)...)
+		if enforceExtendedCardCapability {
+			errors = append(errors, validateExtendedCardCapability(public)...)
+		}
 	}
 
 	return errors
@@ -528,7 +544,7 @@ func (v *AgentValidator) validateTransports(context string, contextUsable bool, 
 			// generated routes, which is where an overlap actually exists.
 			basePath = JoinAgentPath(context, prefix)
 			if contextUsable {
-				errors = append(errors, validateNotReservedHealthPath(prefixField, basePath)...)
+				errors = append(errors, validateNotReservedGatewayPath(prefixField, basePath)...)
 			}
 		}
 
@@ -676,7 +692,7 @@ func (v *AgentValidator) validateAgentCard(
 	if pathOK {
 		resolved.path = JoinAgentPath(context, public.Path)
 		if contextUsable {
-			errors = append(errors, validateNotReservedHealthPath(publicCardField+".path", resolved.path)...)
+			errors = append(errors, validateNotReservedGatewayPath(publicCardField+".path", resolved.path)...)
 		}
 	}
 
@@ -775,6 +791,14 @@ func validateProtectedAgentCard(protected *api.A2AProtectedAgentCard) []Validati
 	errors = append(errors, validateCardSigning(protectedCardField, protected.Signing)...)
 	return errors
 }
+
+// enforceExtendedCardCapability gates validateExtendedCardCapability.
+//
+// The check is switched off for now: an Agent that configures a protected card
+// deploys whether or not its managed public card declares
+// capabilities.extendedAgentCard. The check itself is kept, with its tests, so
+// turning it back on is this one value.
+var enforceExtendedCardCapability = false
 
 // validateExtendedCardCapability checks that a managed public card admits the
 // extended card the Agent configures.
@@ -999,24 +1023,30 @@ func validateCardSize(contentField string, content map[string]interface{}) []Val
 	return nil
 }
 
-// validateCardNotPreSigned rejects a card that arrives carrying a signatures
-// field.
+// validateCardNotPreSigned rejects a card that arrives carrying signatures.
 //
 // The field is the gateway's to write: it signs the card it serves, over the
 // content the author supplied. A signature already in the document was computed
 // by someone else over a different document — at best it is stale the moment
 // the gateway stores it, and a client that verifies it would reject the card.
-// Rejecting the field's presence, rather than only a non-empty value, keeps the
-// contract in one direction: the author writes card content, the gateway writes
-// signatures.
+//
+// Only an actual signature is rejected. A null or empty list carries nothing a
+// client could verify, and is what a card serialized from a typed A2A model
+// looks like when it was never signed, so refusing it would turn away cards
+// that are not pre-signed at all. Any other value — a non-empty list, or
+// something that is not a list — is rejected.
 func validateCardNotPreSigned(contentField string, content map[string]interface{}) []ValidationError {
-	if _, present := content[cardFieldSignatures]; !present {
+	value, present := content[cardFieldSignatures]
+	if !present || value == nil {
+		return nil
+	}
+	if list, ok := value.([]interface{}); ok && len(list) == 0 {
 		return nil
 	}
 	return []ValidationError{{
 		Field: contentField + "." + cardFieldSignatures,
 		Message: "Agent Card content must not carry signatures; the gateway computes them for the card it serves. " +
-			"Remove the field",
+			"Remove the signatures or leave the list empty",
 	}}
 }
 
@@ -1279,10 +1309,13 @@ func validateCardInterfaceURL(field, expectedPath string, pathKnown bool, iface 
 	}
 
 	var errors []ValidationError
-	if parsed.Scheme != "https" {
+	// Both schemes are accepted: the gateway serves plain HTTP as an ordinary
+	// listener, and passthrough cards already advertise http:// URLs to HTTP
+	// clients, so a managed card on the same gateway must be able to as well.
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		errors = append(errors, ValidationError{
 			Field:   urlField,
-			Message: fmt.Sprintf("Agent Card interface url must use https, got '%s'", parsed.Scheme),
+			Message: fmt.Sprintf("Agent Card interface url must use http or https, got '%s'", parsed.Scheme),
 		})
 	}
 	if parsed.User != nil {

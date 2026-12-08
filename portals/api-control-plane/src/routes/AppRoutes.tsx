@@ -17,10 +17,14 @@
  */
 
 import { lazy, type ReactNode } from 'react';
+import { AppPage } from '../components/AppPage';
+import { EXTENSION_FEATURES } from '../config/features';
+import { FeatureGate } from './FeatureGate';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 
 import { AuthCallbackPage } from '@/pages/auth/AuthCallbackPage';
 import { LoginPage } from '@/pages/auth/LoginPage';
+import { OrganizationLandingPage } from '@/pages/appShell/appShellPages/system/OrganizationLandingPage';
 import {
   NotFoundPage,
   OrganizationRedirectPage,
@@ -28,20 +32,28 @@ import {
   SessionExpiredPage,
   UnauthorizedPage,
 } from '@/pages/appShell/appShellPages/system/SystemPages';
-import { ConsoleScopeProvider } from '@/scope/ConsoleScopeProvider';
+import { ConsoleScopeProvider, useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import AppLayout from '@/pages/appShell/AppLayout';
 import {
+  buildScopedExtensionPath,
+  childRoutePath,
   extensionScopedPaths,
+  hasRender,
+  isExtensionPermitted,
   isSidebarExtension,
   PAGE_API_DEPLOY_SLOT,
+  PAGE_GRAPHQL_API_DEPLOY_SLOT,
   PAGE_GATEWAYS_SLOT,
-  settingsTabExtensions,
   type ApiControlPlaneExtension,
+  type ApiControlPlaneExtensionChild,
+  type RenderableExtension,
 } from '@/extensions';
 import type { NavigationLevel } from '@/navigation/navigationTypes';
 import { usePort } from '@/hostPort';
+import { AppPageContent } from '@/components/AppPageContent';
 import { Hideable, useSlot } from '@/slots';
 import { ProtectedRoute } from './ProtectedRoute';
+import { usePermissions } from '@/permissions/PermissionContext';
 import { apiScopedPaths, projectScopedPaths, routes } from './paths';
 
 // Code-split the authenticated feature pages so they are not pulled into the
@@ -69,6 +81,11 @@ const GatewayCreatePage = lazy(() =>
 const GatewayDetailPage = lazy(() =>
   import('../pages/appShell/appShellPages/gateways/GatewayDetailPage').then((m) => ({
     default: m.GatewayDetailPage,
+  })),
+);
+const ProjectCreatePage = lazy(() =>
+  import('../pages/appShell/appShellPages/projects').then((m) => ({
+    default: m.ProjectCreatePage,
   })),
 );
 const ProjectHomePage = lazy(() =>
@@ -118,6 +135,66 @@ const DefinitionPage = lazy(() =>
   import('../pages/appShell/appShellPages/develop/definition/DefinitionPage').then((m) => ({
     default: m.DefinitionPage,
   })),
+);
+const GraphqlApiDetailPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/overview/GraphqlApiDetailPage').then((m) => ({
+    default: m.GraphqlApiDetailPage,
+  })),
+);
+const GraphqlApiEditPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/edit/GraphqlApiEditPage').then((m) => ({
+    default: m.GraphqlApiEditPage,
+  })),
+);
+const GraphqlDeployPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/deploy/GraphqlDeployPage').then((m) => ({
+    default: m.GraphqlDeployPage,
+  })),
+);
+const GraphqlTestConsolePage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/testConsole/GraphqlTestConsolePage').then(
+    (m) => ({ default: m.GraphqlTestConsolePage }),
+  ),
+);
+const GraphqlDevelopPoliciesPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/develop/GraphqlDevelopPoliciesPage').then(
+    (m) => ({ default: m.GraphqlDevelopPoliciesPage }),
+  ),
+);
+const GraphqlDevelopDocumentsPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/develop/GraphqlDevelopDocumentsPage').then(
+    (m) => ({ default: m.GraphqlDevelopDocumentsPage }),
+  ),
+);
+const GraphqlPortalPublishPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/publish/GraphqlPortalPublishPage').then(
+    (m) => ({ default: m.GraphqlPortalPublishPage }),
+  ),
+);
+const GraphqlPublishPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/publish/GraphqlPublishPage').then((m) => ({
+    default: m.GraphqlPublishPage,
+  })),
+);
+const GraphqlInsightsPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/insights/GraphqlInsightsPage').then((m) => ({
+    default: m.GraphqlInsightsPage,
+  })),
+);
+const GraphqlCompliancePage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/insights/GraphqlCompliancePage').then(
+    (m) => ({ default: m.GraphqlCompliancePage }),
+  ),
+);
+const GraphqlObservabilityMetricsPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/observability/GraphqlObservabilityMetricsPage').then(
+    (m) => ({ default: m.GraphqlObservabilityMetricsPage }),
+  ),
+);
+const GraphqlObservabilityLogsPage = lazy(() =>
+  import('../pages/appShell/appShellPages/graphqlApis/observability/GraphqlObservabilityLogsPage').then(
+    (m) => ({ default: m.GraphqlObservabilityLogsPage }),
+  ),
 );
 const AlertsPage = lazy(() =>
   import('../pages/appShell/appShellPages/observability/AlertsPage').then((m) => ({
@@ -169,15 +246,36 @@ const PortalPublishPage = lazy(() =>
     default: m.PortalPublishPage,
   })),
 );
-const SettingsLayout = lazy(() =>
-  import('../pages/appShell/appShellPages/settings/SettingsLayout').then((m) => ({
-    default: m.SettingsLayout,
+const MetersPage = lazy(() =>
+  import('../pages/appShell/appShellPages/orgManage/MetersPage').then((m) => ({
+    default: m.MetersPage,
   })),
 );
-const GeneralSettingsPage = lazy(() =>
-  import('../pages/appShell/appShellPages/settings/GeneralSettingsPage').then((m) => ({
-    default: m.GeneralSettingsPage,
+const SubscriptionPlansPage = lazy(() =>
+  import('../pages/appShell/appShellPages/orgManage/SubscriptionPlansPage').then((m) => ({
+    default: m.SubscriptionPlansPage,
   })),
+);
+const CreateServiceAccountPage = lazy(() =>
+  import('../pages/appShell/appShellPages/orgManage/serviceAccounts/CreateServiceAccountPage').then(
+    (m) => ({
+      default: m.CreateServiceAccountPage,
+    }),
+  ),
+);
+const ServiceAccountCreatedPage = lazy(() =>
+  import('../pages/appShell/appShellPages/orgManage/serviceAccounts/ServiceAccountCreatedPage').then(
+    (m) => ({
+      default: m.ServiceAccountCreatedPage,
+    }),
+  ),
+);
+const ServiceAccountsPage = lazy(() =>
+  import('../pages/appShell/appShellPages/orgManage/serviceAccounts/ServiceAccountsPage').then(
+    (m) => ({
+      default: m.ServiceAccountsPage,
+    }),
+  ),
 );
 
 export type AppRoutesProps = {
@@ -194,19 +292,117 @@ const scopedRoutes = (paths: string[], element: ReactNode) =>
   paths.map((path) => <Route key={path} path={path} element={element} />);
 
 /**
+ * An extension's page, with the console footer under it. The page is its own
+ * `PageContent`, in a package that cannot import this portal's components, so the
+ * host wraps it in the common page container, without padding of its own.
+ */
+function ExtensionPage({ children }: { children: ReactNode }) {
+  return (
+    <AppPageContent fullWidth noPadding>
+      {children}
+    </AppPageContent>
+  );
+}
+
+/**
  * Resolves the real `CloudHostPort` and hands it to the extension's `render`.
  *
  * The port is read from context here, inside the router, rather than passed in
  * from the registration site — an extension only ever receives it as a plain
  * value, so it never imports this portal's hooks itself (see `hostPort.tsx`).
  */
-function ExtensionRoute({ extension }: { extension: ApiControlPlaneExtension }) {
+function ExtensionRoute({ render }: { render: RenderableExtension['render'] }) {
   const port = usePort();
-  return <>{extension.render(port)}</>;
+  return <ExtensionPage>{render(port)}</ExtensionPage>;
+}
+
+/** Strips a trailing `/*` descendant marker off an extension `routePath`. */
+const withoutSplat = (routePath: string) => routePath.replace(/\/\*$/, '');
+
+/**
+ * A direct hit on a sidebar parent that has `children` but no `render` of its
+ * own: sends the reader to the first child visible in the current scope, so the
+ * URL always names the page shown and the sidebar highlights it. The parent's
+ * own path is recovered from the current URL (splat stripped, as in
+ * `GatewaysRoute`), which keeps the scope-less aliases working. A child whose
+ * `requiredScopes` the user lacks is skipped, as the sidebar skips it, so a
+ * direct visit never opens a page the sidebar hides.
+ */
+function ExtensionParentRedirect({ pages }: { pages: readonly ApiControlPlaneExtensionChild[] }) {
+  const scope = useConsoleScope();
+  const { hasScope } = usePermissions();
+  const { hash, pathname, search } = useLocation();
+  const splat = useParams()['*'] ?? '';
+  const base = (splat ? pathname.slice(0, pathname.length - splat.length) : pathname).replace(
+    /\/+$/,
+    '',
+  );
+  const first = pages.find(
+    (child) => (child.isVisible?.(scope) ?? true) && isExtensionPermitted(child, hasScope),
+  );
+  if (!first) return null;
+  return (
+    <Navigate replace to={{ hash, pathname: `${base}/${withoutSplat(first.routePath)}`, search }} />
+  );
 }
 
 /**
- * The gateways route subtree. Renders a cloud override registered against
+ * One of a sidebar extension's `aliases`: redirects to the extension's own path
+ * at the same scope, carrying the query string and hash over.
+ */
+function ExtensionAliasRedirect({
+  level,
+  routePath,
+}: {
+  level: NavigationLevel;
+  routePath: string;
+}) {
+  const params = useParams();
+  const { hash, search } = useLocation();
+  const pathname = buildScopedExtensionPath(level, withoutSplat(routePath), {
+    apiHandler: params.apiHandler ?? null,
+    orgHandle: params.orgHandle ?? '',
+    projectHandler: params.projectHandler ?? null,
+  });
+  return <Navigate replace to={{ hash, pathname, search }} />;
+}
+
+/**
+ * A single built-in page a host may replace through a `page.*` slot: renders
+ * the first override registered against `slot` when there is one, otherwise the
+ * built-in page. For a page that owns nested routes see `GatewaysRoute`.
+ */
+function OverridablePage({
+  artifactHandle,
+  children,
+  slot,
+}: {
+  /** The page's artifact, for one the Port does not carry (a GraphQL API). */
+  artifactHandle?: string;
+  children: ReactNode;
+  slot: string;
+}) {
+  const port = usePort();
+  const [override] = useSlot<ApiControlPlaneExtension>(slot).filter(hasRender);
+  if (override) return <ExtensionPage>{override.render(port, artifactHandle)}</ExtensionPage>;
+  return <Hideable name={slot}>{children}</Hideable>;
+}
+
+/**
+ * The GraphQL API Deploy route: the same override arrangement as the REST
+ * `apiDeploy` route, handing the override the GraphQL API's handle from the URL.
+ */
+function GraphqlDeployRoute() {
+  const { graphqlApiHandler } = useParams();
+  return (
+    <OverridablePage artifactHandle={graphqlApiHandler} slot={PAGE_GRAPHQL_API_DEPLOY_SLOT}>
+      <GraphqlDeployPage />
+    </OverridablePage>
+  );
+}
+
+/**
+ * The gateways route subtree. Renders an override registered against
  * `PAGE_GATEWAYS_SLOT` when one is present, otherwise the built-in gateways
  * pages — the same Slot-adds / Hideable-suppresses split the ai-workspace host
  * uses, so the cloud build swaps in the managed-gateways plugin while the public
@@ -215,7 +411,7 @@ function ExtensionRoute({ extension }: { extension: ApiControlPlaneExtension }) 
  */
 function GatewaysRoute() {
   const port = usePort();
-  const [override] = useSlot<ApiControlPlaneExtension>(PAGE_GATEWAYS_SLOT);
+  const [override] = useSlot<ApiControlPlaneExtension>(PAGE_GATEWAYS_SLOT).filter(hasRender);
   // This route's own `gateways` path, derived by stripping the matched splat
   // off the current URL. Deliberately not `useResolvedPath('')`: from a splat
   // route react-router 7 resolves relative to the *full* matched pathname, so
@@ -235,7 +431,7 @@ function GatewaysRoute() {
     // the list at a URL claiming to be a create or detail page.
     return (
       <Routes>
-        <Route index element={<>{override.render(port)}</>} />
+        <Route index element={<ExtensionPage>{override.render(port)}</ExtensionPage>} />
         <Route element={<Navigate replace to={indexPath} />} path="*" />
       </Routes>
     );
@@ -251,49 +447,56 @@ function GatewaysRoute() {
   );
 }
 
-/**
- * The API's Deploy page. Renders a cloud override registered against
- * `PAGE_API_DEPLOY_SLOT` when one is present, otherwise the built-in page.
- * Unlike gateways this is a single route rather than a subtree, so there are no
- * nested paths to redirect.
- */
-function ApiDeployRoute() {
-  const port = usePort();
-  const [override] = useSlot<ApiControlPlaneExtension>(PAGE_API_DEPLOY_SLOT);
-  if (override) return <>{override.render(port)}</>;
-  return (
-    <Hideable name={PAGE_API_DEPLOY_SLOT}>
-      <DeployPage />
-    </Hideable>
-  );
-}
-
 export function AppRoutes({ extensions = [] }: AppRoutesProps) {
-  // Extensions registered against a `settings.<level>.tabs` slot render nested
-  // under the matching Settings layout, at a path relative to it — so the tab's
-  // own route and the sub-nav entry `useSettingsTabs` builds stay in step.
-  const settingsTabRoutes = (level: NavigationLevel) =>
-    settingsTabExtensions(extensions, level).map((extension) => (
-      <Route
-        key={extension.id}
-        path={extension.routePath.replace(/^settings\//, '')}
-        element={<ExtensionRoute extension={extension} />}
-      />
-    ));
-
-  // Only `sidebar.*` entries become top-level routes; a Settings tab extension
-  // is routed by `settingsTabRoutes` above, nested under the Settings layout.
-  const extensionRoutes = extensions
-    .filter(isSidebarExtension)
-    .flatMap((extension) =>
-      extensionScopedPaths(extension.level, extension.routePath).map((path) => (
+  // Only `sidebar.*` entries become top-level routes.
+  //
+  // A parent's `children` are pages in their own right, so each is routed here
+  // too — under the parent's path and at the parent's level. Without this the
+  // sidebar would offer a sub-item that leads nowhere. A parent with no `render`
+  // redirects to its first visible child; each of `aliases` redirects to the
+  // entry's own path.
+  const extensionRoutes = extensions.filter(isSidebarExtension).flatMap((extension) => {
+    const route = (id: string, routePath: string, element: ReactNode) =>
+      extensionScopedPaths(extension.level, routePath).map((path) => (
         <Route
-          key={`${extension.id}:${path}`}
+          key={`${id}:${path}`}
           path={path}
-          element={<ExtensionRoute extension={extension} />}
+          element={
+            EXTENSION_FEATURES[id] ? (
+              <FeatureGate features={EXTENSION_FEATURES[id]}>{element}</FeatureGate>
+            ) : (
+              element
+            )
+          }
         />
-      )),
-    );
+      ));
+    const children = extension.children ?? [];
+    return [
+      ...route(
+        extension.id,
+        extension.routePath,
+        extension.render ? (
+          <ExtensionRoute render={extension.render} />
+        ) : (
+          <ExtensionParentRedirect pages={children} />
+        ),
+      ),
+      ...children.flatMap((child) =>
+        route(
+          child.id,
+          childRoutePath(extension.routePath, child.routePath),
+          <ExtensionRoute render={child.render} />,
+        ),
+      ),
+      ...(extension.aliases ?? []).flatMap((alias) =>
+        route(
+          `${extension.id}:alias:${alias}`,
+          withoutSplat(alias),
+          <ExtensionAliasRedirect level={extension.level} routePath={extension.routePath} />,
+        ),
+      ),
+    ];
+  });
 
   return (
     <Routes>
@@ -314,7 +517,9 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
           <Route path="/" element={<OrganizationRedirectPage />} />
           <Route path={routes.organizations} element={<OrganizationRedirectPage />} />
           <Route path={routes.organizationHome()} element={<OrganizationHomePage />} />
+          <Route path={routes.organizationLanding()} element={<OrganizationLandingPage />} />
           <Route path={routes.projects()} element={<ProjectListPage />} />
+          <Route path={routes.newProject()} element={<ProjectCreatePage />} />
           <Route path={`${routes.gateways()}/*`} element={<GatewaysRoute />} />
           {/*
             Project and API overview take a single fully-scoped path each: they
@@ -333,6 +538,61 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
           */}
           <Route path={routes.apiEdit()} element={<ApiEditPage />} />
           {/*
+            GraphQL API pages live under a distinct `graphql-apis` segment (see
+            `graphqlApiPath`), so `ConsoleScopeProvider`'s REST-only api-scope
+            matching never fires for them. GraphQL has no scope-less alias at
+            all (a sidebar item reaches one of these via its own `graphqlTo`
+            once a GraphQL API is already in scope — see
+            `navigationRegistry.tsx`), so — like the create/edit pages above —
+            each takes only its fully-scoped path.
+          */}
+          <Route path={routes.graphqlApi()} element={<GraphqlApiDetailPage />} />
+          <Route path={routes.graphqlApiEdit()} element={<GraphqlApiEditPage />} />
+          <Route path={routes.graphqlApiDeploy()} element={<GraphqlDeployRoute />} />
+          <Route path={routes.graphqlApiTestConsole()} element={<GraphqlTestConsolePage />} />
+          <Route
+            path={routes.graphqlApiDevelopPolicies()}
+            element={<GraphqlDevelopPoliciesPage />}
+          />
+          <Route
+            path={routes.graphqlApiDevelopDocuments()}
+            element={<GraphqlDevelopDocumentsPage />}
+          />
+          <Route path={routes.graphqlApiPublish()} element={<GraphqlPublishPage />} />
+          <Route path={routes.graphqlApiPortalPublish()} element={<GraphqlPortalPublishPage />} />
+          <Route
+            path={routes.graphqlApiInsightsApi()}
+            element={
+              <FeatureGate features={['insights', 'api-insights']}>
+                <GraphqlInsightsPage />
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.graphqlApiInsightsCompliance()}
+            element={
+              <FeatureGate features={['insights', 'compliance']}>
+                <GraphqlCompliancePage />
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.graphqlApiObservabilityMetrics()}
+            element={
+              <FeatureGate features={['observability', 'metrics']}>
+                <GraphqlObservabilityMetricsPage />
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.graphqlApiObservabilityLogs()}
+            element={
+              <FeatureGate features={['observability', 'logs']}>
+                <GraphqlObservabilityLogsPage />
+              </FeatureGate>
+            }
+          />
+          {/*
             Test, Observability and Manage are sidebar parents with no page of
             their own — only their children are routed. Out of API scope a parent
             links to its first child's alias, so `.../test` and friends are never
@@ -343,12 +603,42 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
           {scopedRoutes(apiScopedPaths(routes.apiDevelopDocuments), <DocumentsPage />)}
           {scopedRoutes(apiScopedPaths(routes.apiTest), <TestPage />)}
           {scopedRoutes(apiScopedPaths(routes.apiDevelopDefinition), <DefinitionPage />)}
-          {scopedRoutes(apiScopedPaths(routes.apiDeploy), <ApiDeployRoute />)}
-          {scopedRoutes(apiScopedPaths(routes.apiInsightsApi), <InsightsPage />)}
-          {scopedRoutes(apiScopedPaths(routes.apiInsightsCompliance), <CompliancePage />)}
-          {scopedRoutes(apiScopedPaths(routes.apiObservabilityAlerts), <AlertsPage />)}
-          {scopedRoutes(apiScopedPaths(routes.apiObservabilityMetrics), <MetricsPage />)}
-          {scopedRoutes(apiScopedPaths(routes.apiObservabilityLogs), <RuntimeLogsPage />)}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiDeploy),
+            <OverridablePage slot={PAGE_API_DEPLOY_SLOT}>
+              <DeployPage />
+            </OverridablePage>,
+          )}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiInsightsApi),
+            <FeatureGate features={['insights', 'api-insights']}>
+              <InsightsPage />
+            </FeatureGate>,
+          )}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiInsightsCompliance),
+            <FeatureGate features={['insights', 'compliance']}>
+              <CompliancePage />
+            </FeatureGate>,
+          )}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiObservabilityAlerts),
+            <FeatureGate features={['observability']}>
+              <AlertsPage />
+            </FeatureGate>,
+          )}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiObservabilityMetrics),
+            <FeatureGate features={['observability', 'metrics']}>
+              <MetricsPage />
+            </FeatureGate>,
+          )}
+          {scopedRoutes(
+            apiScopedPaths(routes.apiObservabilityLogs),
+            <FeatureGate features={['observability', 'logs']}>
+              <RuntimeLogsPage />
+            </FeatureGate>,
+          )}
           {scopedRoutes(apiScopedPaths(routes.apiPortals), <PortalsPage />)}
           {/*
             Reached only from a portal card on the page above — like `apiEdit`,
@@ -358,19 +648,59 @@ export function AppRoutes({ extensions = [] }: AppRoutesProps) {
           {scopedRoutes(apiScopedPaths(routes.apiManageMonetize), <MonetizePage />)}
           {scopedRoutes(apiScopedPaths(routes.apiManageLifecycle), <LifeCyclePage />)}
           {scopedRoutes(apiScopedPaths(routes.apiAdmin), <AdminPage />)}
-          {/* Two entry points, one page, no scope requirement either way. The
-              index route renders the same content as `general`, so `/settings`
-              is never a blank pane. */}
-          <Route path={routes.settings()} element={<SettingsLayout level="organization" />}>
-            <Route index element={<GeneralSettingsPage />} />
-            <Route path="general" element={<GeneralSettingsPage />} />
-            {settingsTabRoutes('organization')}
-          </Route>
-          <Route path={routes.projectSettings()} element={<SettingsLayout level="project" />}>
-            <Route index element={<GeneralSettingsPage />} />
-            <Route path="general" element={<GeneralSettingsPage />} />
-            {settingsTabRoutes('project')}
-          </Route>
+          {/* Organization-level only — platform-api has no project- or API-level
+              subscription-plan, meter or service-account endpoint, so these have
+              no scoped routes. */}
+          <Route
+            path={routes.subscriptionPlans()}
+            element={
+              <FeatureGate features={['subscription-plans']}>
+                <AppPage>
+                  <SubscriptionPlansPage />
+                </AppPage>
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.meters()}
+            element={
+              <FeatureGate features={['meters']}>
+                <AppPage>
+                  <MetersPage />
+                </AppPage>
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.serviceAccounts()}
+            element={
+              <FeatureGate features={['service-accounts']}>
+                <AppPage>
+                  <ServiceAccountsPage />
+                </AppPage>
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.serviceAccountCreate()}
+            element={
+              <FeatureGate features={['service-accounts']}>
+                <AppPage>
+                  <CreateServiceAccountPage />
+                </AppPage>
+              </FeatureGate>
+            }
+          />
+          <Route
+            path={routes.serviceAccountCreated()}
+            element={
+              <FeatureGate features={['service-accounts']}>
+                <AppPage>
+                  <ServiceAccountCreatedPage />
+                </AppPage>
+              </FeatureGate>
+            }
+          />
           {extensionRoutes}
           <Route path="*" element={<NotFoundPage />} />
         </Route>

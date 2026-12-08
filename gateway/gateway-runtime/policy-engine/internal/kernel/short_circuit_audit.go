@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -417,6 +418,6 @@ func mergeResponsePolicyAnalytics(
 	maps.Copy(dest, metadata)
 	if (dropAction.Action != "" || len(dropAction.Headers) > 0) &&
 		execCtx.responseBodyCtx != nil && execCtx.responseBodyCtx.ResponseHeaders != nil {
-		dest["response_headers"] = finalizeAnalyticsHeaders(dropAction, execCtx.responseBodyCtx.ResponseHeaders.GetAll())
+		dest[analytics.ResponseHeadersKey] = finalizeAnalyticsHeaders(dropAction, execCtx.responseBodyCtx.ResponseHeaders.GetAll())
 	}
 }

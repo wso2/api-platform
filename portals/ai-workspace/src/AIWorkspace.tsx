@@ -20,10 +20,9 @@ import React, { useEffect } from "react";
 import { BrowserRouter } from "react-router-dom";
 import { IntlProvider } from "react-intl";
 import {
-  AcrylicOrangeTheme,
-  AcrylicPurpleTheme,
   ClassicTheme,
   HighContrastTheme,
+  OxygenTheme,
   OxygenUIThemeProvider,
   Box,
   LinearProgress,
@@ -38,6 +37,7 @@ import { BASE_PATH } from "./paths";
 import { BFFAuthProvider } from "./contexts/BFFAuthProvider";
 import { useAppAuth } from "./contexts/AppAuthContext";
 import BasicAuthLoginPage from "./pages/login/BasicAuthLoginPage";
+import AutoLoginPage from "./pages/login/AutoLoginPage";
 import {
   BrandLogoProvider,
   type BrandLogo,
@@ -69,14 +69,6 @@ function LoadingScreen({ message }: { message?: string }) {
   );
 }
 
-function OIDCRedirect() {
-  const { login } = useAppAuth();
-  useEffect(() => {
-    void login();
-  }, [login]);
-  return <LoadingScreen message="Redirecting to sign in…" />;
-}
-
 function AppGate({
   extensions,
 }: {
@@ -102,7 +94,16 @@ function AppGate({
         />
       );
     }
-    return <OIDCRedirect />;
+    // The portal's own login page, not a bare redirect. It does everything the
+    // redirect did — kick off `GET /api/auth/login` when there is nothing to show —
+    // and additionally renders the `?error=` screen a failed callback bounces back
+    // to, instead of silently re-redirecting into a loop.
+    //
+    // Rendering the page rather than redirecting from here is also what lets a
+    // deployment put something ON it: an overlay that offers identity providers
+    // needs the page to actually mount. Redirecting from above the router meant it
+    // never could, whatever the route said.
+    return <AutoLoginPage />;
   }
   return (
     <IntlProvider locale="en" defaultLocale="en">
@@ -125,16 +126,7 @@ export default function AIWorkspace({
     <BrandLogoProvider brandLogo={brandLogo}>
       <OxygenUIThemeProvider
         themes={[
-          {
-            key: "acrylicOrange",
-            label: "Acrylic Orange Theme",
-            theme: AcrylicOrangeTheme,
-          },
-          {
-            key: "acrylicPurple",
-            label: "Acrylic Purple Theme",
-            theme: AcrylicPurpleTheme,
-          },
+          { key: "oxygen", label: "Oxygen Theme", theme: OxygenTheme },
           {
             key: "highContrast",
             label: "High Contrast Theme",
@@ -142,7 +134,7 @@ export default function AIWorkspace({
           },
           { key: "classic", label: "Classic Theme", theme: ClassicTheme },
         ]}
-        initialTheme="acrylicOrange"
+        initialTheme="oxygen"
       >
         <BrowserRouter basename={BASE_PATH}>
           <BFFAuthProvider>

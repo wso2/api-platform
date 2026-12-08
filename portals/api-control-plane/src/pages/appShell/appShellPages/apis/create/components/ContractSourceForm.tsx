@@ -22,7 +22,6 @@ import {
   Button,
   Card,
   CardContent,
-  Chip,
   CircularProgress,
   Form,
   FormControl,
@@ -40,38 +39,14 @@ import {
   ToggleButtonGroup,
   Tooltip,
   Typography,
-  alpha,
-  type Theme,
 } from '@wso2/oxygen-ui';
-import {
-  Eraser as Broom,
-  FileText,
-  GitHub,
-  Pencil,
-  RefreshCw,
-  Trash2,
-  Upload,
-  Zap,
-} from '@wso2/oxygen-ui-icons-react';
+import { Eraser as Broom, GitHub, Pencil, RefreshCw, Zap } from '@wso2/oxygen-ui-icons-react';
 import yaml from 'js-yaml';
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type DragEvent,
-  type FormEvent,
-  type ReactNode,
-} from 'react';
-import {
-  defineMessages,
-  FormattedMessage,
-  useIntl,
-  type IntlShape,
-  type MessageDescriptor,
-} from 'react-intl';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
-import { hairline } from '@/theme/receipes';
+import { pillToggleGroupSx } from '@/theme/receipes';
+import { FileDropzone, type FileDropzoneRejection, type FileFieldError } from './FileDropzone';
 import { GitHubDirectoryDialog, type GitHubDirectorySelection } from './GitHubDirectoryDialog';
 import {
   isGitHubRepositoryUrl,
@@ -88,7 +63,12 @@ import {
   swaggerHubSpecUrl,
   type SwaggerHubApi,
 } from '../utils/swaggerHub';
-import { useValidateOpenApiSpec, type OpenAPIValidationError } from '@/api/resources/restApis';
+import {
+  formatValidationError,
+  useValidateOpenApiSpec,
+  type OpenAPIValidationError,
+} from '@/api/resources/restApis';
+import { isApiError } from '@/api/core/errors';
 import { isValidUrl } from '../../utils/developEdit';
 import {
   collectSpecWarnings,
@@ -187,7 +167,8 @@ const CONTRACT_FILE_EXTENSIONS: Record<string, string[]> = {
 
 /** Contract the "Try with Sample URL" link fills the URL field with. */
 const SAMPLE_CONTRACT_URLS: Record<string, string> = {
-  rest: 'https://petstore3.swagger.io/api/v3/openapi.json',
+  rest:
+    'https://raw.githubusercontent.com/wso2/bijira-samples/refs/heads/main/reading-list-api/openapi.yaml',
   websocket:
     'https://raw.githubusercontent.com/asyncapi/spec/master/examples/streetlights-kafka-asyncapi.yml',
   graphql:
@@ -306,14 +287,13 @@ const messages = defineMessages({
     id: 'api.create.fromContract.spec.unsupportedSource',
     defaultMessage: 'Importing from this source is not available yet.',
   },
-  specUnreachable: {
-    id: 'api.create.fromContract.spec.unreachable',
-    defaultMessage:
-      'That contract could not be downloaded. Check the URL, and that the host allows cross-origin requests.',
+  specTooLarge: {
+    id: 'api.create.fromContract.spec.tooLarge',
+    defaultMessage: 'The OpenAPI specification exceeds the maximum allowed size.',
   },
-  specUnreadable: {
-    id: 'api.create.fromContract.spec.unreadable',
-    defaultMessage: 'That contract could not be read as YAML or JSON.',
+  specValidationFailed: {
+    id: 'api.create.fromContract.spec.validationFailed',
+    defaultMessage: 'Failed to validate the OpenAPI specification. Please try again.',
   },
   swaggerHubApiLabel: {
     id: 'api.create.fromContract.swaggerHub.apiLabel',
@@ -389,38 +369,6 @@ const messages = defineMessages({
     description:
       'Neutral helper line under the drop zone. {maxSize} is a formatted size such as "10 MB".',
   },
-  uploadAction: {
-    id: 'api.create.fromContract.upload.action',
-    defaultMessage: 'Upload',
-  },
-  uploadHint: {
-    id: 'api.create.fromContract.upload.hint',
-    defaultMessage:
-      'Drag & drop your file or click to select \u00b7 Accepted file types: {extensions}',
-    description: 'Sits under the drop-zone heading; {extensions} is a list such as ".json, .yaml".',
-  },
-  uploadRemove: {
-    id: 'api.create.fromContract.upload.remove',
-    defaultMessage: 'Remove {fileName}',
-    description: 'Accessible name for the button that discards the chosen file.',
-  },
-  uploadedFile: {
-    id: 'api.create.fromContract.upload.uploadedFile',
-    defaultMessage: 'Uploaded file',
-    description: 'Heading above the selected API contract file.',
-  },
-  uploadRequired: {
-    id: 'api.create.fromContract.upload.required',
-    defaultMessage: 'Select an API contract file to continue',
-  },
-  uploadTitle: {
-    id: 'api.create.fromContract.upload.title',
-    defaultMessage: 'Upload API Contract',
-  },
-  uploadUnsupported: {
-    id: 'api.create.fromContract.upload.unsupported',
-    defaultMessage: 'That file type is not supported. Accepted types: {extensions}',
-  },
   urlInvalid: {
     id: 'api.create.fromContract.url.invalid',
     defaultMessage: 'Enter a valid HTTP or HTTPS URL.',
@@ -439,8 +387,9 @@ const messages = defineMessages({
   },
   specInvalidByBackend: {
     id: 'api.create.fromContract.spec.invalidByBackend',
-    defaultMessage: 'The specification is not a valid OpenAPI document:',
-    description: 'Heading above the list of backend validation errors.',
+    defaultMessage: 'Validation failed:',
+    description:
+      'Heading above the list rendered below the URL/upload panel when validate-openapi claims the spec in invalid',
   },
 });
 
@@ -590,227 +539,6 @@ const SampleLink = ({ onClick }: { onClick: () => void }) => (
   </Button>
 );
 
-/** Why the upload field is rejected; `null` while it is acceptable. */
-type FileFieldError = 'required' | 'unsupported' | null;
-
-/** Why a file was rejected: removed or unsupported. */
-export type ContractFileRejection = 'removed' | 'unsupported';
-
-type ContractFileControlProps = {
-  /** Extensions this API type's contract may use, e.g. `['.json', '.yaml']`. */
-  extensions: string[];
-  error: FileFieldError;
-  file: File | null;
-  onReject: (reason: ContractFileRejection) => void;
-  onSelect: (file: File) => void;
-};
-
-/** Bytes rendered as a locale-aware "13 kB" / "1.4 MB". */
-const formatFileSize = (intl: IntlShape, bytes: number): string => {
-  const asUnit = (value: number, unit: 'kilobyte' | 'megabyte', fractionDigits: number) =>
-    intl.formatNumber(value, {
-      maximumFractionDigits: fractionDigits,
-      style: 'unit',
-      unit,
-      unitDisplay: 'short',
-    });
-  if (bytes >= 1024 * 1024) {
-    return asUnit(bytes / (1024 * 1024), 'megabyte', 1);
-  }
-  // Anything under a kilobyte still reads as "1 kB" rather than a bare "0".
-  return asUnit(Math.max(1, Math.round(bytes / 1024)), 'kilobyte', 0);
-};
-
-/** The extension badge on a chosen file, e.g. `YML`. Empty when there is none. */
-const fileExtensionLabel = (fileName: string): string => {
-  const dot = fileName.lastIndexOf('.');
-  return dot === -1 ? '' : fileName.slice(dot + 1).toUpperCase();
-};
-
-/** The soft tinted square a drop-zone icon sits in. */
-const iconTileSx = (size: number) => (theme: Theme) => ({
-  alignItems: 'center',
-  bgcolor: alpha(theme.palette.primary.main, 0.12),
-  borderRadius: 2,
-  color: 'primary.main',
-  display: 'flex',
-  flexShrink: 0,
-  height: theme.spacing(size),
-  justifyContent: 'center',
-  width: theme.spacing(size),
-});
-
-/**
- * Drop area and file picker for a single contract file.
- *
- * The chosen file is summarised inside the drop area, so the area itself
- * cannot be a `<label>`: the remove and replace controls sitting within it
- * would reopen the picker on the very click meant to clear or swap the
- * selection. The hidden input is opened through a ref instead, and the
- * buttons around it stay real buttons for keyboard and screen-reader users.
- */
-const ContractFileControl = ({
-  extensions,
-  error,
-  file,
-  onReject,
-  onSelect,
-}: ContractFileControlProps) => {
-  const intl = useIntl();
-  const [draggedOver, setDraggedOver] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const helperId = 'contractFile-helper';
-  const extensionList = extensions.join(', ');
-
-  const accepts = (candidate: File): boolean =>
-    extensions.some((extension) => candidate.name.toLowerCase().endsWith(extension));
-
-  const take = (candidate: File | undefined) => {
-    if (candidate === undefined) {
-      return;
-    }
-    if (accepts(candidate)) {
-      onSelect(candidate);
-      return;
-    }
-    onReject('unsupported');
-  };
-
-  const openPicker = () => inputRef.current?.click();
-
-  const handleDrop = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    setDraggedOver(false);
-    take(event.dataTransfer.files[0]);
-  };
-
-  const handleDragOver = (event: DragEvent<HTMLElement>) => {
-    // Without this the browser navigates to the dropped file instead of
-    // handing it to `onDrop`.
-    event.preventDefault();
-    setDraggedOver(true);
-  };
-
-  const helperText = (() => {
-    if (error === 'required') {
-      return <FormattedMessage {...messages.uploadRequired} />;
-    }
-    if (error === 'unsupported') {
-      return (
-        <FormattedMessage {...messages.uploadUnsupported} values={{ extensions: extensionList }} />
-      );
-    }
-    return undefined;
-  })();
-
-  return (
-    <FormControl error={error !== null} fullWidth required>
-      <Box
-        accept={extensions.join(',')}
-        aria-describedby={helperId}
-        component="input"
-        onChange={(event) => {
-          const input = event.target as HTMLInputElement;
-          take(input.files?.[0]);
-          // Lets the same file be picked again after it was removed.
-          input.value = '';
-        }}
-        ref={inputRef}
-        sx={{ display: 'none' }}
-        type="file"
-      />
-
-      <Card
-        onClick={file === null ? openPicker : undefined}
-        onDragLeave={() => setDraggedOver(false)}
-        onDragOver={handleDragOver}
-        onDrop={handleDrop}
-        sx={(theme) => ({
-          bgcolor: draggedOver ? 'action.hover' : 'background.default',
-          border: hairline(theme),
-          borderColor: draggedOver ? 'primary.main' : 'divider',
-          borderRadius: 2,
-          borderStyle: 'dashed',
-          cursor: file === null ? 'pointer' : 'default',
-          minHeight: 300,
-        })}
-        variant="outlined"
-      >
-        <CardContent
-          sx={{
-            alignItems: 'center',
-            display: 'flex',
-            justifyContent: 'center',
-            minHeight: 300,
-            p: 3,
-            '&:last-child': { pb: 3 },
-          }}
-        >
-          {file === null ? (
-            <Stack spacing={1} sx={{ alignItems: 'center', textAlign: 'center' }}>
-              <Box sx={iconTileSx(7)}>
-                <Upload size={24} />
-              </Box>
-              <Typography sx={{ fontWeight: 700, pt: 1 }} variant="h6">
-                <FormattedMessage {...messages.uploadTitle} />
-              </Typography>
-              <Typography color="text.secondary" variant="body2">
-                <FormattedMessage {...messages.uploadHint} values={{ extensions: extensionList }} />
-              </Typography>
-              <Button onClick={openPicker} sx={{ mt: 2 }} type="button" variant="contained">
-                <FormattedMessage {...messages.uploadAction} />
-              </Button>
-            </Stack>
-          ) : (
-            <Stack spacing={2} sx={{ alignItems: 'center', width: '100%' }}>
-              <Typography sx={{ fontWeight: 700 }} variant="h6">
-                <FormattedMessage {...messages.uploadedFile} />
-              </Typography>
-              <Card sx={{ maxWidth: 480, width: '100%' }}>
-                <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-                  <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
-                    <Box sx={iconTileSx(5)}>
-                      <FileText size={20} />
-                    </Box>
-                    <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
-                        <Typography noWrap sx={{ fontWeight: 600 }} variant="body1">
-                          {file.name}
-                        </Typography>
-                        {fileExtensionLabel(file.name) === '' ? null : (
-                          <Chip label={fileExtensionLabel(file.name)} size="small" />
-                        )}
-                      </Stack>
-                      <Typography color="text.secondary" variant="caption">
-                        {formatFileSize(intl, file.size)}
-                      </Typography>
-                    </Box>
-                    <IconButton
-                      aria-label={intl.formatMessage(messages.uploadRemove, {
-                        fileName: file.name,
-                      })}
-                      color="error"
-                      onClick={() => onReject('removed')}
-                      size="small"
-                      type="button"
-                    >
-                      <Trash2 size={16} />
-                    </IconButton>
-                  </Stack>
-                </CardContent>
-              </Card>
-            </Stack>
-          )}
-        </CardContent>
-      </Card>
-
-      {helperText === undefined ? null : (
-        <FormHelperText id={helperId}>{helperText}</FormHelperText>
-      )}
-    </FormControl>
-  );
-};
-
 /** A parsed contract, as loose as it arrives — nothing here inspects it. */
 type SpecDocument = Record<string, unknown>;
 
@@ -845,13 +573,17 @@ export type FetchedContract = {
 
 /** Why a fetch produced nothing to preview. */
 export type ContractFetchFailure =
-  | 'unreachable'
-  | 'unreadable'
   /** The source has no fetching behind it yet, GitHub, SwaggerHub. */
-  | 'unsupportedSource';
+  | 'unsupportedSource'
+  /** The spec exceeded the backend's configured maximum size (413 for a file upload, or the OPENAPI_SPEC_URL_TOO_LARGE code for a URL fetch). */
+  | 'tooLarge'
+  /** Generic "we couldn't validate" fallback — the validator crashed, the network dropped, we got an unrecognized 4xx, or the spec source produced no bytes to preview. */
+  | 'validationFailed';
+
+type PreviewFetchFailure = ContractFetchFailure | 'unreachable' | 'unreadable';
 
 export type ContractFetchResult =
-  { contract: FetchedContract; status: 'fetched' } | { status: ContractFetchFailure };
+  { contract: FetchedContract; status: 'fetched' } | { status: PreviewFetchFailure };
 
 /**
  * The file's text. `Blob.text()` where it exists, `FileReader` otherwise —
@@ -1037,6 +769,21 @@ const isSameContractSource = (
   }
 };
 
+/**
+ * Substring the backend uses in the client-facing message when the OpenAPI
+ * spec it fetched from the caller-supplied URL exceeds the configured cap.
+ */
+const SPEC_TOO_LARGE_MESSAGE_MARKER = 'exceeds the maximum allowed size';
+
+const classifyValidateFailure = (err: unknown): ContractFetchFailure => {
+  if (!isApiError(err)) return 'validationFailed';
+  if (err.status === 413) return 'tooLarge';
+  if (typeof err.message === 'string' && err.message.includes(SPEC_TOO_LARGE_MESSAGE_MARKER)) {
+    return 'tooLarge';
+  }
+  return 'validationFailed';
+};
+
 /** API types this step offers, in the order the map declares them. */
 const CONTRACT_API_TYPES: ApiType[] = Object.keys(CONTRACT_SOURCES_BY_API_TYPE)
   .map((key) => API_TYPES.find((apiType) => apiType.key === key))
@@ -1110,10 +857,11 @@ export const ContractSourceForm = ({
    * whole verdict rather than a code, because an invalid definition carries the
    * list of what is wrong with it.
    */
-  const [fetchError, setFetchError] = useState<Exclude<
-    ContractFetchResult,
-    { status: 'fetched' }
-  > | null>(null);
+  // Only the panel-level failure statuses (unsupportedSource, tooLarge) land
+  // here — the wider PreviewFetchFailure alphabet stays internal to
+  // fetchContractForPreview; its unreachable/unreadable outcomes are folded
+  // into specValidationFailed at the call site.
+  const [fetchError, setFetchError] = useState<{ status: ContractFetchFailure } | null>(null);
   const [fetching, setFetching] = useState(false);
   const [backendValidationErrors, setBackendValidationErrors] = useState<
     OpenAPIValidationError[] | null
@@ -1327,7 +1075,7 @@ export const ContractSourceForm = ({
   };
 
   /** Rejects the current file using the provided reason. */
-  const handleFileReject = (reason: ContractFileRejection) => {
+  const handleFileReject = (reason: FileDropzoneRejection) => {
     setFile(null);
     setFileError(reason === 'unsupported' ? 'unsupported' : null);
   };
@@ -1428,10 +1176,6 @@ export const ContractSourceForm = ({
    * Reads whatever was last asked for. An effect rather than an `await` in the
    * handler that asked: a request the form has already moved past is dropped
    * on arrival instead of landing in the preview behind the current one.
-   *
-   * After the frontend parse succeeds the spec is sent to the backend
-   * validator (libopenapi). Backend errors are shown as a separate Alert;
-   * the contract is only handed to the preview if both passes succeed.
    */
   useEffect(() => {
     if (request === null) {
@@ -1443,53 +1187,106 @@ export const ContractSourceForm = ({
     setBackendValidationErrors(null);
     setFetching(true);
 
+    // Fold every non-specific failure into a single generic error.
+    const showValidationFailed = () => {
+      setFetching(false);
+      setFetched(null);
+      setFetchError({ status: 'validationFailed' });
+    };
+
     void (async () => {
-      const result = await fetchContractForPreview(request);
-      if (!current) return;
-
-      if (result.status !== 'fetched') {
-        setFetching(false);
-        setFetchError(result);
-        setFetched(null);
-        return;
-      }
-
-      // Backend validation — send the original text so format, comments and
-      // anchors are preserved in the validated bytes. A network failure is
-      // non-fatal: we proceed so a temporary outage doesn't block the create
-      // flow entirely.
+      const isRest = request.apiTypeKey === 'rest';
       try {
-        // Extend to other api types by selecting a validator for the
-        // detected dialect if required
-        const validation =
-          request.apiTypeKey === 'rest'
-            ? await validateSpec.mutateAsync(result.contract.rawText)
-            : { isValid: true, errors: [], warnings: [] };
-        if (!current) return;
+        let rawText: string;
 
-        if (!validation.isValid) {
-          setFetching(false);
-          setBackendValidationErrors(validation.errors);
-          setFetched(null);
-          return;
+        if (isRest && request.sourceKey === 'url') {
+          if (request.url === undefined || request.url === '') {
+            showValidationFailed();
+            return;
+          }
+          const validation = await validateSpec.mutateAsync({ url: request.url });
+          if (!current) return;
+          if (!validation.isValid) {
+            setFetching(false);
+            setBackendValidationErrors(validation.errors);
+            setFetched(null);
+            return;
+          }
+          rawText = validation.content ?? '';
+          if (rawText === '') {
+            showValidationFailed();
+            return;
+          }
+        } else if (isRest && request.sourceKey === 'file') {
+          if (request.file === undefined) {
+            showValidationFailed();
+            return;
+          }
+          const validation = await validateSpec.mutateAsync({ file: request.file });
+          if (!current) return;
+          if (!validation.isValid) {
+            setFetching(false);
+            setBackendValidationErrors(validation.errors);
+            setFetched(null);
+            return;
+          }
+          rawText = validation.content ?? '';
+          if (rawText === '') {
+            showValidationFailed();
+            return;
+          }
+        } else {
+          // GitHub / SwaggerHub / non-REST — client-side fetch and, for REST
+          // dialects, send the fetched text through the same backend validator.
+          const result = await fetchContractForPreview(request);
+          if (!current) return;
+          if (result.status !== 'fetched') {
+            if (result.status === 'unsupportedSource') {
+              setFetching(false);
+              setFetched(null);
+              setFetchError({ status: 'unsupportedSource' });
+              return;
+            }
+            showValidationFailed();
+            return;
+          }
+          if (isRest) {
+            const validation = await validateSpec.mutateAsync({ text: result.contract.rawText });
+            if (!current) return;
+            if (!validation.isValid) {
+              setFetching(false);
+              setBackendValidationErrors(validation.errors);
+              setFetched(null);
+              return;
+            }
+          }
+          rawText = result.contract.rawText;
         }
 
+        const spec = parseContractText(rawText);
+        if (spec === null) {
+          showValidationFailed();
+          return;
+        }
+        const accepted = acceptSpec(rawText, spec, request);
+        // acceptSpec always returns 'fetched'; the narrow keeps TS happy.
+        if (accepted.status !== 'fetched') {
+          showValidationFailed();
+          return;
+        }
         // FE warning check: missingTitle, missingVersion, noServers.
         // Structural errors (noPaths, noOperations, badPathKeys) and external
         // $refs are handled by BE.
-        const warnings: SpecIssue[] = collectSpecWarnings(result.contract.spec);
-
+        const warnings: SpecIssue[] = collectSpecWarnings(accepted.contract.spec);
         if (!current) return;
         setFetching(false);
-        setFetched({ ...result.contract, warnings });
-        return;
-      } catch {
-        // Network/auth error — don't block the user; validation is best-effort here.
+        setFetched({ ...accepted.contract, warnings });
+      } catch (err) {
+        if (!current) return;
+        setFetching(false);
+        setFetched(null);
+        setFetchError({ status: classifyValidateFailure(err) });
       }
-
-      if (!current) return;
-      setFetching(false);
-      setFetched(result.contract);
     })();
 
     return () => {
@@ -1559,12 +1356,12 @@ export const ContractSourceForm = ({
   /** Why the last fetch came back empty, as a sentence; `null` when it didn't. */
   const fetchErrorText = (() => {
     switch (fetchError?.status) {
-      case 'unreachable':
-        return <FormattedMessage {...messages.specUnreachable} />;
-      case 'unreadable':
-        return <FormattedMessage {...messages.specUnreadable} />;
       case 'unsupportedSource':
         return <FormattedMessage {...messages.specUnsupportedSource} />;
+      case 'tooLarge':
+        return <FormattedMessage {...messages.specTooLarge} />;
+      case 'validationFailed':
+        return <FormattedMessage {...messages.specValidationFailed} />;
       default:
         return null;
     }
@@ -1600,32 +1397,7 @@ export const ContractSourceForm = ({
               handleSourceChange(next);
             }
           }}
-          sx={(theme) => ({
-            alignSelf: 'flex-start',
-            bgcolor: 'action.hover',
-            border: hairline(theme),
-            borderColor: 'divider',
-            borderRadius: 2,
-            gap: 0.5,
-            p: 0.5,
-            // The grouped class carries MUI's own radius and collapsing
-            // margins, which would square off the inner buttons.
-            '& .MuiToggleButtonGroup-grouped': {
-              border: 0,
-              borderRadius: 1.5,
-              color: 'text.secondary',
-              fontWeight: 600,
-              m: 0,
-              px: 2,
-              py: 0.75,
-              textTransform: 'none',
-              '&.Mui-selected': {
-                bgcolor: 'primary.main',
-                color: 'primary.contrastText',
-                '&:hover': { bgcolor: 'primary.dark' },
-              },
-            },
-          })}
+          sx={pillToggleGroupSx}
           value={sourceKey}
         >
           {availableSources.map((candidate) => (
@@ -1698,7 +1470,7 @@ export const ContractSourceForm = ({
       ) : null}
 
       {sourceKey === 'file' ? (
-        <ContractFileControl
+        <FileDropzone
           error={fileError}
           extensions={extensions}
           file={file}
@@ -2021,12 +1793,12 @@ export const ContractSourceForm = ({
 
       {/* Backend validation errors — shown when kin-openapi rejects the spec. */}
       {backendValidationErrors !== null && backendValidationErrors.length > 0 ? (
-        <Alert severity="error">
+        <Alert severity="error" sx={{borderRadius: 0, m: 0, '& .MuiAlert-message': { flex: 1, minWidth: 0 }}}>
           <FormattedMessage {...messages.specInvalidByBackend} />
-          <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5 }}>
+          <Box component="ul" sx={{ m: 0, pl: 2.5,  maxHeight: 100, mt: 0.5, overflowY: 'auto' }}>
             {backendValidationErrors.map((e, i) => (
               <Typography component="li" key={i} variant="body2">
-                {e.message}
+                {formatValidationError(e)}
               </Typography>
             ))}
           </Box>

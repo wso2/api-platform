@@ -77,6 +77,13 @@ export type FormBodyOf<Id extends OperationId> = operations[Id] extends {
   ? B
   : never;
 
+/** Form-encoded body (the OAuth2 token exchange). */
+export type UrlEncodedBodyOf<Id extends OperationId> = operations[Id] extends {
+  requestBody: { content: { 'application/x-www-form-urlencoded': infer B } };
+}
+  ? B
+  : never;
+
 /** Query-string parameters, including which of them are required. */
 export type QueryOf<Id extends OperationId> = operations[Id] extends {
   parameters: { query?: infer Q };
@@ -104,3 +111,14 @@ export type ListEnvelope<T> = {
 /** The item type inside a list response, e.g. `ItemOf<'ListRESTAPIs'>` → RESTAPI. */
 export type ItemOf<Id extends OperationId> =
   ResponseOf<Id> extends { list?: (infer T)[] } ? T : never;
+
+/* -------------------------------------------------------------------------- */
+/* Authorization                                                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Re-exports generated authorization data from the sole permitted access point
+ * to `api/generated`. Scopes are interpreted by `src/permissions/evaluate.ts`;
+ * other modules must not access `OPERATION_SCOPES` directly.
+ */
+export { AP_SCOPES, OPERATION_SCOPES, type ApScope } from '../generated/operationScopes';

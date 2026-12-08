@@ -22,17 +22,19 @@ package apperror
 // the fallback used by NewErrorResponse when a handler hasn't been
 // migrated to a more specific domain code via NewErrorResponseWithCode.
 const (
-	CodeCommonValidationFailed    = "VALIDATION_FAILED"
-	CodeCommonUnauthorized        = "UNAUTHORIZED"
-	CodeCommonForbidden           = "FORBIDDEN"
-	CodeCommonNotFound            = "NOT_FOUND"
-	CodeCommonConflict            = "CONFLICT"
-	CodeCommonNotAcceptable       = "NOT_ACCEPTABLE"
-	CodeCommonUnprocessableEntity = "UNPROCESSABLE_ENTITY"
-	CodeCommonInternalError       = "INTERNAL_ERROR"
-	CodeCommonServiceUnavailable  = "SERVICE_UNAVAILABLE"
-	CodeCommonTooManyRequests     = "TOO_MANY_REQUESTS"
-	CodeCommonPayloadTooLarge     = "PAYLOAD_TOO_LARGE"
+	CodeCommonValidationFailed      = "VALIDATION_FAILED"
+	CodeCommonUnauthorized          = "UNAUTHORIZED"
+	CodeCommonForbidden             = "FORBIDDEN"
+	CodeCommonNotFound              = "NOT_FOUND"
+	CodeCommonConflict              = "CONFLICT"
+	CodeCommonNotAcceptable         = "NOT_ACCEPTABLE"
+	CodeCommonUnprocessableEntity   = "UNPROCESSABLE_ENTITY"
+	CodeCommonInternalError         = "INTERNAL_ERROR"
+	CodeCommonServiceUnavailable    = "SERVICE_UNAVAILABLE"
+	CodeCommonTooManyRequests       = "TOO_MANY_REQUESTS"
+	CodeCommonPayloadTooLarge       = "PAYLOAD_TOO_LARGE"
+	CodeCommonUnsupportedMediaType  = "UNSUPPORTED_MEDIA_TYPE"
+	CodeCommonDestinationNotAllowed = "DESTINATION_NOT_ALLOWED"
 )
 
 // LLM provider/proxy domain codes, matching the examples documented in
@@ -95,6 +97,12 @@ const (
 	CodeDeploymentGatewayMismatch = "DEPLOYMENT_GATEWAY_MISMATCH"
 	CodeDeploymentActive          = "DEPLOYMENT_ACTIVE"
 	CodeDeploymentInvalidStatus   = "DEPLOYMENT_INVALID_STATUS"
+	// CodeDeploymentKindUnsupportedByGateway: the target gateway's release does not
+	// have the artifact kind (e.g. an Agent proxy on an LTS gateway).
+	CodeDeploymentKindUnsupportedByGateway = "DEPLOYMENT_KIND_UNSUPPORTED_BY_GATEWAY"
+	// CodeDeploymentSecretResolutionFailed: a gateway that needs secrets inlined
+	// fetched a deployment and a secret it references could not be resolved.
+	CodeDeploymentSecretResolutionFailed = "DEPLOYMENT_SECRET_RESOLUTION_FAILED"
 )
 
 // REST API domain codes.
@@ -104,6 +112,17 @@ const (
 	CodeRESTAPIDeploymentValidationFailed = "REST_API_DEPLOYMENT_VALIDATION_FAILED"
 	CodeRESTAPIAPIKeyNotFound             = "REST_API_API_KEY_NOT_FOUND"
 	CodeRESTAPIAPIKeyForbidden            = "REST_API_API_KEY_FORBIDDEN"
+
+	// Sending a test request to a REST API through a gateway it is deployed to
+	// (POST /gateway-relay/invoke).
+	CodeRESTAPIInvokeGatewayNotDeployed       = "REST_API_INVOKE_GATEWAY_NOT_DEPLOYED"
+	CodeRESTAPIInvokeGatewayNoEndpoint        = "REST_API_INVOKE_GATEWAY_NO_ENDPOINT"
+	CodeRESTAPIInvokeGatewayUnsupportedScheme = "REST_API_INVOKE_GATEWAY_UNSUPPORTED_SCHEME"
+	CodeRESTAPIInvokeTargetNotAllowed         = "REST_API_INVOKE_TARGET_NOT_ALLOWED"
+	CodeRESTAPIInvokeRequestInvalid           = "REST_API_INVOKE_REQUEST_INVALID"
+	CodeRESTAPIInvokeBusy                     = "REST_API_INVOKE_BUSY"
+	CodeRESTAPIInvokeUpstreamTimeout          = "REST_API_INVOKE_UPSTREAM_TIMEOUT"
+	CodeRESTAPIInvokeUpstreamUnreachable      = "REST_API_INVOKE_UPSTREAM_UNREACHABLE"
 )
 
 // MCP proxy domain codes. MCP_PROXY_UPSTREAM_UNAUTHORIZED reports that the
@@ -114,6 +133,15 @@ const (
 	CodeMCPProxyExists                     = "MCP_PROXY_EXISTS"
 	CodeMCPProxyDeploymentValidationFailed = "MCP_PROXY_DEPLOYMENT_VALIDATION_FAILED"
 	CodeMCPProxyUpstreamUnauthorized       = "MCP_PROXY_UPSTREAM_UNAUTHORIZED"
+)
+
+// Agent proxy domain codes.
+const (
+	CodeAgentProxyNotFound                   = "AGENT_PROXY_NOT_FOUND"
+	CodeAgentProxyExists                     = "AGENT_PROXY_EXISTS"
+	CodeAgentProxyUpstreamUnreachable        = "AGENT_PROXY_UPSTREAM_UNREACHABLE"
+	CodeAgentProxyDeploymentValidationFailed = "AGENT_PROXY_DEPLOYMENT_VALIDATION_FAILED"
+	CodeAgentProxyDeploymentNotUndeployed    = "AGENT_PROXY_DEPLOYMENT_NOT_UNDEPLOYED"
 )
 
 // Organization domain codes.
@@ -166,6 +194,22 @@ const (
 	CodeSecretInUse    = "SECRET_IN_USE"
 )
 
+// Webhook secret domain codes.
+const (
+	CodeWebhookSecretNotFound     = "WEBHOOK_SECRET_NOT_FOUND"
+	CodeWebhookSecretExists       = "WEBHOOK_SECRET_EXISTS"
+	CodeWebhookSecretVersionLimit = "WEBHOOK_SECRET_VERSION_LIMIT"
+	CodeWebhookSecretLastVersion  = "WEBHOOK_SECRET_LAST_VERSION"
+)
+
+// Service account domain codes.
+const (
+	CodeServiceAccountNotFound = "SERVICE_ACCOUNT_NOT_FOUND"
+	CodeServiceAccountExists   = "SERVICE_ACCOUNT_EXISTS"
+	// CodeServiceAccountInvalidScope is RFC 6749's invalid_scope at the token endpoint.
+	CodeServiceAccountInvalidScope = "SERVICE_ACCOUNT_INVALID_SCOPE"
+)
+
 // Artifact domain codes. Used by flows that operate on a generic artifact
 // reference (REST API / LLM provider / LLM proxy / MCP proxy) — API keys,
 // subscriptions, and application associations — where the caller shouldn't
@@ -178,6 +222,11 @@ const (
 	CodeArtifactReadOnly         = "ARTIFACT_READ_ONLY"
 	CodeArtifactRuntimeImmutable = "ARTIFACT_RUNTIME_IMMUTABLE"
 	CodeArtifactDeployed         = "ARTIFACT_DEPLOYED"
+)
+
+// API document domain codes.
+const (
+	CodeAPIDocumentNameExists = "API_DOCUMENT_NAME_EXISTS"
 )
 
 // Custom policy domain codes.
@@ -202,6 +251,25 @@ const (
 	CodeWebBrokerAPIExists   = "WEBBROKER_API_EXISTS"
 )
 
+// GraphQL API domain codes (GraphQL is a core artifact kind, not a plugin).
+const (
+	CodeGraphQLAPINotFound                   = "GRAPHQL_API_NOT_FOUND"
+	CodeGraphQLAPIExists                     = "GRAPHQL_API_EXISTS"
+	CodeGraphQLAPISchemaResolveFailed        = "GRAPHQL_API_SCHEMA_RESOLVE_FAILED"
+	CodeGraphQLAPIDeploymentValidationFailed = "GRAPHQL_API_DEPLOYMENT_VALIDATION_FAILED"
+
+	// Sending a test request to a GraphQL API through a gateway it is deployed to
+	// (POST /gateway-relay/invoke).
+	CodeGraphQLAPIInvokeGatewayNotDeployed       = "GRAPHQL_API_INVOKE_GATEWAY_NOT_DEPLOYED"
+	CodeGraphQLAPIInvokeGatewayNoEndpoint        = "GRAPHQL_API_INVOKE_GATEWAY_NO_ENDPOINT"
+	CodeGraphQLAPIInvokeGatewayUnsupportedScheme = "GRAPHQL_API_INVOKE_GATEWAY_UNSUPPORTED_SCHEME"
+	CodeGraphQLAPIInvokeTargetNotAllowed         = "GRAPHQL_API_INVOKE_TARGET_NOT_ALLOWED"
+	CodeGraphQLAPIInvokeRequestInvalid           = "GRAPHQL_API_INVOKE_REQUEST_INVALID"
+	CodeGraphQLAPIInvokeBusy                     = "GRAPHQL_API_INVOKE_BUSY"
+	CodeGraphQLAPIInvokeUpstreamTimeout          = "GRAPHQL_API_INVOKE_UPSTREAM_TIMEOUT"
+	CodeGraphQLAPIInvokeUpstreamUnreachable      = "GRAPHQL_API_INVOKE_UPSTREAM_UNREACHABLE"
+)
+
 // HMAC secret domain codes (WebSub subscriber callback signing secrets).
 // HMAC_SECRET_NOT_CONFIGURED is a 503 rather than a 500: the encryption key is
 // a deployment-time setting, so the condition is transient from the client's
@@ -223,6 +291,7 @@ const (
 	CodeAPIPublicationDraftNotFound     = "DRAFT_NOT_FOUND"
 	CodeAPIPublicationNotFound          = "PUBLICATION_NOT_FOUND"
 	CodeAPIPublicationValidationFailed  = "PUBLICATION_VALIDATION_FAILED"
+	CodeAPIPublicationTypeUnsupported   = "PUBLICATION_TYPE_UNSUPPORTED"
 	CodeAPIPublicationPortalConflict    = "PUBLICATION_PORTAL_CONFLICT"
 	CodeAPIPublicationPortalUnavailable = "PUBLICATION_PORTAL_UNAVAILABLE"
 	// CodeAPIPublicationStateConflict: the action (unpublish, deprecate) is not
@@ -233,4 +302,24 @@ const (
 	// CodeAPIPublicationDraftChanged: the draft was saved while a publish of it
 	// was in flight, so the copy sent to the portal is no longer the draft.
 	CodeAPIPublicationDraftChanged = "PUBLICATION_DRAFT_CHANGED"
+	// CodeAPIPublicationPlanPricingConflict: the API Portal already has a plan with
+	// a published plan's handle, priced differently. The portal cannot change a
+	// plan's pricing, so the plan is not published there.
+	CodeAPIPublicationPlanPricingConflict = "PUBLICATION_PLAN_PRICING_CONFLICT"
+	// CodeAPIPublicationMeterConflict: the API Portal already has a meter with the same id as one a
+	// published plan charges for, but with other settings. The plan is not published there.
+	CodeAPIPublicationMeterConflict = "PUBLICATION_METER_CONFLICT"
+
+	// Monetization: meters and plan pricing made in the Management Portal are kept here and reach an
+	// API Portal with the plans published there.
+	CodeMeterNotFound                   = "METER_NOT_FOUND"
+	CodeMeterExists                     = "METER_EXISTS"
+	CodeMeterInUse                      = "METER_IN_USE"
+	CodeSubscriptionPlanPricingNotFound = "SUBSCRIPTION_PLAN_PRICING_NOT_FOUND"
+	// CodeSubscriptionPlanPricingLocked: a request that would change a plan's pricing, which is set
+	// once.
+	CodeSubscriptionPlanPricingLocked = "SUBSCRIPTION_PLAN_PRICING_LOCKED"
+	// CodeSubscriptionPlanInUse: a plan to delete, or whose name or limit would change, is still
+	// offered or used here.
+	CodeSubscriptionPlanInUse = "SUBSCRIPTION_PLAN_IN_USE"
 )

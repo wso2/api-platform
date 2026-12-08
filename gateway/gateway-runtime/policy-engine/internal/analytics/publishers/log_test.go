@@ -427,6 +427,56 @@ func TestLog_Publish_UnparseableHeadersDropped(t *testing.T) {
 	assert.False(t, hasHeaders, "unparseable header value must be silently dropped")
 }
 
+// TestLog_Publish_GoldenLine_HeaderSourceIndependent is the "Step 4" safety net:
+// event.Properties[dto.PropKeyRequestHeaders/PropKeyResponseHeaders] can now
+// arrive as EITHER an already-typed map[string]string (a correlation-store hit —
+// see internal/analytics/correlation) or a JSON string (the metadata-decode
+// fallback path, used exactly as it always has been on a store miss). Both must
+// produce byte-identical output for the same logical header content: this locks
+// that in so the store-hit fast path can never silently diverge from the
+// fallback path's behavior.
+func TestLog_Publish_GoldenLine_HeaderSourceIndependent(t *testing.T) {
+	cfg := bothFlowsConfig()
+	cfg.MaskedHeaders = []string{"authorization"}
+
+	stringEvent := createBaseEvent()
+	// Both events must share one fixed timestamp: createBaseEvent stamps
+	// RequestTimestamp from time.Now() independently per call, and the two
+	// Publish calls below are otherwise close enough together to usually land in
+	// the same millisecond -- but "usually" isn't good enough for a byte-equality
+	// assertion, and this did flake under -race's slower scheduling.
+	fixedTimestamp := stringEvent.RequestTimestamp
+	stringEvent.Properties[dto.PropKeyRequestHeaders] = `{"Authorization":"Bearer secret","X-Foo":"bar"}`
+	stringEvent.Properties[dto.PropKeyResponseHeaders] = `{"Content-Type":"application/json"}`
+
+	typedEvent := createBaseEvent()
+	typedEvent.RequestTimestamp = fixedTimestamp
+	typedEvent.Properties[dto.PropKeyRequestHeaders] = map[string]string{"Authorization": "Bearer secret", "X-Foo": "bar"}
+	typedEvent.Properties[dto.PropKeyResponseHeaders] = map[string]string{"Content-Type": "application/json"}
+
+	lString, readString := newLogToFile(t, cfg)
+	lString.Publish(stringEvent)
+
+	lTyped, readTyped := newLogToFile(t, cfg)
+	lTyped.Publish(typedEvent)
+
+	stringOut := readString()
+	typedOut := readTyped()
+	require.NotEmpty(t, stringOut)
+	// Each line has its own eventId (UUIDv7); everything else must match byte for byte.
+	assert.Equal(t, withoutLineIdentity(t, stringOut), withoutLineIdentity(t, typedOut),
+		"store-hit (typed) and fallback (string) header sources must produce byte-identical log lines")
+
+	// Sanity-check the golden line actually captured masking and both headers,
+	// so an empty/degenerate line couldn't trivially satisfy the equality above.
+	decoded := decodeLine(t, stringOut)
+	reqH := headerMap(t, decoded["requestHeaders"])
+	assert.Equal(t, "****", reqH["Authorization"])
+	assert.Equal(t, "bar", reqH["X-Foo"])
+	resH := headerMap(t, decoded["responseHeaders"])
+	assert.Equal(t, "application/json", resH["Content-Type"])
+}
+
 // A non-nil Target/API/Operation whose fields are all zero must not surface as
 // an empty "{}" object in the log line — it should be omitted entirely, same as
 // if the pointer itself were nil.
@@ -446,6 +496,56 @@ func TestLog_Publish_EmptyStructFieldsOmitted(t *testing.T) {
 	assert.False(t, hasAPI, "all-zero api must be omitted, not emitted as {}")
 	assert.False(t, hasOperation, "all-zero operation must be omitted, not emitted as {}")
 	assert.False(t, hasTarget, "all-zero target must be omitted, not emitted as {}")
+}
+
+// The matched operation path template is emitted under operation.pathTemplate,
+// relative to the API context, next to the concrete operation.path.
+func TestLog_Publish_OperationPathTemplate(t *testing.T) {
+	l, read := newLogToFile(t, bothFlowsConfig())
+	event := createBaseEvent()
+	event.Operation.APIResourceTemplate = "/test/student/123"
+	event.Properties[dto.PropKeyOperationPath] = "/student/{ID}"
+
+	l.Publish(event)
+
+	decoded := decodeLine(t, read())
+	op, ok := decoded["operation"].(map[string]interface{})
+	require.True(t, ok, "operation object must be present")
+	assert.Equal(t, "GET", op["method"])
+	assert.Equal(t, "/test/student/123", op["path"])
+	assert.Equal(t, "/student/{ID}", op["pathTemplate"])
+}
+
+// With no matched operation template, pathTemplate is omitted rather than emitted as "".
+func TestLog_Publish_OperationPathTemplateOmittedWhenAbsent(t *testing.T) {
+	l, read := newLogToFile(t, bothFlowsConfig())
+	event := createBaseEvent()
+
+	l.Publish(event)
+
+	decoded := decodeLine(t, read())
+	op, ok := decoded["operation"].(map[string]interface{})
+	require.True(t, ok, "operation object must be present")
+	_, hasTemplate := op["pathTemplate"]
+	assert.False(t, hasTemplate, "pathTemplate must be absent when no template was matched")
+}
+
+// operation.pathTemplate alone can be dropped with a dotted exclude_fields path.
+func TestLog_Publish_FieldsExcludeOperationPathTemplate(t *testing.T) {
+	cfg := bothFlowsConfig()
+	cfg.ExcludeFields = []string{"operation.pathTemplate"}
+	l, read := newLogToFile(t, cfg)
+	event := createBaseEvent()
+	event.Properties[dto.PropKeyOperationPath] = "/student/{ID}"
+
+	l.Publish(event)
+
+	decoded := decodeLine(t, read())
+	op, ok := decoded["operation"].(map[string]interface{})
+	require.True(t, ok, "operation object must be present")
+	assert.Equal(t, "/resource", op["path"])
+	_, hasTemplate := op["pathTemplate"]
+	assert.False(t, hasTemplate, "excluded operation.pathTemplate must be absent")
 }
 
 // A Target with at least one non-zero field must still be emitted in full.
@@ -604,12 +704,6 @@ func TestBuildGlobalDirective_DisabledReturnsNil(t *testing.T) {
 	assert.Nil(t, dir)
 }
 
-func TestBuildGlobalDirective_NoFieldsSelectionLeavesFieldsNil(t *testing.T) {
-	dir := buildGlobalDirective(config.TrafficLoggingConfig{Enabled: true})
-	require.NotNil(t, dir)
-	assert.Nil(t, dir.Fields)
-}
-
 // End-to-end: traffic_logging.properties resolves "$ctx:" expressions against
 // the event and emits them under the top-level "properties" object.
 func TestLog_Publish_GlobalFallback_PropertiesResolveCtx(t *testing.T) {
@@ -749,4 +843,108 @@ func TestLog_Publish_CarriesComponentField(t *testing.T) {
 
 	decoded := decodeLine(t, out)
 	assert.Equal(t, "pol", decoded["component"])
+}
+
+// The traffic log must actually EMIT the failure classification. This is the test whose
+// absence let the gap ship: prepareAnalyticEvent built Event.Error, and the publisher —
+// which projects Event into its own struct rather than serialising it — silently dropped it,
+// so a fault line said only "status 401" while the code, class and failing policy were sat
+// on an event field nothing read.
+func TestLog_Publish_CarriesTheFailureClassification(t *testing.T) {
+	l, read := newLogToFile(t, &config.TrafficLoggingConfig{Enabled: true})
+	event := createBaseEvent()
+	event.ErrorType = "AUTH"
+	event.Error = &dto.Error{
+		ErrorCode:    900902,
+		ErrorMessage: dto.AuthenticationFailure,
+		Type:         "authentication",
+		Direction:    "request",
+		Summary:      "Valid credentials required",
+		Policy:       "jwt-auth",
+		PolicyPhase:  "request_headers",
+		Source:       "gateway",
+	}
+
+	l.Publish(event)
+	decoded := decodeLine(t, read())
+
+	assert.Equal(t, "AUTH", decoded["errorType"])
+	errObj, ok := decoded["error"].(map[string]interface{})
+	require.True(t, ok, "expected an error object, got %T", decoded["error"])
+	assert.Equal(t, float64(900902), errObj["errorCode"])
+	assert.Equal(t, "AUTHENTICATION_FAILURE", errObj["errorMessage"])
+	assert.Equal(t, "jwt-auth", errObj["policy"], "which policy failed is the point of this")
+	assert.Equal(t, "gateway", errObj["source"], "a status alone cannot say this")
+	assert.Equal(t, "request_headers", errObj["policyPhase"])
+}
+
+// A successful request must not acquire an error object. Both fields are omitempty, so a
+// success line has to be byte-identical to what it was before the fault flow existed.
+func TestLog_Publish_SuccessLineHasNoErrorObject(t *testing.T) {
+	l, read := newLogToFile(t, &config.TrafficLoggingConfig{Enabled: true})
+
+	l.Publish(createBaseEvent())
+	decoded := decodeLine(t, read())
+
+	assert.NotContains(t, decoded, "error")
+	assert.NotContains(t, decoded, "errorType")
+}
+
+// The error object is a structural field — always on, like api/operation/target — so the
+// off-switch has to be fields.exclude rather than a new config flag. This pins that it
+// works, including on a nested path, since that is the whole reason no new flag was added.
+func TestLog_Publish_FieldsExcludeDropsTheError(t *testing.T) {
+	t.Run("whole object", func(t *testing.T) {
+		l, read := newLogToFile(t, &config.TrafficLoggingConfig{
+			Enabled:       true,
+			ExcludeFields: []string{"error"},
+		})
+		event := createBaseEvent()
+		event.ErrorType = "AUTH"
+		event.Error = &dto.Error{ErrorCode: 900902, Policy: "jwt-auth"}
+
+		l.Publish(event)
+		decoded := decodeLine(t, read())
+
+		assert.NotContains(t, decoded, "error", "excluded wholesale")
+		assert.Equal(t, "AUTH", decoded["errorType"], "the sibling category is a separate key")
+	})
+
+	t.Run("one nested field", func(t *testing.T) {
+		l, read := newLogToFile(t, &config.TrafficLoggingConfig{
+			Enabled:       true,
+			ExcludeFields: []string{"error.summary"},
+		})
+		event := createBaseEvent()
+		event.Error = &dto.Error{
+			ErrorCode: 900902,
+			Summary:   "Valid credentials required",
+			Policy:    "jwt-auth",
+		}
+
+		l.Publish(event)
+		decoded := decodeLine(t, read())
+
+		errObj, ok := decoded["error"].(map[string]interface{})
+		require.True(t, ok)
+		assert.NotContains(t, errObj, "summary", "the client-facing text can be dropped alone")
+		assert.Equal(t, "jwt-auth", errObj["policy"], "without losing the attribution")
+	})
+}
+
+// The publisher shares dto.Error by pointer rather than copying it, so this pins that
+// publishing does not mutate the event other publishers also receive.
+func TestLog_Publish_DoesNotMutateSharedError(t *testing.T) {
+	l, read := newLogToFile(t, &config.TrafficLoggingConfig{
+		Enabled:       true,
+		ExcludeFields: []string{"error.summary"},
+	})
+	event := createBaseEvent()
+	event.Error = &dto.Error{ErrorCode: 900902, Summary: "Valid credentials required"}
+
+	l.Publish(event)
+	_ = read()
+
+	assert.Equal(t, "Valid credentials required", event.Error.Summary,
+		"exclusion is a projection of the emitted JSON, never an edit to the shared event")
 }

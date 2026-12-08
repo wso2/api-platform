@@ -19,29 +19,83 @@
 package testbench
 
 import (
+	"regexp"
+	"runtime/debug"
+	"strconv"
 	"time"
 
 	"github.com/wso2/api-platform/tests/framework/core/catalog/shared"
 	"github.com/wso2/api-platform/tests/framework/core/components"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/agentcard"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/analytics"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/aws"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/backend"
-	"github.com/wso2/api-platform/tests/framework/testbench/services/bedrock"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/capture"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/contentsafety"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/echo"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/embeddings"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/entra"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/faultinjection"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/graphqlbackend"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/guardian"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/interceptor"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/jev"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/jwks"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/mcp"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/mcpscripted"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/moesif"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/oauth2"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/oidc"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/opa"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/openai"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/specs"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/stripe"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/webhook"
 )
 
 // EnvImageTestbench overrides the testbench image, for CI to pin a build.
 const EnvImageTestbench = "APIP_IT_IMAGE_TESTBENCH"
 
-const imgTestbench = "ghcr.io/wso2/api-platform/testbench:test"
+const (
+	// imgTestbenchRepository is where framework releases publish the testbench image.
+	imgTestbenchRepository = "ghcr.io/wso2/api-platform/testbench"
+	// imgTestbench is the image a checkout builds locally with `make testbench`.
+	imgTestbench = imgTestbenchRepository + ":test"
+	// frameworkModule is the module path the framework is published under.
+	frameworkModule = "github.com/wso2/api-platform/tests/framework"
+)
+
+// releaseVersion matches the tag of a framework release, which is also the tag of the testbench
+// image published with it.
+var releaseVersion = regexp.MustCompile(`^v(\d+\.\d+\.\d+)$`)
+
+// defaultImage returns the testbench image that matches the framework in this binary. A
+// project that imports a released framework gets the image published with that release, so the
+// mock services always match the steps and features compiled against them. A framework built
+// from a checkout, a replaced module or an untagged revision uses the locally built image.
+func defaultImage() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return imgTestbench
+	}
+	return imageForModule(info)
+}
+
+func imageForModule(info *debug.BuildInfo) string {
+	for _, dep := range info.Deps {
+		if dep.Path != frameworkModule || dep.Replace != nil {
+			continue
+		}
+		if match := releaseVersion.FindStringSubmatch(dep.Version); match != nil {
+			return imgTestbenchRepository + ":" + match[1]
+		}
+	}
+	return imgTestbench
+}
+
+// OIDCIssuer is the issuer the testbench identity provider signs tokens with, as a component
+// reaches it over the docker network.
+var OIDCIssuer = "https://" + shared.IdentityProviderHost + ":" + strconv.Itoa(oidc.Port) + "/oauth2/token"
 
 // Testbench is every mock service the suites need, in ONE container.
 //
@@ -61,16 +115,22 @@ const imgTestbench = "ghcr.io/wso2/api-platform/testbench:test"
 func Testbench() *components.Definition {
 	d := &components.Definition{
 		Name:  "testbench",
-		Image: shared.Image(EnvImageTestbench, imgTestbench),
+		Image: shared.Image(EnvImageTestbench, defaultImage()),
 		Alias: "testbench",
 		Endpoints: []components.Endpoint{
 			{Name: "backend", Port: backend.Port, Scheme: "http", AwaitListening: true},
 			{Name: "jwks", Port: jwks.Port, Scheme: "http", AwaitListening: true},
 			{Name: "echo", Port: echo.Port, Scheme: "http", AwaitListening: true},
 			{Name: "interceptor", Port: interceptor.Port, Scheme: "http", AwaitListening: true},
-			{Name: "bedrock", Port: bedrock.Port, Scheme: "http", AwaitListening: true},
+			// The same interceptor service over HTTPS with shared.JevTLS, which the gateway runtime
+			// trusts, at https://testbench:3027.
+			{Name: "interceptor-tls", Port: interceptor.TLSPort, Scheme: "https", AwaitListening: true},
+			{Name: "bedrock", Port: aws.BedrockPort, Scheme: "http", AwaitListening: true},
 			{Name: "openai", Port: openai.Port, Scheme: "http", AwaitListening: true},
 			{Name: "mcp", Port: mcp.Port, Scheme: "http", AwaitListening: true},
+			// A handshake-era MCP server, for the behaviour the one above cannot show:
+			// it is STATEFUL, since a session is the thing being exercised.
+			{Name: "mcp-legacy", Port: mcp.LegacyPort, Scheme: "http", AwaitListening: true},
 			{Name: "embeddings", Port: embeddings.Port, Scheme: "http", AwaitListening: true},
 			{Name: "content-safety", Port: contentsafety.Port, Scheme: "http", AwaitListening: true},
 			// The analytics collector is STATEFUL and shared anyway, which every other entry
@@ -84,6 +144,69 @@ func Testbench() *components.Definition {
 			{Name: "capture", Port: capture.Port, Scheme: "http", AwaitListening: true},
 			{Name: "oauth2", Port: oauth2.Port, Scheme: "http", AwaitListening: true},
 			{Name: "webhook", Port: webhook.Port, Scheme: "http", AwaitListening: true},
+			// agentcard is STATEFUL and block-partitioned: it counts the Agent Card fetches each
+			// scenario scope receives, addressed as http://testbench:3013/<block>/<scope>/<mode>.
+			// See testbench/services/agentcard.
+			{Name: "agentcard", Port: agentcard.Port, Scheme: "http", AwaitListening: true},
+			// The OIDC identity provider serves HTTPS with shared.IdentityProviderTLS, the
+			// certificate components that sign in through it are given to trust.
+			{Name: "oidc", Port: oidc.Port, Scheme: "https", AwaitListening: true},
+			{Name: "guardian", Port: guardian.Port, Scheme: "http", AwaitListening: true},
+			{Name: "graphql-backend", Port: graphqlbackend.Port, Scheme: "http", AwaitListening: true},
+			{Name: "opa", Port: opa.Port, Scheme: "http", AwaitListening: true},
+			// jev is STATEFUL and partitioned per scenario: it records the TypeSafe Jev calls a
+			// policy makes, addressed as http://testbench:3019/<partition>/<mode>. See
+			// testbench/services/jev.
+			{Name: "jev", Port: jev.Port, Scheme: "http", AwaitListening: true},
+			// The same jev service over HTTPS with shared.JevTLS, which the gateway runtime
+			// trusts, at https://testbench:3020/<partition>/<mode>.
+			{Name: "jev-tls", Port: jev.TLSPort, Scheme: "https", AwaitListening: true},
+			// mcp-scripted is STATEFUL and partitioned per scenario: an MCP server whose tool results
+			// a scenario scripts, at http://testbench:3021/<partition>/mcp. See
+			// testbench/services/mcpscripted.
+			{Name: "mcp-scripted", Port: mcpscripted.Port, Scheme: "http", AwaitListening: true},
+			// stripe and moesif are STATEFUL and block-partitioned: the API Portal bills through
+			// them, addressed as http://testbench:3022/<block> and http://testbench:3023/<block>.
+			// See testbench/services/stripe and testbench/services/moesif.
+			{Name: "stripe", Port: stripe.Port, Scheme: "http", AwaitListening: true},
+			{Name: "moesif", Port: moesif.Port, Scheme: "http", AwaitListening: true},
+			// specs serves OpenAPI documents for the control plane to import by URL, at
+			// http://testbench:3024/specs/<name> and, with shared.SpecsTLS, which platform-api
+			// is given to trust, at https://testbench:3025/specs/<name>. See
+			// testbench/services/specs.
+			{Name: "specs", Port: specs.Port, Scheme: "http", AwaitListening: true},
+			{Name: "specs-tls", Port: specs.TLSPort, Scheme: "https", AwaitListening: true},
+			// The AWS endpoints the gateway's AWS Authentication policy reaches, verifying SigV4
+			// signatures: an AWS-hosted upstream at http://testbench/<service>/<region>, and STS,
+			// which the gateway runtime reaches through AWS_ENDPOINT_URL_STS. See
+			// testbench/services/aws.
+			{Name: "aws", Port: aws.Port, Scheme: "http", AwaitListening: true},
+			// fault-injection is STATEFUL and block-partitioned: it answers a scenario's scripted
+			// faults, then forwards to another service on this testbench, addressed as
+			// http://testbench:3026/<block>/<id>. See testbench/services/faultinjection.
+			{Name: "fault-injection", Port: faultinjection.Port, Scheme: "http", AwaitListening: true},
+			// entra is STATEFUL: a Microsoft Entra ID token endpoint and two token-protected
+			// resources, addressed as http://testbench:3028/<tenant>/..., where the tenant a
+			// scenario names is its partition, and a managed identity endpoint, as Azure Container
+			// Apps serves one, under the block's partition, /<block>/msi/token. See
+			// testbench/services/entra.
+			{Name: "entra", Port: entra.Port, Scheme: "http", AwaitListening: true},
+			// The same entra service over HTTPS with shared.JevTLS, which the gateway runtime
+			// trusts: the authority host the runtime is given, https://testbench:3029/.
+			{Name: "entra-tls", Port: entra.TLSPort, Scheme: "https", AwaitListening: true},
+		},
+		Env: map[string]string{
+			oidc.EnvTLSCert:  string(shared.IdentityProviderTLS().CertPEM),
+			oidc.EnvTLSKey:   string(shared.IdentityProviderTLS().PrivateKeyPEM),
+			oidc.EnvIssuer:   OIDCIssuer,
+			jev.EnvTLSCert:   string(shared.JevTLS().CertPEM),
+			jev.EnvTLSKey:    string(shared.JevTLS().PrivateKeyPEM),
+			specs.EnvTLSCert: string(shared.SpecsTLS().CertPEM),
+			specs.EnvTLSKey:  string(shared.SpecsTLS().PrivateKeyPEM),
+			// The Entra mock serves the certificate the gateway runtime already trusts for the
+			// host testbench, so the azure-authentication policy's https authority is trusted.
+			entra.EnvTLSCert: string(shared.JevTLS().CertPEM),
+			entra.EnvTLSKey:  string(shared.JevTLS().PrivateKeyPEM),
 		},
 		// Every service answers the same health path on its own port, so gating on one is
 		// gating on the process. AwaitListening above already proves each port is bound.

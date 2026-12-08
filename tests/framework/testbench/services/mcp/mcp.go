@@ -49,6 +49,11 @@ type echoInput struct {
 	Message string `json:"message" jsonschema:"Message to echo"`
 }
 
+// headersInput names the inbound HTTP request header the headers tool reports back.
+type headersInput struct {
+	Name string `json:"name" jsonschema:"Header name to read from the request"`
+}
+
 // Service implements the testbench MCP service.
 type Service struct {
 	handler http.Handler
@@ -85,7 +90,111 @@ func newServer() *mcpsdk.Server {
 		Name:        "echo",
 		Description: "Echoes back the input",
 	}, echo)
+	mcpsdk.AddTool(server, &mcpsdk.Tool{
+		Name:        "headers",
+		Description: "Reports the value of a header on the inbound HTTP request",
+	}, headers)
+	addResources(server)
+	addPrompts(server)
 	return server
+}
+
+// fixedResource is a resource whose content never changes, so a test can assert the exact
+// text a resources/read returns and the exact fields a resources/list carries.
+type fixedResource struct {
+	uri, name, title, description, text string
+}
+
+// fixedResources are the resources every MCP service serves. Two are enough for an ACL to
+// let one through and deny the other; the URI is what an ACL matches on.
+var fixedResources = []fixedResource{
+	{
+		uri:         "file:///docs/readme.txt",
+		name:        "readme",
+		title:       "Readme",
+		description: "A short project readme",
+		text:        "This is the readme.",
+	},
+	{
+		uri:         "file:///docs/changelog.txt",
+		name:        "changelog",
+		title:       "Changelog",
+		description: "The project changelog",
+		text:        "v1.0.0: first release.",
+	},
+}
+
+// addResources registers fixedResources as plain-text resources.
+func addResources(server *mcpsdk.Server) {
+	for _, r := range fixedResources {
+		server.AddResource(&mcpsdk.Resource{
+			URI:         r.uri,
+			Name:        r.name,
+			Title:       r.title,
+			Description: r.description,
+			MIMEType:    "text/plain",
+		}, readFixed(r))
+	}
+}
+
+// readFixed returns the handler that answers resources/read for one fixed resource.
+func readFixed(r fixedResource) mcpsdk.ResourceHandler {
+	return func(_ context.Context, _ *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+		return &mcpsdk.ReadResourceResult{
+			Contents: []*mcpsdk.ResourceContents{{URI: r.uri, MIMEType: "text/plain", Text: r.text}},
+		}, nil
+	}
+}
+
+// addPrompts registers two prompts with one optional argument each. Two are enough for an ACL
+// to let one through and deny the other; the name is what an ACL matches on.
+func addPrompts(server *mcpsdk.Server) {
+	server.AddPrompt(&mcpsdk.Prompt{
+		Name:        "greeting",
+		Title:       "Greeting",
+		Description: "Greets someone by name",
+		Arguments: []*mcpsdk.PromptArgument{
+			{Name: "name", Description: "Who to greet; World when omitted"},
+		},
+	}, greeting)
+	server.AddPrompt(&mcpsdk.Prompt{
+		Name:        "summary",
+		Title:       "Summary",
+		Description: "Asks for a summary of a text",
+		Arguments: []*mcpsdk.PromptArgument{
+			{Name: "text", Description: "The text to summarise"},
+		},
+	}, summary)
+}
+
+// greeting asks the model to greet the named person, or World when no name is given.
+func greeting(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcpsdk.GetPromptResult, error) {
+	name := promptArgument(req, "name")
+	if name == "" {
+		name = "World"
+	}
+	return userPrompt("Greets someone by name", "Say hello to "+name+"."), nil
+}
+
+// summary asks the model to summarise the supplied text.
+func summary(_ context.Context, req *mcpsdk.GetPromptRequest) (*mcpsdk.GetPromptResult, error) {
+	return userPrompt("Asks for a summary of a text", "Summarize this text: "+promptArgument(req, "text")), nil
+}
+
+// promptArgument returns the named prompts/get argument, or "" when it is absent.
+func promptArgument(req *mcpsdk.GetPromptRequest, name string) string {
+	if req == nil || req.Params == nil {
+		return ""
+	}
+	return req.Params.Arguments[name]
+}
+
+// userPrompt creates a prompt result holding one user message.
+func userPrompt(description, text string) *mcpsdk.GetPromptResult {
+	return &mcpsdk.GetPromptResult{
+		Description: description,
+		Messages:    []*mcpsdk.PromptMessage{{Role: "user", Content: &mcpsdk.TextContent{Text: text}}},
+	}
 }
 
 // Name returns the service registration name.
@@ -125,6 +234,18 @@ func add(_ context.Context, _ *mcpsdk.CallToolRequest, in addInput) (*mcpsdk.Cal
 // echo returns the supplied message.
 func echo(_ context.Context, _ *mcpsdk.CallToolRequest, in echoInput) (*mcpsdk.CallToolResult, any, error) {
 	return textResult("Echo: " + in.Message), nil, nil
+}
+
+// headers reports the first value of the named inbound HTTP request header, or an empty
+// string if the header was absent. The tool handler itself is never given an *http.Request;
+// it exists so a test can assert, at the backend, which credential a gateway policy chain
+// actually forwarded upstream - not only that the gateway's own response was successful.
+func headers(_ context.Context, req *mcpsdk.CallToolRequest, in headersInput) (*mcpsdk.CallToolResult, any, error) {
+	var value string
+	if req.Extra != nil {
+		value = req.Extra.Header.Get(in.Name)
+	}
+	return textResult(in.Name + ": " + value), nil, nil
 }
 
 // textResult creates a result containing one text content block.

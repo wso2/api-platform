@@ -16,76 +16,69 @@
  * under the License.
  */
 
-import { Box, Stack, Typography } from '@wso2/oxygen-ui';
+import { useEffect, useState } from 'react';
+import { Box, ColorSchemeImage, Stack, Typography } from '@wso2/oxygen-ui';
 
-import './AppLoader.css';
+import loaderNavy from '@/assets/icons/loaders/choreo-labs-loader-navy.svg';
+import loaderWhite from '@/assets/icons/loaders/choreo-labs-loader-white.svg';
+import staticNavy from '@/assets/icons/loaders/choreo-labs-loader-static-navy.svg';
+import staticWhite from '@/assets/icons/loaders/choreo-labs-loader-static-white.svg';
+
+/** The animated Choreo Labs mark: white on a dark scheme, navy on a light one. */
+const LOADER_SRC = { dark: loaderWhite, light: loaderNavy };
+/** Still mark for users who prefer reduced motion: SMIL animation ignores CSS `animation: none`. */
+const STATIC_SRC = { dark: staticWhite, light: staticNavy };
+
+/** Whether the user asked the system to reduce motion. */
+function usePrefersReducedMotion(): boolean {
+  const query = '(prefers-reduced-motion: reduce)';
+  const [reduced, setReduced] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia?.(query).matches === true,
+  );
+  useEffect(() => {
+    const media = window.matchMedia?.(query);
+    if (!media) return undefined;
+    const onChange = () => setReduced(media.matches);
+    onChange();
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  return reduced;
+}
+
 
 type AppLoaderProps = {
   /** Text shown under the loader. */
   label?: string;
-  /** Render as a centered full-viewport overlay (auth/session/suspense). */
+  /** Center the loader in the full viewport (auth/session/suspense). */
   fullScreen?: boolean;
-  /** Scale factor for the icon (1 ≈ 100px). Defaults to 1, or 0.5 inline. */
+  /** Scale factor for the mark (1 = 96px wide). Defaults to 0.6, full screen or inline. */
   size?: number;
 };
 
-/**
- * Branded animated loader (adapted from ai-workspace's AILoader), themed with
- * the WSO2 orange palette. Use `fullScreen` for the session/suspense overlay;
- * the inline form (default) centers within its container.
- */
+/** Choreo Labs animated loader for full-screen and inline loading states, centred in its container. */
 export function AppLoader({ label, fullScreen = false, size }: AppLoaderProps) {
-  const scale = size ?? (fullScreen ? 1 : 0.5);
+  const width = Math.round(96 * (size ?? 0.6));
+  const height = Math.round((width * 98) / 96);
+  const reducedMotion = usePrefersReducedMotion();
+
   return (
     <Box
-      sx={
-        fullScreen
-          ? {
-              alignItems: 'center',
-              display: 'flex',
-              justifyContent: 'center',
-              minHeight: '100vh',
-              px: 2,
-              width: '100%',
-            }
-          : {
-              alignItems: 'center',
-              display: 'flex',
-              justifyContent: 'center',
-              p: 4,
-              width: '100%',
-            }
-      }
+      sx={{
+        alignItems: 'center',
+        display: 'flex',
+        flexGrow: 1,
+        justifyContent: 'center',
+        minHeight: fullScreen ? '100dvh' : '70dvh',
+        boxSizing: 'border-box',
+        p: fullScreen ? 2 : 4,
+        width: '100%',
+      }}
     >
       <Stack alignItems="center" spacing={2.5}>
-        <Box
-          sx={{
-            alignItems: 'center',
-            display: 'flex',
-            height: 100 * scale,
-            justifyContent: 'center',
-            width: 100 * scale,
-          }}
-        >
-          <div className="axl-loader" style={{ ['--axl-size' as string]: scale }}>
-            <svg width="100" height="100" viewBox="0 0 100 100">
-              <defs>
-                <mask id="axl-clipping">
-                  <polygon points="0,0 100,0 100,100 0,100" fill="black" />
-                  <polygon points="25,25 75,25 50,75" fill="white" />
-                  <polygon points="50,25 75,75 25,75" fill="white" />
-                  <polygon points="35,35 65,35 50,65" fill="white" />
-                  <polygon points="35,35 65,35 50,65" fill="white" />
-                  <polygon points="35,35 65,35 50,65" fill="white" />
-                  <polygon points="35,35 65,35 50,65" fill="white" />
-                </mask>
-              </defs>
-            </svg>
-            <div className="axl-box" />
-          </div>
-        </Box>
+        <ColorSchemeImage alt={label ?? 'Loading'} height={height} src={reducedMotion ? STATIC_SRC : LOADER_SRC} width={width} />
         {label && (
-          <Typography color="text.secondary" variant="body2">
+          <Typography color="text.secondary" variant="body2" sx={{ textAlign: 'center' }}>
             {label}
           </Typography>
         )}

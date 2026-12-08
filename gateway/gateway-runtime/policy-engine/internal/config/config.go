@@ -27,6 +27,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,7 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 	"github.com/wso2/api-platform/common/collector"
+	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 )
 
@@ -45,6 +48,12 @@ const (
 	// from a Content-Encoded body — the whole body when buffered, each chunk when
 	// streaming. Applied when max_decompressed_bytes is unset for a direction.
 	DefaultMaxDecompressedBytes int64 = 10 * 1024 * 1024 // 10 MiB
+
+	// MaxCorrelationStoreShards and MaxCorrelationStoreCapacity bound
+	// [collector.correlation_store]: the store allocates its shards and slots up
+	// front, so an unbounded value would exhaust memory at startup.
+	MaxCorrelationStoreShards   = 1024
+	MaxCorrelationStoreCapacity = 10_000_000
 
 	// ExtProcMessageOverheadBytes is the headroom an ext_proc message needs above the
 	// body it carries: request/response headers, Envoy attributes, dynamic metadata and
@@ -72,6 +81,15 @@ const (
 	// protecting anything. Raise it if a single runtime instance legitimately carries
 	// more concurrency than this.
 	DefaultMaxConcurrentStreams uint32 = 10000
+
+	// DefaultCorrelationStoreHeaderBytes is the captured-header budget used when
+	// collector.correlation_store.max_body_bytes is 0 (body storage disabled).
+	DefaultCorrelationStoreHeaderBytes int64 = 16 << 20
+
+	// CorrelationStoreMode* are the values of collector.correlation_store.mode.
+	CorrelationStoreModeAuto = "auto"
+	CorrelationStoreModeOn   = "on"
+	CorrelationStoreModeOff  = "off"
 )
 
 // defaultFileSourceAllowlist is the policy-engine's default set of directories that
@@ -92,6 +110,7 @@ type Config struct {
 	Analytics            AnalyticsConfig        `koanf:"analytics"`
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
+	Signing              SigningConfig          `koanf:"signing"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -110,6 +129,19 @@ type CollectorConfig struct {
 	// configured under the shared [collector.server] section (the controller
 	// reads the same section to configure Envoy's sender side).
 	Server AccessLogsServiceConfig `koanf:"server"`
+	// IgnorePathPrefixes is collector.ignore_path_prefixes, shared with the
+	// controller, which configures Envoy to send no access-log entry for these
+	// client paths. The policy engine reads it only so the correlation store does
+	// not hold fields for requests whose access-log entry will never arrive.
+	IgnorePathPrefixes []string `koanf:"ignore_path_prefixes"`
+	// CorrelationStore tunes the in-process ext_proc→ALS correlation store (see
+	// internal/analytics/correlation) that carries captured request/response headers
+	// and bodies directly from the ext_proc handler to the ALS handler, keyed by a
+	// per-stream token, instead of round-tripping them through Envoy dynamic
+	// metadata and the ALS filter_metadata echo. It serves every collector consumer
+	// (analytics and traffic logging) and is only consulted while the collector is
+	// active (Config.IsCollectorEnabled); see CorrelationStoreConfig for field docs.
+	CorrelationStore CorrelationStoreConfig `koanf:"correlation_store"`
 }
 
 // AnalyticsConfig holds analytics configuration
@@ -129,6 +161,71 @@ type AnalyticsConfig struct {
 	AllowPayloads    bool `koanf:"allow_payloads"`
 	SendRequestBody  bool `koanf:"send_request_body"`
 	SendResponseBody bool `koanf:"send_response_body"`
+}
+
+// CorrelationStoreConfig tunes the in-process, sharded store the ext_proc handler
+// writes captured headers and bodies into as each phase's response is built, and
+// the ALS handler reads at access-log-entry time, replacing their round trip
+// through Envoy dynamic metadata. A field is left out of metadata only once the
+// store has accepted it, and unread entries are never evicted, so sizing these
+// limits trades memory against how often fields fall back to metadata -- not
+// against losing them.
+type CorrelationStoreConfig struct {
+	// Mode controls whether the store is used. The store only works when the
+	// ext_proc stream and the ALS stream of a request reach the same policy-engine
+	// process, which is guaranteed only when both run over UDS (policy_engine.server
+	// and collector.server in "uds" mode):
+	//   - "auto" (default, also when empty): used only when both are in "uds" mode. With "tcp", the
+	//     host may resolve to several policy-engine processes, so every field stays
+	//     in Envoy metadata.
+	//   - "on": always used. Only safe when router.policy_engine.host resolves to
+	//     exactly one policy-engine process.
+	//   - "off": never used; every field travels through Envoy metadata.
+	Mode string `koanf:"mode"`
+	// Capacity bounds the number of entries held across all shards combined: one
+	// per request from its first captured field until the ALS handler reads it.
+	// When a shard has no free slot, new requests keep their captured fields in
+	// Envoy metadata instead.
+	Capacity int `koanf:"capacity"`
+	// TTL is how long an entry whose response the ext_proc side saw finish waits
+	// for its access-log entry before its slot may be reclaimed for a new request.
+	// The ALS handler normally reads an entry about a second after the request ends
+	// (Envoy's 1s/16KiB access-log buffer). An entry reclaimed before it is read
+	// loses its fields, so the TTL should comfortably exceed the access-log flush
+	// interval plus any backlog of the access-log consumers; a TTL not longer than
+	// the flush interval is raised to twice it at startup, with a warning. An entry
+	// whose response was not seen to finish (for example a long streamed response
+	// after the ext_proc stream closed) is not affected by the TTL; it may only be
+	// reclaimed after MaxEntryAge. Reclaiming happens only when the slot or bytes are
+	// needed, and is counted by the evictions metric. Paths in
+	// collector.ignore_path_prefixes are not stored at all.
+	TTL time.Duration `koanf:"ttl"`
+	// Shards is the number of independently-locked partitions the store is split
+	// into, selected by hashing the per-stream correlation token. A single mutex
+	// would itself become a bottleneck at the request rates this store targets
+	// (several thousand req/s); splitting the lock lets concurrent writers/readers on different
+	// shards proceed without contending on each other. Rounded up to the next
+	// power of two if it is not one already; at most MaxCorrelationStoreShards, and
+	// at most Capacity.
+	Shards int `koanf:"shards"`
+	// MaxPayloadBytes is the largest captured request/response body carried
+	// in-process through the store; a larger body stays in Envoy dynamic metadata
+	// (the old path), so it is never lost. Bodies in metadata are re-serialized on
+	// every later ext_proc message and again in the access-log entry, so keeping
+	// them in-process matters most for exactly the large bodies body logging is
+	// configured for. 0 disables body storage.
+	MaxPayloadBytes int `koanf:"max_payload_bytes"`
+	// MaxBodyBytes bounds the captured bytes -- headers and bodies -- held across
+	// all shards combined. Entries are removed as soon as their access-log entry is
+	// processed; a field that does not fit stays in Envoy metadata. 0 disables body
+	// storage; headers then share DefaultCorrelationStoreHeaderBytes instead.
+	MaxBodyBytes int64 `koanf:"max_body_bytes"`
+	// MaxEntryAge is how long an entry whose response was never seen to finish may
+	// hold its slot before it can be reclaimed for another request. Such entries
+	// are mostly requests whose access-log entry Envoy dropped, but a response that
+	// keeps streaming longer than this can also lose its captured fields if the
+	// store needs the slot. Raised to the TTL if lower; 0 means the default (5m).
+	MaxEntryAge time.Duration `koanf:"max_entry_age"`
 }
 
 // AnalyticsPublishersConfig holds configuration for all analytics publishers
@@ -532,7 +629,11 @@ type PolicyEngine struct {
 	XDS            XDSConfig            `koanf:"xds"`
 	FileConfig     FileConfigConfig     `koanf:"file_config"`
 	Logging        LoggingConfig        `koanf:"logging"`
+	Health         HealthConfig         `koanf:"health"`
 	PythonExecutor PythonExecutorConfig `koanf:"python_executor"`
+	FaultPolicies  FaultPoliciesConfig  `koanf:"fault_policies"`
+	// LLMErrors is [policy_engine.llm_errors].
+	LLMErrors LLMErrorsConfig `koanf:"llm_errors"`
 	// HTTPClient configures the single shared outbound *http.Client built once at
 	// startup (see cmd/policy-engine/main.go) and injected into every policy
 	// instance via PolicyMetadata.SharedHTTPClient — see HTTPClientConfig's doc
@@ -550,6 +651,72 @@ type PolicyEngine struct {
 	// This is used for resolving ${config} CEL expressions in policy systemParameters
 	// Note: No struct tag - populated manually via k.Raw()
 	RawConfig map[string]interface{}
+}
+
+// HealthConfig tunes the policy engine's health checks ([policy_engine.health]).
+// Settings that belong to one dependency live in that dependency's sub-table.
+type HealthConfig struct {
+	// CacheTTL is how long an evaluated health result is reused before the
+	// checks run again.
+	CacheTTL time.Duration `koanf:"cache_ttl"`
+	// XDSConnection tunes the xds_connection check.
+	XDSConnection HealthXDSConnectionConfig `koanf:"xds_connection"`
+	// PythonExecutor tunes the python_executor check.
+	PythonExecutor HealthPythonExecutorConfig `koanf:"python_executor"`
+}
+
+// HealthXDSConnectionConfig tunes the xds_connection check
+// ([policy_engine.health.xds_connection]).
+type HealthXDSConnectionConfig struct {
+	// Grace is how long the connection to the controller may be down before the
+	// runtime stops counting as ready. The last configuration keeps being served
+	// meanwhile, so a routine controller restart never takes runtimes out of service.
+	Grace time.Duration `koanf:"grace"`
+}
+
+// HealthPythonExecutorConfig tunes the python_executor check
+// ([policy_engine.health.python_executor]).
+type HealthPythonExecutorConfig struct {
+	// CheckTimeout is the deadline for each run of the check.
+	CheckTimeout time.Duration `koanf:"check_timeout"`
+}
+
+// FaultPoliciesConfig tunes which failures reach an API's fault policies
+// ([policy_engine.fault_policies]).
+//
+// A policy's OWN rejection always reaches them and is not configurable here — that is the
+// contract a policy opts into by declaring the fault, and nothing reached the fault flow
+// before the feature existed, so there is no prior behaviour to preserve.
+type FaultPoliciesConfig struct {
+	// HandleUpstreamFaults routes a failure the UPSTREAM or the ROUTER produced through the
+	// fault flow instead of the ordinary response policies.
+	//
+	// Off by default, and that default is the whole point. Every previous generation of
+	// this gateway ran an upstream error through the response policies, so switching them
+	// to the fault flow silently changes where an operator's existing mediation runs — a
+	// backend 503 that used to reach a response transformer or a response guardrail would
+	// stop reaching it. That is a behavioural change on a GA product, so it is opt-in.
+	//
+	// Disabled: an upstream or router error is an ordinary response. The response
+	// policies run over it exactly as before, including the analytics collector, and the
+	// fault policies do not run.
+	//
+	// Enabled: the fault policies handle it INSTEAD of the response policies, none of which
+	// run over that response. The collector runs at the end of the fault chain, where the
+	// fault's code and class are resolved. A streamed error is buffered so the fault
+	// policies see the whole body.
+	//
+	// A failure is recognised by its status alone (>= 400).
+	HandleUpstreamFaults bool `koanf:"handle_upstream_faults"`
+}
+
+// LLMErrorsConfig is [policy_engine.llm_errors]: how gateway-produced errors on LlmProvider and
+// LlmProxy routes reach the client. Separate from fault_policies, which decides what reaches the
+// fault policies rather than what the client receives.
+type LLMErrorsConfig struct {
+	// EnableOpenAIFormat renders gateway-produced errors on LLM APIs in the OpenAI envelope.
+	// True by default (see defaultConfig); false sends errors as produced.
+	EnableOpenAIFormat bool `koanf:"enable_openai_format"`
 }
 
 // BodyConfig holds body-processing limits for one direction
@@ -578,17 +745,17 @@ type BodyConfig struct {
 // context.WithTimeout, since http.Client.Do honors a request's context
 // deadline independent of the client-level Timeout.
 //
-// SSRF guarding is off by default (see HTTPClientSSRFConfig) since not every
+// The destination guard is off by default (see HTTPClientDestinationGuardConfig) since not every
 // policy dials a tenant/user-supplied URL. A policy whose outbound target
 // comes from request-derived or tenant-configured data — as opposed to a
 // fixed, operator-configured backend — should have its operator enable SSRF
 // guarding here; see ssrf-prevention.md.
 type HTTPClientConfig struct {
-	Pooling  HTTPClientPoolingConfig  `koanf:"pooling"`
-	Timeouts HTTPClientTimeoutsConfig `koanf:"timeouts"`
-	TLS      HTTPClientTLSConfig      `koanf:"tls"`
-	Proxy    HTTPClientProxyConfig    `koanf:"proxy"`
-	SSRF     HTTPClientSSRFConfig     `koanf:"ssrf"`
+	Pooling          HTTPClientPoolingConfig          `koanf:"pooling"`
+	Timeouts         HTTPClientTimeoutsConfig         `koanf:"timeouts"`
+	TLS              HTTPClientTLSConfig              `koanf:"tls"`
+	Proxy            HTTPClientProxyConfig            `koanf:"proxy"`
+	DestinationGuard HTTPClientDestinationGuardConfig `koanf:"destination_guard"`
 }
 
 // HTTPClientPoolingConfig mirrors httpclient.PoolingConfig.
@@ -623,6 +790,17 @@ type HTTPClientTLSConfig struct {
 	RootCAFile       string `koanf:"root_ca_file"`      // PEM CA bundle; empty uses the system root pool
 	ClientCertFile   string `koanf:"client_cert_file"`  // mTLS to the origin; both cert and key must be set together
 	ClientKeyFile    string `koanf:"client_key_file"`
+	// InsecureSkipVerify disables certificate chain and hostname verification for EVERY
+	// outbound call every policy makes through this client. Off by default. Prefer
+	// root_ca_file to trust a specific private CA; this is for development and test
+	// environments.
+	InsecureSkipVerify bool `koanf:"insecure_skip_verify"`
+	// InsecureSkipHostnameVerify skips only the check that a server's certificate names the
+	// host being dialed. The certificate chain, validity dates and server-auth usage are
+	// still verified against root_ca_file (or the system roots). Off by default; it suits a
+	// private CA whose certificates do not carry the names the policies dial. Setting it
+	// together with insecure_skip_verify is rejected, since that already skips every check.
+	InsecureSkipHostnameVerify bool `koanf:"insecure_skip_hostname_verify"`
 }
 
 // HTTPClientProxyConfig mirrors the TOML-expressible subset of httpclient.ProxyConfig.
@@ -654,9 +832,9 @@ type HTTPClientProxyTLSConfig struct {
 	InsecureSkipVerify bool   `koanf:"insecure_skip_verify"`
 }
 
-// HTTPClientSSRFConfig mirrors the TOML-expressible subset of httpclient.SSRFConfig. Off by
+// HTTPClientDestinationGuardConfig mirrors the TOML-expressible subset of httpclient.DestinationGuardConfig. Off by
 // default — see HTTPClientConfig's doc comment on when a policy's operator should enable it.
-type HTTPClientSSRFConfig struct {
+type HTTPClientDestinationGuardConfig struct {
 	Enabled bool `koanf:"enabled"`
 	// Preset selects a built-in netguard policy: "permit_private_block_metadata" (a
 	// backend that is normally private — a ClusterIP, a service-DNS name, localhost —
@@ -899,6 +1077,16 @@ type XDSConfig struct {
 	// MaxReconnectDelay is the maximum delay between reconnection attempts
 	MaxReconnectDelay time.Duration `koanf:"max_reconnect_delay"`
 
+	// KeepaliveTime is how long the connection to the xDS server may be idle
+	// before the client sends an HTTP/2 PING. Without it a connection that
+	// dies silently leaves the client blocked in Recv and it stops receiving
+	// config. Must be at least gateway-controller's keepalive MinTime (5s).
+	KeepaliveTime time.Duration `koanf:"keepalive_time"`
+
+	// KeepaliveTimeout is how long the client waits for the PING ack before
+	// closing the connection and reconnecting.
+	KeepaliveTimeout time.Duration `koanf:"keepalive_timeout"`
+
 	// TLS configuration
 	TLS XDSTLSConfig `koanf:"tls"`
 }
@@ -968,6 +1156,10 @@ type AccessLogsServiceConfig struct {
 	ALSPlainText          bool          `koanf:"als_plain_text"`
 	ExtProcMaxMessageSize int           `koanf:"max_message_size"`
 	ExtProcMaxHeaderLimit int           `koanf:"max_header_limit"`
+	// BufferFlushInterval is Envoy's access-log flush interval in nanoseconds. The
+	// gateway-controller configures Envoy with it; the policy engine reads it only to
+	// check that collector.correlation_store.ttl is longer.
+	BufferFlushInterval int64 `koanf:"buffer_flush_interval"`
 }
 
 // Load loads configuration from one or more files layered over built-in defaults.
@@ -1026,6 +1218,12 @@ func Load(configPaths ...string) (*Config, error) {
 		return nil, err
 	}
 
+	// Unknown keys in the health tables would otherwise be silently ignored and leave
+	// the defaults in effect. Fail loudly instead.
+	if err := checkHealthKeys(k); err != nil {
+		return nil, err
+	}
+
 	// Unmarshal into pre-populated config struct with defaults
 	// Koanf will merge: fields from file/env overwrite defaults, unset fields keep defaults
 	if err := k.UnmarshalWithConf("", cfg, koanf.UnmarshalConf{
@@ -1043,6 +1241,10 @@ func Load(configPaths ...string) (*Config, error) {
 	// Uses the interpolated instance so ${config} expressions resolve to the
 	// materialized values, not the literal {{ ... }} tokens.
 	cfg.PolicyEngine.RawConfig = k.Raw()
+	// A policy parameter may still reference the destination guard under its
+	// previous name (${config.policy_engine.http_client.ssrf...}); keep that path
+	// resolving to the migrated table. Raw() is a copy, so k is unaffected.
+	configcompat.AliasLegacyDestinationGuard(cfg.PolicyEngine.RawConfig, "policy_engine")
 
 	// Validate
 	if err := cfg.Validate(); err != nil {
@@ -1065,6 +1267,17 @@ func interpolate(k *koanf.Koanf) (*koanf.Koanf, error) {
 	expanded, stats, err := configinterpolate.Expand(k.Raw(), opts)
 	if err != nil {
 		return nil, fmt.Errorf("config interpolation failed: %w", err)
+	}
+
+	// http_client.destination_guard shipped under an earlier name; a config that
+	// still uses it keeps working, with a deprecation warning.
+	deprecated, err := configcompat.MigrateDestinationGuard(expanded, "policy_engine")
+	if err != nil {
+		return nil, err
+	}
+	if deprecated != "" {
+		slog.Warn("Deprecated configuration key; rename it to http_client.destination_guard",
+			slog.String("key", deprecated))
 	}
 
 	out := koanf.New(".")
@@ -1158,6 +1371,21 @@ func defaultAccessLogsServiceConfig() AccessLogsServiceConfig {
 		ALSPlainText:          true,
 		ExtProcMaxMessageSize: 1000000000,
 		ExtProcMaxHeaderLimit: 8192,
+		BufferFlushInterval:   int64(time.Second),
+	}
+}
+
+// defaultCorrelationStoreConfig returns the default ext_proc→ALS correlation-store
+// tuning. See CorrelationStoreConfig for the reasoning behind each default.
+func defaultCorrelationStoreConfig() CorrelationStoreConfig {
+	return CorrelationStoreConfig{
+		Mode:            CorrelationStoreModeAuto,
+		Capacity:        20000,
+		TTL:             30 * time.Second,
+		Shards:          32,
+		MaxPayloadBytes: 256 << 10,
+		MaxBodyBytes:    16 << 20,
+		MaxEntryAge:     5 * time.Minute,
 	}
 }
 
@@ -1165,6 +1393,7 @@ func defaultAccessLogsServiceConfig() AccessLogsServiceConfig {
 func defaultConfig() *Config {
 	return &Config{
 		PolicyEngine: PolicyEngine{
+			LLMErrors: LLMErrorsConfig{EnableOpenAIFormat: true},
 			Server: ServerConfig{
 				Mode:        "",
 				ExtProcPort: 9001,
@@ -1209,6 +1438,8 @@ func defaultConfig() *Config {
 				RequestTimeout:        5 * time.Second,
 				InitialReconnectDelay: 1 * time.Second,
 				MaxReconnectDelay:     60 * time.Second,
+				KeepaliveTime:         30 * time.Second,
+				KeepaliveTimeout:      10 * time.Second,
 				TLS: XDSTLSConfig{
 					Enabled:    false,
 					EcdhCurves: "X25519MLKEM768,X25519,P-256",
@@ -1220,6 +1451,11 @@ func defaultConfig() *Config {
 			Logging: LoggingConfig{
 				Level:  "info",
 				Format: "text",
+			},
+			Health: HealthConfig{
+				CacheTTL:       3 * time.Second,
+				XDSConnection:  HealthXDSConnectionConfig{Grace: 5 * time.Minute},
+				PythonExecutor: HealthPythonExecutorConfig{CheckTimeout: 2 * time.Second},
 			},
 			PythonExecutor: PythonExecutorConfig{
 				Server: PythonExecutorServerConfig{
@@ -1252,7 +1488,7 @@ func defaultConfig() *Config {
 				Proxy: HTTPClientProxyConfig{
 					Mode: "none",
 				},
-				SSRF: HTTPClientSSRFConfig{
+				DestinationGuard: HTTPClientDestinationGuardConfig{
 					Enabled: false,
 				},
 			},
@@ -1265,9 +1501,10 @@ func defaultConfig() *Config {
 			},
 		},
 		Collector: CollectorConfig{
-			RequestBody:  false,
-			ResponseBody: false,
-			Server:       defaultAccessLogsServiceConfig(),
+			RequestBody:      false,
+			ResponseBody:     false,
+			Server:           defaultAccessLogsServiceConfig(),
+			CorrelationStore: defaultCorrelationStoreConfig(),
 		},
 		TrafficLogging: TrafficLoggingConfig{
 			Enabled: false,
@@ -1330,6 +1567,9 @@ func defaultConfig() *Config {
 			AllowPayloads:        false,
 			SendRequestBody:      false,
 			SendResponseBody:     false,
+		},
+		Signing: SigningConfig{
+			JWKSCacheMaxAge: DefaultJWKSCacheMaxAge,
 		},
 		TracingConfig: TracingConfig{
 			Enabled:            false,
@@ -1530,6 +1770,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid logging.format: %s (must be json or text)", c.PolicyEngine.Logging.Format)
 	}
 
+	if err := c.validateHealthConfig(); err != nil {
+		return err
+	}
 	if err := c.validateCollectorConfig(); err != nil {
 		return err
 	}
@@ -1542,10 +1785,22 @@ func (c *Config) Validate() error {
 	if err := c.validateTrafficLoggingConfig(); err != nil {
 		return err
 	}
+	// The correlation store is only ever consulted while the collector is active
+	// (see CorrelationStoreConfig doc comment) -- validating it unconditionally
+	// would force every deployment to size a knob that does nothing for them.
+	if c.IsCollectorEnabled() {
+		if err := c.validateCorrelationStoreConfig(); err != nil {
+			return err
+		}
+		c.adjustCorrelationStoreTTL()
+	}
 	if c.Analytics.Enabled {
 		if err := c.validateAnalyticsConfig(); err != nil {
 			return fmt.Errorf("analytics configuration validation failed: %v", err)
 		}
+	}
+	if err := c.validateSigningConfig(); err != nil {
+		return err
 	}
 	if c.TracingConfig.Enabled {
 		if c.TracingConfig.Endpoint == "" {
@@ -1565,6 +1820,11 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// MinXDSKeepaliveTime is gateway-controller's xDS keepalive
+// EnforcementPolicy.MinTime. A client pinging more often than this is sent
+// GOAWAY "too_many_pings" and loses its connection.
+const MinXDSKeepaliveTime = 5 * time.Second
+
 // validateXDSConfig validates xDS configuration
 func (c *Config) validateXDSConfig() error {
 	if c.PolicyEngine.XDS.ConnectTimeout <= 0 {
@@ -1581,6 +1841,14 @@ func (c *Config) validateXDSConfig() error {
 
 	if c.PolicyEngine.XDS.MaxReconnectDelay <= 0 {
 		return fmt.Errorf("xds.max_reconnect_delay must be positive")
+	}
+
+	if c.PolicyEngine.XDS.KeepaliveTime < MinXDSKeepaliveTime {
+		return fmt.Errorf("xds.keepalive_time must be at least %s", MinXDSKeepaliveTime)
+	}
+
+	if c.PolicyEngine.XDS.KeepaliveTimeout <= 0 {
+		return fmt.Errorf("xds.keepalive_timeout must be positive")
 	}
 
 	if c.PolicyEngine.XDS.TLS.Enabled {
@@ -1837,6 +2105,110 @@ func (c *Config) migrateDeprecatedAnalyticsCapture() {
 	)
 }
 
+// validateCorrelationStoreConfig validates the ext_proc→ALS correlation-store
+// tuning. Only called while the collector is active (see call site in Validate).
+func (c *Config) validateCorrelationStoreConfig() error {
+	corr := c.Collector.CorrelationStore
+	switch corr.Mode {
+	case "", CorrelationStoreModeAuto, CorrelationStoreModeOn, CorrelationStoreModeOff:
+	default:
+		return fmt.Errorf("collector.correlation_store.mode must be %q, %q or %q, got %q",
+			CorrelationStoreModeAuto, CorrelationStoreModeOn, CorrelationStoreModeOff, corr.Mode)
+	}
+	if corr.Capacity <= 0 {
+		return fmt.Errorf("collector.correlation_store.capacity must be positive, got %d", corr.Capacity)
+	}
+	if corr.TTL <= 0 {
+		return fmt.Errorf("collector.correlation_store.ttl must be positive, got %s", corr.TTL)
+	}
+	if corr.Shards <= 0 {
+		return fmt.Errorf("collector.correlation_store.shards must be positive, got %d", corr.Shards)
+	}
+	if corr.Shards > MaxCorrelationStoreShards {
+		return fmt.Errorf("collector.correlation_store.shards must not exceed %d, got %d", MaxCorrelationStoreShards, corr.Shards)
+	}
+	if corr.Capacity > MaxCorrelationStoreCapacity {
+		return fmt.Errorf("collector.correlation_store.capacity must not exceed %d, got %d", MaxCorrelationStoreCapacity, corr.Capacity)
+	}
+	if corr.Capacity < corr.Shards {
+		return fmt.Errorf("collector.correlation_store.capacity (%d) must be at least shards (%d): every shard holds at least one entry", corr.Capacity, corr.Shards)
+	}
+	if corr.MaxPayloadBytes < 0 {
+		return fmt.Errorf("collector.correlation_store.max_payload_bytes must not be negative, got %d", corr.MaxPayloadBytes)
+	}
+	if corr.MaxBodyBytes < 0 {
+		return fmt.Errorf("collector.correlation_store.max_body_bytes must not be negative, got %d", corr.MaxBodyBytes)
+	}
+	if corr.MaxEntryAge < 0 {
+		return fmt.Errorf("collector.correlation_store.max_entry_age must not be negative, got %s", corr.MaxEntryAge)
+	}
+	return nil
+}
+
+// alsFlushInterval is the access-log flush interval Envoy is configured with:
+// collector.server.buffer_flush_interval, or the deprecated
+// [analytics.grpc_event_server] value, which the gateway-controller still honors
+// while analytics is enabled (see collector.MigrateDeprecatedTransport). The larger
+// of the two is used, so the TTL adjustment below can only err on the long side.
+func (c *Config) alsFlushInterval() time.Duration {
+	flush := time.Duration(c.Collector.Server.BufferFlushInterval)
+	if c.Analytics.Enabled {
+		if v, ok := durationNanos(c.Analytics.GRPCEventServerCfg["buffer_flush_interval"]); ok && v > flush {
+			flush = v
+		}
+	}
+	return flush
+}
+
+// durationNanos reads a nanosecond count that koanf may have decoded as any
+// numeric type.
+func durationNanos(v interface{}) (time.Duration, bool) {
+	switch n := v.(type) {
+	case int:
+		return time.Duration(n), true
+	case int64:
+		return time.Duration(n), true
+	case float64:
+		return time.Duration(n), true
+	}
+	return 0, false
+}
+
+// adjustCorrelationStoreTTL makes sure an entry's TTL outlasts Envoy's access-log
+// flush interval, or completed entries could be reclaimed before their access-log
+// entry is even sent. It never fails startup: an existing configuration with a long
+// flush interval keeps working, with the TTL raised to twice the flush interval and
+// a warning. Only applies while the store is in use.
+func (c *Config) adjustCorrelationStoreTTL() {
+	if !c.CorrelationStoreEnabled() {
+		return
+	}
+	corr := &c.Collector.CorrelationStore
+	if flush := c.alsFlushInterval(); flush > 0 && corr.TTL <= flush {
+		raised := 2 * flush
+		slog.Warn("collector.correlation_store.ttl is not longer than the access-log flush interval; raising it",
+			"ttl", corr.TTL, "buffer_flush_interval", flush, "effective_ttl", raised)
+		corr.TTL = raised
+	}
+}
+
+// CorrelationStoreEnabled reports whether the ext_proc->ALS correlation store is
+// used (see CorrelationStoreConfig.Mode). It is never used while the collector is
+// disabled.
+func (c *Config) CorrelationStoreEnabled() bool {
+	if !c.IsCollectorEnabled() {
+		return false
+	}
+	switch c.Collector.CorrelationStore.Mode {
+	case CorrelationStoreModeOn:
+		return true
+	case CorrelationStoreModeOff:
+		return false
+	default:
+		return c.PolicyEngine.Server.Mode != "tcp" && c.Collector.Server.Mode != "tcp"
+	}
+}
+
 // validateAnalyticsConfig validates the analytics consumer configuration (publishers).
 // ALS transport validation lives in validateCollectorConfig.
 func (c *Config) validateAnalyticsConfig() error {
@@ -1865,6 +2237,85 @@ func (c *Config) validateAnalyticsConfig() error {
 				return fmt.Errorf("unknown publisher type in enabled_publishers: %s", publisherName)
 			}
 		}
+	}
+	return nil
+}
+
+// checkHealthKeys rejects an unknown key in the policy engine's health tables, which
+// would otherwise be silently ignored and leave the default in effect. It inspects only
+// the policy_engine subtree, since the gateway configuration file is shared with other
+// components.
+func checkHealthKeys(k *koanf.Koanf) error {
+	for _, table := range []struct {
+		path  string
+		known map[string]bool
+	}{
+		{"policy_engine.health", koanfKeys(reflect.TypeOf(HealthConfig{}))},
+		{"policy_engine.health.xds_connection", koanfKeys(reflect.TypeOf(HealthXDSConnectionConfig{}))},
+		{"policy_engine.health.python_executor", koanfKeys(reflect.TypeOf(HealthPythonExecutorConfig{}))},
+	} {
+		if err := checkTableKeys(k, table.path, table.known); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkTableKeys rejects a key in the table at path that is not one of known. A missing
+// table is fine; a value set where the table belongs is not.
+func checkTableKeys(k *koanf.Koanf, path string, known map[string]bool) error {
+	if !k.Exists(path) {
+		return nil
+	}
+	table, ok := k.Get(path).(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("%s must be a table", path)
+	}
+	keys := make([]string, 0, len(table))
+	for key := range table {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if !known[key] {
+			return fmt.Errorf("%s: unknown key %q", path, key)
+		}
+	}
+	return nil
+}
+
+// koanfKeys returns the koanf key names of a struct type's fields.
+func koanfKeys(t reflect.Type) map[string]bool {
+	keys := make(map[string]bool, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		if tag := t.Field(i).Tag.Get("koanf"); tag != "" {
+			keys[tag] = true
+		}
+	}
+	return keys
+}
+
+// defaultProbeTimeout is the probe timeout health checkers apply by default;
+// a check deadline at or above it can outlast the probe that asked for it.
+const defaultProbeTimeout = 5 * time.Second
+
+// validateHealthConfig validates the health section.
+func (c *Config) validateHealthConfig() error {
+	h := &c.PolicyEngine.Health
+
+	if h.CacheTTL <= 0 {
+		return fmt.Errorf("policy_engine.health.cache_ttl must be > 0")
+	}
+	if h.XDSConnection.Grace <= 0 {
+		return fmt.Errorf("policy_engine.health.xds_connection.grace must be > 0")
+	}
+	if h.PythonExecutor.CheckTimeout <= 0 {
+		return fmt.Errorf("policy_engine.health.python_executor.check_timeout must be > 0")
+	}
+	if h.PythonExecutor.CheckTimeout >= defaultProbeTimeout {
+		slog.Warn("policy_engine.health.python_executor.check_timeout is at or above the default 5s probe timeout; "+
+			"probes may give up before the python_executor check completes",
+			"check_timeout", h.PythonExecutor.CheckTimeout)
 	}
 	return nil
 }

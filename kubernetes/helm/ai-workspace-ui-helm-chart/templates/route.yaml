@@ -1,0 +1,65 @@
+{{- $route := .Values.openshift.routes.aiWorkspace -}}
+{{- if and .Values.openshift.enabled $route.enabled .Values.deployment.enabled }}
+{{- $tls := merge (dict) (default (dict) $route.tls) (default (dict) .Values.openshift.routes.tls) -}}
+{{- /* edge forwards plain HTTP to the "http" port; passthrough and reencrypt forward TLS to "https". */ -}}
+{{- $https := eq (include "apip.aiWorkspace.httpsEnabled" .) "true" -}}
+{{- $httpEnabled := eq (include "apip.aiWorkspace.httpEnabled" .) "true" -}}
+{{- $termination := default (ternary "passthrough" "edge" $https) $tls.termination -}}
+{{- if not (has $termination (list "passthrough" "edge" "reencrypt")) -}}
+{{- fail (printf "openshift.routes.aiWorkspace: tls.termination must be passthrough, edge or reencrypt (got %q)" $termination) -}}
+{{- end }}
+{{- if and (eq $termination "edge") (not $httpEnabled) -}}
+{{- fail "openshift.routes.aiWorkspace: edge termination forwards plain HTTP, but the AI Workspace has no plain-HTTP listener. Set config.server.https.enabled=false (or config.server.http.enabled=true), or use passthrough or reencrypt." -}}
+{{- end }}
+{{- if and (ne $termination "edge") (not $https) -}}
+{{- fail (printf "openshift.routes.aiWorkspace: %s termination needs the HTTPS listener, but config.server.https.enabled=false. Use edge termination." $termination) -}}
+{{- end }}
+{{- /* A reencrypt Route must trust the backend certificate. Without destinationCACertificate the router
+       trusts only the OpenShift service CA, which can sign only a certificate supplied as a Secret. */}}
+{{- $provider := toString (default "" (dig "certificateProvider" "" (default (dict) .Values.tls))) -}}
+{{- if and (eq $termination "reencrypt") (not $tls.destinationCACertificate) (ne $provider "secret") -}}
+{{- fail (printf "openshift.routes.aiWorkspace: reencrypt termination needs tls.destinationCACertificate, because the AI Workspace certificate (tls.certificateProvider=%s) is not signed by the OpenShift service CA. Set openshift.routes.tls.destinationCACertificate to the CA that issued it (with cert-manager, the ca.crt key of the %s-tls Secret), or use passthrough termination" $provider (include "apip.aiWorkspace.fullname" .)) -}}
+{{- end }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "apip.aiWorkspace.fullname" . }}
+  labels:
+    {{- include "apip.componentLabels" (list . "ai-workspace" $route.labels) | nindent 4 }}
+  {{- with (include "apip.annotations" (list . $route.annotations)) }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $route.hostname }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: {{ include "apip.aiWorkspace.fullname" . }}
+    weight: 100
+  port:
+    targetPort: {{ ternary "http" "https" (eq $termination "edge") }}
+  tls:
+    termination: {{ $termination }}
+    {{- with $tls.insecureEdgeTerminationPolicy }}
+    insecureEdgeTerminationPolicy: {{ . }}
+    {{- end }}
+    {{- if ne $termination "passthrough" }}
+    {{- with $tls.certificate }}
+    certificate: {{ . | toJson }}
+    {{- end }}
+    {{- with $tls.key }}
+    key: {{ . | toJson }}
+    {{- end }}
+    {{- with $tls.caCertificate }}
+    caCertificate: {{ . | toJson }}
+    {{- end }}
+    {{- end }}
+    {{- if eq $termination "reencrypt" }}
+    {{- with $tls.destinationCACertificate }}
+    destinationCACertificate: {{ . | toJson }}
+    {{- end }}
+    {{- end }}
+  wildcardPolicy: None
+{{- end }}

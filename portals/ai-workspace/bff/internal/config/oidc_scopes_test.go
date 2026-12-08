@@ -106,6 +106,7 @@ var excludedScopeResources = []string{
 	"ap:rest_api:",
 	"ap:subscription:",
 	"ap:subscription_plan:",
+	"ap:meter:",
 	"ap:websub_api:",
 	"ap:webbroker_api:",
 	// Publishing a REST API to a portal, unlike the type-agnostic draft/publication
@@ -113,6 +114,16 @@ var excludedScopeResources = []string{
 	// MCP proxy — that gets its own scopes (see ap:api_portal:mcp_proxy: above) once it
 	// ships. Consistent with ap:rest_api: itself being excluded.
 	"ap:api_portal:rest_api:",
+	// GraphQL API publishing is the same per-type flow as REST's, surfaced only in
+	// the API control plane console — the AI Workspace has no GraphQL publish page.
+	"ap:api_portal:graphql_api:",
+	"ap:docs:",
+	"ap:thumbnail:",
+	"ap:service_account:",
+	// Webhook secret management (rotation, hashing) is an org-level admin capability
+	// surfaced in the API control plane console, not a workspace feature — the AI
+	// Workspace never registers or delivers webhooks itself.
+	"ap:webhook_secret:",
 }
 
 func isExcludedScope(scope string) bool {

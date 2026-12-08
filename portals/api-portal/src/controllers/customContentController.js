@@ -18,17 +18,18 @@
  
 const { renderTemplate, renderTemplateFromAPI, loadMarkdown, filePrefix, pageErrorStatus } = require('../utils/util');
 const { config } = require('../config/configLoader');
-const markdown = require('marked');
+const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const fs = require('fs');
 const path = require('path');
 const orgDao = require('../dao/organizationDao');
 const constants = require('../utils/constants');
+const { redactUrl } = require('../utils/logRedaction');
 const logger = require('../config/logger');
 
 
 const loadCustomContent = async (req, res, next) => {
 
-    let html = "";
+    let html;
     const { orgName, viewName } = req.params;
     let filePath = req.originalUrl.split("/" + orgName + constants.ROUTE.VIEWS_PATH + viewName + "/")[1];
     
@@ -39,7 +40,7 @@ const loadCustomContent = async (req, res, next) => {
             orgName,
             viewName,
             filePath,
-            originalUrl: req.originalUrl
+            originalUrl: redactUrl(req.originalUrl)
         });
         res.status(404).send('Not found');
         return;
@@ -95,7 +96,7 @@ const loadCustomContent = async (req, res, next) => {
             if (markDownFiles.length > 0) {
                 markDownFiles.forEach((item) => {
                     const tempKey = item.file_name.split('.md')[0];
-                    content[tempKey] = markdown.parse(item.file_content.toString(constants.CHARSET_UTF8));
+                    content[tempKey] = renderPublisherMarkdown(item.file_content.toString(constants.CHARSET_UTF8));
                 });
             }
             content[constants.BASE_URL_NAME] = constants.ROUTE.BASE_PATH + '/' + orgName + constants.ROUTE.VIEWS_PATH + viewName;

@@ -18,7 +18,9 @@
 package pdk
 
 import (
+	"context"
 	"log/slog"
+	"net/http"
 
 	"github.com/wso2/api-platform/platform-api/api"
 	"github.com/wso2/api-platform/platform-api/config"
@@ -36,13 +38,16 @@ import (
 // adapter code. The assignment itself is the compile-time contract check: if a
 // signature drifts, the server stops building.
 type Deps struct {
-	Gateways      Gateways
-	Projects      Projects
-	APIPortals    APIPortals
-	Deployments   Deployments
-	Organizations Organizations
+	Gateways       Gateways
+	Projects       Projects
+	APIs           APIs
+	APIPortals     APIPortals
+	WebhookSecrets WebhookSecrets
+	Deployments    Deployments
+	Organizations  Organizations
+	Identity       Identity
 	// add more capability groups as external plugins need them
-	// (APIs, Subscriptions, Applications, LLM, MCP, …)
+	// (Subscriptions, Applications, LLM, MCP, …)
 
 	Config *config.Server
 	Logger *slog.Logger
@@ -65,12 +70,23 @@ type Gateways interface {
 
 	// DeleteGateway removes a gateway within an organization (Delete).
 	DeleteGateway(gatewayID, orgID, deletedBy string) error
+
+	// RotateToken issues a new registration token for a gateway, returning the
+	// plain token once; only its hash is stored. A gateway holds at most two
+	// active tokens.
+	RotateToken(gatewayID, orgID, createdBy string) (*api.TokenRotationResponse, error)
+
+	// ListTokens returns a page of a gateway's active tokens (no token values).
+	ListTokens(gatewayID, orgID string, limit, offset int) (*api.GatewayTokenListResponse, error)
+
+	// RevokeToken revokes one of a gateway's tokens.
+	RevokeToken(gatewayID, tokenID, orgID, revokedBy string) error
 }
 
 // Projects exposes create/read/delete access to the platform's projects, scoped
-// by organization. Every method mirrors an existing ProjectService method verbatim
-// and takes the organization id explicitly — handlers MUST pass the org resolved
-// from the request context, never one from request input (GO-AUTH-005).
+// by organization. Every method is a ProjectService method, or a thin wrapper over
+// one, and takes the organization id explicitly — handlers MUST pass the org
+// resolved from the request context, never one from request input (GO-AUTH-005).
 type Projects interface {
 	// CreateProject creates a project in an organization (Create).
 	CreateProject(req *api.CreateProjectRequest, organizationID, actor string) (*api.Project, error)
@@ -81,16 +97,109 @@ type Projects interface {
 
 	// DeleteProject removes a project within an organization (Delete).
 	DeleteProject(handle, orgID, actor string) error
+
+	// ListProjects returns one page of an organization's projects, newest first, with the total (Read).
+	ListProjects(organizationID string, limit, offset int) ([]api.Project, int, error)
+
+	// CheckProjectDeletion reports whether DeleteProject would delete the project (Read):
+	// nil when it would, otherwise the refusal it would return. An unknown project is
+	// ProjectNotFound.
+	CheckProjectDeletion(handle, orgID string) error
+}
+
+// APIs exposes read-only lookups over the platform's REST APIs, scoped by
+// organization. Every method mirrors an existing APIService method verbatim and
+// takes the organization id explicitly — callers MUST pass the org resolved from
+// the request context, never one from request input (GO-AUTH-005). The parameter
+// order differs per method, inherited from those services; normalizing it would
+// cost the no-adapter assignment.
+type APIs interface {
+	// GetAPIVersions returns every REST API sharing displayName in an organization
+	// (Read). Org-wide, since (displayName, version) uniqueness is, so versions of
+	// one API may sit in different projects.
+	GetAPIVersions(orgUUID, displayName string) (*api.RESTAPIVersionListResponse, error)
+
+	// GetAPIByHandle returns a single REST API by its handle within an
+	// organization (Read).
+	GetAPIByHandle(handle, orgId string) (*api.RESTAPI, error)
+
+	// GetArtifactUUID resolves the internal artifact UUID for a REST API handle
+	// (Read). Every REST API route addresses an API by handle, so this is the only
+	// way a plugin reaches its UUID.
+	GetArtifactUUID(handle, orgUUID string) (string, error)
+}
+
+// Identity resolves the user behind a request in the form the platform keeps
+// in created_by / updated_by columns, so records a plugin writes name the same
+// user the platform's own handlers would.
+type Identity interface {
+	// InternalUserID returns the internal user id for the request's
+	// authenticated user.
+	InternalUserID(r *http.Request) (string, error)
+	// InternalUserIDFor returns the internal user id for a user known by their
+	// IdP id rather than by the request's token, storing the display name when
+	// one is given. An empty IdP id returns an empty id.
+	InternalUserIDFor(idpID, displayName string) (string, error)
+	// DisplayIdentity returns what the platform's own responses show for an
+	// internal user id read back from a created_by / updated_by column — the
+	// user's display name, else their IdP id — so a plugin returning platform
+	// records reports the same user. An empty id is returned as is.
+	DisplayIdentity(internalUserID string) (string, error)
 }
 
 // APIPortals exposes CRUD on API Portal records, scoped by organization.
 // orgID is always the request-context org (GO-AUTH-005), never caller input.
+//
+// The status-lifecycle methods (CreateAPIPortalWithStatus, GetAPIPortalStatus,
+// ListAPIPortalStatuses, UpdateAPIPortalStatus, ListAPIPortalsByStatus) are
+// consumed by cloud-plugin callers that own the pending -> active/failed
+// provisioning workflow; OSS-native REST handlers do not use them and always
+// route through the plain CreateAPIPortal path, which writes status=active.
 type APIPortals interface {
 	CreateAPIPortal(req *api.CreateApiPortalRequest, orgID, createdBy string) (*api.ApiPortalResponse, error)
+	CreateAPIPortalWithStatus(req *api.CreateApiPortalRequest, orgID, createdBy, status string) (*api.ApiPortalResponse, error)
+	// CreateAPIPortalWithStatusAndID is CreateAPIPortalWithStatus with the row's
+	// UUID chosen by the caller, for a caller that gives the portal it provisions
+	// the same id before the row exists. id must be a UUID.
+	CreateAPIPortalWithStatusAndID(req *api.CreateApiPortalRequest, orgID, createdBy, status, id string) (*api.ApiPortalResponse, error)
 	GetAPIPortal(handle, orgID string) (*api.ApiPortalResponse, error)
+	GetAPIPortalStatus(handle, orgID string) (string, error)
 	ListAPIPortals(orgID string, limit, offset int, sortBy, sortOrder, search string) (*api.ApiPortalListResponse, error)
+	ListAPIPortalLoginEnvironments(orgID string) (map[string]string, error)
+	ListAPIPortalStatuses(orgID string) (map[string]string, error)
+	ListAPIPortalsByStatus(status string) ([]api.APIPortalIdentity, error)
 	UpdateAPIPortal(handle string, req *api.UpdateApiPortalRequest, orgID, updatedBy string) (*api.ApiPortalResponse, error)
+	// UpdateAPIPortalStatus moves a pending portal to active or failed. An empty
+	// updatedBy keeps the row's updated_by, for transitions no user made.
+	UpdateAPIPortalStatus(handle, orgID, updatedBy, status string) error
+	// ReopenAPIPortal moves an active or failed portal back to pending for a
+	// change that runs in the background; api.ErrAPIPortalPending when one is
+	// already in progress.
+	ReopenAPIPortal(handle, orgID, updatedBy string) error
 	DeleteAPIPortal(handle, orgID, actor string) error
+	// AuthHeaderForPortal returns the "SharedKey <raw>" Authorization header for
+	// calling the portal's admin API. The shared key is stored encrypted and only
+	// core can decrypt it, so plugins that call the portal after Create (once its
+	// pod is up) get the header here instead of keeping the plaintext key.
+	AuthHeaderForPortal(ctx context.Context, handle, orgID string) (string, error)
+}
+
+// WebhookSecrets exposes the managed webhook secret of an API Portal, scoped by
+// organization. It runs the same service as the /webhook-secrets REST endpoints,
+// so versions, the retention limit and receiver verification behave identically.
+type WebhookSecrets interface {
+	// IssuePortalSecret issues a new version of the portal's webhook secret and
+	// returns its plaintext, creating the secret on first use. At the version
+	// limit it fails with a conflict (WEBHOOK_SECRET_VERSION_LIMIT) and deletes
+	// nothing: whether the oldest version is still needed is not known here, so
+	// an operator frees a slot through the /webhook-secrets endpoints. A frozen
+	// (read-only) organization is refused. The plaintext is not retrievable
+	// afterwards.
+	IssuePortalSecret(ctx context.Context, orgID, portalHandle string) (string, error)
+	// DeletePortalSecret removes the portal's webhook secret and all its versions.
+	// A secret that does not exist is not an error; a frozen (read-only)
+	// organization is refused.
+	DeletePortalSecret(ctx context.Context, orgID, portalHandle string) error
 }
 
 // Organizations exposes read-only lookups over the platform's organizations.
@@ -123,12 +232,14 @@ const (
 	KindMCPProxy    = "Mcp"
 	KindLLMProxy    = "LlmProxy"
 	KindLLMProvider = "LlmProvider"
+	KindGraphQLAPI  = "GraphQLApi"
+	KindAgentProxy  = "AgentProxy"
 )
 
 type Deployments interface {
 	// Every operation names the artifact KIND alongside the handle — the same kinds
 	// the platform's own paths are split by ("RestApi", "Mcp", "LlmProxy",
-	// "LlmProvider"). Handles are unique only WITHIN a kind, so a handle alone could
+	// "LlmProvider", "GraphQLApi", "AgentProxy"). Handles are unique only WITHIN a kind, so a handle alone could
 	// reach an artifact the caller did not name; the kind settles it, and the
 	// platform checks that the artifact it resolves really is of that kind.
 
@@ -179,4 +290,10 @@ type Deployments interface {
 	// its gateway, serving the artifact it already holds rather than rendering or
 	// building anything new (Update). The deployment must not already be DEPLOYED.
 	RestoreDeploymentByHandle(handle, kind, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error)
+
+	// GetArtifactProjectByHandle returns the handle of the project the artifact belongs
+	// to, or an empty handle when it belongs to none: an LLM provider never does, and an
+	// MCP proxy may not. A plugin that scopes deployments by project checks it before
+	// acting, so an artifact is never deployed through another project's pipeline.
+	GetArtifactProjectByHandle(handle, kind, orgID string) (string, error)
 }

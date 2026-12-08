@@ -82,6 +82,12 @@
 
         document.getElementById('apiManagePlanName').textContent = policyName;
         updateManageStatus(sub.status);
+        // A paid subscription is stopped by unsubscribing, not suspended.
+        var card = document.querySelector('#subscriptionPlans .aov-plan-card[data-policy-name="' + policyName + '"]');
+        sub.paid = !!(card && card.hasAttribute('data-paid'));
+        document.getElementById('apiManageSuspendBtn').hidden = sub.paid;
+        showEndDate(null);
+        if (sub.paid) loadBilling(sub);
         var meta = (window.__tokenMeta || {})[sub.subscriptionId];
         document.getElementById('apiManageTokenVal').textContent = meta && meta.maskedToken ? meta.maskedToken : '•'.repeat(28);
         var revealIcon = document.getElementById('apiManageRevealIcon');
@@ -94,6 +100,38 @@
         document.getElementById('apiManageModal').style.display = 'none';
         _sub = null;
         _revealed = false;
+      }
+
+      /* ── Paid subscription billing ── */
+      function formatBillingDate(iso) {
+        return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      }
+
+      // A subscription already set to end shows when; it cannot be unsubscribed again, but it can be
+      // ended immediately.
+      function showEndDate(endsAt) {
+        var ends = document.getElementById('apiManageEnds');
+        ends.textContent = endsAt ? 'Your subscription has been cancelled. You will retain access until ' + formatBillingDate(endsAt) + '.' : '';
+        ends.hidden = !endsAt;
+        document.getElementById('apiManageUnsubBtn').hidden = Boolean(endsAt);
+        document.getElementById('apiManageEndNowBtn').hidden = !endsAt;
+      }
+
+      // What unsubscribing does depends on how the plan is charged.
+      async function loadBilling(sub) {
+        try {
+          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(sub.subscriptionId) + '/billing'), {
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
+          });
+          if (!resp.ok) return;
+          var billing = await resp.json();
+          sub.byUsage = billing.byUsage;
+          sub.periodEnd = billing.currentPeriod && billing.currentPeriod.end;
+          sub.endsAt = billing.endsAt;
+          if (_sub === sub) showEndDate(billing.endsAt);
+        } catch (_) {
+          // The unsubscribe dialog shows its general text.
+        }
       }
 
       function updateManageStatus(status) {
@@ -238,8 +276,27 @@
       var _unsubAction = 'unsub';
       var _switchArgs = null;
 
-      function showUnsubDialog(titleHtml, desc, confirmLabel) {
-        document.getElementById('apiUnsubTitle').innerHTML = titleHtml;
+      // Plan names are publisher input. The title is built from text nodes, so a
+      // name is never parsed as HTML in the portal's origin. A title is either
+      // plain text or { before, name, after, tag?, id? }, the name in its own
+      // element (a <span> unless tag says otherwise) between two text runs.
+      function setUnsubTitle(title) {
+        var el = document.getElementById('apiUnsubTitle');
+        el.textContent = '';
+        if (typeof title === 'string') {
+          el.textContent = title;
+          return;
+        }
+        var name = document.createElement(title.tag || 'span');
+        if (title.id) name.id = title.id;
+        name.textContent = title.name == null ? '' : String(title.name);
+        el.appendChild(document.createTextNode(title.before || ''));
+        el.appendChild(name);
+        el.appendChild(document.createTextNode(title.after || ''));
+      }
+
+      function showUnsubDialog(title, desc, confirmLabel) {
+        setUnsubTitle(title);
         document.getElementById('apiUnsubDesc').textContent = desc;
         document.getElementById('apiUnsubConfirmBtn').textContent = confirmLabel;
         document.getElementById('apiUnsubDialog').style.display = 'flex';
@@ -249,10 +306,31 @@
         if (!_sub) return;
         _unsubAction = 'unsub';
         _switchArgs = null;
+        var desc;
+        if (_sub.paid && _sub.byUsage === false) {
+          desc = 'Your subscription will remain active until '
+            + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
+        } else {
+          desc = 'Your applications will lose access to this API and any tokens will stop working. '
+            + (_sub.paid ? 'Usage up to now is billed on a final invoice. ' : '')
+            + 'You can re-subscribe at any time.';
+        }
         showUnsubDialog(
-          'Unsubscribe from <span id="apiUnsubPlanName">' + _sub.subscriptionPlanName + '</span> plan?',
-          'Your applications will lose access to this API and any tokens will stop working. You can re-subscribe at any time.',
+          { before: 'Unsubscribe from ', name: _sub.subscriptionPlanName, after: ' plan?', id: 'apiUnsubPlanName' },
+          desc,
           'Unsubscribe'
+        );
+      }
+
+      function askEndNow() {
+        if (!_sub || !_sub.endsAt) return;
+        _unsubAction = 'immediate';
+        _switchArgs = null;
+        showUnsubDialog(
+          'End your subscription now?',
+          'Your subscription ends immediately instead of on ' + formatBillingDate(_sub.endsAt)
+            + ', and your applications lose access to this API. The rest of the paid period is not refunded.',
+          'End now'
         );
       }
 
@@ -294,15 +372,23 @@
           return;
         }
         if (!_sub) return;
+        var immediate = _unsubAction === 'immediate';
         var orgId = window.__subscriptionOrgId;
         try {
-          resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)), {
+          resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)
+            + (immediate ? '?immediate=true' : '')), {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
           });
           if (resp.ok) {
+            // A flat rate plan runs to the end of its paid period: it stays subscribed until then.
+            var ending = await resp.json().catch(function () { return {}; });
             closeUnsub();
             closeManage();
+            if (ending.endsAt) {
+              await showAlert(ending.message, 'success');
+              return;
+            }
             window.location.reload();
           } else {
             var data = await resp.json().catch(function () { return {}; });
@@ -349,7 +435,7 @@
             };
             var label = displayName || planName;
             showUnsubDialog(
-              'Switch to <strong>' + label + '</strong> plan?',
+              { before: 'Switch to ', name: label, after: ' plan?', tag: 'strong' },
               'Switching from ' + (currentPlan || 'your current plan') + ' to ' + label + '. Your subscription token will remain the same.',
               'Switch plan'
             );
@@ -377,12 +463,8 @@
           return _origShowAlert ? _origShowAlert(message, type) : Promise.resolve();
         };
 
-        /* Relabel subscribe buttons to "Switch plan" when a subscription already exists */
-        if ((window.existingSubscriptions || []).length > 0) {
-          document.querySelectorAll('#subscriptionPlans .subscribe-btn').forEach(function (btn) {
-            btn.childNodes.forEach(function (n) { if (n.nodeType === 3) n.textContent = 'Switch plan'; });
-          });
-        }
+        /* With a subscription, offer only the plan changes the server allows (subscription.js) */
+        if (window.applyPlanSwitchRules) window.applyPlanSwitchRules();
 
         /* Mark initially suspended cards */
         (window.existingSubscriptions || []).forEach(function (sub) {
@@ -406,6 +488,7 @@
           if (regenBtn) regenBtn.addEventListener('click', askRegenerate);
           document.getElementById('apiManageSuspendBtn').addEventListener('click', toggleSuspend);
           document.getElementById('apiManageUnsubBtn').addEventListener('click', askUnsub);
+          document.getElementById('apiManageEndNowBtn').addEventListener('click', askEndNow);
           manageModal.addEventListener('click', function (e) { if (e.target === manageModal) closeManage(); });
         }
 

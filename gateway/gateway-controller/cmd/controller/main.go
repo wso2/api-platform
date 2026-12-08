@@ -9,14 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/adminserver"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -30,7 +28,9 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/handlers"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/certmetrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/immutable"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/logger"
@@ -40,6 +40,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
@@ -154,8 +155,39 @@ func main() {
 		slog.Bool("skip_invalid_deployments_on_startup", cfg.Controller.Server.SkipInvalidDeploymentsOnStartup),
 	)
 
+	// Install the {{ env }} access policy for artifact specs before anything
+	// renders an artifact (startup bootstrap, REST handlers, control-plane events).
+	if err := cfg.InstallArtifactEnvAccessPolicy(log); err != nil {
+		log.Error("Invalid artifact env access configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	// The health checker answers the admin health endpoints.
+	healthChecker, err := newHealthChecker(cfg, log)
+	if err != nil {
+		log.Error("Failed to set up health checks", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	// Shutdown signals are caught from here on, so one arriving while startup waits for
+	// the database stops the controller cleanly.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
 	if !cfg.Controller.Auth.Basic.Enabled && !cfg.Controller.Auth.IDP.Enabled {
 		log.Warn("No authentication configured: both basic auth and IDP are disabled. Gateway Controller API will allow all requests without authentication")
+	}
+	// Authentication depends only on configuration, so it is built up front: the admin
+	// server needs it before anything that depends on the database starts.
+	authConfig, authMiddleWare, err := newAuthentication(cfg, log)
+	if err != nil {
+		log.Error("Failed to set up authentication", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	if cfg.Router.DownstreamTLS.ClientCertificateHeader.TrustAny {
+		log.Warn("client certificate header is trusted from any connection (trust_any = true); " +
+			"every request may impersonate any client on a network that is not fully trusted")
 	}
 
 	// In immutable mode, delete any stale SQLite files before opening the DB to
@@ -169,9 +201,16 @@ func main() {
 		}
 	}
 
-	// Initialize storage based on type
+	// Initialize storage based on type. A network database is not connected to here;
+	// startup waits for it below, while health is already served.
+	// One window records the outcome of every database operation of the controller, on
+	// the main pool and on the EventHub pool, so the database health check judges the
+	// database from all of its traffic.
+	dbWindow := observe.NewWindow(cfg.Controller.Health.Database.FailureWindow, nil)
+	backendCfg := toBackendConfig(cfg)
+	backendCfg.Window = dbWindow
 	var db storage.Storage
-	db, err = storage.NewStorage(toBackendConfig(cfg), log)
+	db, err = storage.Open(backendCfg, log)
 	if err != nil {
 		if strings.EqualFold(cfg.Controller.Storage.Type, "sqlite") && errors.Is(err, storage.ErrDatabaseLocked) {
 			log.Error("Database is locked by another process",
@@ -185,12 +224,19 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+	startup := &startupGate{}
+	controllerAdminServer, exitCode, ok := serveHealthWhileWaiting(cfg, log, healthChecker, db, dbWindow, startup,
+		authMiddleWare, quit)
+	if !ok {
+		os.Exit(exitCode)
+	}
 
 	// Initialize EventHub for multi-replica sync (requires persistent storage)
 	var eventHubInstance eventhub.EventHub
 	var eventHubStorage storage.Storage
 	// Create separate storage connection for EventHub (avoids SQLite lock contention)
 	ehBackendCfg := toBackendConfig(cfg)
+	ehBackendCfg.Window = dbWindow
 	// Apply the EventHub-specific pool sizing to whichever SQL backend is in use
 	// (a separate, smaller pool for the poller). Keep this in sync for every
 	// connection-pooled backend so the override isn't silently dropped.
@@ -342,6 +388,14 @@ func main() {
 	// Built early so the startup rehydration below can use it too.
 	policyVersionResolver := utils.NewLoadedPolicyVersionResolver(policyDefinitions)
 
+	// Install network access control for artifact URLs before anything renders an
+	// artifact: every render (startup load, REST handlers, control-plane events, replica
+	// sync) then refuses an upstream or policy URL it does not permit.
+	if err := installArtifactAccessControl(cfg, policyDefinitions, log); err != nil {
+		log.Error("Invalid network access control configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 	// MCP proxies and LLM artifacts are stored in source form and need to be
 	// rehydrated into their derived RestAPI representations before startup
 	// snapshot and policy work.
@@ -358,29 +412,54 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize xDS snapshot manager with router config
-	snapshotManager := xds.NewSnapshotManager(configStore, log, &cfg.Router, db, cfg)
-
-	// Initialize SDS secret manager if custom certificates are configured
-	var sdsSecretManager *xds.SDSSecretManager
-	translator := snapshotManager.GetTranslator()
-	if translator != nil && translator.GetCertStore() != nil {
-		// Use the same cache and node ID as the main xDS to ensure Envoy can fetch secrets
-		sdsSecretManager = xds.NewSDSSecretManager(
-			translator.GetCertStore(),
-			snapshotManager.GetCache(),
-			"router-node", // Same node ID as main xDS
-			log,
-		)
-		// Update SDS secrets with current certificates
-		if err := sdsSecretManager.UpdateSecrets(); err != nil {
-			log.Warn("Failed to initialize SDS secrets", slog.Any("error", err))
-		} else {
-			log.Info("SDS secret manager initialized successfully")
-			// Set the SDS secret manager in snapshot manager so secrets are included in snapshots
-			snapshotManager.SetSDSSecretManager(sdsSecretManager)
-		}
+	// A stored mtls-auth API that can never authenticate a caller is a
+	// startup failure.
+	if err := config.ValidateMTLSStartupInvariant(configStore.GetAll(), cfg.Router.HTTPSEnabled,
+		cfg.Router.DownstreamTLS.ClientCertificateHeader.TrustAny); err != nil {
+		log.Error("Refusing to start", slog.Any("error", err))
+		os.Exit(1)
 	}
+
+	// Initialize xDS snapshot manager with router config. A certificate store
+	// that fails to load is a startup failure.
+	snapshotManager, err := xds.NewSnapshotManager(configStore, log, &cfg.Router, db, cfg)
+	if err != nil {
+		log.Error("Refusing to start: certificate store failed to initialize", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	// Publish the client authority pool so the mtls-auth policy holds it
+	// before any API is served.
+	clientAuthorities := utils.NewClientAuthorityPublisher(db, lazyResourceXDSManager)
+	if err := clientAuthorities.Publish(""); err != nil {
+		log.Error("Refusing to start: client certificate authorities could not be published", slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	// The SDS secret manager serves the listener certificate, gateway
+	// identities and the upstream trust bundle from the certificate store.
+	// Without an encryption provider, gateway identity secrets fail to build
+	// rather than serve an undecrypted key.
+	translator := snapshotManager.GetTranslator()
+	certStore := translator.GetCertStore()
+	certStore.SetEncryptionManager(encryptionProviderManager)
+	// Same cache and node ID as the main xDS, so Envoy fetches secrets on the
+	// same stream.
+	sdsSecretManager := xds.NewSDSSecretManager(
+		certStore,
+		snapshotManager.GetCache(),
+		"router-node",
+		log,
+		cfg.Router.DownstreamTLS.CertPath,
+		cfg.Router.DownstreamTLS.KeyPath,
+		cfg.Router.HTTPSEnabled,
+	)
+	if err := sdsSecretManager.UpdateSecrets(); err != nil {
+		log.Error("Refusing to start: SDS secrets could not be initialized", slog.Any("error", err))
+		os.Exit(1)
+	}
+	log.Info("SDS secret manager initialized successfully")
+	snapshotManager.SetSDSSecretManager(sdsSecretManager)
 
 	// Build transformer registry for StoredConfig → RuntimeDeployConfig conversion
 	// (policyVersionResolver is hoisted above for the startup rehydration path).
@@ -393,7 +472,8 @@ func main() {
 	restTransformer := transform.NewRestAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	llmTransformer := transform.NewLLMTransformer(configStore, db, &cfg.Router, cfg, policyDefinitions, policyVersionResolver)
 	agentTransformer := transform.NewAgentTransformer(&cfg.Router, cfg, policyDefinitions)
-	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer)
+	graphqlTransformer := transform.NewGraphQLAPITransformer(&cfg.Router, cfg, policyDefinitions)
+	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -414,11 +494,49 @@ func main() {
 	// registry learns to transform cannot be silently left off this map — WebSubApi's exclusion
 	// (it keeps the async-specific legacy translation path) is declared alongside the registry's
 	// own kind list instead.
-	envoyTransformers := make(map[string]models.ConfigTransformer)
-	for _, kind := range transform.EnvoyTranslatorKinds() {
-		envoyTransformers[kind] = transformerRegistry
+	// The gateway JWKS route (/.well-known/jwks) is gateway-owned: present
+	// on every virtual host whatever is deployed, its chain carried to the policy
+	// engine beside the deployed ones. Both halves are decided here, once, so
+	// Envoy never routes to a chain the policy engine was not given.
+	//
+	// [signing] jwks_endpoint_enabled = false turns it off and frees the path, for
+	// a gateway where a deployed API already serves it.
+	var gatewayJWKSConfig *models.RuntimeDeployConfig
+	gatewayJWKSEnabled := false
+	if !cfg.Signing.JWKSEndpointEnabled {
+		log.Info("Gateway JWKS endpoint disabled by configuration ([signing] jwks_endpoint_enabled = false)")
+	} else if gatewayJWKSConfig, gatewayJWKSEnabled = transform.GatewayJWKSRuntimeConfig(cfg, policyDefinitions); gatewayJWKSEnabled {
+		log.Info("Gateway JWKS route enabled", slog.String("path", constants.GatewayJWKSPath))
+	} else {
+		log.Info("Gateway JWKS system policy not in this build; JWKS route disabled")
 	}
-	translator.SetTransformers(envoyTransformers)
+	// The path is reserved only while the gateway actually serves it.
+	config.SetGatewayJWKSPathReserved(gatewayJWKSEnabled)
+
+	if translator != nil {
+		translator.SetGatewayJWKSRoute(gatewayJWKSEnabled)
+		envoyTransformers := make(map[string]models.ConfigTransformer)
+		for _, kind := range transform.EnvoyTranslatorKinds() {
+			envoyTransformers[kind] = transformerRegistry
+		}
+		translator.SetTransformers(envoyTransformers)
+	}
+
+	// Load runtime configs from existing API configurations on startup, before the
+	// initial router snapshot. Loading renders each stored artifact, and an artifact the
+	// gateway configuration now refuses (an environment variable outside
+	// policy_engine.env_access, or a URL network access control does not permit) is
+	// undeployed here, so the first snapshot the router receives never routes it.
+	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
+	// the initial snapshots below cover all of them.
+	runtimeStore := storage.NewRuntimeConfigStore()
+	log.Info("Loading runtime configs from existing API configurations")
+	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretsService, transformerRegistry,
+		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
+		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), log); err != nil {
+		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
+		os.Exit(1)
+	}
 
 	// Generate initial xDS snapshot
 	log.Info("Generating initial xDS snapshot")
@@ -466,11 +584,13 @@ func main() {
 	// Initialize policy xDS server
 	log.Info("Initializing Policy xDS server", slog.Int("port", cfg.Controller.PolicyServer.Port))
 
-	// Initialize policy snapshot manager and runtime config store
+	// Initialize policy snapshot manager
 	policySnapshotManager := policyxds.NewSnapshotManager(log)
-	runtimeStore := storage.NewRuntimeConfigStore()
 	policySnapshotManager.SetRuntimeStore(runtimeStore)
 	policySnapshotManager.SetConfigStore(configStore)
+	if gatewayJWKSEnabled {
+		policySnapshotManager.SetGatewayRuntimeConfigs(gatewayJWKSConfig)
+	}
 
 	// Initialize subscription snapshot manager (driven by DB storage)
 	subscriptionSnapshotManager := subscriptionxds.NewSnapshotManager(db, log)
@@ -483,27 +603,6 @@ func main() {
 	// comment there for why that ordering is load-bearing rather than incidental) with the
 	// policy manager so both snapshot paths key resources identically.
 	policyManager.SetTransformers(transformerRegistry)
-
-	// Load runtime configs from existing API configurations on startup.
-	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
-	// the single UpdateSnapshot call below covers all of them.
-	log.Info("Loading runtime configs from existing API configurations")
-	loadedAPIs := configStore.GetAll()
-	loadedCount, err := loadRuntimeConfigsFromExistingAPIConfigurations(
-		loadedAPIs,
-		runtimeStore,
-		secretsService,
-		transformerRegistry,
-		log,
-		cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
-	)
-	if err != nil {
-		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
-		os.Exit(1)
-	}
-	log.Info("Loaded runtime configs from API configurations",
-		slog.Int("total_apis", len(loadedAPIs)),
-		slog.Int("configs_loaded", loadedCount))
 
 	// Generate initial policy snapshot
 	log.Info("Generating initial policy xDS snapshot")
@@ -554,8 +653,19 @@ func main() {
 
 	// Create validator with policy validation support
 	validator := config.NewAPIValidator()
-	policyValidator := config.NewPolicyValidator(policyDefinitions)
+	mtlsAuthValidator := config.NewMtlsAuthValidator(db, cfg.Router.HTTPSEnabled,
+		cfg.Router.DownstreamTLS.ClientCertificateHeader.TrustAny, config.MtlsAuthParameterSchema(policyDefinitions)).
+		WithVHosts(cfg.Router.VHosts).
+		WithDedicatedHostnameRequired(cfg.Router.DownstreamTLS.MtlsRequiresDedicatedHostname).
+		WithAllConnectionsAsked(cfg.Router.DownstreamTLS.AsksAllConnections())
+	policyValidator := config.NewPolicyValidator(policyDefinitions, mtlsAuthValidator)
 	validator.SetPolicyValidator(policyValidator)
+	upstreamTLSValidator := config.NewUpstreamTLSValidator(db, cfg.Router.Upstream.TLS.DisableSslVerification)
+	validator.SetUpstreamTLSValidator(upstreamTLSValidator)
+	// GraphQLApi has no dedicated deployment-service constructor to pass this through
+	// (see graphql_deployment.go's KindConfigValidator registration model), so it is
+	// wired via a package-level setter instead of a constructor argument.
+	utils.SetGraphQLPolicyValidator(policyValidator)
 
 	// Build the single shared outbound *http.Client used by every control-plane /
 	// platform-API / on-prem-APIM call this process makes. Built once, here, and injected
@@ -620,31 +730,15 @@ func main() {
 	)
 	agentSvc := agent.NewAgentService(
 		configStore, db, config.NewParser(),
-		config.NewAgentValidator().WithPolicyValidator(config.NewPolicyValidator(policyDefinitions)),
+		config.NewAgentValidator().
+			WithPolicyValidator(config.NewPolicyValidator(policyDefinitions, nil)).
+			WithUpstreamTLSValidator(upstreamTLSValidator),
 		log, eventHubInstance, secretsService, cfg.Controller.Server.GatewayID,
 	)
-	// The DP->CP push is wired for Agents on the same terms as the LLM and MCP
-	// services above, and stays off until the control plane models the Agent kind
-	// — see agent.ControlPlanePushSupported.
-	agentSvc.SetControlPlanePusher(cpClient,
-		agent.ControlPlanePushSupported && cfg.Controller.ControlPlane.DeploymentSyncEnabled)
+	agentSvc.SetControlPlanePusher(cpClient, cfg.Controller.ControlPlane.DeploymentSyncEnabled)
 
 	igw := immutable.NewImmutableGW(cfg.ImmutableGateway, restAPIService, llmSvc, mcpSvc, agentSvc)
 
-	authConfig, err := generateAuthConfig(cfg)
-	if err != nil {
-		log.Error("Failed to generate auth config", slog.Any("error", err))
-		os.Exit(1)
-	}
-	if cfg.Controller.Auth.IDP.Enabled && len(cfg.Controller.Auth.IDP.Audience) == 0 {
-		log.Warn("IDP auth is enabled but no auth.idp.audience is configured - token audience ('aud') will NOT be " +
-			"validated; set auth.idp.audience to the expected audience(s) to restrict this")
-	}
-	authMiddleWare, err := authenticators.AuthMiddleware(authConfig, log)
-	if err != nil {
-		log.Error("Failed to create auth middleware", slog.Any("error", err))
-		os.Exit(1)
-	}
 	// Per-route middlewares: auth runs first, then authz (needs r.Pattern set by mux).
 	// The generated wrapper applies middlewares via `handler = mw(handler)`, so the
 	// last entry in the slice is outermost and executes first. authMiddleWare must be
@@ -664,6 +758,7 @@ func main() {
 		subscriptionSnapshotManager,
 		apiKeyXDSManager,
 		lazyResourceXDSManager,
+		clientAuthorities,
 		policyManager,
 		&cfg.Router,
 		log,
@@ -685,6 +780,7 @@ func main() {
 		snapshotManager,
 		policyManager,
 		lazyResourceXDSManager,
+		clientAuthorities,
 		log,
 		cpClient,
 		policyDefinitions,
@@ -703,6 +799,13 @@ func main() {
 		log.Error("Failed to create API server", slog.Any("error", err))
 		os.Exit(1)
 	}
+	// Without an encryption provider, gateway identity uploads are refused.
+	apiServer.SetEncryptionManager(encryptionProviderManager)
+
+	// Recompute certificate metrics and expiry warnings at startup and then
+	// every 24h.
+	certSweepCtx, certSweepCancel := context.WithCancel(context.Background())
+	go certmetrics.Sweep(certSweepCtx, db, log)
 
 	// Load immutable gateway artifacts from the filesystem (no-op when immutable mode is disabled).
 	if err := igw.LoadArtifacts(log); err != nil {
@@ -757,37 +860,14 @@ func main() {
 		outerMiddlewares = append(outerMiddlewares, middleware.MetricsMiddleware())
 	}
 	handler := gohttpkit.Chain(outerMiddlewares...)(mux)
+	// The management API's health and readiness paths are answered ahead of every
+	// middleware above, by the same handler the admin server serves.
+	handler = withManagementHealth(handler, healthChecker.Handler())
 
-	// Enable block/mutex profiling sampling when pprof is enabled. These are the
-	// only profiles that need explicit rate setup; 0 leaves them disabled. Gated so
-	// the sampling overhead is never paid unless pprof is deliberately turned on.
-	if cfg.Controller.AdminServer.Pprof.Enabled {
-		runtime.SetBlockProfileRate(cfg.Controller.AdminServer.Pprof.BlockProfileRate)
-		runtime.SetMutexProfileFraction(cfg.Controller.AdminServer.Pprof.MutexProfileFraction)
-	}
-
-	// Start controller admin server for debug endpoints if enabled.
-	var controllerAdminServer *adminserver.Server
-	if cfg.Controller.AdminServer.Enabled {
-		// Gate the admin/debug server behind the same authentication middleware as
-		// the management API, plus a deny-by-default admin-role authorization check.
-		// The health probe stays public; every other admin
-		// endpoint (config_dump, xds_sync_status, pprof) requires an authenticated
-		// caller from controller.auth.basic who also holds the "admin" role.
-		// Authentication runs first (outermost) to populate the auth context, then
-		// authorization consumes it — the same ordering the management API uses.
-		adminAuthz := authenticators.AuthorizationMiddleware(
-			commonmodels.AuthConfig{ResourceRoles: adminResourceRoles()}, log)
-		adminProtect := func(next http.Handler) http.Handler {
-			return authMiddleWare(adminAuthz(next))
-		}
-		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, apiServer, adminProtect, log)
-		go func() {
-			if err := controllerAdminServer.Start(); err != nil {
-				log.Error("Controller admin server failed", slog.Any("error", err))
-				os.Exit(1)
-			}
-		}()
+	// The admin server has been serving health since startup; its debug endpoints
+	// become available now that the controller is running.
+	if controllerAdminServer != nil {
+		controllerAdminServer.SetAPIServer(apiServer)
 	}
 
 	// Start metrics server if enabled
@@ -834,9 +914,12 @@ func main() {
 			MaxHeaderBytes:    cfg.Controller.Server.MaxHeaderBytes,
 			TLSConfig:         tlsConfig,
 		}
+		// Bound before startup is marked complete, so readiness never reports the
+		// controller ready before the REST API accepts connections.
+		ln := listenOrExit(tlsSrv.Addr, "REST API TLS server", log)
 		go func() {
 			log.Info("Starting REST API TLS server", slog.Int("port", cfg.Controller.Server.TLS.Port))
-			if err := tlsSrv.ListenAndServeTLS(cfg.Controller.Server.TLS.CertPath, cfg.Controller.Server.TLS.KeyPath); err != nil && err != http.ErrServerClosed {
+			if err := tlsSrv.ServeTLS(ln, cfg.Controller.Server.TLS.CertPath, cfg.Controller.Server.TLS.KeyPath); err != nil && err != http.ErrServerClosed {
 				log.Error("REST API TLS server error", slog.Any("error", err))
 				os.Exit(1)
 			}
@@ -852,14 +935,19 @@ func main() {
 			IdleTimeout:       cfg.Controller.Server.IdleTimeout,
 			MaxHeaderBytes:    cfg.Controller.Server.MaxHeaderBytes,
 		}
+		// Bound before startup is marked complete, so readiness never reports the
+		// controller ready before the REST API accepts connections.
+		ln := listenOrExit(srv.Addr, "REST API server", log)
 		go func() {
-			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 				log.Error("Failed to start REST API server", slog.Any("error", err))
 				os.Exit(1)
 			}
 		}()
 	}
 
+	// Every server is running, so health may now report the controller healthy.
+	startup.markStarted()
 	log.Info("Gateway Controller started successfully")
 
 	// Print banner when both router and policy engine have sent their first ACK,
@@ -881,11 +969,16 @@ func main() {
 	}()
 
 	// Wait for interrupt signal
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	// Health reports the controller down from here on, so a probe during the shutdown
+	// below no longer sees it as ready. Shutdown does not wait for load balancers to
+	// notice; a drain delay, where one is needed, belongs in the deployment (for example
+	// a preStop hook).
+	startup.markStopping()
 	log.Info("Shutting down Gateway-Controller")
+
+	certSweepCancel()
 
 	// Graceful shutdown with timeout
 	ctx, cancel = context.WithTimeout(context.Background(), cfg.Controller.Server.ShutdownTimeout)
@@ -946,6 +1039,24 @@ func main() {
 	log.Info("Gateway-Controller stopped")
 }
 
+// newAuthentication builds the authentication configuration and middleware shared by the
+// management and admin APIs. It depends only on configuration.
+func newAuthentication(cfg *config.Config, log *slog.Logger) (commonmodels.AuthConfig, func(http.Handler) http.Handler, error) {
+	authConfig, err := generateAuthConfig(cfg)
+	if err != nil {
+		return commonmodels.AuthConfig{}, nil, fmt.Errorf("failed to generate auth config: %w", err)
+	}
+	if cfg.Controller.Auth.IDP.Enabled && len(cfg.Controller.Auth.IDP.Audience) == 0 {
+		log.Warn("IDP auth is enabled but no auth.idp.audience is configured - token audience ('aud') will NOT be " +
+			"validated; set auth.idp.audience to the expected audience(s) to restrict this")
+	}
+	authMiddleware, err := authenticators.AuthMiddleware(authConfig, log)
+	if err != nil {
+		return commonmodels.AuthConfig{}, nil, fmt.Errorf("failed to create auth middleware: %w", err)
+	}
+	return authConfig, authMiddleware, nil
+}
+
 func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) {
 	// prefixed builds a resource key of the form "<METHOD> <managementAPIBasePath><path>"
 	// matching the actual routes registered via RegisterHandlersWithOptions(BaseURL=managementAPIBasePath).
@@ -966,6 +1077,7 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 
 		"GET /certificates":         {"admin", "developer"},
 		"POST /certificates":        {"admin"},
+		"PUT /certificates/{id}":    {"admin"},
 		"DELETE /certificates/{id}": {"admin"},
 		"POST /certificates/reload": {"admin"},
 
@@ -982,6 +1094,12 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"GET /agents/{id}":    {"admin", "developer"},
 		"PUT /agents/{id}":    {"admin", "developer"},
 		"DELETE /agents/{id}": {"admin", "developer"},
+
+		"POST /graphql-apis":        {"admin", "developer"},
+		"GET /graphql-apis":         {"admin", "developer"},
+		"GET /graphql-apis/{id}":    {"admin", "developer"},
+		"PUT /graphql-apis/{id}":    {"admin", "developer"},
+		"DELETE /graphql-apis/{id}": {"admin", "developer"},
 
 		"POST /llm-provider-templates":        {"admin"},
 		"GET /llm-provider-templates":         {"admin"},
@@ -1006,6 +1124,12 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"PUT /rest-apis/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
 		"POST /rest-apis/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
 		"DELETE /rest-apis/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
+
+		"POST /graphql-apis/{id}/api-keys":                         {"admin", "consumer"},
+		"GET /graphql-apis/{id}/api-keys":                          {"admin", "consumer"},
+		"PUT /graphql-apis/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
+		"POST /graphql-apis/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
+		"DELETE /graphql-apis/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
 
 		"POST /llm-providers/{id}/api-keys":                         {"admin", "consumer"},
 		"GET /llm-providers/{id}/api-keys":                          {"admin", "consumer"},

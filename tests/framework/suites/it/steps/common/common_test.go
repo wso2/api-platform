@@ -78,11 +78,98 @@ func TestGenerateAPIVersionAndStore(t *testing.T) {
 	require.Regexp(t, `^v1\.0\.[1-9][0-9]{0,5}$`, value)
 }
 
+func TestGenerateUUIDAndStore(t *testing.T) {
+	ctx := commonContext()
+	require.NoError(t, GenerateUUIDAndStore(ctx, "first"))
+	require.NoError(t, GenerateUUIDAndStore(ctx, "second"))
+	first, err := StoredValue(ctx, "first")
+	require.NoError(t, err)
+	second, err := StoredValue(ctx, "second")
+	require.NoError(t, err)
+	uuidV4 := `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+	require.Regexp(t, uuidV4, first)
+	require.Regexp(t, uuidV4, second)
+	require.NotEqual(t, first, second)
+
+	require.ErrorContains(t, GenerateUUIDAndStore(context.Background(), "id"), "runner context")
+	require.ErrorContains(t, GenerateUUIDAndStore(commonContext(), " "), "empty key")
+}
+
+func TestGenerateStringAndStore(t *testing.T) {
+	ctx := commonContext()
+	require.NoError(t, GenerateStringAndStore(ctx, 70000, "padding"))
+	value, err := StoredValue(ctx, "padding")
+	require.NoError(t, err)
+	require.Len(t, value, 70000)
+	require.Equal(t, strings.Repeat("a", 70000), value)
+
+	require.ErrorContains(t, GenerateStringAndStore(ctx, -1, "padding"), "0 or more")
+	require.ErrorContains(t, GenerateStringAndStore(context.Background(), 1, "padding"), "runner context")
+}
+
 func TestGenerateAndStoreRejectsInvalidContext(t *testing.T) {
 	require.ErrorContains(t, GenerateAndStore(context.Background(), "api", "name"), "runner context")
 	require.ErrorContains(t, GenerateAndStore(commonContext(), "api", " "), "empty key")
 	_, err := StoredValue(commonContext(), "missing")
 	require.ErrorContains(t, err, "no value in context")
+}
+
+// claimsTable builds a two-column table from name/value pairs.
+func claimsTable(t *testing.T, pairs ...string) *godog.Table {
+	t.Helper()
+	type cell struct {
+		Value string `json:"value"`
+	}
+	type row struct {
+		Cells []cell `json:"cells"`
+	}
+	var rows []row
+	for i := 0; i+1 < len(pairs); i += 2 {
+		rows = append(rows, row{Cells: []cell{{pairs[i]}, {pairs[i+1]}}})
+	}
+	raw, err := json.Marshal(map[string]any{"rows": rows})
+	require.NoError(t, err)
+	var table godog.Table
+	require.NoError(t, json.Unmarshal(raw, &table))
+	return &table
+}
+
+func TestClaimsFromTableDecodesListsMapsAndQuotedStrings(t *testing.T) {
+	claims, err := ClaimsFromTable(context.Background(), claimsTable(t,
+		"sub", "ivy",
+		"org_id", `["acme"]`,
+		"org_map", `{"acme": {"id": "1"}}`,
+		"padded", `"default "`,
+		"org_name", "Acme Corp",
+	))
+	require.NoError(t, err)
+	require.Equal(t, "ivy", claims["sub"])
+	require.Equal(t, []any{"acme"}, claims["org_id"])
+	require.Equal(t, map[string]any{"acme": map[string]any{"id": "1"}}, claims["org_map"])
+	require.Equal(t, "default ", claims["padded"], "a quoted value keeps the space Gherkin would trim")
+	require.Equal(t, "Acme Corp", claims["org_name"])
+}
+
+func TestClaimsFromTableRejectsMalformedTables(t *testing.T) {
+	cases := map[string]*godog.Table{
+		"nil table":    nil,
+		"missing sub":  claimsTable(t, "org_id", "acme"),
+		"empty sub":    claimsTable(t, "sub", ""),
+		"empty name":   claimsTable(t, "sub", "u", " ", "value"),
+		"duplicate":    claimsTable(t, "sub", "u", "sub", "v"),
+		"invalid JSON": claimsTable(t, "sub", "u", "roles", "[unclosed"),
+		"wrong columns": func() *godog.Table {
+			table := claimsTable(t, "sub", "u")
+			table.Rows[0].Cells = table.Rows[0].Cells[:1]
+			return table
+		}(),
+	}
+	for name, table := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := ClaimsFromTable(context.Background(), table)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestExpansionResolvesScopedValuesConcurrently(t *testing.T) {
@@ -232,6 +319,11 @@ func TestRenderCanonicalTemplateSupportsOptionalTypedFields(t *testing.T) {
 	require.Equal(t, "6s", resilience["timeout"])
 }
 
+func TestParentFirstFieldPathsAppliesParentsBeforeChildren(t *testing.T) {
+	require.Equal(t, []string{"a", "z", "a.b", "a.b.c"},
+		parentFirstFieldPaths(map[string]string{"a.b.c": "", "a.b": "", "z": "", "a": ""}))
+}
+
 func TestRenderCanonicalTemplateOmitsUnspecifiedOptionalFields(t *testing.T) {
 	table := templateTable(
 		"apiVersion", "gateway.api-platform.wso2.com/v1",
@@ -268,31 +360,131 @@ func TestCanonicalRestAPITemplateRemainsValidAfterRendering(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(definition), &document))
 }
 
+func TestAgentTemplateRendersNestedOverrides(t *testing.T) {
+	_, source, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	template, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "..", "resources", "templates", "agent.yaml"))
+	require.NoError(t, err)
+
+	table := templateTable(
+		"apiVersion", "gateway.api-platform.wso2.com/v1",
+		"name", "imported-agent",
+		"displayName", "Imported Agent",
+		"context", "/imported",
+		"upstreamUrl", "http://a2a-trip-planner:9099",
+		"transports", `[{"protocolBinding":"JSONRPC","pathPrefix":"/"}]`,
+		"metadata.annotations", `{"gateway.api-platform.wso2.com/project-id":"project"}`,
+		"spec.upstream", `{"ref":"trip-planner","hostRewrite":"manual"}`,
+		"spec.a2a.operationConfigs.policies", `[{"name":"api-key-auth","version":"v1"}]`,
+	)
+	definition, err := RenderResourceTemplate(context.Background(), "resources/templates/agent.yaml", template, table)
+	require.NoError(t, err)
+
+	var document struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name        string            `yaml:"name"`
+			Annotations map[string]string `yaml:"annotations"`
+		} `yaml:"metadata"`
+		Spec struct {
+			Version  string         `yaml:"version"`
+			Upstream map[string]any `yaml:"upstream"`
+			A2A      struct {
+				ProtocolVersion  string `yaml:"protocolVersion"`
+				OperationConfigs struct {
+					Transports []map[string]any `yaml:"transports"`
+					Policies   []map[string]any `yaml:"policies"`
+				} `yaml:"operationConfigs"`
+			} `yaml:"a2a"`
+		} `yaml:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(definition), &document))
+	require.Equal(t, "Agent", document.Kind)
+	require.Equal(t, "imported-agent", document.Metadata.Name)
+	require.Equal(t, "project", document.Metadata.Annotations["gateway.api-platform.wso2.com/project-id"])
+	require.Equal(t, "v1.0", document.Spec.Version)
+	require.Equal(t, "1.0", document.Spec.A2A.ProtocolVersion, "the protocol version stays a string")
+	require.Equal(t, map[string]any{"ref": "trip-planner", "hostRewrite": "manual"}, document.Spec.Upstream,
+		"a complete spec.upstream override replaces the templated url")
+	require.Len(t, document.Spec.A2A.OperationConfigs.Transports, 1)
+	require.Equal(t, "api-key-auth", document.Spec.A2A.OperationConfigs.Policies[0]["name"],
+		"a nested override sits beside the templated transports")
+}
+
+// TestCanonicalResourceTemplates keeps the template catalogue limited to the supported resource
+// kinds.
 func TestCanonicalResourceTemplates(t *testing.T) {
 	_, source, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 
 	root := filepath.Join(filepath.Dir(source), "..", "..", "resources", "templates")
-	want := map[string]string{
-		"llm-provider-template.yaml": "LlmProviderTemplate",
-		"llm-provider.yaml":          "LlmProvider",
-		"llm-proxy.yaml":             "LlmProxy",
-		"mcp.yaml":                   "Mcp",
-		"rest-api.yaml":              "RestApi",
+	// Platform Gateway templates and the API Portal organization manifest own the
+	// apiVersion, kind, metadata and spec resource envelope.
+	gatewayKinds := map[string]string{
+		"agent.yaml":                   "Agent",
+		"api-portal-organization.yaml": "Organization",
+		"graphql-api.yaml":             "GraphQLApi",
+		"llm-provider-template.yaml":   "LlmProviderTemplate",
+		"llm-provider.yaml":            "LlmProvider",
+		"llm-proxy.yaml":               "LlmProxy",
+		"mcp.yaml":                     "Mcp",
+		"rest-api.yaml":                "RestApi",
+		"subscription.yaml":            "Subscription",
+	}
+	// Control-plane and API Portal templates are publisher-API payloads, which carry no gateway
+	// envelope. Each names the payload block that identifies the resource.
+	controlPlaneBlocks := map[string]string{
+		"agent-proxy.yaml":              "a2a",
+		"api-portal-api.yaml":           "endPoints",
+		"llm-provider-cp.yaml":          "upstream",
+		"llm-provider-template-cp.yaml": "metadata",
+		"rest-api-cp.yaml":              "upstream",
+	}
+	// Control-plane payloads without a protocol block name the fields every request carries.
+	controlPlaneFields := map[string][]string{
+		"service-account.yaml": {"displayName", "roles"},
 	}
 
 	paths, err := filepath.Glob(filepath.Join(root, "*.yaml"))
 	require.NoError(t, err)
-	require.Len(t, paths, len(want))
+	require.Len(t, paths, len(gatewayKinds)+len(controlPlaneBlocks)+len(controlPlaneFields))
 	for _, path := range paths {
 		name := filepath.Base(path)
-		expectedKind, expected := want[name]
-		require.Truef(t, expected, "unexpected canonical template %q", name)
-
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
 		var document map[string]any
 		require.NoError(t, yaml.Unmarshal(content, &document))
+
+		if fields, isControlPlane := controlPlaneFields[name]; isControlPlane {
+			for _, envelope := range []string{"apiVersion", "kind", "metadata", "spec"} {
+				require.NotContains(t, document, envelope, "control-plane template %q must not carry a gateway envelope", name)
+			}
+			require.Len(t, document, len(fields), "template %q", name)
+			for _, field := range fields {
+				require.Contains(t, document, field, "template %q", name)
+			}
+			continue
+		}
+
+		if blockName, isControlPlane := controlPlaneBlocks[name]; isControlPlane {
+			if name == "agent-proxy.yaml" {
+				require.Equal(t, "a2a", document["protocol"], "template %q", name)
+			}
+			for _, envelope := range []string{"apiVersion", "kind", "metadata", "spec"} {
+				if envelope == blockName {
+					// The payload's own block, such as an LLM provider template's metadata.
+					continue
+				}
+				require.NotContains(t, document, envelope, "control-plane template %q must not carry a gateway envelope", name)
+			}
+			block, ok := document[blockName].(map[string]any)
+			require.True(t, ok, "template %q must define its %q block", name, blockName)
+			require.NotEmpty(t, block, "template %q", name)
+			continue
+		}
+
+		expectedKind, expected := gatewayKinds[name]
+		require.Truef(t, expected, "unexpected canonical template %q", name)
 		require.Equal(t, expectedKind, document["kind"], "template %q", name)
 		require.NotEmpty(t, document["apiVersion"], "template %q", name)
 		require.NotEmpty(t, document["metadata"], "template %q", name)
@@ -358,3 +550,158 @@ spec:
   provider:
     id: ${VALUE:provider.id}
 `
+
+func TestResourceTemplatePath(t *testing.T) {
+	root := t.TempDir()
+	path, err := ResourceTemplatePath(root, "resources/templates/custom.yaml")
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "resources/templates/custom.yaml"), path)
+
+	for _, name := range []string{"", "   ", "/tmp/agent.yaml", "..", "../agent.yaml", "resources/../../agent.yaml"} {
+		_, err := ResourceTemplatePath(root, name)
+		require.Error(t, err, "name %q", name)
+	}
+	_, err = ResourceTemplatePath("", "resources/templates/agent-proxy.yaml")
+	require.ErrorContains(t, err, "root is not configured")
+
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	require.NoError(t, os.WriteFile(outside, []byte("protocol: a2a\n"), 0o600))
+	link := filepath.Join(root, "resources", "templates", "link.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+	require.NoError(t, os.Symlink(outside, link))
+	_, err = ResourceTemplatePath(root, "resources/templates/link.yaml")
+	require.ErrorContains(t, err, "escapes")
+}
+
+// TestYAMLToJSONKeepsTypedScalars ensures scalars keep the types YAML resolved.
+func TestYAMLToJSONKeepsTypedScalars(t *testing.T) {
+	got, err := YAMLToJSON([]byte("protocol: a2a\na2a:\n  protocolVersion: \"1.0\"\n  operationConfigs:\n    transports:\n      - protocolBinding: JSONRPC\nrewriteUrls: false\n"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"protocol":"a2a","a2a":{"protocolVersion":"1.0","operationConfigs":{"transports":[{"protocolBinding":"JSONRPC"}]}},"rewriteUrls":false}`, string(got))
+
+	for _, document := range []string{"", "- a\n- b\n", "just a scalar\n", "a: [\n"} {
+		_, err := YAMLToJSON([]byte(document))
+		require.Error(t, err, document)
+	}
+}
+
+// TestRenderResourceTemplateJSON covers rendering a template to JSON and its failure cases.
+func TestRenderResourceTemplateJSON(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "resources", "templates")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "custom.yaml"),
+		[]byte("id: ${VALUE:id}\nversion: v1.0\nendPoints:\n  productionURL: https://a.invalid\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "list.yaml"), []byte("- ${VALUE:id}\n"), 0o600))
+	ctx := context.Background()
+
+	got, err := RenderResourceTemplateJSON(ctx, root, "resources/templates/custom.yaml",
+		templateTable("id", "api-1", "endPoints.sandboxURL", "https://b.invalid", "tags", `["one"]`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"id":"api-1","version":"v1.0","tags":["one"],
+		"endPoints":{"productionURL":"https://a.invalid","sandboxURL":"https://b.invalid"}}`, string(got))
+
+	for name, tc := range map[string]struct {
+		root, template string
+		table          *godog.Table
+	}{
+		"missing value":    {root, "resources/templates/custom.yaml", templateTable("other", "x")},
+		"nil table":        {root, "resources/templates/custom.yaml", nil},
+		"missing template": {root, "resources/templates/absent.yaml", templateTable("id", "x")},
+		"not a mapping":    {root, "resources/templates/list.yaml", templateTable("id", "x")},
+		"empty root":       {"", "resources/templates/custom.yaml", templateTable("id", "x")},
+		"escaping path":    {root, "../custom.yaml", templateTable("id", "x")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := RenderResourceTemplateJSON(ctx, tc.root, tc.template, tc.table)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestResourceTemplatePathFallsBackToTheShippedTemplate(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	root := t.TempDir()
+	own := filepath.Join(root, "resources", "templates", "rest-api.yaml")
+
+	shipped, err := ResourceTemplatePath(root, "resources/templates/rest-api.yaml")
+	require.NoError(t, err)
+	require.NotEqual(t, own, shipped)
+	content, err := os.ReadFile(shipped)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "kind: RestApi")
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(own), 0o755))
+	require.NoError(t, os.WriteFile(own, []byte("kind: Own\n"), 0o600))
+	path, err := ResourceTemplatePath(root, "resources/templates/rest-api.yaml")
+	require.NoError(t, err)
+	require.Equal(t, own, path, "the root's own template wins")
+
+	for _, name := range []string{"resources/templates/not-shipped.yaml", "resources/fixtures/rest-api.yaml"} {
+		path, err := ResourceTemplatePath(root, name)
+		require.NoError(t, err, name)
+		require.Equal(t, filepath.Join(root, filepath.FromSlash(name)), path, "only a shipped template falls back")
+	}
+}
+
+func TestCanonicalAgentProxyTemplateRendersTheContractPayload(t *testing.T) {
+	_, source, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	path := filepath.Join(filepath.Dir(source), "..", "..", "resources", "templates", "agent-proxy.yaml")
+	template, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	render := func(t *testing.T, values ...string) map[string]any {
+		t.Helper()
+		definition, err := RenderResourceTemplate(context.Background(), "resources/templates/agent-proxy.yaml",
+			template, templateTable(values...))
+		require.NoError(t, err)
+		var document map[string]any
+		require.NoError(t, yaml.Unmarshal([]byte(definition), &document))
+		return document
+	}
+	required := []string{
+		"displayName", "Agent",
+		"projectId", "project",
+		"context", "/agent",
+		"upstreamUrl", "http://a2a-trip-planner:9099",
+		"transports", `[{"protocolBinding":"JSONRPC","pathPrefix":"/"}]`,
+	}
+
+	minimal := render(t, required...)
+	require.Equal(t, "a2a", minimal["protocol"])
+	require.Equal(t, "v1.0", minimal["version"])
+	a2a := minimal["a2a"].(map[string]any)
+	require.Equal(t, "1.0", a2a["protocolVersion"], "the protocol version must stay a string, not the number 1")
+	operationConfigs := a2a["operationConfigs"].(map[string]any)
+	require.Len(t, operationConfigs["transports"], 1)
+	require.Equal(t, "http://a2a-trip-planner:9099", minimal["upstream"].(map[string]any)["main"].(map[string]any)["url"])
+	for _, optional := range []string{"id", "description", "vhost", "resilience", "associatedGateways"} {
+		require.NotContains(t, minimal, optional, "an unsupplied optional field must stay absent")
+	}
+	require.NotContains(t, a2a, "agentCard")
+	require.NotContains(t, operationConfigs, "policies", "an unsupplied optional field must stay absent")
+	require.NotContains(t, operationConfigs, "operations", "an unsupplied optional field must stay absent")
+
+	full := render(t, append(required,
+		"id", "agent-handle",
+		"upstream.main.auth", `{"type":"api-key","header":"X-Key","value":"{{ secret \"handle\" }}"}`,
+		"a2a.agentCard", `{"public":{"mode":"passthrough","rewriteUrls":false}}`,
+		"a2a.operationConfigs.policies", `[{"name":"api-key-auth","version":"v1"}]`,
+	)...)
+	require.Equal(t, "agent-handle", full["id"])
+	auth := full["upstream"].(map[string]any)["main"].(map[string]any)["auth"].(map[string]any)
+	require.Equal(t, `{{ secret "handle" }}`, auth["value"])
+	card := full["a2a"].(map[string]any)["agentCard"].(map[string]any)["public"].(map[string]any)
+	require.Equal(t, false, card["rewriteUrls"], "an explicit false must survive rendering")
+	fullOperationConfigs := full["a2a"].(map[string]any)["operationConfigs"].(map[string]any)
+	require.Len(t, fullOperationConfigs["transports"], 1,
+		"a nested operationConfigs override sits beside the templated transports rather than replacing them")
+	require.Equal(t, "api-key-auth", fullOperationConfigs["policies"].([]any)[0].(map[string]any)["name"])
+
+	_, err = RenderResourceTemplate(context.Background(), "resources/templates/agent-proxy.yaml", template,
+		templateTable("displayName", "Agent"))
+	require.ErrorContains(t, err, "no value supplied")
+}

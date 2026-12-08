@@ -42,6 +42,25 @@ data:
     format = {{ $cfg.logging.format | quote }}
     console_only = {{ $cfg.logging.consoleOnly }}
 
+    {{- $health := $cfg.health }}
+    {{- $dbHealth := $health.database }}
+
+    [api_portal.health]
+    cache_ttl = {{ $health.cacheTtl | quote }}
+    allowed_clients = [{{ range $i, $c := $health.allowedClients }}{{ if $i }}, {{ end }}{{ $c | toString | quote }}{{ end }}]
+
+    [api_portal.health.database]
+    check_timeout = {{ $dbHealth.checkTimeout | quote }}
+    failure_window = {{ $dbHealth.failureWindow | quote }}
+    failure_ratio = {{ $dbHealth.failureRatio | float64 }}
+    {{- if ne (float64 $dbHealth.minAttempts) (float64 (int $dbHealth.minAttempts)) }}
+    {{- fail (printf "config.health.database.minAttempts must be a whole number (got %v)" $dbHealth.minAttempts) }}
+    {{- end }}
+    min_attempts = {{ $dbHealth.minAttempts | int }}
+    idle_period = {{ $dbHealth.idlePeriod | quote }}
+    pool_saturation = {{ $dbHealth.poolSaturation | float64 }}
+    pool_wait_limit = {{ $dbHealth.poolWaitLimit | quote }}
+
     [api_portal.database]
     # Rendered as the canonical dialect rather than the raw values.yaml spelling,
     # so an alias (sqlserver, postgresql, pgx, sqlite3) also works against a
@@ -123,13 +142,35 @@ data:
     callback_url = {{ $auth.idp.callbackUrl | quote }}
     logout_url = {{ $auth.idp.logoutUrl | quote }}
     scope = {{ $auth.idp.scope | quote }}
-    audience = {{ $auth.idp.audience | quote }}
+    {{- $aud := $auth.idp.audience }}
+    audience = {{ if kindIs "slice" $aud }}{{ if $aud }}{{ toJson (toStrings $aud) }}{{ else }}""{{ end }}{{ else if kindIs "invalid" $aud }}""{{ else }}{{ $aud | toString | quote }}{{ end }}
     certificate = {{ $auth.idp.certificate | quote }}
     sign_up_url = {{ $auth.idp.signUpUrl | quote }}
     logout_redirect_uri = {{ $auth.idp.logoutRedirectUri | quote }}
     org_callback = {{ $auth.idp.orgCallback }}
     silent_sso = {{ $auth.idp.silentSso }}
     token_refresh_timeout_ms = {{ $auth.idp.tokenRefreshTimeoutMs | int }}
+    {{- /* Per-organization issuers. Mirror the portal's own startup checks so a bad
+           template fails `helm install` instead of crash-looping the pod. */}}
+    {{- $issuerTpl := $auth.idp.issuerTemplate | default "" }}
+    {{- $jwksTpl := $auth.idp.jwksUrlTemplate | default "" }}
+    {{- range $k, $v := dict "issuerTemplate" $issuerTpl "jwksUrlTemplate" $jwksTpl }}
+    {{- if and $v (ne (len (regexFindAll "\\{org\\}" $v -1)) 1) }}
+    {{- fail (printf "config.auth.idp.%s must contain exactly one {org} placeholder, got %q" $k $v) }}
+    {{- end }}
+    {{- end }}
+    {{- if and $jwksTpl (not (hasPrefix "https://" $jwksTpl)) }}
+    {{- fail (printf "config.auth.idp.jwksUrlTemplate must use https:// (got %q) — a plain http JWKS URL lets a network attacker substitute the key set and sign accepted tokens" $jwksTpl) }}
+    {{- end }}
+    {{- if and $jwksTpl (not $issuerTpl) }}
+    {{- fail "config.auth.idp.jwksUrlTemplate is set without config.auth.idp.issuerTemplate — it would never be used" }}
+    {{- end }}
+    {{- if or $issuerTpl $jwksTpl $auth.idp.templateOrgClaim }}
+    # Per-organization issuers (multi-organization mode only).
+    issuer_template = {{ $issuerTpl | quote }}
+    jwks_url_template = {{ $jwksTpl | quote }}
+    template_org_claim = {{ $auth.idp.templateOrgClaim | default "" | quote }}
+    {{- end }}
     {{- end }}
 
     {{- $org := $cfg.organization }}
@@ -137,8 +178,17 @@ data:
     {{- if not $orgHandle }}
       {{- fail "config.organization.handle is required" }}
     {{- end }}
+    {{- $portalId := toString ($org.portalId | default "") }}
+    {{- if not (trim $portalId) }}
+      {{- fail "config.organization.portalId is required" }}
+    {{- end }}
+    {{- /* Same set as JavaScript's \s, which the portal checks at startup: Go's \s is ASCII only. */}}
+    {{- if regexMatch "[\\s\\v\\p{Z}\\x{FEFF}]" $portalId }}
+      {{- fail "config.organization.portalId must not contain whitespace" }}
+    {{- end }}
     [api_portal.organization]
     handle = {{ $orgHandle | quote }}
+    portal_id = {{ $portalId | quote }}
     display_name = {{ $org.displayName | default "" | quote }}
     auto_create_subscription_plans = {{ $org.autoCreateSubscriptionPlans }}
 
@@ -164,6 +214,18 @@ data:
     timeout_ms = {{ $cfg.tryout.timeoutMs | int }}
     max_request_bytes = {{ $cfg.tryout.maxRequestBytes | int }}
     max_response_bytes = {{ $cfg.tryout.maxResponseBytes | int }}
+
+    {{- with $cfg.networkSecurity }}
+    {{- with .accessControl }}
+
+    [api_portal.server.network_security.access_control]
+    enabled = {{ .enabled }}
+    mode = {{ .mode | default "deny" | quote }}
+    hostnames = {{ .hostnames | default list | toJson }}
+    deny_private_networks = {{ .denyPrivateNetworks | default false }}
+    allowed_schemes = {{ .allowedSchemes | default (list "http" "https") | toJson }}
+    {{- end }}
+    {{- end }}
     {{- with $ap.configToml }}
 
     {{ . | nindent 4 | trim }}

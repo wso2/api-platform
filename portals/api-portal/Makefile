@@ -33,7 +33,7 @@ API_PORTAL_IMAGE := $(DOCKER_REGISTRY)/api-portal
 REPO_ROOT         := $(shell git rev-parse --show-toplevel)
 APIDOCS_TOOLS_DIR := $(REPO_ROOT)/tools/apidocs
 DOCS_OUT_DIR      := $(REPO_ROOT)/docs/rest-apis/api-portal
-OPENAPI_SPEC      := docs/api-portal-openapi-spec-v0.9.yaml
+OPENAPI_SPEC      := resources/openapi/api-portal-openapi-spec-v0.9.yaml
 
 .DEFAULT_GOAL := help
 
@@ -62,19 +62,20 @@ help: ## Show this help message
 	@echo ''
 	@echo 'Clean Targets:'
 	@echo '  make clean                       - Clean all build artifacts'
-	@echo ''
-	@echo 'Integration Tests:'
-	@echo '  make it                          - Run Cypress integration tests against SQLite (headless, in Docker)'
-	@echo '  make it-postgres                 - Run Cypress integration tests against PostgreSQL (headless, in Docker)'
-	@echo '  make it-open                     - Open Cypress interactive UI (needs the API Portal running locally)'
 
 # Build Targets
 
 .PHONY: build
-build: ## Build API Portal Docker image
-	@echo "Building API Portal Docker image ($(VERSION))..."
+# ENABLE_COVERAGE=true instruments the browser scripts and creates /coverage in
+# the image, which is what the integration suite's coverage run needs. Off by
+# default: an instrumented image is for measuring, never for shipping.
+ENABLE_COVERAGE ?= false
+
+build: ## Build API Portal Docker image (ENABLE_COVERAGE=true to instrument it)
+	@echo "Building API Portal Docker image ($(VERSION), coverage=$(ENABLE_COVERAGE))..."
 	docker buildx build \
 		--build-context coverage-scripts=../../tests/framework/tools \
+		--build-arg ENABLE_COVERAGE=$(ENABLE_COVERAGE) \
 		--tag $(API_PORTAL_IMAGE):$(VERSION) \
 		--load \
 		.
@@ -384,14 +385,3 @@ generate-apidocs: ## Generate REST API docs from the API Portal OpenAPI spec
 	@bash $(APIDOCS_TOOLS_DIR)/split-openapi.sh /tmp/dp-openapi.md $(DOCS_OUT_DIR)
 	@echo "REST API docs generated at $(DOCS_OUT_DIR)"
 
-# Integration Test Targets
-
-.PHONY: it it-postgres it-open
-it: ## Run Cypress integration tests against SQLite (headless, in Docker)
-	$(MAKE) -C it test DOCKER_REGISTRY=$(DOCKER_REGISTRY)
-
-it-postgres: ## Run Cypress integration tests against PostgreSQL (headless, in Docker)
-	$(MAKE) -C it test-postgres DOCKER_REGISTRY=$(DOCKER_REGISTRY)
-
-it-open: ## Open Cypress interactive UI against a locally running API Portal
-	$(MAKE) -C it open DOCKER_REGISTRY=$(DOCKER_REGISTRY)

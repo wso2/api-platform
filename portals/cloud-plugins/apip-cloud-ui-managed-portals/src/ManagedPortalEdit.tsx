@@ -9,10 +9,12 @@
 
 import { useMemo, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   CircularProgress,
   FormControl,
+  FormControlLabel,
   FormLabel,
   Grid,
   MenuItem,
@@ -20,14 +22,19 @@ import {
   PageTitle,
   Select,
   Stack,
+  Switch,
   TextField,
+  Tooltip,
   Typography,
 } from '@wso2/oxygen-ui';
 import { ChevronLeft } from '@wso2/oxygen-ui-icons-react';
 
+import { PORTAL_UPDATE_CLICK, yesNo } from './featureUsage';
 import { useManagedPortal, useOrgEnvironments } from './hooks';
+import { usePortalFeature } from './portContext';
 import type { ManagedPortal, UpdateManagedPortalInput } from './types';
 import { validatePortalName } from './utils/name';
+import { SELF_SIGNUP_HINT } from './utils/selfSignup';
 
 export type ManagedPortalEditProps = {
   portalId: string;
@@ -93,11 +100,15 @@ type EditFormProps = {
 };
 
 function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
+  const { host } = usePortalFeature();
   const { environments, isLoading: envsLoading, error: envsError } = useOrgEnvironments();
 
   const [name, setName] = useState(portal.name);
   const [description, setDescription] = useState(portal.description ?? '');
   const [loginEnvironment, setLoginEnvironment] = useState(portal.loginEnvironment ?? '');
+  // Portals created before the setting existed allow sign-up.
+  const currentSelfSignup = portal.selfSignup ?? true;
+  const [selfSignup, setSelfSignup] = useState(currentSelfSignup);
   const [submitting, setSubmitting] = useState(false);
 
   const nameError = useMemo(() => validatePortalName(name), [name]);
@@ -108,24 +119,36 @@ function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
   const trimmedName = name.trim();
   const trimmedDescription = description.trim();
   const trimmedLogin = loginEnvironment.trim();
+  const loginChanged = trimmedLogin !== (portal.loginEnvironment ?? '');
+  const selfSignupChanged = selfSignup !== currentSelfSignup;
+  // Each runs as its own background change, so the server takes one per save.
+  const changesConflict = loginChanged && selfSignupChanged;
 
   const hasChanges = useMemo(() => {
     if (trimmedName !== portal.name) return true;
     if (trimmedDescription !== (portal.description ?? '')) return true;
-    if (trimmedLogin !== (portal.loginEnvironment ?? '')) return true;
-    return false;
-  }, [portal, trimmedName, trimmedDescription, trimmedLogin]);
+    return loginChanged || selfSignupChanged;
+  }, [portal, trimmedName, trimmedDescription, loginChanged, selfSignupChanged]);
 
-  const canSubmit = !missingRequired && !nameError && hasChanges && !submitting;
+  const canSubmit = !missingRequired && !nameError && hasChanges && !changesConflict && !submitting;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    // The click that commits the form, after client-side validation and before
+    // the request. canSubmit means at least one field changed.
+    host.trackFeature?.(PORTAL_UPDATE_CLICK, {
+      name_changed: yesNo(trimmedName !== portal.name),
+      description_changed: yesNo(trimmedDescription !== (portal.description ?? '')),
+      login_environment_changed: yesNo(loginChanged),
+      self_signup_changed: yesNo(selfSignupChanged),
+    });
     setSubmitting(true);
     try {
       const patch: UpdateManagedPortalInput = {
         ...(trimmedName !== portal.name ? { name: trimmedName } : {}),
         ...(trimmedDescription !== (portal.description ?? '') ? { description: trimmedDescription } : {}),
-        ...(trimmedLogin !== (portal.loginEnvironment ?? '') ? { loginEnvironment: trimmedLogin } : {}),
+        ...(loginChanged ? { loginEnvironment: trimmedLogin } : {}),
+        ...(selfSignupChanged ? { selfSignup } : {}),
       };
       if (Object.keys(patch).length === 0) {
         onSaved();
@@ -152,14 +175,15 @@ function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
         </PageTitle>
       </Stack>
 
+      {portal.lastChangeError && (
+        <Alert severity="error" sx={{ mt: 2, maxWidth: 820 }}>
+          {portal.lastChangeError.message}
+          {portal.lastChangeError.at && ` (${new Date(portal.lastChangeError.at).toLocaleString()})`}
+        </Alert>
+      )}
+
       <Box sx={{ mt: 2, maxWidth: 820 }}>
         <Grid container spacing={2}>
-          <Grid size={{ xs: 12 }}>
-            <FormControl fullWidth>
-              <FormLabel>Handle</FormLabel>
-              <TextField fullWidth value={portal.handle} disabled />
-            </FormControl>
-          </Grid>
           <Grid size={{ xs: 12 }}>
             <FormControl fullWidth required error={Boolean(nameError) || missingRequired}>
               <FormLabel required>Name</FormLabel>
@@ -187,39 +211,75 @@ function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
               />
             </FormControl>
           </Grid>
+          {/* Login-env behaviour by env count:
+              - loading            → nothing (avoid flicker)
+              - error OR count ≤ 1 → read-only TextField showing the current env (never let the
+                user pick from an unknown/single set; failed env load shouldn't clear the field)
+              - count > 1          → editable Select
+              Rendering a disabled TextField in the error case is intentional: the user still sees
+              what the portal is bound to today and can't accidentally change it. */}
+          {envsLoading ? null : environments.length > 1 && !envsError ? (
+            <Grid size={{ xs: 12 }}>
+              <FormControl fullWidth>
+                <Tooltip title="The data-plane environment whose auth server backs portal-user login." arrow placement="top-start">
+                  <FormLabel sx={{ width: 'fit-content' }}>Login environment</FormLabel>
+                </Tooltip>
+                {/* Current env kept as a synthetic option when missing from the list, so out-of-band deletions show as a mismatch rather than a silent swap. */}
+                <Select
+                  fullWidth
+                  value={loginEnvironment}
+                  onChange={(event) => setLoginEnvironment(String(event.target.value))}
+                  disabled={submitting}
+                  displayEmpty
+                >
+                  {loginEnvironment && !environments.some((e) => e.name === loginEnvironment) && (
+                    <MenuItem value={loginEnvironment}>
+                      {loginEnvironment} (not in current environment list)
+                    </MenuItem>
+                  )}
+                  {environments.map((env) => (
+                    <MenuItem key={env.name} value={env.name}>
+                      {env.displayName ? `${env.displayName} (${env.name})` : env.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Grid>
+          ) : loginEnvironment ? (
+            <Grid size={{ xs: 12 }}>
+              <FormControl fullWidth>
+                <Tooltip title="The data-plane environment whose auth server backs portal-user login." arrow placement="top-start">
+                  <FormLabel sx={{ width: 'fit-content' }}>Login environment</FormLabel>
+                </Tooltip>
+                <TextField fullWidth value={loginEnvironment} disabled />
+                {envsError && (
+                  <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                    Read-only: could not load environments to edit ({envsError.message})
+                  </Typography>
+                )}
+              </FormControl>
+            </Grid>
+          ) : null}
           <Grid size={{ xs: 12 }}>
-            <FormControl fullWidth>
-              <FormLabel>Login environment</FormLabel>
-              {/* Current env kept as a synthetic option when missing from the list, so out-of-band deletions show as a mismatch rather than a silent swap. */}
-              <Select
-                fullWidth
-                value={loginEnvironment}
-                onChange={(event) => setLoginEnvironment(String(event.target.value))}
-                disabled={submitting || envsLoading}
-                displayEmpty
-              >
-                {loginEnvironment && !environments.some((e) => e.name === loginEnvironment) && (
-                  <MenuItem value={loginEnvironment}>
-                    {loginEnvironment} (not in current environment list)
-                  </MenuItem>
-                )}
-                {environments.map((env) => (
-                  <MenuItem key={env.name} value={env.name}>
-                    {env.displayName ? `${env.displayName} (${env.name})` : env.name}
-                  </MenuItem>
-                ))}
-                {environments.length === 0 && !envsLoading && (
-                  <MenuItem value="" disabled>
-                    No environments - provision one first
-                  </MenuItem>
-                )}
-              </Select>
-              {envsError && (
-                <Typography variant="caption" color="error" sx={{ mt: 0.5 }}>
-                  Failed to load environments: {envsError.message}
-                </Typography>
-              )}
-            </FormControl>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={selfSignup}
+                  onChange={(event) => setSelfSignup(event.target.checked)}
+                  disabled={submitting}
+                />
+              }
+              label={
+                <Tooltip title={SELF_SIGNUP_HINT} arrow placement="top-start">
+                  <span>Allow self sign-up</span>
+                </Tooltip>
+              }
+            />
+            {changesConflict && (
+              <Typography variant="caption" color="error" component="p">
+                Save the login environment and self sign-up changes separately.
+              </Typography>
+            )}
           </Grid>
         </Grid>
 

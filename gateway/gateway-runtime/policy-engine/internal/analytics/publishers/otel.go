@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
+	hdrs "github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/headers"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
@@ -841,13 +842,12 @@ func (o *OTel) buildRecord(event *dto.Event) *otelLogRecord {
 // otelMaxHeaderAttributes prevents overly broad header allowlists from
 // exceeding OTel’s attribute limit and causing silent truncation
 func appendHeaderAttributes(attrs *otelAttrs, prefix string, raw interface{}) {
-	serialized, ok := raw.(string)
-	if !ok || serialized == "" {
-		return
-	}
-	var headers map[string]string
-	if err := json.Unmarshal([]byte(serialized), &headers); err != nil {
-		slog.Debug("OTel publisher could not parse analytics headers", "error", err, "prefix", prefix)
+	// raw arrives in any shape hdrs.Values handles: a map from the correlation
+	// store, or a JSON string from the access-log entry's own metadata (single- or
+	// multi-value, e.g. when analytics-header-filter is applied). Every value is
+	// kept, since the attribute is already a string array.
+	headers := hdrs.Values(raw)
+	if len(headers) == 0 {
 		return
 	}
 
@@ -877,9 +877,15 @@ func appendHeaderAttributes(attrs *otelAttrs, prefix string, raw interface{}) {
 		}
 		// The analytics policy joins a repeated header into one comma-separated
 		// string before it reaches the event, so the array carries that single
-		// value verbatim.
-		if value := headers[name]; value != "" {
-			attrs.strs(prefix+strings.ToLower(name), []string{value})
+		// value verbatim. The multi-value format carries one item per value.
+		values := make([]string, 0, len(headers[name]))
+		for _, value := range headers[name] {
+			if value != "" {
+				values = append(values, value)
+			}
+		}
+		if len(values) > 0 {
+			attrs.strs(prefix+strings.ToLower(name), values)
 			emitted++
 		}
 	}
@@ -948,7 +954,7 @@ func (o *OTel) appendMCPAttributes(event *dto.Event, attrs *otelAttrs) {
 	attrs.anyStr("mcp.session.id", take("sessionId"))
 	attrs.anyStr("jsonrpc.request.id", take("jsonRpcId"))
 
-	// Emit tool/prompt names or resource URIs only for recognized capabilities; 
+	// Emit tool/prompt names or resource URIs only for recognized capabilities;
 	// leave unrecognized fields for the sweep.
 	switch capability, _ := take("capability").(string); capability {
 	case "TOOL":
@@ -1082,16 +1088,32 @@ func otelGenAIProviderName(templateName string) string {
 
 // otelGenAIOperationName derives the gen_ai.operation.name enum value from the
 // route. "" when the route is not a recognised inference endpoint.
+//
+// Gemini's native API names the method after a colon on the model
+// (/models/{model}:generateContent). Bedrock's Converse API (/model/{id}/converse,
+// /converse-stream) is chat; its /invoke serves chat and embedding models alike, so
+// it is left unclassified. OpenAI's Responses API (/responses), the successor to
+// Chat Completions, is chat. Every endpoint is matched on the route's suffix, so the
+// API context, sub-resources (/messages/count_tokens), reads of a stored result
+// (/responses/{id}) and lookalike routes are not classified. Trailing slashes are ignored.
 func otelGenAIOperationName(route string) string {
-	r := strings.ToLower(route)
+	r := strings.TrimRight(strings.ToLower(route), "/")
+	hasSuffix := func(suffixes ...string) bool {
+		for _, s := range suffixes {
+			if strings.HasSuffix(r, s) {
+				return true
+			}
+		}
+		return false
+	}
 	switch {
-	case strings.Contains(r, "/chat/completions"), strings.Contains(r, "/messages"):
+	case hasSuffix("/chat/completions", "/messages", "/converse", "/converse-stream", "/responses"):
 		return "chat"
-	case strings.Contains(r, "/embeddings"):
+	case hasSuffix("/embeddings", ":embedcontent", ":batchembedcontents"):
 		return "embeddings"
-	case strings.Contains(r, "/generatecontent"):
+	case hasSuffix("/generatecontent", ":generatecontent", ":streamgeneratecontent"):
 		return "generate_content"
-	case strings.Contains(r, "/completions"):
+	case hasSuffix("/completions"):
 		return "text_completion"
 	default:
 		return ""

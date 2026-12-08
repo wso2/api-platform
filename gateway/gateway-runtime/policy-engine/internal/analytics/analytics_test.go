@@ -63,6 +63,11 @@ func validAnalyticsConfigForValidation(analytics config.AnalyticsConfig) *config
 			ConfigMode: config.ConfigModeConfig{Mode: "file"},
 			FileConfig: config.FileConfigConfig{Path: "configs/policy-chains.yaml"},
 			Logging:    config.LoggingConfig{Level: "info", Format: "json"},
+			Health: config.HealthConfig{
+				CacheTTL:       3 * time.Second,
+				XDSConnection:  config.HealthXDSConnectionConfig{Grace: 5 * time.Minute},
+				PythonExecutor: config.HealthPythonExecutorConfig{CheckTimeout: 2 * time.Second},
+			},
 			PythonExecutor: config.PythonExecutorConfig{
 				Server:  config.PythonExecutorServerConfig{Port: 9010, Host: "localhost"},
 				Timeout: 30 * time.Second,
@@ -77,6 +82,7 @@ func validAnalyticsConfigForValidation(analytics config.AnalyticsConfig) *config
 		Analytics: analytics,
 	}
 	cfg.Analytics.Enabled = true // a consumer being on makes the collector implicit
+	cfg.Collector.CorrelationStore = config.CorrelationStoreConfig{Capacity: 100, TTL: time.Second, Shards: 2}
 	cfg.Collector.Server = config.AccessLogsServiceConfig{
 		Mode:                  "uds",
 		ShutdownTimeout:       600 * time.Second,
@@ -565,7 +571,6 @@ func TestMetadataKeys(t *testing.T) {
 	assert.Equal(t, "x-wso2-api-version", APIVersionKey)
 	assert.Equal(t, "x-wso2-application-id", AppIDKey)
 	assert.Equal(t, "x-wso2-application-name", AppNameKey)
-	assert.Equal(t, "x-wso2-correlation-id", CorrelationIDKey)
 	assert.Equal(t, "UNKNOWN", Unknown)
 }
 
@@ -638,6 +643,27 @@ func TestPrepareAnalyticEvent_WithFilterMetadata(t *testing.T) {
 	assert.Equal(t, "TestApp", event.Application.ApplicationName)
 }
 
+// TestPrepareAnalyticEvent_NoResponseCode covers an access-log entry Envoy emits
+// without a response code, e.g. when the client disconnects before any response is
+// sent downstream. Reading the unset wrapper's .Value directly used to nil-deref;
+// Process recovered the panic but dropped the event and logged "panic occurred".
+func TestPrepareAnalyticEvent_NoResponseCode(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+
+	logEntry := createLogEntryWithMetadata(map[string]string{APINameKey: "TestAPI"})
+	logEntry.Response.ResponseCode = nil
+	logEntry.Request.RequestId = ""
+	if logEntry.CommonProperties != nil {
+		logEntry.CommonProperties.StreamId = ""
+	}
+
+	var event *dto.Event
+	require.NotPanics(t, func() { event = analytics.prepareAnalyticEvent(logEntry) })
+	require.NotNil(t, event)
+	assert.Equal(t, 0, event.ProxyResponseCode)
+	assert.Equal(t, 0, event.Target.TargetResponseCode)
+}
+
 func TestPrepareAnalyticEvent_WithAnonymousApp(t *testing.T) {
 	cfg := &config.Config{}
 	analytics := NewAnalytics(cfg)
@@ -668,6 +694,7 @@ func TestPrepareAnalyticEvent_WithAIMetadata(t *testing.T) {
 		TotalTokenCountMetadataKey:      "150",
 	})
 
+	logEntry.Request.RequestMethod = corev3.RequestMethod_POST
 	event := analytics.prepareAnalyticEvent(logEntry)
 
 	require.NotNil(t, event)
@@ -677,9 +704,21 @@ func TestPrepareAnalyticEvent_WithAIMetadata(t *testing.T) {
 	require.NotNil(t, aiMetadata)
 
 	// Check token usage
-	aiTokenUsage, ok := event.Properties["aiTokenUsage"]
+	aiTokenUsage, ok := event.Properties["aiTokenUsage"].(dto.AITokenUsage)
 	require.True(t, ok)
-	require.NotNil(t, aiTokenUsage)
+	assert.Equal(t, 100, aiTokenUsage.PromptToken)
+	assert.Equal(t, 50, aiTokenUsage.CompletionToken)
+	assert.Equal(t, 150, aiTokenUsage.TotalToken)
+	require.NotNil(t, aiTokenUsage.Hour)
+
+	aiUsage, ok := event.Properties[dto.PropKeyAIUsage].(dto.AIUsage)
+	require.True(t, ok)
+	require.NotNil(t, aiUsage.PromptTokens)
+	require.NotNil(t, aiUsage.CompletionTokens)
+	require.NotNil(t, aiUsage.TotalTokens)
+	assert.Equal(t, 100, *aiUsage.PromptTokens)
+	assert.Equal(t, 50, *aiUsage.CompletionTokens)
+	assert.Equal(t, 150, *aiUsage.TotalTokens)
 }
 
 func TestPrepareAnalyticEvent_WithAIMetadataInvalidTokens(t *testing.T) {
@@ -698,6 +737,49 @@ func TestPrepareAnalyticEvent_WithAIMetadataInvalidTokens(t *testing.T) {
 	event := analytics.prepareAnalyticEvent(logEntry)
 
 	require.NotNil(t, event)
+
+	// The published metadata keeps reporting an unreadable count as 0, while the
+	// usage that feeds ai_context reports it as not reported.
+	aiTokenUsage, ok := event.Properties["aiTokenUsage"].(dto.AITokenUsage)
+	require.True(t, ok)
+	assert.Zero(t, aiTokenUsage.PromptToken)
+	assert.Zero(t, aiTokenUsage.CompletionToken)
+	assert.Zero(t, aiTokenUsage.TotalToken)
+
+	aiUsage, ok := event.Properties[dto.PropKeyAIUsage].(dto.AIUsage)
+	require.True(t, ok)
+	assert.Nil(t, aiUsage.PromptTokens)
+	assert.Nil(t, aiUsage.CompletionTokens)
+	assert.Nil(t, aiUsage.TotalTokens)
+}
+
+// An embeddings response reports no completion count. It must stay unreported rather
+// than become 0, while the other counts are still read.
+func TestPrepareAnalyticEvent_WithAIMetadataMissingCompletionTokens(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		AIProviderNameMetadataKey:   "openai",
+		ModelIDMetadataKey:          "text-embedding-3-small",
+		PromptTokenCountMetadataKey: "8",
+		TotalTokenCountMetadataKey:  "8",
+	})
+
+	logEntry.Request.RequestMethod = corev3.RequestMethod_POST
+	event := analytics.prepareAnalyticEvent(logEntry)
+	require.NotNil(t, event)
+
+	aiUsage, ok := event.Properties[dto.PropKeyAIUsage].(dto.AIUsage)
+	require.True(t, ok)
+	require.NotNil(t, aiUsage.PromptTokens)
+	assert.Equal(t, 8, *aiUsage.PromptTokens)
+	assert.Nil(t, aiUsage.CompletionTokens)
+	require.NotNil(t, aiUsage.TotalTokens)
+	assert.Equal(t, 8, *aiUsage.TotalTokens)
+
+	aiTokenUsage, ok := event.Properties["aiTokenUsage"].(dto.AITokenUsage)
+	require.True(t, ok)
+	assert.Zero(t, aiTokenUsage.CompletionToken)
 }
 
 func TestPrepareAnalyticEvent_WithLatencies(t *testing.T) {
@@ -841,6 +923,7 @@ func TestPrepareAnalyticEvent_WithLLMCost(t *testing.T) {
 		constants.LLMCostMetadataKey: "0.0000423100",
 	})
 
+	logEntry.Request.RequestMethod = corev3.RequestMethod_POST
 	event := analytics.prepareAnalyticEvent(logEntry)
 
 	require.NotNil(t, event)
@@ -849,6 +932,53 @@ func TestPrepareAnalyticEvent_WithLLMCost(t *testing.T) {
 	aiMetadata, ok := aiMetadataValue.(dto.AIMetadata)
 	require.True(t, ok)
 	assert.Equal(t, 0.00004231, aiMetadata.LLMCost)
+}
+
+// Reading a stored result back (GET /responses/{id}) returns the original usage and, with
+// llm-cost attached, its cost; neither may be counted again.
+func TestPrepareAnalyticEvent_DropsUsageAndCostUnlessPost(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+	for method, keep := range map[corev3.RequestMethod]bool{
+		corev3.RequestMethod_POST:               true,
+		corev3.RequestMethod_METHOD_UNSPECIFIED: true,
+		corev3.RequestMethod_GET:                false,
+		corev3.RequestMethod_DELETE:             false,
+	} {
+		logEntry := createLogEntryWithMetadata(map[string]string{
+			AIProviderNameMetadataKey:       "openai",
+			ModelIDMetadataKey:              "gpt-4o",
+			PromptTokenCountMetadataKey:     "100",
+			CompletionTokenCountMetadataKey: "50",
+			TotalTokenCountMetadataKey:      "150",
+			constants.LLMCostMetadataKey:    "0.001",
+		})
+		logEntry.Request.RequestMethod = method
+
+		event := analytics.prepareAnalyticEvent(logEntry)
+
+		aiMetadata, ok := event.Properties["aiMetadata"].(dto.AIMetadata)
+		require.True(t, ok, method)
+		assert.Equal(t, "gpt-4o", aiMetadata.Model, method)
+		usage, ok := event.Properties[dto.PropKeyAIUsage].(dto.AIUsage)
+		require.True(t, ok, method)
+		tokenUsage, ok := event.Properties["aiTokenUsage"].(dto.AITokenUsage)
+		require.True(t, ok, method)
+		if keep {
+			require.NotNil(t, usage.PromptTokens, method)
+			assert.Equal(t, 100, tokenUsage.PromptToken, method)
+			assert.Equal(t, 50, tokenUsage.CompletionToken, method)
+			assert.Equal(t, 150, tokenUsage.TotalToken, method)
+			assert.Equal(t, 0.001, aiMetadata.LLMCost, method)
+		} else {
+			assert.Zero(t, tokenUsage.PromptToken, method)
+			assert.Zero(t, tokenUsage.CompletionToken, method)
+			assert.Zero(t, tokenUsage.TotalToken, method)
+			assert.Nil(t, usage.PromptTokens, method)
+			assert.Nil(t, usage.CompletionTokens, method)
+			assert.Nil(t, usage.TotalTokens, method)
+			assert.Nil(t, aiMetadata.LLMCost, method)
+		}
+	}
 }
 
 func TestPrepareAnalyticEvent_WithGuardrailMetadata(t *testing.T) {
@@ -1132,6 +1262,113 @@ func TestPrepareAnalyticEvent_WithMCPAnalyticsInvalidJSON(t *testing.T) {
 	mcpAnalytics, ok := event.Properties["mcpAnalytics"]
 	require.True(t, ok)
 	require.NotNil(t, mcpAnalytics)
+}
+
+func TestPrepareAnalyticEvent_WithGraphQLAnalytics(t *testing.T) {
+	cfg := &config.Config{}
+	analytics := NewAnalytics(cfg)
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey:                   "GraphQLApi",
+		"graphql_request_properties": `{"operationName":"CreatePost","operationType":"mutation"}`,
+	})
+
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	graphqlAnalytics, ok := event.Properties["graphqlAnalytics"]
+	require.True(t, ok)
+	require.NotNil(t, graphqlAnalytics)
+
+	graphqlMap, ok := graphqlAnalytics.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "CreatePost", graphqlMap["operationName"])
+	assert.Equal(t, "mutation", graphqlMap["operationType"])
+}
+
+func TestPrepareAnalyticEvent_WithGraphQLAnalyticsInvalidJSON(t *testing.T) {
+	cfg := &config.Config{}
+	analytics := NewAnalytics(cfg)
+
+	// Create log entry with invalid JSON for GraphQL properties
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey:                   "GraphQLApi",
+		"graphql_request_properties": `{invalid json`,
+	})
+
+	// Should not panic, should fallback to raw string
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	graphqlAnalytics, ok := event.Properties["graphqlAnalytics"]
+	require.True(t, ok)
+	require.NotNil(t, graphqlAnalytics)
+
+	graphqlMap, ok := graphqlAnalytics.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, `{invalid json`, graphqlMap["graphql_request_properties"])
+}
+
+func TestPrepareAnalyticEvent_WithGraphQLResponseErrorProperties(t *testing.T) {
+	cfg := &config.Config{}
+	analytics := NewAnalytics(cfg)
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey:                    "GraphQLApi",
+		"graphql_request_properties":  `{"operationName":"CreatePost","operationType":"mutation"}`,
+		"graphql_response_properties": `{"isError":true,"errorCount":1,"errorCode":"BAD_USER_INPUT"}`,
+	})
+
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	graphqlAnalytics, ok := event.Properties["graphqlAnalytics"]
+	require.True(t, ok)
+
+	graphqlMap, ok := graphqlAnalytics.(map[string]interface{})
+	require.True(t, ok)
+	// Request- and response-phase properties merge into the same map.
+	assert.Equal(t, "CreatePost", graphqlMap["operationName"])
+	assert.Equal(t, "mutation", graphqlMap["operationType"])
+	assert.Equal(t, true, graphqlMap["isError"])
+	assert.Equal(t, float64(1), graphqlMap["errorCount"])
+	assert.Equal(t, "BAD_USER_INPUT", graphqlMap["errorCode"])
+}
+
+func TestPrepareAnalyticEvent_WithGraphQLResponseErrorPropertiesInvalidJSON(t *testing.T) {
+	cfg := &config.Config{}
+	analytics := NewAnalytics(cfg)
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey:                    "GraphQLApi",
+		"graphql_response_properties": `{invalid json`,
+	})
+
+	// Should not panic, should fallback to raw string
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	graphqlAnalytics, ok := event.Properties["graphqlAnalytics"]
+	require.True(t, ok)
+
+	graphqlMap, ok := graphqlAnalytics.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, `{invalid json`, graphqlMap["graphql_response_properties"])
+}
+
+func TestPrepareAnalyticEvent_NonGraphQLAPIDoesNotGetGraphQLAnalytics(t *testing.T) {
+	cfg := &config.Config{}
+	analytics := NewAnalytics(cfg)
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey: "RestApi",
+	})
+
+	event := analytics.prepareAnalyticEvent(logEntry)
+
+	require.NotNil(t, event)
+	_, ok := event.Properties["graphqlAnalytics"]
+	assert.False(t, ok)
 }
 
 func TestPrepareAnalyticEvent_WithEmptyUserName(t *testing.T) {
@@ -1490,4 +1727,33 @@ func TestPrepareAnalyticEvent_CopiesTerminalReasonAndDeniedBy(t *testing.T) {
 		})
 	}
 	assert.Equal(t, TerminalReasonKey, dto.PropKeyTerminalReason)
+}
+
+func TestPrepareAnalyticEvent_WithModelGatewayProperties(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+
+	logEntry := createLogEntryWithMetadata(map[string]string{
+		APITypeKey: "LlmProxy",
+		ModelPropertiesMetadataKey: `{"handle":"gpt","name":"gpt-4o","target":"openai",` +
+			`"providerHandle":"openai-prod","providerTemplate":"openai","providerDisplayName":"OpenAI Prod"}`,
+	})
+	event := analytics.prepareAnalyticEvent(logEntry)
+	require.NotNil(t, event)
+	props, ok := event.Properties[ModelAnalyticsProperty].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "gpt", props["handle"])
+	assert.Equal(t, "openai-prod", props["providerHandle"])
+
+	// Every other request is unchanged.
+	event = analytics.prepareAnalyticEvent(createLogEntryWithMetadata(map[string]string{APITypeKey: "LlmProxy"}))
+	require.NotNil(t, event)
+	_, present := event.Properties[ModelAnalyticsProperty]
+	assert.False(t, present)
+
+	// A malformed block is dropped, not reported raw.
+	event = analytics.prepareAnalyticEvent(createLogEntryWithMetadata(map[string]string{
+		APITypeKey: "LlmProxy", ModelPropertiesMetadataKey: `{bad`,
+	}))
+	_, present = event.Properties[ModelAnalyticsProperty]
+	assert.False(t, present)
 }

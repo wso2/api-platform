@@ -101,7 +101,11 @@ func (i *mcpProxyImporter) Import(ctx *ImportContext) (*ImportResult, error) {
 		projectID := ctx.ProjectID
 		existing.ProjectUUID = &projectID
 		// Refresh capabilities from the upstream alongside the rest of the configuration.
+		// If it fails, keep the previously cached capabilities provided the upstream is unchanged.
 		cfg.Capabilities = i.fetchCapabilities(ctx.OrgID, cfg)
+		if cfg.Capabilities == nil && sameMCPUpstream(existing.Configuration, cfg) {
+			cfg.Capabilities = existing.Configuration.Capabilities
+		}
 		existing.Configuration = cfg
 	case utils.WriteGatewaySpecificOnly:
 		// CP-owned: No gateway specific metadata is written to the working copy
@@ -112,6 +116,24 @@ func (i *mcpProxyImporter) Import(ctx *ImportContext) (*ImportResult, error) {
 	return &ImportResult{ID: ctx.ID, DeployedVersion: version, Deployable: true}, nil
 }
 
+// sameMCPUpstream reports whether both configurations target the same non-empty main
+// upstream URL with the same upstream auth, i.e. whether cached capabilities for one still
+// describe the other. Auth is compared too because a server can expose different
+// tools/prompts/resources to different credentials.
+func sameMCPUpstream(a, b model.MCPProxyConfiguration) bool {
+	if a.Upstream.Main == nil || b.Upstream.Main == nil {
+		return false
+	}
+	if a.Upstream.Main.URL == "" || a.Upstream.Main.URL != b.Upstream.Main.URL {
+		return false
+	}
+	authA, authB := a.Upstream.Main.Auth, b.Upstream.Main.Auth
+	if authA == nil || authB == nil {
+		return authA == authB
+	}
+	return *authA == *authB
+}
+
 // mapMCPProxySpecToConfig reverse-maps a gateway-pushed MCP proxy deployment spec into
 // the control plane's stored model.MCPProxyConfiguration. It is the inverse of
 // BuildMCPDeploymentYAML: the single flat upstream ({url, auth}) is un-flattened into a
@@ -119,12 +141,14 @@ func (i *mcpProxyImporter) Import(ctx *ImportContext) (*ImportResult, error) {
 // out-of-band), so they are left unset, mirroring the forward mapping.
 func mapMCPProxySpecToConfig(spec model.MCPProxyDeploymentSpec) model.MCPProxyConfiguration {
 	cfg := model.MCPProxyConfiguration{
-		Name:        spec.DisplayName,
-		Version:     spec.Version,
-		Vhost:       spec.Vhost,
-		SpecVersion: spec.SpecVersion,
-		Policies:    spec.Policies,
-		Upstream:    mapMCPUpstreamToModel(spec.Upstream),
+		Name:    spec.DisplayName,
+		Version: spec.Version,
+		Vhost:   spec.Vhost,
+		// Folded here rather than in MCPProxyService: the importer writes through the
+		// repository directly, so the service layer never runs on this path.
+		SpecVersions: model.FoldSpecVersions(spec.SpecVersions, spec.SpecVersion),
+		Policies:     spec.Policies,
+		Upstream:     mapMCPUpstreamToModel(spec.Upstream),
 	}
 	if spec.Context != "" {
 		context := spec.Context

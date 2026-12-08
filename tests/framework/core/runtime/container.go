@@ -27,11 +27,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -41,6 +41,7 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/wso2/api-platform/tests/framework/core/assets"
 	"github.com/wso2/api-platform/tests/framework/core/components"
 	"github.com/wso2/api-platform/tests/framework/core/logcapture"
 )
@@ -53,8 +54,12 @@ const (
 
 	// defaultStartTimeout bounds container startup when no override is provided.
 	defaultStartTimeout = 5 * time.Minute
-	// maxOutputBytes bounds command and log output retained in memory for diagnostics.
+	// maxOutputBytes bounds command output retained in memory for diagnostics.
 	maxOutputBytes int64 = 1 << 20
+	// maxLogBytes bounds one container's log read. Steps that read what a service logged after
+	// a request count bytes from the start of the log, so a block whose runners share a stack
+	// must read all of it.
+	maxLogBytes int64 = 64 << 20
 )
 
 // Options contains the resolved values used to start one component instance.
@@ -65,6 +70,14 @@ type Options struct {
 	// Ordinal and Replicas position this instance among its component's replicas.
 	Ordinal  int
 	Replicas int
+
+	// InstanceSuffix names a compose instance's services in place of the suffix its ordinal
+	// gives, for an instance started beside the block's own.
+	InstanceSuffix string
+
+	// Partition is the block's testbench partition (its PartitionKey), substituted into a
+	// compose instance's staged files as ${BLOCK}, the name config overlays use for it.
+	Partition string
 
 	// Env is merged over the definition's static Env. This is where a resolved DSN
 	// and any wiring-derived values arrive.
@@ -108,6 +121,9 @@ type Container struct {
 	Instance  *components.Instance
 	container testcontainers.Container
 	def       *components.Definition
+	// stoppedAt holds the exit time Docker recorded when Halt last stopped the container on
+	// purpose, so only an exit that differs from it is reported. Empty when none is recorded.
+	stoppedAt atomic.Value
 }
 
 // Launch starts one instance and waits for its container-level readiness strategy.
@@ -211,14 +227,16 @@ func buildRequest(
 		strategy = wait.ForAll(awaited...).WithStartupTimeout(timeout)
 	}
 
+	image := def.Image.Resolve(arch)
 	req := &testcontainers.ContainerRequest{
-		Image:          def.Image.Resolve(arch),
-		ExposedPorts:   exposed,
-		Env:            env,
-		Networks:       []string{opts.Network.Name()},
-		NetworkAliases: map[string][]string{opts.Network.Name(): {alias}},
-		Files:          files,
-		WaitingFor:     strategy,
+		Image:           image,
+		AlwaysPullImage: isFloatingImageTag(image),
+		ExposedPorts:    exposed,
+		Env:             env,
+		Networks:        []string{opts.Network.Name()},
+		NetworkAliases:  map[string][]string{opts.Network.Name(): {alias}},
+		Files:           files,
+		WaitingFor:      strategy,
 		Labels: map[string]string{
 			labelFramework: frameworkLabelValue,
 			labelBlock:     opts.Network.Block(),
@@ -229,6 +247,14 @@ func buildRequest(
 		chainHostConfig(req, func(hc *container.HostConfig) {
 			hc.PortBindings = bindings
 		})
+		// Keep the permanent home network as the gateway when block networks are
+		// attached or detached. A gateway change recreates published port forwarding,
+		// briefly refusing requests even when the host port numbers stay the same.
+		req.EndpointSettingsModifier = func(endpoints map[string]*dockernet.EndpointSettings) {
+			if settings := endpoints[opts.Network.Name()]; settings != nil {
+				settings.GwPriority = 1
+			}
+		}
 	}
 	if len(def.Cmd) > 0 {
 		req.Cmd = def.Cmd
@@ -250,18 +276,20 @@ func resolveFiles(def *components.Definition, opts Options) ([]testcontainers.Co
 	var files []testcontainers.ContainerFile
 
 	appendMount := func(m components.FileMount) error {
-		if m.HostPath == "" || m.ContainerPath == "" {
+		if (m.HostPath == "" && len(m.Content) == 0) || m.ContainerPath == "" {
 			return fmt.Errorf("runtime: %s has a file mount missing a path", def)
 		}
 		mode := m.Mode
 		if mode == 0 {
 			mode = 0o644
 		}
-		files = append(files, testcontainers.ContainerFile{
-			HostFilePath:      absPath(opts.RepoRoot, m.HostPath),
-			ContainerFilePath: m.ContainerPath,
-			FileMode:          mode,
-		})
+		file := testcontainers.ContainerFile{ContainerFilePath: m.ContainerPath, FileMode: mode}
+		if len(m.Content) > 0 {
+			file.Reader = bytes.NewReader(m.Content)
+		} else {
+			file.HostFilePath = absPath(opts.RepoRoot, m.HostPath)
+		}
+		files = append(files, file)
 		return nil
 	}
 
@@ -367,10 +395,125 @@ func (c *Container) Stop(ctx context.Context) error {
 		return nil
 	}
 	inner := c.container
+	warnIfExited(ctx, c.def.Name, inner, recorded(&c.stoppedAt))
 	if err := inner.Terminate(ctx); err != nil {
 		return fmt.Errorf("runtime: terminating %s: %w", c.def, err)
 	}
 	c.container = nil
+	return nil
+}
+
+// exitTime is the exit time Docker records for the container's latest execution, or "" when it
+// cannot be read. Recording "" leaves nothing to match, so a later exit is reported, not hidden.
+func exitTime(ctx context.Context, c testcontainers.Container) string {
+	state, err := c.State(ctx)
+	if err != nil {
+		return ""
+	}
+	return state.FinishedAt
+}
+
+// recorded returns the exit time a deliberate stop stored in v, or "" when none was stored.
+func recorded(v *atomic.Value) string {
+	s, _ := v.Load().(string)
+	return s
+}
+
+// warnIfExited logs a container that is no longer running, with its exit code and whether it
+// was killed for running out of memory, unless its exit is the deliberate stop whose exit time
+// is deliberate. Without it, a container that died mid-run leaves only connection errors in the
+// scenarios that called it. A container whose state cannot be read is not reported, and it
+// returns whether the state could be read.
+func warnIfExited(ctx context.Context, name string, c testcontainers.Container, deliberate string) bool {
+	state, err := c.State(ctx)
+	if err != nil {
+		return false
+	}
+	if state.Running || deliberate != "" && state.FinishedAt == deliberate {
+		return true
+	}
+	slog.Warn("container had exited before teardown", "container", name, "status", state.Status,
+		"exitCode", state.ExitCode, "oomKilled", state.OOMKilled, "finishedAt", state.FinishedAt, "error", state.Error)
+	return true
+}
+
+// Halt stops the container's processes without removing the container, so Resume can start
+// it again with its filesystem intact. The container stays owned by the block and is still
+// removed at teardown.
+func (c *Container) Halt(ctx context.Context) error {
+	if c == nil || c.container == nil {
+		return fmt.Errorf("runtime: no container to halt")
+	}
+	// Stopping an already exited container succeeds, so an exit of its own is reported before
+	// the deliberate stop is recorded over it.
+	readBefore := warnIfExited(ctx, c.def.Name, c.container, recorded(&c.stoppedAt))
+	if err := c.container.Stop(ctx, nil); err != nil {
+		return fmt.Errorf("runtime: halting %s: %w", c.def, err)
+	}
+	// When the state before the stop could not be read, the container may already have exited
+	// on its own, so the stop is not recorded and the earlier record, if any, stands.
+	if readBefore {
+		c.stoppedAt.Store(exitTime(ctx, c.container))
+	}
+	return nil
+}
+
+// Resume starts a halted container, waits for its readiness strategy and re-reads its host
+// ports, which Docker may reassign when a container starts again.
+func (c *Container) Resume(ctx context.Context) error {
+	if c == nil || c.container == nil {
+		return fmt.Errorf("runtime: no container to resume")
+	}
+	if err := c.container.Start(ctx); err != nil {
+		return fmt.Errorf("runtime: resuming %s: %w", c.def, err)
+	}
+	if c.Instance == nil || c.def == nil {
+		return nil
+	}
+	mapped := make(map[int]int, len(c.def.Endpoints))
+	for _, e := range c.def.Endpoints {
+		p, err := c.container.MappedPort(ctx, strconv.Itoa(e.Port)+"/tcp")
+		if err != nil {
+			// Publishing a map without this port would make later calls to it fail with a
+			// misleading missing-port error.
+			return fmt.Errorf("runtime: resolving port %d of resumed %s: %w", e.Port, c.def, err)
+		}
+		mapped[e.Port] = int(p.Num())
+	}
+	c.Instance.RefreshPorts(mapped)
+	return nil
+}
+
+// Pause freezes every process in the container. Open connections stay established but get no
+// answer until Unpause.
+func (c *Container) Pause(ctx context.Context) error { return c.setPaused(ctx, true) }
+
+// Unpause thaws a container frozen by Pause.
+func (c *Container) Unpause(ctx context.Context) error { return c.setPaused(ctx, false) }
+
+func (c *Container) setPaused(ctx context.Context, paused bool) error {
+	verb := "unpause"
+	if paused {
+		verb = "pause"
+	}
+	if c == nil || c.container == nil {
+		return fmt.Errorf("runtime: no container to %s", verb)
+	}
+	docker, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		return fmt.Errorf("runtime: docker client to %s %s: %w", verb, c.def, err)
+	}
+	defer func() { _ = docker.Close() }()
+
+	id := c.container.GetContainerID()
+	if paused {
+		_, err = docker.ContainerPause(ctx, id, client.ContainerPauseOptions{})
+	} else {
+		_, err = docker.ContainerUnpause(ctx, id, client.ContainerUnpauseOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("runtime: %s %s: %w", verb, c.def, err)
+	}
 	return nil
 }
 
@@ -411,19 +554,21 @@ func (c *Container) Logs(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("runtime: reading logs for %s: %w", c.def, err)
 	}
 	defer func() { _ = rc.Close() }()
-	return readAllString(rc)
+	return readLimitedString(rc, maxLogBytes)
 }
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 
-func readAllString(r io.Reader) (string, error) {
+func readAllString(r io.Reader) (string, error) { return readLimitedString(r, maxOutputBytes) }
+
+func readLimitedString(r io.Reader, limit int64) (string, error) {
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, io.LimitReader(r, maxOutputBytes+1)); err != nil {
+	if _, err := io.Copy(&buf, io.LimitReader(r, limit+1)); err != nil {
 		return "", err
 	}
-	if int64(buf.Len()) > maxOutputBytes {
-		return string(buf.Bytes()[:maxOutputBytes]), fmt.Errorf(
-			"runtime: output exceeds the %d-byte limit", maxOutputBytes)
+	if int64(buf.Len()) > limit {
+		return string(buf.Bytes()[:limit]), fmt.Errorf(
+			"runtime: output exceeds the %d-byte limit", limit)
 	}
 	return buf.String(), nil
 }
@@ -432,13 +577,23 @@ func readAllString(r io.Reader) (string, error) {
 // absolute path is returned untouched, so a caller that has resolved paths itself is
 // not second-guessed.
 func absPath(repoRoot, p string) string {
-	if p == "" || filepath.IsAbs(p) {
-		return p
+	return assets.Resolve(repoRoot, p)
+}
+
+// floatingImageRepository is testbench.imgTestbenchRepository, the one image this framework
+// republishes under a moving :latest tag. Matched by full repository, not just the tag: an
+// operator's env-var image override (shared.Image) is indistinguishable from the framework's
+// own default once resolved, and could itself be a local build conventionally tagged :latest.
+const floatingImageRepository = "ghcr.io/wso2/api-platform/testbench"
+
+// isFloatingImageTag reports whether ref is the framework's own rolling testbench release.
+func isFloatingImageTag(ref string) bool {
+	tag := "latest" // Docker's implicit tag when a ref carries none
+	repo := ref
+	if idx := strings.LastIndex(ref, ":"); idx > strings.LastIndex(ref, "/") {
+		repo, tag = ref[:idx], ref[idx+1:]
 	}
-	if repoRoot == "" {
-		return p
-	}
-	return filepath.Join(repoRoot, p)
+	return repo == floatingImageRepository && tag == "latest"
 }
 
 // applyLimits caps the container's host resources.

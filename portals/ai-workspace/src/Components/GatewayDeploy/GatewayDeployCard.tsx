@@ -11,18 +11,33 @@
  * associated services.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Accordion,
   AccordionSummary,
   AccordionDetails,
+  Alert,
   Box,
+  Button,
   Chip,
+  Collapse,
   Typography,
 } from '@wso2/oxygen-ui';
-import { ChevronDown } from '@wso2/oxygen-ui-icons-react';
+import { ChevronDown, ChevronUp, TriangleAlert } from '@wso2/oxygen-ui-icons-react';
 import type { HybridGateway } from '../../apis/gateway/types';
 import { useGatewayDeploy } from '../../contexts/GatewayDeployContext';
+import { useAIEntity } from '../../contexts/AIEntitiesContext';
+import { useAppAuth } from '../../contexts/AppAuthContext';
+import { useGuardrails } from '../../contexts/GuardrailsContext';
+import { SCOPES } from '../../auth/permissions';
+import { useGatewayPolicyManifestNames } from '../../hooks/useGatewayPolicyManifestNames';
+import {
+  buildPolicyCompatibilityMessage,
+  checkGatewayPolicyCompatibility,
+  getAIEntityTypeLabel,
+  getEntityPolicyRefs,
+  getHubLatestVersions,
+} from '../../utils/policyCompatibility';
 import GatewayDeployCardActions from './GatewayDeployCardActions';
 import GatewayDeployCardContent from './GatewayDeployCardContent';
 
@@ -44,6 +59,71 @@ export default function GatewayDeployCard({
 }: GatewayDeployCardProps) {
   const isActive = gateway.status === 'connected';
   const { deployments } = useGatewayDeploy();
+
+  // Gateway-policy compatibility check: shared across LLM Providers, LLM
+  // Proxies, MCP Proxies and Agents since they all render through this same
+  // card. `useAIEntity()` safely returns `entity: null` when no
+  // `AIEntityProvider` is mounted above this card (entity kinds not yet
+  // wired up), so the check is a no-op there rather than throwing.
+  const {
+    entityType,
+    entity,
+    isLoading: isLoadingEntity,
+  } = useAIEntity();
+  const { hasPermission } = useAppAuth();
+  const canViewManifest = hasPermission(SCOPES.GATEWAY_MANIFEST_READ);
+
+  const entityPolicyRefs = useMemo(
+    () => getEntityPolicyRefs(entityType, entity),
+    [entityType, entity]
+  );
+
+  const { policyVersions: gatewayPolicyVersions } = useGatewayPolicyManifestNames(
+    canViewManifest && isActive && entityPolicyRefs.length > 0 ? gateway.id : null
+  );
+  // Latest versions from the page's GuardrailsProvider; empty when none is mounted.
+  const { guardrails: hubPolicies } = useGuardrails();
+  const hubLatestVersions = useMemo(() => getHubLatestVersions(hubPolicies), [hubPolicies]);
+
+  const { missing: missingPolicies, older: olderPolicies } = useMemo(
+    () =>
+      gatewayPolicyVersions
+        ? checkGatewayPolicyCompatibility(entityPolicyRefs, gatewayPolicyVersions, hubLatestVersions)
+        : { missing: [], older: [] },
+    [entityPolicyRefs, gatewayPolicyVersions, hubLatestVersions]
+  );
+
+  const entityTypeLabel = getAIEntityTypeLabel(entityType);
+  const compatibilityMessage = useMemo(
+    () => buildPolicyCompatibilityMessage(missingPolicies, olderPolicies, entityTypeLabel),
+    [missingPolicies, olderPolicies, entityTypeLabel]
+  );
+  const [showPolicyDetails, setShowPolicyDetails] = useState(false);
+
+  // Whether the compatibility verdict is still unknown — either the entity
+  // itself hasn't loaded yet (its policy names aren't known), or it has
+  // policies and the gateway's manifest hasn't resolved yet. Deploy must stay
+  // disabled through this window too, not just once a mismatch is confirmed —
+  // otherwise a click in the gap before either fetch resolves bypasses the
+  // check entirely. Deliberately keyed off `gatewayPolicyVersions === null`
+  // rather than the hook's own `isLoading` flag: `policyVersions` is the value
+  // actually consumed below, with no separate loading boolean that could lag
+  // it by a render — one fewer piece of state to get out of sync. Gated on
+  // `canViewManifest` and `isActive`: without that scope the verdict can never
+  // be determined, and inactive gateways can't be deployed to, so neither is
+  // checked. Policy Hub data only adds warnings, so it is not waited for here.
+  const isCheckingPolicyCompatibility =
+    canViewManifest &&
+    isActive &&
+    (isLoadingEntity || (entityPolicyRefs.length > 0 && gatewayPolicyVersions === null));
+
+  // Generic on purpose — the tooltip is a quick hover hint, not the place to
+  // enumerate which policies are missing. The full list is in the banner below.
+  const deployDisabledReason = isCheckingPolicyCompatibility
+    ? 'Checking gateway policy compatibility…'
+    : missingPolicies.length > 0
+      ? `This gateway is missing ${missingPolicies.length === 1 ? 'a policy' : 'policies'} required by this ${entityTypeLabel}.`
+      : undefined;
 
   const hasDeployments = useMemo(() => {
     if (!deployments?.list) return false;
@@ -129,6 +209,15 @@ export default function GatewayDeployCard({
               label={isActive ? 'Active' : 'Not Active'}
               color={isActive ? 'success' : 'error'}
             />
+            {compatibilityMessage && (
+              <Chip
+                size="small"
+                variant="outlined"
+                color="warning"
+                icon={<TriangleAlert size={14} />}
+                label={compatibilityMessage.chipLabel}
+              />
+            )}
             {currentDeploymentDisplay != null && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                 <Typography
@@ -153,6 +242,7 @@ export default function GatewayDeployCard({
                 gateway={gateway}
                 onConfigureAndDeploy={onConfigureAndDeploy}
                 disabled={!isActive}
+                disabledReason={deployDisabledReason}
               />
             </Box>
             <ChevronDown
@@ -166,6 +256,45 @@ export default function GatewayDeployCard({
         </Box>
       </AccordionSummary>
       <AccordionDetails sx={{ px: 3, py: 2 }}>
+        {compatibilityMessage && (
+          <Alert
+            severity={compatibilityMessage.severity}
+            sx={{ mb: 2 }}
+            action={
+              compatibilityMessage.detailGroups.length > 0 ? (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => setShowPolicyDetails((open) => !open)}
+                  endIcon={showPolicyDetails ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                >
+                  {showPolicyDetails ? 'Hide details' : 'Show details'}
+                </Button>
+              ) : undefined
+            }
+          >
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              {compatibilityMessage.title}
+            </Typography>
+            <Typography variant="body2">{compatibilityMessage.description}</Typography>
+            <Collapse in={showPolicyDetails}>
+              {compatibilityMessage.detailGroups.map((group) => (
+                <Box key={group.label} sx={{ mt: 1 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {group.label}
+                  </Typography>
+                  <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+                    {group.lines.map((line, index) => (
+                      <Typography key={`${index}-${line}`} component="li" variant="body2">
+                        {line}
+                      </Typography>
+                    ))}
+                  </Box>
+                </Box>
+              ))}
+            </Collapse>
+          </Alert>
+        )}
         <GatewayDeployCardContent
           gateway={gateway}
           hasDeployments={hasDeployments}

@@ -29,7 +29,9 @@ const (
 	APIKindMCP         APIKind = "Mcp"
 	APIKindWebSubApi   APIKind = "WebSubApi"
 	APIKindGraphQL     APIKind = "GraphQLApi"
+	APIKindSoapApi     APIKind = "SoapApi"
 	APIKindAgent       APIKind = "Agent"
+	APIKindWebSocket   APIKind = "WebSocketApi"
 )
 
 // UpstreamSlot identifies one of an API's built-in upstream slots.

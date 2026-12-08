@@ -17,8 +17,8 @@
  */
 const EventEmitter = require('events');
 const eventDao = require('../../dao/eventDao');
-const { matchSubscribers } = require('./subscriberRegistry');
-const { encryptField } = require('./envelopeCrypto');
+const { matchSubscribers, UNREADABLE_SECRET } = require('./subscriberRegistry');
+const { sealAtRest, SEALED_AT_REST_KEY, SEALED_AT_REST_VERSION } = require('./fieldAtRest');
 const logger = require('../../config/logger');
 
 // Internal bus used to wake the dispatcher without waiting for the next poll tick.
@@ -31,23 +31,31 @@ const VALID_EVENT_TYPES = new Set([
     'subscription.deleted',
     'subscription.plan_changed',
     'subscription.token_regenerated',
+    'subscription.billing_updated',
     'apikey.generated',
     'apikey.regenerated',
     'apikey.revoked',
     'apikey.application_updated',
     'application.created',
     'application.updated',
-    'application.deleted'
+    'application.deleted',
+    'subscription_plan.created',
+    'subscription_plan.updated',
+    'subscription_plan.deleted',
+    'meter.created',
+    'meter.updated',
+    'meter.deleted'
 ]);
 
 /**
  * Publish a domain event inside an existing db.withTransaction() transaction handle.
  *
  * Pass `opts.secretFields` ({ [fieldName]: plaintextValue }) whenever the event carries
- * sensitive values. Each field is encrypted per-subscriber (AES-256-GCM under a key
- * derived from that subscriber's shared secret) and stored
- * as { [fieldName]: envelope } in EVENT_DELIVERY.ENCRYPTED_FIELDS — delivery rows are
- * created immediately inside the caller's TX so plaintext never leaves this call's stack.
+ * sensitive values. Each field is encrypted under the portal's own encryption key (see
+ * fieldAtRest.js) and stored in EVENT_DELIVERY.ENCRYPTED_FIELDS — delivery rows are created
+ * immediately inside the caller's TX so plaintext never leaves this call's stack. The
+ * delivery worker re-encrypts the values under the subscriber's current secret when it sends,
+ * so a secret rotation in between cannot strand a pending delivery.
  * Secret values are NOT written to EVENT.PAYLOAD.
  *
  * @param {string} eventType
@@ -80,7 +88,7 @@ async function publish(eventType, payload, opts) {
     // When secretFields is provided, encrypt each field per subscriber and write delivery
     // rows inside the same TX so plaintext never leaves this call's stack.
     if (secretFields) {
-        const subscribers = await matchSubscribers(orgId, eventType);
+        const { subscribers, unreadable } = await matchSubscribers(orgId, eventType);
         const perSubscriberEncrypted = {};
         // Subscribers without a secret (or where encryption fully fails) still get
         // delivered — just without the encrypted fields — per the warning logged below.
@@ -99,7 +107,7 @@ async function publish(eventType, payload, opts) {
             const encryptedForSub = {};
             for (const [fieldName, plaintextValue] of Object.entries(secretFields)) {
                 try {
-                    encryptedForSub[fieldName] = encryptField(sub.secret, plaintextValue);
+                    encryptedForSub[fieldName] = sealAtRest(fieldName, plaintextValue);
                 } catch (err) {
                     logger.error('Failed to encrypt field for subscriber', {
                         subscriberId: sub.id, fieldName, error: err.message
@@ -107,6 +115,8 @@ async function publish(eventType, payload, opts) {
                 }
             }
             if (Object.keys(encryptedForSub).length === Object.keys(secretFields).length) {
+                // Marks the values as sealed at rest, to be re-encrypted for the subscriber at send time.
+                encryptedForSub[SEALED_AT_REST_KEY] = SEALED_AT_REST_VERSION;
                 perSubscriberEncrypted[sub.id] = encryptedForSub;
             } else if (Object.keys(encryptedForSub).length > 0) {
                 logger.error('Partial encryption for subscriber — skipping delivery', {
@@ -118,11 +128,12 @@ async function publish(eventType, payload, opts) {
         }
 
         const deliverableSubscribers = subscribers.filter(s => perSubscriberEncrypted[s.id] || noEncryptedFieldsSubscriberIds.has(s.id));
+        await eventDao.recordUndeliverable(event.uuid, unreadable, UNREADABLE_SECRET, transaction);
         if (deliverableSubscribers.length > 0) {
             await eventDao.createDeliveries(event.uuid, deliverableSubscribers, perSubscriberEncrypted, transaction);
             event.status = 'DISPATCHED';
         } else {
-            event.status = 'ALL_DELIVERED';
+            event.status = unreadable.length > 0 ? 'FAILED' : 'ALL_DELIVERED';
         }
         await event.save({ transaction });
 

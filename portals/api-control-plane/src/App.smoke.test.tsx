@@ -55,7 +55,7 @@ describe('App smoke (mock mode, authenticated)', () => {
     });
 
     // The AppLayout shell (footer) renders…
-    expect(await screen.findByText(/WSO2 LLC/)).toBeInTheDocument();
+    expect(await screen.findByText(/Choreo Labs LLC/)).toBeInTheDocument();
     // …and the org's data has flowed through the real ConsoleScopeProvider.
     expect(
       (await screen.findAllByText(/API Platform Demo/)).length
@@ -67,7 +67,8 @@ describe('App smoke (mock mode, authenticated)', () => {
       collection('/projects', [
         aProject({ id: 'retail', displayName: 'Retail APIs' }),
       ]),
-      collection('/rest-apis', [])
+      collection('/rest-apis', []),
+      collection('/graphql-apis', [])
     );
     renderWithProviders(<AppRoutes />, {
       route: '/organizations/api-platform-demo/projects',

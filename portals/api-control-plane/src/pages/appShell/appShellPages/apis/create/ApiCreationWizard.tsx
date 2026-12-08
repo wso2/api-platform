@@ -16,29 +16,73 @@
  * under the License.
  */
 
-import { Alert, Box, Button, LinearProgress, Stack, Typography } from '@wso2/oxygen-ui';
+import { Box, Button, LinearProgress, Stack, Typography } from '@wso2/oxygen-ui';
 import { ArrowRight } from '@wso2/oxygen-ui-icons-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { defineMessages, useIntl } from 'react-intl';
-import { useNavigate } from 'react-router-dom';
-import { DefineApiPanel } from './components/DefineApiPanel';
+import { useLocation, useNavigate } from 'react-router-dom';
+import type { ContractSourceKey } from './components/ContractSourceForm';
+import { DefineApiPanel, type RestApproachKey } from './components/DefineApiPanel';
 import { GeneralCreateApiForm } from './components/GeneralCreateApiForm';
-import { ApiCreationWizardDraftState, ApiType, GeneralApiCreationFormState } from './types';
+import { GraphqlConfigureForm } from './components/graphql/GraphqlConfigureForm';
+import { GraphqlDefinePanel } from './components/graphql/GraphqlDefinePanel';
+import {
+  ApiCreationWizardDraftState,
+  ApiType,
+  GeneralApiCreationFormState,
+  GraphqlApiCreationFormState,
+  GraphqlCreationWizardDraftState,
+  type GraphqlSchemaSource,
+} from './types';
 import { ApiTypeSelector } from './components/ApiTypeSelector';
 import type { ApiCreationStepKey } from './components/ApiCreationSteps';
-import { useImportOpenApi, useValidateOpenApiSpec } from '@/api/resources/restApis';
+import { AppPage } from '@/components/AppPage';
+import { useImportOpenApi } from '@/api/resources/restApis';
+import { useCreateGraphQLApi } from '@/api/resources/graphqlApis';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { routes } from '@/routes/paths';
 import { toCreateApiFormErrors, type CreateApiFormErrors } from './utils/serverFieldErrors';
+import { toCreateGraphQLApiBody } from './utils/createGraphqlApiBody';
 import {
   ApiCreationProgress,
   type ApiCreationProgressStatus,
 } from './components/ApiCreationProgress';
 import { API_TYPES } from './uiConfig';
-import { ApiDesignerBanner } from './components/ApiDesignerBanner';
+// import { ApiDesignerBanner } from './components/ApiDesignerBanner';
 import type { ApiError } from '@/api/core/errors';
+import { useTrackFeature, type FeatureDimensions } from '@/featureUsage';
+import { readApiCreationEntryPoint, withoutApiCreationEntry } from './entryPoint';
 
 const CONFIGURE_FORM_ID = 'api-creation-configure-form';
+
+type TaxonomyApiType =
+  FeatureDimensions<'apip.manage-apis.api-creation-wizard-api-type-select'>['api_type'];
+
+/** The taxonomy's `api_type` for a wizard type; a type without one is not reported. */
+const TAXONOMY_API_TYPES: Readonly<Record<string, TaxonomyApiType>> = {
+  graphql: 'graphql-api',
+  rest: 'rest-api',
+};
+
+type CreationDimensions = FeatureDimensions<'apip.manage-apis.graphql-api-create-click'>;
+
+/** The taxonomy's contract source; one the console doesn't offer is left out. */
+const taxonomyContractSource = (
+  source: string | null | undefined,
+): CreationDimensions['contract_source'] =>
+  source === 'url' || source === 'file' ? source : undefined;
+
+/**
+ * How a GraphQL API is being created, in the same terms as REST: "Start from
+ * scratch" introspects the backend, "Start with a schema" imports a contract.
+ */
+const graphqlCreationDimensions = (
+  schemaSource: GraphqlSchemaSource | undefined,
+): CreationDimensions | null => {
+  if (schemaSource === undefined) return null;
+  if (schemaSource === 'introspection') return { creation_method: 'scratch' };
+  return { contract_source: taxonomyContractSource(schemaSource), creation_method: 'contract' };
+};
 
 const messages = defineMessages({
   back: {
@@ -48,11 +92,6 @@ const messages = defineMessages({
   continue: {
     id: 'api.create.ApiCreationWizard.action.continue',
     defaultMessage: 'Continue',
-  },
-  specInvalidOnCreate: {
-    id: 'api.create.ApiCreationWizard.specInvalidOnCreate',
-    defaultMessage: 'Fix the following spec issues before creating:',
-    description: 'Heading above spec validation errors shown when the Create button is clicked.',
   },
   apiTypeSubtitle: {
     id: 'api.create.ApiCreationWizard.apiType.subtitle',
@@ -91,23 +130,25 @@ const messages = defineMessages({
     id: 'api.create.ApiCreationWizard.stepCount',
     defaultMessage: 'Step {current} of 3',
   },
+  specTooLarge: {
+    id: 'api.create.ApiCreationWizard.error.specTooLarge',
+    defaultMessage: 'The OpenAPI specification exceeds the maximum allowed size.',
+  },
 });
 
-export const ApiCreationWizard = () => {
+export const ApiCreationWizard = () => (
+  <AppPage>
+    <ApiCreationWizardContent />
+  </AppPage>
+);
+
+const ApiCreationWizardContent = () => {
   const intl = useIntl();
   const [step, setStep] = useState<ApiCreationStepKey>('apiType');
   const [apiType, setApiType] = useState<ApiType | null>(
     () => API_TYPES.find((candidate) => candidate.enabled) ?? null,
   );
   const [sourceDraft, setSourceDraft] = useState<ApiCreationWizardDraftState | null>(null);
-  const [specValidating, setSpecValidating] = useState(false);
-  const [specValidationErrors, setSpecValidationErrors] = useState<string[] | null>(null);
-  const validateSpec = useValidateOpenApiSpec();
-
-  // Clear spec validation errors when the source draft changes (user re-uploads or picks a new source).
-  useEffect(() => {
-    setSpecValidationErrors(null);
-  }, [sourceDraft]);
 
   const [prefilledData, setPrefilledData] = useState<Partial<GeneralApiCreationFormState>>({});
   /**
@@ -118,7 +159,56 @@ export const ApiCreationWizard = () => {
   const [serverErrors, setServerErrors] = useState<CreateApiFormErrors | null>(null);
   const [identifierEdited, setIdentifierEdited] = useState(false);
   const [basePathEdited, setBasePathEdited] = useState(false);
+
+  const [graphqlSourceDraft, setGraphqlSourceDraft] =
+    useState<GraphqlCreationWizardDraftState | null>(null);
+  const [graphqlPrefilledData, setGraphqlPrefilledData] = useState<
+    Partial<GraphqlApiCreationFormState>
+  >({});
+
+  /** Whether the wizard is working with the GraphQL branch of every step below. */
+  const isGraphql = apiType?.key === 'graphql';
+
+  /** Tracks whether the user has taken over the backend URL across form remounts. */
   const [upstreamEdited, setUpstreamEdited] = useState(false);
+
+  /*
+   * Feature usage: one Moesif action per screen the user moves past, so a
+   * funnel can order them and show where users stop.
+   *   1. apip.manage-apis.api-creation-wizard-open                      (opened)
+   *   2. apip.manage-apis.api-creation-wizard-api-type-select           (type chosen)
+   *   3. apip.manage-apis.api-creation-wizard-creation-method-select    (scratch or contract)
+   *   4. apip.manage-apis.rest-api-create / graphql-api-create          (Create clicked)
+   * Form fields are not reported: edits are noise, and their values are
+   * customer text that must not reach analytics.
+   */
+  const trackFeature = useTrackFeature();
+  const location = useLocation();
+  const navigate = useNavigate();
+  /**
+   * Mirrors DefineApiPanel's approach, reported on mount as well as on change:
+   * "Start from scratch" is the default tab, so a user who never clicks it
+   * still has to be counted as having chosen it.
+   */
+  const [restApproach, setRestApproach] = useState<RestApproachKey | null>(null);
+  const [restContractSource, setRestContractSource] = useState<ContractSourceKey | null>(null);
+  const openReported = useRef(false);
+  useEffect(() => {
+    // Once per visit, however often identity or route state re-render this.
+    if (openReported.current) return;
+    openReported.current = true;
+    trackFeature('apip.manage-apis.api-creation-wizard-open', {
+      entry_point: readApiCreationEntryPoint(location.state),
+    });
+    // Consumed: drop it from history so a reload reports `direct`.
+    const remaining = withoutApiCreationEntry(location.state);
+    if (remaining !== location.state) {
+      navigate(`${location.pathname}${location.search}${location.hash}`, {
+        replace: true,
+        state: remaining,
+      });
+    }
+  }, [location, navigate, trackFeature]);
 
   /**
    * The chosen type's own name, translated. `apiType` is already the entry from
@@ -164,17 +254,35 @@ export const ApiCreationWizard = () => {
    * from the new document rather than restoring values typed against the old.
    */
   const continueFromSource = () => {
-    if (sourceDraft === null) return;
-    setPrefilledData(sourceDraft);
-    setSubmittedValues(null);
-    setServerErrors(null);
-    setIdentifierEdited(false);
-    setBasePathEdited(false);
-    setUpstreamEdited(false);
+    if (isGraphql) {
+      if (graphqlSourceDraft === null) return;
+      const creation = graphqlCreationDimensions(graphqlSourceDraft.schemaSource);
+      if (creation) {
+        trackFeature('apip.manage-apis.api-creation-wizard-creation-method-select', {
+          api_type: 'graphql-api',
+          creation_method: creation.creation_method,
+        });
+      }
+      setGraphqlPrefilledData(graphqlSourceDraft);
+      setGraphqlSubmittedValues(null);
+    } else {
+      if (sourceDraft === null) return;
+      if (restApproach) {
+        trackFeature('apip.manage-apis.api-creation-wizard-creation-method-select', {
+          api_type: 'rest-api',
+          creation_method: restApproach,
+        });
+      }
+      setPrefilledData(sourceDraft);
+      setSubmittedValues(null);
+      setServerErrors(null);
+      setIdentifierEdited(false);
+      setBasePathEdited(false);
+      setUpstreamEdited(false); // A re-confirmed source brings back its own placeholder.
+    }
     setStep('configure');
   };
 
-  const navigate = useNavigate();
   // `handlesErrors`: a rejection this screen puts back on the form must not
   // also arrive as a snackbar that has faded by the time the user looks up.
   const importOpenApiMutation = useImportOpenApi({ handlesErrors: true });
@@ -205,8 +313,10 @@ export const ApiCreationWizard = () => {
     }
 
     // Both "from contract" and "start from scratch" carry a spec file in the
-    // draft: contract passes the imported spec, scratch passes the skeleton
-    // (or whatever the user edited). Both submit via import-openapi.
+    // draft: contract passes the imported spec (URL-sourced contracts too —
+    // the bytes /validate-openapi returned in `content` are packaged into a
+    // File by DefineApiPanel), scratch passes the skeleton. Both submit via
+    // import-openapi. The backend still accepts `url` for direct REST callers.
     const formData = new FormData();
     formData.append('file', values.contractImport.specFile, values.contractImport.specFile.name);
     formData.append('id', values.id.trim());
@@ -225,7 +335,17 @@ export const ApiCreationWizard = () => {
     }
     importOpenApiMutation.mutate(formData, {
       onError: (error) => {
-        const formErrors = toCreateApiFormErrors(error as ApiError);
+        const apiError = error as ApiError;
+        if (apiError.status === 413 || apiError.code === 'PAYLOAD_TOO_LARGE') {
+          setCreationStarted(false);
+          setServerErrors({
+            fields: {},
+            message: intl.formatMessage(messages.specTooLarge),
+            unmapped: [],
+          });
+          return;
+        }
+        const formErrors = toCreateApiFormErrors(apiError);
         if (formErrors) {
           setCreationStarted(false);
           setServerErrors(formErrors);
@@ -234,29 +354,22 @@ export const ApiCreationWizard = () => {
     });
   };
 
+  // The spec was already validated (server-side) at pick time in ContractSourceForm,
+  // so Create submits straight to import-openapi. If the spec is somehow invalid
+  // by the time it reaches the backend, the create response carries the reason.
   const onGeneralFormSumit = async (finalData: GeneralApiCreationFormState) => {
     if (!activeScope.projectHandler) return;
     if (step !== 'configure') return;
-
-    // Validate the spec before creating when a spec file was uploaded.
-    const specFile = finalData.contractImport?.specFile;
-    if (specFile) {
-      setSpecValidating(true);
-      setSpecValidationErrors(null);
-      try {
-        const text = await specFile.text();
-        const validation = await validateSpec.mutateAsync(text);
-        if (!validation.isValid) {
-          setSpecValidationErrors(validation.errors.map((e) => e.message));
-          setSpecValidating(false);
-          return;
-        }
-      } catch {
-        // Network/auth error — don't block the create; let the backend respond.
-      }
-      setSpecValidating(false);
+    // On the Create click (a submission that passed form validation), not on
+    // the server's answer: the product decision for this feature. Retry on the
+    // progress screen is not a new use.
+    if (restApproach) {
+      trackFeature('apip.manage-apis.rest-api-create-click', {
+        contract_source:
+          restApproach === 'contract' ? taxonomyContractSource(restContractSource) : undefined,
+        creation_method: restApproach,
+      });
     }
-
     setSubmittedValues(finalData);
     setCreationStarted(true);
     createApi(finalData);
@@ -288,6 +401,67 @@ export const ApiCreationWizard = () => {
       ? 'created'
       : 'creating';
 
+  // `handlesErrors`: a rejection this screen puts back on the form must not
+  // also arrive as a snackbar that has faded by the time the user looks up.
+  const createGraphQLApiMutation = useCreateGraphQLApi({ handlesErrors: true });
+  const [graphqlSubmittedValues, setGraphqlSubmittedValues] =
+    useState<GraphqlApiCreationFormState | null>(null);
+  const [graphqlCreationStarted, setGraphqlCreationStarted] = useState(false);
+  const [graphqlFormErrors, setGraphqlFormErrors] = useState<CreateApiFormErrors | null>(null);
+  // The GraphQL form's live identifier check: a taken identifier blocks its
+  // submit, so the footer's Create is disabled to match rather than clicking
+  // through to nothing.
+  const [graphqlSubmitBlocked, setGraphqlSubmitBlocked] = useState(false);
+
+  const createGraphqlApi = (values: GraphqlApiCreationFormState) => {
+    const projectId = activeScope.projectHandler;
+    if (!projectId) return;
+
+    setGraphqlFormErrors(null);
+    createGraphQLApiMutation.reset();
+    createGraphQLApiMutation.mutate(toCreateGraphQLApiBody(values, { projectId }), {
+      onError: (error) => {
+        const rejection = toCreateApiFormErrors(error);
+        if (!rejection) return;
+
+        setGraphqlFormErrors(rejection);
+        setGraphqlCreationStarted(false);
+      },
+    });
+  };
+
+  const onGraphqlFormSubmit = (finalData: GraphqlApiCreationFormState) => {
+    if (!activeScope.projectHandler) return;
+    // On the Create click, as for REST; Retry on the progress screen is not a new use.
+    const creation = graphqlCreationDimensions(finalData.schemaSource);
+    if (creation) trackFeature('apip.manage-apis.graphql-api-create-click', creation);
+
+    setGraphqlSubmittedValues(finalData);
+    setGraphqlCreationStarted(true);
+    createGraphqlApi(finalData);
+  };
+
+  /** Same as `goToCreatedApi`, into the GraphQL API's own overview page. */
+  const goToCreatedGraphqlApi = useCallback(() => {
+    const { orgHandle, projectHandler } = params;
+    if (!orgHandle || !projectHandler) return;
+
+    const createdId = createGraphQLApiMutation.data?.id;
+    navigate(
+      createdId
+        ? routes.graphqlApi(orgHandle, projectHandler, createdId)
+        : // Created, but the response carried no handle to navigate to.
+          routes.apis(orgHandle, projectHandler),
+      { replace: true },
+    );
+  }, [createGraphQLApiMutation.data?.id, navigate, params]);
+
+  const graphqlCreationStatus: ApiCreationProgressStatus = createGraphQLApiMutation.isError
+    ? 'failed'
+    : createGraphQLApiMutation.isSuccess
+      ? 'created'
+      : 'creating';
+
   if (creationStarted && submittedValues) {
     return (
       <ApiCreationProgress
@@ -301,6 +475,22 @@ export const ApiCreationWizard = () => {
         onComplete={goToCreatedApi}
         onRetry={() => createApi(submittedValues)}
         status={creationStatus}
+      />
+    );
+  }
+
+  if (graphqlCreationStarted && graphqlSubmittedValues) {
+    return (
+      <ApiCreationProgress
+        apiKind="graphql"
+        displayName={graphqlSubmittedValues.displayName}
+        onBack={() => {
+          createGraphQLApiMutation.reset();
+          setGraphqlCreationStarted(false);
+        }}
+        onComplete={goToCreatedGraphqlApi}
+        onRetry={() => createGraphqlApi(graphqlSubmittedValues)}
+        status={graphqlCreationStatus}
       />
     );
   }
@@ -360,30 +550,52 @@ export const ApiCreationWizard = () => {
               {step !== 'apiType' && (
                 <Box sx={{ display: step === 'source' ? 'block' : 'none' }}>
                   {/* Kept mounted during configuration so Back preserves the selected source and edits. */}
-                  <DefineApiPanel initialApiTypeKey={apiType?.key} onDraftChange={setSourceDraft} />
+                  {isGraphql ? (
+                    <GraphqlDefinePanel onDraftChange={setGraphqlSourceDraft} />
+                  ) : (
+                    <DefineApiPanel
+                      initialApiTypeKey={apiType?.key}
+                      onApproachChange={setRestApproach}
+                      onContractSourceChange={setRestContractSource}
+                      onDraftChange={setSourceDraft}
+                    />
+                  )}
                 </Box>
               )}
 
               {step === 'configure' && (
                 <Box sx={{ maxWidth: '80%' }}>
-                  <GeneralCreateApiForm
-                    formId={CONFIGURE_FORM_ID}
-                    hideActions
-                    // What the user actually submitted, when there is such an
-                    // attempt to come back from: the form remounts after the
-                    // progress screen, so anything hand-typed would otherwise
-                    // revert to the spec-derived draft.
-                    initialValues={submittedValues ?? prefilledData}
-                    onSubmit={onGeneralFormSumit}
-                    onBack={() => setStep('source')}
-                    serverErrors={serverErrors ?? undefined}
-                    initialIdentifierEdited={identifierEdited}
-                    onIdentifierEdited={setIdentifierEdited}
-                    initialBasePathEdited={basePathEdited}
-                    onBasePathEdited={setBasePathEdited}
-                    initialUpstreamEdited={upstreamEdited}
-                    onUpstreamEdited={() => setUpstreamEdited(true)}
-                  />
+                  {isGraphql ? (
+                    <GraphqlConfigureForm
+                      formId={CONFIGURE_FORM_ID}
+                      hideActions
+                      // Same reasoning as the REST form's `initialValues` below.
+                      initialValues={graphqlSubmittedValues ?? graphqlPrefilledData}
+                      onSubmit={onGraphqlFormSubmit}
+                      onBack={() => setStep('source')}
+                      onSubmitBlockedChange={setGraphqlSubmitBlocked}
+                      serverErrors={graphqlFormErrors ?? undefined}
+                    />
+                  ) : (
+                    <GeneralCreateApiForm
+                      formId={CONFIGURE_FORM_ID}
+                      hideActions
+                      // What the user actually submitted, when there is such an
+                      // attempt to come back from: the form remounts after the
+                      // progress screen, so anything hand-typed would otherwise
+                      // revert to the spec-derived draft.
+                      initialValues={submittedValues ?? prefilledData}
+                      onSubmit={onGeneralFormSumit}
+                      onBack={() => setStep('source')}
+                      serverErrors={serverErrors ?? undefined}
+                      initialIdentifierEdited={identifierEdited}
+                      onIdentifierEdited={setIdentifierEdited}
+                      initialBasePathEdited={basePathEdited}
+                      onBasePathEdited={setBasePathEdited}
+                      initialUpstreamEdited={upstreamEdited}
+                      onUpstreamEdited={() => setUpstreamEdited(true)}
+                    />
+                  )}
                 </Box>
               )}
             </Box>
@@ -396,23 +608,6 @@ export const ApiCreationWizard = () => {
             borderColor: 'divider',
           }}
         >
-          {step === 'configure' &&
-            specValidationErrors !== null &&
-            specValidationErrors.length > 0 && (
-              <Alert
-                severity="error"
-                sx={{ borderRadius: 0, borderBottom: 1, borderColor: 'divider' }}
-              >
-                {intl.formatMessage(messages.specInvalidOnCreate)}
-                <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5 }}>
-                  {specValidationErrors.map((msg, i) => (
-                    <Typography component="li" key={i} variant="body2">
-                      {msg}
-                    </Typography>
-                  ))}
-                </Box>
-              </Alert>
-            )}
           <Stack
             direction="row"
             sx={{
@@ -427,8 +622,16 @@ export const ApiCreationWizard = () => {
             </Typography>
             <Stack direction="row" spacing={1}>
               <Button
-                disabled={step === 'apiType' || specValidating}
-                onClick={() => setStep(step === 'configure' ? 'source' : 'apiType')}
+                onClick={() => {
+                  if (step === 'apiType') {
+                    const { orgHandle, projectHandler } = params;
+                    if (orgHandle && projectHandler) {
+                      navigate(routes.projectHome(orgHandle, projectHandler));
+                    }
+                    return;
+                  }
+                  setStep(step === 'configure' ? 'source' : 'apiType');
+                }}
                 type="button"
                 variant="text"
               >
@@ -436,10 +639,9 @@ export const ApiCreationWizard = () => {
               </Button>
               {step === 'configure' ? (
                 <Button
-                  disabled={specValidating}
+                  disabled={isGraphql && graphqlSubmitBlocked}
                   form={CONFIGURE_FORM_ID}
                   key="create-api"
-                  loading={specValidating}
                   type="submit"
                   variant="contained"
                 >
@@ -450,12 +652,25 @@ export const ApiCreationWizard = () => {
                 </Button>
               ) : (
                 <Button
-                  disabled={step === 'apiType' ? !apiType : sourceDraft === null}
+                  disabled={
+                    step === 'apiType'
+                      ? !apiType
+                      : isGraphql
+                        ? graphqlSourceDraft === null
+                        : sourceDraft === null
+                  }
                   endIcon={<ArrowRight size={16} />}
                   key="continue-wizard"
                   onClick={() => {
-                    if (step === 'apiType') setStep('source');
-                    else continueFromSource();
+                    if (step === 'apiType') {
+                      const taxonomyApiType = apiType ? TAXONOMY_API_TYPES[apiType.key] : undefined;
+                      if (taxonomyApiType) {
+                        trackFeature('apip.manage-apis.api-creation-wizard-api-type-select', {
+                          api_type: taxonomyApiType,
+                        });
+                      }
+                      setStep('source');
+                    } else continueFromSource();
                   }}
                   type="button"
                   variant="contained"
@@ -467,7 +682,7 @@ export const ApiCreationWizard = () => {
           </Stack>
         </Stack>
       </Box>
-      {step === 'apiType' && <ApiDesignerBanner />}
+      {/* {step === 'apiType' && <ApiDesignerBanner />} */}
     </Stack>
   );
 };

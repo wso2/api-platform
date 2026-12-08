@@ -24,6 +24,7 @@ const util = require('../utils/util');
 const logger = require('../config/logger');
 const constants = require('../utils/constants');
 const { retrieveContentType } = require('../utils/util');
+const { setAssetHeaders } = require('../utils/assetHeaders');
 const fs = require('fs');
 const path = require('path');
 
@@ -46,7 +47,7 @@ function serveDefaultContentAsset(res, fileType, fileName) {
     if (!safeName || safeName === '.' || safeName === '..') return false;
     const filePath = path.join(process.cwd(), 'src', 'defaultContent', dir, safeName);
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
-    res.set(constants.MIME_TYPES.CONYEMT_TYPE, retrieveContentType(safeName, fileType));
+    setAssetHeaders(res, retrieveContentType(safeName, fileType), safeName);
     res.status(200).send(fs.readFileSync(filePath));
     return true;
 }
@@ -54,8 +55,9 @@ function serveDefaultContentAsset(res, fileType, fileName) {
 const getOrganization = async (req, res) => {
     try {
         // Only this instance's own organization is readable — the {orgId} parameter
-        // selects nothing else, even though the shared database holds other orgs.
-        await orgContext.requirePinnedOrg(req.params.orgId);
+        // selects nothing else, even though the shared database holds other orgs. In
+        // multi-organization mode, only the caller's own organization.
+        await orgContext.requireCallerOrg(req.params.orgId, req.orgId);
         const organization = await getOrganizationDetails(req.params.orgId);
         res.status(200).json(organization);
     } catch (error) {
@@ -97,9 +99,13 @@ const getOrgContent = async (req, res) => {
             // fault, no such asset — degrades to the packaged default content below
             // rather than a hard 404. The org is also guarded because passing an
             // undefined one into the DAO throws.
+            //
+            // In multi-organization mode every organization's public pages are open,
+            // and so is their branding: ?orgId then names the organization whose page
+            // is being rendered (see orgContext.resolvePublicContentOrg).
             let assetOrgId = req.orgId;
-            if (!assetOrgId && DEFAULT_CONTENT_DIRS[req.query.fileType]) {
-                assetOrgId = await orgContext.getOrgUuid().catch(() => null);
+            if (DEFAULT_CONTENT_DIRS[req.query.fileType] && (!assetOrgId || orgContext.isMultiOrganizationEnabled())) {
+                assetOrgId = await orgContext.resolvePublicContentOrg(req.query.orgId, req.orgId).catch(() => null);
             }
             let asset = null;
             if (assetOrgId) {
@@ -112,8 +118,7 @@ const getOrgContent = async (req, res) => {
                 }
             }
             if (asset) {
-                const contentType = retrieveContentType(asset.file_name, asset.file_type);
-                res.set(constants.MIME_TYPES.CONYEMT_TYPE, contentType);
+                setAssetHeaders(res, retrieveContentType(asset.file_name, asset.file_type), asset.file_name);
                 return res.status(200).send(Buffer.isBuffer(asset.file_content) ? asset.file_content : constants.CHARSET_UTF8);
             }
             if (serveDefaultContentAsset(res, req.query.fileType, req.query.fileName)) {

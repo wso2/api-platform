@@ -35,9 +35,16 @@ var browserSafeKeys = []string{
 	// always emits it from the parsed cfg.Auth.Mode instead.
 	"default_org_region",
 	"api_portal_enabled",
+	// Identity providers a login page may offer directly, as JSON. Empty means the
+	// IDP owns the provider choice, which is the default.
+	"login_identity_providers",
 	"gateway.controlplane_host",
 	"gateway.platform_gateway_versions",
 	"logging.browser_debug",
+
+	// Per-feature switches, one key each. Absent means off, so a deployment only
+	// names a feature it is ready to serve.
+	"feature_flags.agent_proxy_enabled",
 
 	// Claim names the SPA displays user/org identity from. The keys mirror the
 	// Platform API's [auth.claim_mappings] exactly — same claim, same name. Shared
@@ -52,7 +59,8 @@ var browserSafeKeys = []string{
 	"auth.claim_mappings.organizations",
 
 	// External links and SPA-only endpoints
-	"dev_portal_base_url",
+	"api_portal_url",
+	"billing_console_url",
 	"api_policy_hub",
 	"policy_hub_web_url",
 	"moesif_web_url",
@@ -74,7 +82,7 @@ func runtimeKey(configKey string) string {
 // Values are read straight from the parsed config (k, rooted at [ai_workspace]), not
 // from the resolved Config struct, so only keys actually present in config.toml are
 // surfaced — a code default is used internally by the BFF but never pushed to the
-// browser. Most browser-safe keys (gateway.*, moesif_*, dev_portal_base_url, ...) are
+// browser. Most browser-safe keys (gateway.*, moesif_*, api_portal_url, ...) are
 // browser-only and not modeled on Config at all; this is where they flow out.
 func buildRuntimeConfig(cfg *Config, k *koanf.Koanf) map[string]string {
 	out := make(map[string]string, len(browserSafeKeys)+1)

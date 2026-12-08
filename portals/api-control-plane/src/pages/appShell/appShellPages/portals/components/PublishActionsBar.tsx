@@ -17,9 +17,24 @@
  */
 
 import { useState } from 'react';
-import { Button, ButtonGroup, Menu, MenuItem, Stack } from '@wso2/oxygen-ui';
-import { ChevronDown } from '@wso2/oxygen-ui-icons-react';
-import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
+import {
+  Box,
+  Button,
+  ButtonGroup,
+  ListItemIcon,
+  ListItemText,
+  Menu,
+  MenuItem,
+  Stack,
+} from '@wso2/oxygen-ui';
+import {
+  ChevronDown,
+  CircleX,
+  Megaphone,
+  RefreshCw,
+  TriangleAlert,
+} from '@wso2/oxygen-ui-icons-react';
+import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
 const messages = defineMessages({
   saveDraft: {
@@ -29,6 +44,10 @@ const messages = defineMessages({
   publish: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.publish',
     defaultMessage: 'Publish',
+  },
+  republish: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.republish',
+    defaultMessage: 'Republish',
   },
   unpublish: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.unpublish',
@@ -42,6 +61,26 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.moreActions',
     defaultMessage: 'More publish actions',
   },
+  publishing: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.publishing',
+    defaultMessage: 'Publishing\u2026',
+    description: 'Label of the Publish button while the publish is in progress.',
+  },
+  republishing: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.republishing',
+    defaultMessage: 'Republishing\u2026',
+    description: 'Label of the Republish button while the republish is in progress.',
+  },
+  unpublishing: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.unpublishing',
+    defaultMessage: 'Unpublishing\u2026',
+    description: 'Label of the Unpublish button while the unpublish is in progress.',
+  },
+  deprecating: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PublishActionsBar.deprecating',
+    defaultMessage: 'Deprecating\u2026',
+    description: 'Label of the Deprecate button while the deprecation is in progress.',
+  },
 });
 
 export type PublishActionsBarProps = {
@@ -49,6 +88,8 @@ export type PublishActionsBarProps = {
   isPublished: boolean;
   /** Whether the live listing is in the published state — what enables Deprecate. */
   canDeprecate: boolean;
+  /** Whether there are edits to save; Save Draft is off until there are. */
+  canSaveDraft: boolean;
   deprecating: boolean;
   onDeprecate: () => void;
   onPublish: () => void;
@@ -60,6 +101,58 @@ export type PublishActionsBarProps = {
 };
 
 type PrimaryAction = 'publish' | 'unpublish' | 'deprecate';
+
+const ICON_SIZE = 16;
+
+const ACTION_ICON = {
+  deprecate: <TriangleAlert size={ICON_SIZE} />,
+  publish: <Megaphone size={ICON_SIZE} />,
+  republish: <RefreshCw size={ICON_SIZE} />,
+  unpublish: <CircleX size={ICON_SIZE} />,
+} as const;
+
+/** Every label the main button can show, idle or running. */
+const ACTION_LABELS = [
+  messages.publish,
+  messages.republish,
+  messages.deprecate,
+  messages.unpublish,
+  messages.publishing,
+  messages.republishing,
+  messages.deprecating,
+  messages.unpublishing,
+];
+
+/** What a running action's button says. */
+const RUNNING_LABEL = {
+  deprecate: messages.deprecating,
+  publish: messages.publishing,
+  republish: messages.republishing,
+  unpublish: messages.unpublishing,
+} as const;
+
+/** The label shown for an action, and kept as wide as the widest of `labels`, so the button never resizes. */
+function ActionLabel({
+  current,
+  labels,
+}: {
+  current: MessageDescriptor;
+  labels: MessageDescriptor[];
+}) {
+  return (
+    <Box component="span" sx={{ display: 'inline-grid', textAlign: 'center' }}>
+      {labels.map((label) => (
+        <Box
+          component="span"
+          key={label.id}
+          sx={{ gridArea: '1 / 1', visibility: label === current ? 'visible' : 'hidden' }}
+        >
+          <FormattedMessage {...label} />
+        </Box>
+      ))}
+    </Box>
+  );
+}
 
 const ACTION_COLOR = { publish: 'primary', unpublish: 'error', deprecate: 'warning' } as const;
 
@@ -74,6 +167,7 @@ const ACTION_COLOR = { publish: 'primary', unpublish: 'error', deprecate: 'warni
  */
 export function PublishActionsBar({
   canDeprecate,
+  canSaveDraft,
   deprecating,
   isPublished,
   onDeprecate,
@@ -97,6 +191,11 @@ export function PublishActionsBar({
     setArmedAction('publish');
   }
   const busy = savingDraft || publishing || unpublishing || deprecating;
+  const running: Record<PrimaryAction, boolean> = {
+    publish: publishing,
+    unpublish: unpublishing,
+    deprecate: deprecating,
+  };
 
   const available: Record<PrimaryAction, boolean> = {
     publish: true,
@@ -112,16 +211,37 @@ export function PublishActionsBar({
   const alternatives = (['publish', 'deprecate', 'unpublish'] as const).filter(
     (action) => action !== effectiveAction,
   );
+  // Publish reads as "Republish" once the listing is already published — canDeprecate
+  // is only true in that exact state — so a re-push isn't mistaken for the first one.
+  const isRepublish = (action: PrimaryAction) => action === 'publish' && canDeprecate;
+  const actionLabel = (action: PrimaryAction) =>
+    isRepublish(action) ? messages.republish : messages[action];
+  const runningLabel = (action: PrimaryAction) =>
+    RUNNING_LABEL[isRepublish(action) ? 'republish' : action];
+  const actionIcon = (action: PrimaryAction) =>
+    ACTION_ICON[isRepublish(action) ? 'republish' : action];
 
   return (
-    <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'flex-end' }}>
-      <Button disabled={busy} onClick={onSaveDraft} variant="outlined">
+    <Stack direction="row" spacing={2} sx={{ alignItems: 'stretch', justifyContent: 'flex-end' }}>
+      <Button disabled={busy || !canSaveDraft} onClick={onSaveDraft} variant="outlined">
         <FormattedMessage {...messages.saveDraft} />
       </Button>
 
       <ButtonGroup color={ACTION_COLOR[effectiveAction]} disabled={busy} variant="contained">
-        <Button onClick={run[effectiveAction]}>
-          <FormattedMessage {...messages[effectiveAction]} />
+        <Button
+          loading={running[effectiveAction]}
+          loadingPosition="start"
+          onClick={run[effectiveAction]}
+          startIcon={actionIcon(effectiveAction)}
+        >
+          <ActionLabel
+            current={
+              running[effectiveAction]
+                ? runningLabel(effectiveAction)
+                : actionLabel(effectiveAction)
+            }
+            labels={ACTION_LABELS}
+          />
         </Button>
         <Button
           aria-label={intl.formatMessage(messages.moreActions)}
@@ -148,9 +268,100 @@ export function PublishActionsBar({
               setArmedAction(action);
             }}
           >
-            <FormattedMessage {...messages[action]} />
+            <ListItemIcon>{actionIcon(action)}</ListItemIcon>
+            <ListItemText>
+              <FormattedMessage {...actionLabel(action)} />
+            </ListItemText>
           </MenuItem>
         ))}
+      </Menu>
+    </Stack>
+  );
+}
+
+/** Every label the published version's main button can show, idle or running. */
+const PUBLISHED_ACTION_LABELS = [
+  messages.unpublish,
+  messages.deprecate,
+  messages.unpublishing,
+  messages.deprecating,
+];
+
+export type PublishedActionsBarProps = {
+  /** Whether the live listing is in the published state — what enables Deprecate. */
+  canDeprecate: boolean;
+  deprecating: boolean;
+  onDeprecate: () => void;
+  onUnpublish: () => void;
+  unpublishing: boolean;
+};
+
+/**
+ * The action row under the Published version: a split button for the two things
+ * that act on the live listing. Unpublish is the main action; Deprecate sits
+ * behind the arrow and, like the draft's split button, is armed by picking it
+ * rather than fired. There is nothing to save or publish here, since this
+ * version can't be edited. Deprecate is disabled once the listing is already
+ * deprecated.
+ */
+export function PublishedActionsBar({
+  canDeprecate,
+  deprecating,
+  onDeprecate,
+  onUnpublish,
+  unpublishing,
+}: PublishedActionsBarProps) {
+  const intl = useIntl();
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const [armed, setArmed] = useState<'unpublish' | 'deprecate'>('unpublish');
+  const busy = deprecating || unpublishing;
+  // Deprecate is unavailable once the listing is deprecated, so fall back to Unpublish.
+  const action = armed === 'deprecate' && canDeprecate ? 'deprecate' : 'unpublish';
+  const other = action === 'unpublish' ? 'deprecate' : 'unpublish';
+  const running = action === 'unpublish' ? unpublishing : deprecating;
+
+  return (
+    <Stack direction="row" sx={{ alignItems: 'stretch', justifyContent: 'flex-end' }}>
+      <ButtonGroup color={ACTION_COLOR[action]} disabled={busy} variant="contained">
+        <Button
+          loading={running}
+          loadingPosition="start"
+          onClick={action === 'unpublish' ? onUnpublish : onDeprecate}
+          startIcon={ACTION_ICON[action]}
+        >
+          <ActionLabel
+            current={running ? RUNNING_LABEL[action] : messages[action]}
+            labels={PUBLISHED_ACTION_LABELS}
+          />
+        </Button>
+        <Button
+          aria-label={intl.formatMessage(messages.moreActions)}
+          onClick={(event) => setMenuAnchor(event.currentTarget)}
+          sx={{ px: 0.5 }}
+        >
+          <ChevronDown size={16} />
+        </Button>
+      </ButtonGroup>
+
+      <Menu
+        anchorEl={menuAnchor}
+        anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+        onClose={() => setMenuAnchor(null)}
+        open={Boolean(menuAnchor)}
+        transformOrigin={{ horizontal: 'right', vertical: 'top' }}
+      >
+        <MenuItem
+          disabled={busy || (other === 'deprecate' && !canDeprecate)}
+          onClick={() => {
+            setMenuAnchor(null);
+            setArmed(other);
+          }}
+        >
+          <ListItemIcon>{ACTION_ICON[other]}</ListItemIcon>
+          <ListItemText>
+            <FormattedMessage {...messages[other]} />
+          </ListItemText>
+        </MenuItem>
       </Menu>
     </Stack>
   );

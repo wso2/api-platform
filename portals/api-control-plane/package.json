@@ -17,8 +17,9 @@
     "build": "tsc --noEmit && vite build",
     "prepreview": "npm run i18n:build",
     "preview": "vite preview --host localhost --port 3000",
-    "api:codegen": "openapi-typescript ../../platform-api/resources/openapi.yaml -o src/api/generated/platform.d.ts",
-    "api:codegen:check": "npm run api:codegen && git add --intent-to-add src/api/generated/platform.d.ts && git diff --exit-code --stat HEAD -- src/api/generated/platform.d.ts",
+    "api:codegen": "openapi-typescript ../../platform-api/resources/openapi.yaml -o src/api/generated/platform.d.ts && node scripts/generateOperationScopes.ts",
+    "taxonomy:codegen": "node scripts/generateFeatureTaxonomy.ts",
+    "api:codegen:check": "npm run api:codegen && git add --intent-to-add src/api/generated && git diff --exit-code --stat HEAD -- src/api/generated",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --quiet",
     "lint:fix": "eslint . --fix",
@@ -42,22 +43,30 @@
     "@babel/runtime-corejs3": "7.29.7",
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
+    "@graphiql/toolkit": "0.12.1",
     "@monaco-editor/react": "4.7.0",
     "@mui/material": "9.3.1",
     "@mui/x-data-grid": "9.11.0",
     "@mui/x-date-pickers": "9.11.0",
     "@tanstack/react-query": "5.101.0",
-    "@wso2/oxygen-ui": "0.13.1",
-    "@wso2/oxygen-ui-icons-react": "0.13.1",
-    "axios": "1.19.0",
+    "@wso2/oxygen-ui": "0.27.0",
+    "@wso2/oxygen-ui-icons-react": "0.27.0",
+    "axios": "1.20.0",
+    "graphiql": "5.4.0",
+    "graphql": "^17.0.2",
     "js-yaml": "4.3.2",
     "lossless-json": "4.3.1",
     "monaco-editor": "0.56.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-intl": "10.1.20",
-    "react-router-dom": "7.9.4",
-    "swagger-ui-react": "5.32.14"
+    "react-markdown": "10.1.0",
+    "react-router-dom": "7.18.5",
+    "react-syntax-highlighter": "16.1.2",
+    "rehype-raw": "7.0.0",
+    "rehype-sanitize": "6.0.0",
+    "remark-gfm": "4.0.1",
+    "swagger-ui-react": "5.34.1"
   },
   "devDependencies": {
     "@eslint/js": "9.26.0",
@@ -71,6 +80,7 @@
     "@types/node": "20.11.24",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
+    "@types/react-syntax-highlighter": "15.5.13",
     "@types/swagger-ui-react": "5.18.0",
     "@vitejs/plugin-basic-ssl": "1.1.0",
     "@vitejs/plugin-react": "4.2.1",
@@ -87,10 +97,16 @@
     "prettier": "3.9.6",
     "typescript": "5.8.3",
     "typescript-eslint": "8.32.1",
-    "vite": "5.0.11",
+    "vite": "5.4.21",
+    "vite-plugin-istanbul": "8.0.0",
     "vitest": "2.1.8"
   },
   "overrides": {
-    "dompurify": "3.4.14"
+    "dompurify": "3.4.17",
+    "lucide-react": "1.73.0",
+    "lodash": "4.18.1",
+    "@redocly/openapi-core": {
+      "js-yaml": "4.3.2"
+    }
   }
 }

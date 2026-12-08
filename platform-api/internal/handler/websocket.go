@@ -41,8 +41,13 @@ type WebSocketHandler struct {
 	manager           *ws.Manager
 	gatewayService    *service.GatewayService
 	deploymentService *service.DeploymentService
+	readOnly          readOnlyMode // TEMP-READ-ONLY-MODE: remove with websocket_readonly.go
 	upgrader          websocket.Upgrader
 	slogger           *slog.Logger
+
+	// activeStatusMu serialises the disconnect path's "no connections left,
+	// write false" with the periodic re-assert pass (websocket_active_status.go).
+	activeStatusMu sync.Mutex
 
 	// Rate limiting: track connection attempts per IP
 	rateLimitMu    sync.RWMutex
@@ -151,9 +156,11 @@ func (h *WebSocketHandler) Connect(w http.ResponseWriter, r *http.Request) error
 	h.slogger.Info("WebSocket connection established", "gatewayID", gateway.ID, "connectionID", connection.ConnectionID)
 
 	// Update gateway active status to true when connection is established
-	if err := h.gatewayService.UpdateGatewayActiveStatus(gateway.ID, true); err != nil {
-		h.slogger.Error("Failed to update gateway active status to true", "gatewayID", gateway.ID, "error", err)
-	}
+	if !h.skipActiveStatusUpdate(gateway) { // TEMP-READ-ONLY-MODE: drop this wrapper and its closing brace when removing the mode
+		if err := h.gatewayService.UpdateGatewayActiveStatus(gateway.ID, true); err != nil {
+			h.slogger.Error("Failed to update gateway active status to true", "gatewayID", gateway.ID, "error", err)
+		}
+	} // TEMP-READ-ONLY-MODE: end
 
 	// Start reading messages (blocks until connection closes)
 	// This keeps the handler goroutine alive to maintain the connection
@@ -163,13 +170,25 @@ func (h *WebSocketHandler) Connect(w http.ResponseWriter, r *http.Request) error
 	h.slogger.Info("WebSocket connection closed", "gatewayID", gateway.ID, "connectionID", connection.ConnectionID)
 	h.manager.Unregister(gateway.ID, connection.ConnectionID)
 
-	// Only set inactive if no remaining connections for this gateway
-	if len(h.manager.GetConnections(gateway.ID)) == 0 {
-		if err := h.gatewayService.UpdateGatewayActiveStatus(gateway.ID, false); err != nil {
-			h.slogger.Error("Failed to update gateway active status to false", "gatewayID", gateway.ID, "error", err)
-		}
-	}
+	h.markInactiveIfNoConnections(gateway)
 	return nil
+}
+
+// markInactiveIfNoConnections sets is_active false when this replica holds no
+// connection left for the gateway. Another replica may still hold one; its
+// re-assert pass (RunActiveStatusReassert) puts is_active back within one ping
+// interval. Holding activeStatusMu keeps a re-assert pass on this replica from
+// writing true after this write of false.
+func (h *WebSocketHandler) markInactiveIfNoConnections(gateway *model.Gateway) {
+	h.activeStatusMu.Lock()
+	defer h.activeStatusMu.Unlock()
+	if len(h.manager.GetConnections(gateway.ID)) == 0 {
+		if !h.skipActiveStatusUpdate(gateway) { // TEMP-READ-ONLY-MODE: drop this wrapper and its closing brace when removing the mode
+			if err := h.gatewayService.UpdateGatewayActiveStatus(gateway.ID, false); err != nil {
+				h.slogger.Error("Failed to update gateway active status to false", "gatewayID", gateway.ID, "error", err)
+			}
+		} // TEMP-READ-ONLY-MODE: end
+	}
 }
 
 // readLoop reads messages from the WebSocket connection and routes them to handlers.
@@ -233,6 +252,10 @@ func (h *WebSocketHandler) handleDeploymentAck(conn *ws.Connection, payload json
 		"gatewayID", conn.GatewayID, "artifactID", ack.ArtifactID,
 		"deploymentID", ack.DeploymentID, "action", ack.Action,
 		"status", ack.Status, "performedAt", ack.PerformedAt)
+
+	if h.dropDeploymentAck(conn, &ack) { // TEMP-READ-ONLY-MODE: remove with websocket_readonly.go
+		return
+	}
 
 	if h.deploymentService == nil {
 		h.slogger.Error("DeploymentService not available for ack handling",

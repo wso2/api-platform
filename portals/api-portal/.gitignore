@@ -29,6 +29,12 @@ yarn-error.log*
 # local env files
 .env*.local
 
+# Local config overlays, layered over configs/config.toml by the start scripts
+# whenever they exist. Machine-specific endpoints and credentials — never
+# committed.
+configs/config.local.toml
+configs/*.local.toml
+
 # vercel
 .vercel
 
@@ -103,6 +109,3 @@ resources/certificates/
 
 # ./setup.sh output: bind-mounted RS256 JWT signing keypair
 resources/keys/
-
-# Test reports
-it/reports/*

@@ -201,6 +201,10 @@ health and metrics probes, the file-mode login endpoint, and the internal gatewa
 authenticate with a gateway token instead). Setting this key **replaces** the built-in default
 list, so keep any entries you still need.
 
+Both health endpoints, `/health` (liveness) and `/ready` (readiness), bypass authentication. Instead,
+they answer every client by default. When `[platform_api.health] allowed_clients` lists IPs or CIDRs,
+they answer only those clients and return `403` to any other caller.
+
 ## Error Responses
 
 Authentication and authorization failures are deliberately uniform — the response never reveals
@@ -261,6 +265,8 @@ login endpoint described under [Obtaining a token](#obtaining-a-token)
 |ap:application:manage|Full access to applications|
 |ap:application:read|Read applications|
 |ap:application:update|Update an application|
+|ap:docs:manage|Full access to API documents|
+|ap:docs:read|Read API documents|
 |ap:gateway:create|Create a gateway|
 |ap:gateway:delete|Delete a gateway|
 |ap:gateway:manage|Full access to gateways|
@@ -365,3 +371,5 @@ login endpoint described under [Obtaining a token](#obtaining-a-token)
 |ap:subscription_plan:manage|Full access to subscription plans|
 |ap:subscription_plan:read|Read subscription plans|
 |ap:subscription_plan:update|Update a subscription plan|
+|ap:thumbnail:manage|Full access to API thumbnails|
+|ap:thumbnail:read|Read API thumbnails|

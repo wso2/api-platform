@@ -24,8 +24,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +40,11 @@ import (
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
+	"github.com/wso2/api-platform/httpkit/netguard"
+	"github.com/wso2/api-platform/platform-api/internal/constants"
+	"github.com/wso2/api-platform/platform-api/internal/health"
 	"github.com/wso2/api-platform/platform-api/internal/logger"
 )
 
@@ -91,9 +98,75 @@ type Logging struct {
 	Format string `koanf:"format"`
 }
 
+// Health holds configuration for platform-api's own health evaluation.
+type Health struct {
+	// CacheTTL is how long an evaluated health result is reused before it is re-evaluated.
+	CacheTTL time.Duration `koanf:"cache_ttl"`
+	// AllowedClients lists the IP addresses and CIDR ranges allowed to call the health
+	// endpoints. Empty, or "*" as the only entry, allows every client.
+	AllowedClients ClientList `koanf:"allowed_clients"`
+	// Database configures the database check.
+	Database HealthDatabase `koanf:"database"`
+}
+
+// ClientList is a list of client addresses. In configuration it is a TOML array, or a
+// single comma-separated string so that one environment variable can set the whole list.
+type ClientList []string
+
+// clientListType is the reflected type of ClientList, used by the decode hook.
+var clientListType = reflect.TypeOf(ClientList(nil))
+
+// stringToClientListHook decodes a comma-separated string into a ClientList, trimming
+// each entry and dropping empty ones, so a trailing comma in the environment variable
+// is harmless and an empty string decodes to an empty list. It applies only when the
+// target is a ClientList; every other key decodes as before.
+func stringToClientListHook(from, to reflect.Type, data any) (any, error) {
+	if to != clientListType || from.Kind() != reflect.String {
+		return data, nil
+	}
+	list := ClientList{}
+	for _, entry := range strings.Split(reflect.ValueOf(data).String(), ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			list = append(list, entry)
+		}
+	}
+	return list, nil
+}
+
+// HealthDatabase configures the database health check. The check decides from the
+// outcomes of the platform's own database operations, and pings the database itself
+// only while those are idle.
+type HealthDatabase struct {
+	// CheckTimeout is the deadline for one run of the database check, and so for its
+	// own ping.
+	CheckTimeout time.Duration `koanf:"check_timeout"`
+	// StartupWait is how long startup waits for the database to become reachable
+	// before giving up and exiting. A failure retrying cannot fix, such as rejected
+	// credentials, ends startup at once.
+	StartupWait time.Duration `koanf:"startup_wait"`
+	// FailureWindow is how far back database operation outcomes are counted.
+	FailureWindow time.Duration `koanf:"failure_window"`
+	// FailureRatio is the share of failed operations in the window at or above which
+	// the database is reported down.
+	FailureRatio float64 `koanf:"failure_ratio"`
+	// MinAttempts is how many operations the window must hold before their failure
+	// ratio decides.
+	MinAttempts int `koanf:"min_attempts"`
+	// IdlePeriod is how long the platform may go without database operations before
+	// the check pings the database itself; it pings at most once per period.
+	IdlePeriod time.Duration `koanf:"idle_period"`
+	// PoolSaturation is the share of the connection pool that, once in use, counts as
+	// saturated.
+	PoolSaturation float64 `koanf:"pool_saturation"`
+	// PoolWaitLimit is how long the pool may stay saturated before the database is
+	// reported down.
+	PoolWaitLimit time.Duration `koanf:"pool_wait_limit"`
+}
+
 // Server holds the configuration parameters for the application.
 type Server struct {
 	Logging Logging `koanf:"logging"`
+	Health  Health  `koanf:"health"`
 
 	DBSchemaPath               string `koanf:"db_schema_path"`
 	OpenAPISpecPath            string `koanf:"openapi_spec_path"`
@@ -111,16 +184,144 @@ type Server struct {
 	// upload. Kept separate from PublicationContentMaxBytes — a thumbnail is a small
 	// icon, not a spec document, so it gets its own, tighter default (2 MiB) when <= 0.
 	PublicationThumbnailMaxBytes int64 `koanf:"publication_thumbnail_max_bytes"`
+	// PublicationArchiveMaxBytes bounds the content ZIP pushed to an API Portal on publish;
+	// a larger one is rejected before any portal call. <= 0 falls back to 10 MiB. A publish
+	// holds the loaded documents (up to 50 MiB) and two copies of the archive in memory
+	// until the push ends, so peak heap per concurrent publish is about 50 MiB plus twice this.
+	PublicationArchiveMaxBytes int64 `koanf:"publication_archive_max_bytes"`
+	// ThumbnailMaxFetchBytes bounds a single-artifact thumbnail upload.
+	ThumbnailMaxFetchBytes int64 `koanf:"thumbnail_max_fetch_bytes"`
+	// AgentCardMaxFetchBytes bounds the body read from an upstream agent's Agent Card
+	// endpoint (internal/utils/agent_card.go). <= 0 falls back to the fetcher's built-in
+	// 1 MiB default, which is the contract's per-card ceiling — mirroring
+	// OpenAPISpecMaxFetchBytes's own zero-means-default convention.
+	AgentCardMaxFetchBytes int64 `koanf:"agent_card_max_fetch_bytes"`
 
-	Database    Database         `koanf:"database"`
-	Auth        Auth             `koanf:"auth"`
-	Deployments Deployments      `koanf:"deployments"`
-	Listeners   ServerListeners  `koanf:"server"`
-	Security    Security         `koanf:"security"`
-	Gateway     Gateway          `koanf:"gateway"`
-	EventHub    EventHub         `koanf:"event_hub"`
-	Webhook     Webhook          `koanf:"webhook"`
-	HTTPClient  HTTPClientConfig `koanf:"http_client"`
+	Database             Database             `koanf:"database"`
+	Auth                 Auth                 `koanf:"auth"`
+	Deployments          Deployments          `koanf:"deployments"`
+	Listeners            ServerListeners      `koanf:"server"`
+	Security             Security             `koanf:"security"`
+	Gateway              Gateway              `koanf:"gateway"`
+	EventHub             EventHub             `koanf:"event_hub"`
+	Webhook              Webhook              `koanf:"webhook"`
+	HTTPClient           HTTPClientConfig     `koanf:"http_client"`
+	APIPortalPublication APIPortalPublication `koanf:"api_portal_publication"`
+	AgentCardCache       AgentCardCache       `koanf:"agent_card_cache"`
+	GatewayRelay         GatewayRelay         `koanf:"gateway_relay"`
+	ReadOnly             ReadOnly             `koanf:"read_only"` // TEMP-READ-ONLY-MODE: remove with config/readonly.go
+	MCPServer            MCPServer            `koanf:"mcp_server"`
+	Organizations        Organizations        `koanf:"organizations"`
+	FeatureUsage         FeatureUsage         `koanf:"feature_usage"`
+}
+
+// APIPortalPublication sets the time and retry limits of the calls made to an API Portal
+// when publishing, unpublishing or deprecating an API. OverallTimeout must cover the worst
+// case of a publish, which LoadConfig checks, and end before the caller stops waiting,
+// which this process cannot see.
+type APIPortalPublication struct {
+	RequestTimeout        time.Duration `koanf:"request_timeout"`
+	ListingRequestTimeout time.Duration `koanf:"listing_request_timeout"`
+	ContentRequestTimeout time.Duration `koanf:"content_request_timeout"`
+	MaxRetries            int           `koanf:"max_retries"`
+	RetryBackoff          time.Duration `koanf:"retry_backoff"`
+	OverallTimeout        time.Duration `koanf:"overall_timeout"`
+}
+
+func (c *APIPortalPublication) callWorstCase(attemptTimeout time.Duration) time.Duration {
+	attempts := time.Duration(c.MaxRetries + 1)
+	return attempts*attemptTimeout + time.Duration(c.MaxRetries)*c.RetryBackoff
+}
+
+func (c *APIPortalPublication) RequestWorstCase() time.Duration {
+	return c.callWorstCase(c.RequestTimeout)
+}
+
+// ListingRequestWorstCase is the worst case of the listing push. With monetization the portal
+// creates the API's new paid plans before it answers, so this attempt may need to be longer.
+func (c *APIPortalPublication) ListingRequestWorstCase() time.Duration {
+	return c.callWorstCase(c.ListingRequestTimeout)
+}
+
+// ContentRequestWorstCase is the worst case of the content push, which gets a longer attempt.
+func (c *APIPortalPublication) ContentRequestWorstCase() time.Duration {
+	return c.callWorstCase(c.ContentRequestTimeout)
+}
+
+// PlanListingBudget bounds the plan listing, all its pages together, to the worst case of
+// one call.
+func (c *APIPortalPublication) PlanListingBudget() time.Duration {
+	return c.RequestWorstCase()
+}
+
+// PublishWorstCase adds up a publish's calls: plan listing, plan create, existence check,
+// listing push and content push.
+func (c *APIPortalPublication) PublishWorstCase() time.Duration {
+	return c.PlanListingBudget() + 2*c.RequestWorstCase() + c.ListingRequestWorstCase() + c.ContentRequestWorstCase()
+}
+
+// AgentCardCache configures the in-process cache sitting in front of the
+// stored-handle Agent Card display fetch (POST /agent-proxies/fetch-agent-card
+// with an agentProxyId).
+//
+// The public Agent Card of a passthrough Agent proxy is not stored, so the
+// control plane fetches it from the upstream every time that page is viewed.
+// Without a cache that is one outbound request per page view per viewer, which
+// is load the upstream never agreed to carry. Failures are cached too, at a
+// shorter TTL: caching only successes would leave a down upstream re-contacted
+// on every single view — the exact load the cache exists to remove.
+//
+// The cache is per replica and holds nothing durable: two replicas may report
+// different Age values for the same Agent proxy, and a restart empties it. It
+// is display-only and never a source of truth — builders, importers and the
+// deployment path all read stored configuration, never a cached card.
+type AgentCardCache struct {
+	// PositiveTTL is how long a successfully fetched card is served from cache.
+	// Zero disables caching of successes entirely; every call then fetches, and
+	// the response reports Cache-Control: max-age=0.
+	PositiveTTL time.Duration `koanf:"positive_ttl"`
+	// NegativeTTL is how long a fetch failure is served from cache. Zero disables
+	// caching of failures, which re-contacts an unreachable upstream on every view.
+	NegativeTTL time.Duration `koanf:"negative_ttl"`
+	// MaxEntries caps how many Agent proxies may hold a cached result at once.
+	// The least recently used entry is evicted at the cap. Zero or less means
+	// the cache holds nothing.
+	MaxEntries int `koanf:"max_entries"`
+	// MaxBytes caps the total encoded size of the cached cards. A single card may
+	// be up to 1 MiB, so an unbounded map keyed per Agent proxy is a memory
+	// exhaustion vector for an organization with many passthrough Agent proxies.
+	// Zero or less means the cache holds nothing.
+	MaxBytes int64 `koanf:"max_bytes"`
+}
+
+// GatewayRelay configures POST /gateway-relay/invoke.
+// Its client is not the shared one: it never follows redirects, and Egress
+// decides which gateway addresses it may dial.
+type GatewayRelay struct {
+	// RequestTimeout runs from a test request's arrival to the end of the gateway
+	// call, so reading the request and the target lookup take from it; it must stay
+	// below server.timeouts.write.
+	RequestTimeout time.Duration `koanf:"request_timeout"`
+	// MaxRequestBytes bounds the decoded request body.
+	MaxRequestBytes int64 `koanf:"max_request_bytes"`
+	// MaxResponseBytes bounds the response body; a longer one is truncated, not failed.
+	MaxResponseBytes int64 `koanf:"max_response_bytes"`
+	// MaxConcurrent calls run at once per replica, MaxPending more may wait; the
+	// rest get 503.
+	MaxConcurrent int `koanf:"max_concurrent"`
+	MaxPending    int `koanf:"max_pending"`
+	// CAFile is a PEM bundle to trust for gateway certificates. TLSSkipVerify
+	// disables verification, for development only; the two are exclusive.
+	CAFile        string `koanf:"ca_file"`
+	TLSSkipVerify bool   `koanf:"tls_skip_verify"`
+	// Egress decides which gateway addresses the relay may dial.
+	Egress GatewayRelayEgress `koanf:"egress"`
+}
+
+// GatewayRelayEgress is [gateway_relay.egress]: nothing is reachable unless an
+// AllowHosts entry ("[scheme://]host[:port]", "*" allowed in host) matches.
+type GatewayRelayEgress struct {
+	AllowHosts []string `koanf:"allow_hosts"`
 }
 
 // HTTPClientConfig configures the single shared outbound *http.Client used by every
@@ -150,11 +351,11 @@ type Server struct {
 // controlplane.insecure_skip_verify setting), platform-api has no equivalent existing trust
 // setting to reuse, so HTTPClientTLSConfig.InsecureSkipVerify is its own field here.
 type HTTPClientConfig struct {
-	Pooling  HTTPClientPoolingConfig  `koanf:"pooling"`
-	Timeouts HTTPClientTimeoutsConfig `koanf:"timeouts"`
-	TLS      HTTPClientTLSConfig      `koanf:"tls"`
-	Proxy    HTTPClientProxyConfig    `koanf:"proxy"`
-	SSRF     HTTPClientSSRFConfig     `koanf:"ssrf"`
+	Pooling          HTTPClientPoolingConfig          `koanf:"pooling"`
+	Timeouts         HTTPClientTimeoutsConfig         `koanf:"timeouts"`
+	TLS              HTTPClientTLSConfig              `koanf:"tls"`
+	Proxy            HTTPClientProxyConfig            `koanf:"proxy"`
+	DestinationGuard HTTPClientDestinationGuardConfig `koanf:"destination_guard"`
 }
 
 // HTTPClientPoolingConfig mirrors httpclient.PoolingConfig.
@@ -224,12 +425,12 @@ type HTTPClientProxyTLSConfig struct {
 	InsecureSkipVerify bool   `koanf:"insecure_skip_verify"`
 }
 
-// HTTPClientSSRFConfig mirrors the TOML-expressible subset of httpclient.SSRFConfig.
+// HTTPClientDestinationGuardConfig mirrors the TOML-expressible subset of httpclient.DestinationGuardConfig.
 // Enabled by default: unlike gateway-controller's shared client (whose callers all target a
 // single fixed, operator-configured host), every current caller of this platform-api client
 // fetches a user/tenant-supplied URL (an MCP proxy's upstream, a template's OpenAPI spec
 // URL) — exactly the scenario ssrf-prevention.md targets — so the guard defaults on.
-type HTTPClientSSRFConfig struct {
+type HTTPClientDestinationGuardConfig struct {
 	Enabled bool `koanf:"enabled"`
 	// Preset selects a built-in netguard policy: "permit_private_block_metadata" (default —
 	// a backend that is normally private — a ClusterIP, a service-DNS name, localhost —
@@ -296,6 +497,31 @@ type Auth struct {
 	// dot-separated path into a nested claim ("realm_access.org_id") — see
 	// resolveClaimPath in internal/middleware/auth.go.
 	ClaimMappings ClaimMappings `koanf:"claim_mappings"`
+	// ServiceAccount configures service-account token issue and verification.
+	ServiceAccount ServiceAccount `koanf:"service_account"`
+}
+
+// ServiceAccount groups the service-account settings.
+type ServiceAccount struct {
+	// Enabled false removes the routes, refuses every SA token and skips the
+	// startup checks. Accounts stay in the DB.
+	Enabled  bool          `koanf:"enabled"`
+	TokenTTL time.Duration `koanf:"token_ttl"`
+	// Audience is written to every SA token's aud and required back on it.
+	Audience   string                   `koanf:"audience"`
+	Revocation ServiceAccountRevocation `koanf:"revocation"`
+	// Signing is optional. With no keys, SA tokens are signed with auth.jwt.
+	Signing ServiceAccountSigning `koanf:"signing"`
+}
+
+// ServiceAccountRevocation tunes the revocation-watermark cache.
+type ServiceAccountRevocation struct {
+	PollInterval time.Duration `koanf:"poll_interval"`
+}
+
+// HasOwnKey reports whether SA tokens have their own signing keys.
+func (s *ServiceAccount) HasOwnKey() bool {
+	return len(s.Signing.Keys) > 0
 }
 
 // Authorization modes selectable via auth.authorization.mode.
@@ -333,7 +559,10 @@ type ClaimMappings struct {
 	Username     string `koanf:"username"`
 	Email        string `koanf:"email"`
 	Scope        string `koanf:"scope"`
-	Roles        string `koanf:"roles"`
+	// DisplayName is the claim holding the user's human-readable name, returned
+	// as createdBy/updatedBy in responses. Read only; never required.
+	DisplayName string `koanf:"display_name"`
+	Roles       string `koanf:"roles"`
 }
 
 // IDP holds configuration for JWKS-based identity providers. Active when
@@ -368,6 +597,11 @@ type Webhook struct {
 	MaxBodySize int64 `koanf:"max_body_size"`
 	// SignatureHeader is the header carrying the "t=...,v1=..." signature.
 	SignatureHeader string `koanf:"signature_header"`
+	// LegacySharedSecret accepts a delivery that carries no secret_hash (a portal that
+	// predates it): it is verified against each retained portal secret of its organization,
+	// then the shared Secret. Off, such a delivery is rejected before any signature check.
+	// Default off; turn it on only while a portal that predates secret_hash is still in use.
+	LegacySharedSecret bool `koanf:"legacy_shared_secret"`
 }
 
 // Gateway holds gateway-related configuration.
@@ -383,11 +617,61 @@ type Gateway struct {
 // cross-cutting settings — timeouts, CORS, WebSocket — that apply to
 // whichever listener(s) are serving requests.
 type ServerListeners struct {
-	HTTP      HTTPListener  `koanf:"http"`
-	HTTPS     HTTPSListener `koanf:"https"`
-	Timeouts  Timeouts      `koanf:"timeouts"`
-	CORS      CORS          `koanf:"cors"`
-	WebSocket WebSocket     `koanf:"websocket"`
+	HTTP            HTTPListener    `koanf:"http"`
+	HTTPS           HTTPSListener   `koanf:"https"`
+	Timeouts        Timeouts        `koanf:"timeouts"`
+	CORS            CORS            `koanf:"cors"`
+	WebSocket       WebSocket       `koanf:"websocket"`
+	NetworkSecurity NetworkSecurity `koanf:"network_security"`
+	// MaxRequestBodyBytes caps every request body on both listeners, so a handler
+	// that decodes without its own limit cannot be made to buffer an unbounded body.
+	// A route's own, lower limit still applies; none may need more than this. 0
+	// disables the cap.
+	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
+}
+
+// NetworkSecurity groups outbound network controls.
+type NetworkSecurity struct {
+	AccessControl AccessControl `koanf:"access_control"`
+}
+
+// AccessControl restricts the destinations platform-api connects to when the
+// URL comes from tenant or user input: an OpenAPI/SDL spec URL, an MCP server
+// or agent-card URL, a GraphQL introspection endpoint, an API portal URL, or a
+// gateway endpoint reached through the gateway relay. URLs configured in this
+// file (the IdP JWKS URL, the feature-usage collector, the proxy) are never
+// subject to it.
+//
+// When enabled it is combined with the existing [platform_api.http_client]
+// destination preset, which can only make it stricter: an operator who chose
+// the "public_only" preset keeps private addresses refused. When disabled,
+// those URLs keep the [platform_api.http_client] behaviour alone.
+type AccessControl struct {
+	Enabled bool `koanf:"enabled"`
+	// Mode is "deny" (a host matching Hostnames is refused) or "allow" (only a
+	// host matching Hostnames is permitted).
+	Mode string `koanf:"mode"`
+	// Hostnames are RE2 regular expressions, each matched case-insensitively
+	// against the whole hostname of a destination (never its port or path).
+	Hostnames []string `koanf:"hostnames"`
+	// DenyPrivateNetworks also refuses private, loopback, carrier-grade NAT and
+	// unique-local addresses. Link-local (cloud metadata), unspecified and
+	// multicast addresses are refused regardless.
+	DenyPrivateNetworks bool     `koanf:"deny_private_networks"`
+	MaxRedirects        int      `koanf:"max_redirects"`
+	AllowedSchemes      []string `koanf:"allowed_schemes"`
+}
+
+// GuardConfig returns the shared netguard representation of a.
+func (a AccessControl) GuardConfig() netguard.GuardConfig {
+	return netguard.GuardConfig{
+		Enabled:             a.Enabled,
+		Mode:                a.Mode,
+		Hostnames:           a.Hostnames,
+		DenyPrivateNetworks: a.DenyPrivateNetworks,
+		MaxRedirects:        a.MaxRedirects,
+		AllowedSchemes:      a.AllowedSchemes,
+	}
 }
 
 // HTTPListener configures the plain-HTTP listener. Enable it only when a trusted
@@ -563,11 +847,15 @@ func (j *JWT) LoadPrivateKey() (*rsa.PrivateKey, error) {
 
 // WebSocket holds WebSocket-specific configuration.
 type WebSocket struct {
-	MaxConnections     int  `koanf:"max_connections"`
-	ConnectionTimeout  int  `koanf:"connection_timeout"`
-	RateLimitPerMin    int  `koanf:"rate_limit_per_min"`
-	MetricsLogEnabled  bool `koanf:"metrics_log_enabled"`
-	MetricsLogInterval int  `koanf:"metrics_log_interval"`
+	MaxConnections int `koanf:"max_connections"`
+	// MaxConnectionsPerGateway caps the concurrent WebSocket connections one
+	// gateway may hold across all of its registration tokens. -1 means unlimited
+	// (the default); otherwise it must be a positive number.
+	MaxConnectionsPerGateway int  `koanf:"max_connections_per_gateway"`
+	ConnectionTimeout        int  `koanf:"connection_timeout"`
+	RateLimitPerMin          int  `koanf:"rate_limit_per_min"`
+	MetricsLogEnabled        bool `koanf:"metrics_log_enabled"`
+	MetricsLogInterval       int  `koanf:"metrics_log_interval"`
 }
 
 // Database holds database-specific configuration.
@@ -607,6 +895,12 @@ type Deployments struct {
 	TimeoutDuration int  `koanf:"timeout_duration"`
 }
 
+// Organizations configures how new organizations are set up.
+type Organizations struct {
+	// CreateDefaultProject creates a project named "default" with every new organization.
+	CreateDefaultProject bool `koanf:"create_default_project"`
+}
+
 // APIKey holds API key-specific configuration.
 type APIKey struct {
 	HashingAlgorithms []string `koanf:"hashing_algorithms"`
@@ -618,6 +912,9 @@ type Security struct {
 	// (secrets, subscription tokens, WebSub HMAC secrets).
 	EncryptionKey string `koanf:"encryption_key"`
 	APIKey        APIKey `koanf:"api_key"`
+	// WebhookSecretMaxVersions caps how many versions a webhook secret keeps
+	// during rotation. Values below 2 select the default (3).
+	WebhookSecretMaxVersions int `koanf:"webhook_secret_max_versions"`
 }
 
 // package-level singleton.
@@ -671,6 +968,15 @@ const platformAPIConfigKey = "platform_api"
 // recognized so a config file carrying it fails startup instead of being
 // silently ignored. Path is relative to the platform_api subtree.
 const removedAuthSkipPathsKey = "auth.skip_paths"
+
+// healthDatabaseKey is the health sub-table holding the database check's settings,
+// relative to the platform_api subtree.
+const healthDatabaseKey = "health.database"
+
+// movedHealthKeys are health settings that moved into the database sub-table. They are
+// still recognized so a config file carrying them at the old place fails startup
+// instead of being silently ignored.
+var movedHealthKeys = []string{"check_timeout", "startup_wait"}
 
 // LoadConfig loads configuration with priority: config files > defaults.
 //
@@ -742,6 +1048,9 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 			"(use auth.authorization.enabled to control authorization enforcement)",
 			platformAPIConfigKey, removedAuthSkipPathsKey)
 	}
+	if err := checkHealthKeys(k); err != nil {
+		return nil, err
+	}
 
 	// Subtree is already promoted to the top level by Cut, so unmarshal from the
 	// root ("") rather than re-descending through platformAPIConfigKey.
@@ -751,6 +1060,7 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 			WeaklyTypedInput: true,
 			Result:           cfg,
 			DecodeHook: mapstructure.ComposeDecodeHookFunc(
+				stringToClientListHook,
 				mapstructure.StringToSliceHookFunc(","),
 				mapstructure.StringToTimeDurationHookFunc(),
 				fileBasedUsersDecodeHook(),
@@ -774,10 +1084,31 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 	if err := validateLoggingConfig(cfg.Logging.Level, cfg.Logging.Format); err != nil {
 		return nil, err
 	}
+	if err := validateHealthConfig(&cfg.Health); err != nil {
+		return nil, err
+	}
+	warnHealthConfig(&cfg.Health)
 	if err := validateTimeoutsConfig(&cfg.Listeners.Timeouts); err != nil {
 		return nil, err
 	}
+	if cfg.Listeners.MaxRequestBodyBytes < 0 {
+		return nil, fmt.Errorf("server.max_request_body_bytes must not be negative (got %d); use 0 to disable the cap",
+			cfg.Listeners.MaxRequestBodyBytes)
+	}
+	// Without listing_request_timeout, the listing push gets the time of any other call.
+	if cfg.APIPortalPublication.ListingRequestTimeout == 0 {
+		cfg.APIPortalPublication.ListingRequestTimeout = cfg.APIPortalPublication.RequestTimeout
+	}
+	if err := validateAPIPortalPublicationConfig(&cfg.APIPortalPublication, cfg.Listeners.Timeouts.Write); err != nil {
+		return nil, err
+	}
+	if err := validateGatewayRelayConfig(&cfg.GatewayRelay, cfg.Listeners.Timeouts.Write); err != nil {
+		return nil, err
+	}
 	if err := validateDeploymentsConfig(&cfg.Deployments); err != nil {
+		return nil, err
+	}
+	if err := validateReadOnlyConfig(&cfg.ReadOnly); err != nil { // TEMP-READ-ONLY-MODE: remove with config/readonly.go
 		return nil, err
 	}
 	if err := validateEventHubConfig(&cfg.EventHub); err != nil {
@@ -787,6 +1118,9 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 		return nil, err
 	}
 	if err := validateWebhookConfig(&cfg.Webhook); err != nil {
+		return nil, err
+	}
+	if err := validateMCPServerConfig(&cfg.MCPServer, &cfg.Auth); err != nil {
 		return nil, err
 	}
 	if err := validateEncryptionKey(cfg.Security.EncryptionKey); err != nil {
@@ -799,6 +1133,9 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 		return nil, err
 	}
 	if err := validateCORSConfig(&cfg.Listeners.CORS); err != nil {
+		return nil, err
+	}
+	if err := validateFeatureUsageConfig(&cfg.FeatureUsage); err != nil {
 		return nil, err
 	}
 
@@ -818,6 +1155,17 @@ func interpolate(k *koanf.Koanf) (*koanf.Koanf, error) {
 	expanded, stats, err := configinterpolate.Expand(k.Raw(), opts)
 	if err != nil {
 		return nil, fmt.Errorf("config interpolation failed: %w", err)
+	}
+
+	// http_client.destination_guard shipped under an earlier name; a config that
+	// still uses it keeps working, with a deprecation warning.
+	deprecated, err := configcompat.MigrateDestinationGuard(expanded)
+	if err != nil {
+		return nil, err
+	}
+	if deprecated != "" {
+		slog.Warn("Deprecated configuration key; rename it to http_client.destination_guard",
+			slog.String("key", "platform_api."+deprecated))
 	}
 
 	out := koanf.New(".")
@@ -895,6 +1243,88 @@ func validateTimeoutsConfig(cfg *Timeouts) error {
 	return nil
 }
 
+// validateAPIPortalPublicationConfig rejects limits that cannot work together. writeTimeout
+// is the server's response deadline; zero means it is disabled.
+func validateAPIPortalPublicationConfig(cfg *APIPortalPublication, writeTimeout time.Duration) error {
+	for _, f := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"api_portal_publication.request_timeout", cfg.RequestTimeout},
+		{"api_portal_publication.listing_request_timeout", cfg.ListingRequestTimeout},
+		{"api_portal_publication.content_request_timeout", cfg.ContentRequestTimeout},
+		{"api_portal_publication.overall_timeout", cfg.OverallTimeout},
+	} {
+		if f.value <= 0 {
+			return fmt.Errorf("%s must be greater than zero (got %s)", f.name, f.value)
+		}
+	}
+	if cfg.MaxRetries < 0 {
+		return fmt.Errorf("api_portal_publication.max_retries must not be negative (got %d)", cfg.MaxRetries)
+	}
+	if cfg.RetryBackoff < 0 {
+		return fmt.Errorf("api_portal_publication.retry_backoff must not be negative (got %s)", cfg.RetryBackoff)
+	}
+	if cfg.ListingRequestTimeout < cfg.RequestTimeout {
+		return fmt.Errorf(
+			"api_portal_publication.listing_request_timeout (%s) must not be shorter than api_portal_publication.request_timeout (%s)",
+			cfg.ListingRequestTimeout, cfg.RequestTimeout,
+		)
+	}
+	if cfg.ContentRequestTimeout < cfg.RequestTimeout {
+		return fmt.Errorf(
+			"api_portal_publication.content_request_timeout (%s) must not be shorter than api_portal_publication.request_timeout (%s)",
+			cfg.ContentRequestTimeout, cfg.RequestTimeout,
+		)
+	}
+	if worst := cfg.PublishWorstCase(); cfg.OverallTimeout < worst {
+		return fmt.Errorf(
+			"api_portal_publication.overall_timeout (%s) is shorter than the worst case of a publish with these limits (%s): raise it or lower the attempt timeouts, retries or backoff",
+			cfg.OverallTimeout, worst,
+		)
+	}
+	if writeTimeout > 0 && cfg.OverallTimeout >= writeTimeout {
+		return fmt.Errorf(
+			"api_portal_publication.overall_timeout (%s) must be shorter than server.timeouts.write (%s), or the response is cut off before the deadline can report a failure",
+			cfg.OverallTimeout, writeTimeout,
+		)
+	}
+	return nil
+}
+
+// validateGatewayRelayConfig rejects a relay without bounds, or one the server's
+// write timeout would cut off. allow_hosts is parsed when the relay is built.
+func validateGatewayRelayConfig(cfg *GatewayRelay, writeTimeout time.Duration) error {
+	if cfg.RequestTimeout <= 0 {
+		return fmt.Errorf("gateway_relay.request_timeout must be greater than zero (got %s)", cfg.RequestTimeout)
+	}
+	for _, f := range []struct {
+		name  string
+		value int64
+	}{
+		{"gateway_relay.max_request_bytes", cfg.MaxRequestBytes},
+		{"gateway_relay.max_response_bytes", cfg.MaxResponseBytes},
+		{"gateway_relay.max_concurrent", int64(cfg.MaxConcurrent)},
+	} {
+		if f.value <= 0 {
+			return fmt.Errorf("%s must be greater than zero (got %d)", f.name, f.value)
+		}
+	}
+	if cfg.MaxPending < 0 {
+		return fmt.Errorf("gateway_relay.max_pending must not be negative (got %d)", cfg.MaxPending)
+	}
+	if cfg.CAFile != "" && cfg.TLSSkipVerify {
+		return fmt.Errorf("gateway_relay.ca_file and gateway_relay.tls_skip_verify are mutually exclusive")
+	}
+	if writeTimeout > 0 && cfg.RequestTimeout >= writeTimeout {
+		return fmt.Errorf(
+			"gateway_relay.request_timeout (%s) must be shorter than server.timeouts.write (%s), or the response is cut off before the relay can report a failure",
+			cfg.RequestTimeout, writeTimeout,
+		)
+	}
+	return nil
+}
+
 // validateAuthConfig validates the selected auth mode and the section that mode
 // activates, plus the authorization section that applies in every mode. Modes
 // are mutually exclusive by construction: auth.mode is a single discriminator,
@@ -908,6 +1338,10 @@ func validateAuthConfig(auth *Auth) error {
 	}
 
 	if err := validateAuthModeConfig(auth); err != nil {
+		return err
+	}
+
+	if err := validateServiceAccountConfig(auth); err != nil {
 		return err
 	}
 
@@ -943,6 +1377,31 @@ func validateAuthModeConfig(auth *Auth) error {
 	default:
 		return fmt.Errorf("auth.mode must be %q, %q, or %q (got %q)", AuthModeInternalToken, AuthModeFile, AuthModeIDP, auth.Mode)
 	}
+}
+
+// validateServiceAccountConfig checks [auth.service_account]. A half-configured
+// signing key or a shared issuer would surface as a 401 long after startup.
+func validateServiceAccountConfig(auth *Auth) error {
+	sa := &auth.ServiceAccount
+	if !sa.Enabled {
+		return nil
+	}
+	if sa.TokenTTL <= 0 {
+		return fmt.Errorf("auth.service_account.token_ttl must be a positive duration")
+	}
+	if strings.TrimSpace(sa.Audience) == "" {
+		return fmt.Errorf("auth.service_account.audience must not be blank")
+	}
+	// The jitter adds rand.N(poll_interval/2), which panics on zero.
+	if sa.Revocation.PollInterval <= 0 || sa.Revocation.PollInterval/2 == 0 {
+		return fmt.Errorf("auth.service_account.revocation.poll_interval must be a positive duration of at least 2ns")
+	}
+	// An account's roles are checked against this file; without it none can be created.
+	if strings.TrimSpace(auth.Authorization.RoleToScopeMapping) == "" {
+		return fmt.Errorf("auth.authorization.role_to_scope_mapping is required when service accounts are enabled")
+	}
+
+	return validateServiceAccountSigning(auth)
 }
 
 // ValidateAuthSkipPath rejects a skip-path entry that would widen the auth
@@ -1041,6 +1500,115 @@ func validateLoggingConfig(level, format string) error {
 	return nil
 }
 
+// healthProbeTimeout is the timeout of the Helm chart's readiness and startup probes;
+// a check timeout at or above it lets the probe give up before the check answers.
+const healthProbeTimeout = 3 * time.Second
+
+// maxFailureWindow bounds failure_window. The window keeps one bucket per second, so a
+// very long window would allocate a large amount of memory at startup.
+const maxFailureWindow = time.Hour
+
+// ApplyHealthDefaults fills every unset (zero) health setting with its default. The
+// config loader applies defaults on its own; this is for a config built in code, such as
+// one passed to the platform package's WithConfig, which may predate the health
+// settings. Zero is never a valid value for these settings, so no explicit choice is
+// overwritten.
+func ApplyHealthDefaults(cfg *Health) {
+	def := defaultConfig().Health
+	if cfg.CacheTTL == 0 {
+		cfg.CacheTTL = def.CacheTTL
+	}
+	db, defDB := &cfg.Database, def.Database
+	for _, f := range []struct{ value, def *time.Duration }{
+		{&db.CheckTimeout, &defDB.CheckTimeout},
+		{&db.StartupWait, &defDB.StartupWait},
+		{&db.FailureWindow, &defDB.FailureWindow},
+		{&db.IdlePeriod, &defDB.IdlePeriod},
+		{&db.PoolWaitLimit, &defDB.PoolWaitLimit},
+	} {
+		if *f.value == 0 {
+			*f.value = *f.def
+		}
+	}
+	if db.FailureRatio == 0 {
+		db.FailureRatio = defDB.FailureRatio
+	}
+	if db.PoolSaturation == 0 {
+		db.PoolSaturation = defDB.PoolSaturation
+	}
+	if db.MinAttempts == 0 {
+		db.MinAttempts = defDB.MinAttempts
+	}
+}
+
+// ValidateHealth rejects out-of-range health settings and an invalid allowed-clients
+// list, the same way the config loader does.
+func ValidateHealth(cfg *Health) error {
+	return validateHealthConfig(cfg)
+}
+
+// validateHealthConfig rejects out-of-range health settings and an invalid
+// allowed-clients list at startup. Every message names the full key.
+func validateHealthConfig(cfg *Health) error {
+	const prefix = "platform_api.health."
+	const dbPrefix = prefix + "database."
+	db := &cfg.Database
+	for _, f := range []struct {
+		key   string
+		value time.Duration
+	}{
+		{prefix + "cache_ttl", cfg.CacheTTL},
+		{dbPrefix + "check_timeout", db.CheckTimeout},
+		{dbPrefix + "startup_wait", db.StartupWait},
+		{dbPrefix + "failure_window", db.FailureWindow},
+		{dbPrefix + "idle_period", db.IdlePeriod},
+		{dbPrefix + "pool_wait_limit", db.PoolWaitLimit},
+	} {
+		if f.value <= 0 {
+			return fmt.Errorf("%s must be > 0 (got %s)", f.key, f.value)
+		}
+	}
+	for _, f := range []struct {
+		key   string
+		value float64
+	}{
+		{dbPrefix + "failure_ratio", db.FailureRatio},
+		{dbPrefix + "pool_saturation", db.PoolSaturation},
+	} {
+		if math.IsNaN(f.value) || f.value <= 0 || f.value > 1 {
+			return fmt.Errorf("%s must be > 0 and <= 1 (got %g)", f.key, f.value)
+		}
+	}
+	if db.MinAttempts < 1 {
+		return fmt.Errorf("%smin_attempts must be >= 1 (got %d)", dbPrefix, db.MinAttempts)
+	}
+	if db.FailureWindow > maxFailureWindow {
+		return fmt.Errorf("%sfailure_window must be <= %s (got %s)", dbPrefix, maxFailureWindow, db.FailureWindow)
+	}
+	if db.FailureWindow < cfg.CacheTTL {
+		return fmt.Errorf("%sfailure_window must be >= %scache_ttl (got %s < %s)",
+			dbPrefix, prefix, db.FailureWindow, cfg.CacheTTL)
+	}
+	if db.IdlePeriod > db.FailureWindow {
+		return fmt.Errorf("%sidle_period must be <= %sfailure_window (got %s > %s)",
+			dbPrefix, dbPrefix, db.IdlePeriod, db.FailureWindow)
+	}
+	if _, err := health.ParseAllowedClients("platform_api.health", cfg.AllowedClients); err != nil {
+		return err
+	}
+	return nil
+}
+
+// warnHealthConfig warns about health settings that are valid but likely to misbehave
+// with the shipped deployment defaults.
+func warnHealthConfig(cfg *Health) {
+	if cfg.Database.CheckTimeout >= healthProbeTimeout {
+		slog.Warn("database health check timeout is at or above the Helm chart's readiness and startup probe timeout, so those probes may give up before the check completes; raise the probes' timeoutSeconds above it",
+			slog.Duration("check_timeout", cfg.Database.CheckTimeout),
+			slog.Duration("probe_timeout", healthProbeTimeout))
+	}
+}
+
 // validateDatabaseConfig fails closed when the selected driver's required
 // connection fields are missing, rather than surfacing an opaque driver-level
 // connection error only once the server tries to open the database.
@@ -1104,6 +1672,12 @@ func validateListenersConfig(l *ServerListeners) error {
 		if _, err := ParseHTTPSEcdhCurves(l.HTTPS.EcdhCurves); err != nil {
 			return fmt.Errorf("server.https.ecdh_curves: %w", err)
 		}
+	}
+	if err := l.NetworkSecurity.AccessControl.GuardConfig().Validate(); err != nil {
+		return fmt.Errorf("server.network_security.access_control: %w", err)
+	}
+	if l.WebSocket.MaxConnectionsPerGateway == 0 || l.WebSocket.MaxConnectionsPerGateway < -1 {
+		return fmt.Errorf("server.websocket.max_connections_per_gateway must be -1 (unlimited) or positive (got %d)", l.WebSocket.MaxConnectionsPerGateway)
 	}
 	return nil
 }
@@ -1170,6 +1744,11 @@ func validateFileBasedConfig(cfg *FileBased, authz *Authorization) error {
 		if u.Username == "" {
 			return fmt.Errorf("auth.file.users[%d]: username is required (set it in config via {{ env }}/{{ file }})", i)
 		}
+		// The prefix is reserved for service-account subjects.
+		if strings.HasPrefix(u.Username, constants.ServiceAccountSubPrefix) {
+			return fmt.Errorf("auth.file.users[%d]: username must not start with %q (reserved for service accounts)",
+				i, constants.ServiceAccountSubPrefix)
+		}
 		if u.PasswordHash == "" {
 			return fmt.Errorf("auth.file.users[%d] (%s): password_hash is required (set it in config via {{ env }}/{{ file }})", i, u.Username)
 		}
@@ -1199,6 +1778,52 @@ func validateFileBasedConfig(cfg *FileBased, authz *Authorization) error {
 
 // validateWebhookConfig validates and fills defaults for the webhook receiver config.
 // It is a no-op when the webhook is disabled.
+// checkHealthKeys fails on a health setting still at its old place and on any key in the
+// health table or its database sub-table that is not a known setting, so neither a stale
+// nor a misspelled setting is silently ignored; a misspelled allowed_clients would
+// otherwise leave the health endpoints open to every client. Removed health settings
+// stay accepted, with the warning warnRemovedConfigKeys gives. Other unknown keys keep
+// the loader's usual leniency.
+func checkHealthKeys(k *koanf.Koanf) error {
+	for _, key := range movedHealthKeys {
+		if k.Exists("health." + key) {
+			return fmt.Errorf("%s.health.%s has moved to %s.%s.%s",
+				platformAPIConfigKey, key, platformAPIConfigKey, healthDatabaseKey, key)
+		}
+	}
+	knownHealth := koanfKeys(reflect.TypeFor[Health]())
+	for removed := range removedConfigKeys {
+		if key, ok := strings.CutPrefix(removed, "health."); ok {
+			knownHealth[key] = true
+		}
+	}
+	for _, table := range []struct {
+		path  string
+		known map[string]bool
+	}{
+		{"health", knownHealth},
+		{healthDatabaseKey, koanfKeys(reflect.TypeFor[HealthDatabase]())},
+	} {
+		for _, key := range slices.Sorted(maps.Keys(k.Cut(table.path).Raw())) {
+			if !table.known[key] {
+				return fmt.Errorf("%s.%s: unknown key %q", platformAPIConfigKey, table.path, key)
+			}
+		}
+	}
+	return nil
+}
+
+// koanfKeys returns the koanf tag names of a struct type's fields.
+func koanfKeys(t reflect.Type) map[string]bool {
+	keys := make(map[string]bool, t.NumField())
+	for i := range t.NumField() {
+		if tag := t.Field(i).Tag.Get("koanf"); tag != "" {
+			keys[tag] = true
+		}
+	}
+	return keys
+}
+
 // removedConfigKeys maps a config key that no longer exists to the guidance shown
 // when it is still present. Keys are relative to the platform_api subtree, matching
 // the koanf tree after Cut. Add an entry whenever a setting is dropped: the
@@ -1210,7 +1835,16 @@ var removedConfigKeys = map[string]string{
 	"deployments.transitional_status_enabled": "a deployment is now always treated as transitional until the gateway " +
 		"acknowledges it, so there is nothing left to toggle; this setting has no effect and can be deleted " +
 		"(deployments.timeout_duration bounds how long an unacknowledged deployment waits before being marked FAILED)",
+	"health.log_file":        removedHealthLogGuidance,
+	"health.log_max_size_mb": removedHealthLogGuidance,
+	"health.log_max_files":   removedHealthLogGuidance,
+	"health.backoff_initial": removedHealthLogGuidance,
+	"health.backoff_max":     removedHealthLogGuidance,
 }
+
+// removedHealthLogGuidance is shown for the health log settings, which no longer exist.
+const removedHealthLogGuidance = "health check failures and recoveries are now logged once per change of state to " +
+	"the main log on stdout, with no separate log file or repeated lines; this setting has no effect and can be deleted"
 
 // warnRemovedConfigKeys logs a warning for each removed key still present in the
 // loaded config. It deliberately warns rather than failing: the removed setting is

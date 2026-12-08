@@ -3,12 +3,13 @@
 [api_portal.server]
 port = '{{ env "APIP_AP_SERVER_PORT" "9543" }}'
 
-# The test client reaches the portal through the mapped HTTP endpoint.
-[api_portal.server.https]
-enabled = false
-
 [api_portal.logging]
 console_only = true
+
+[api_portal.health]
+# The test suites call /health and /ready from the compose network or the host,
+# never from loopback inside the container, so allow the private ranges too.
+allowed_clients = ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
 
 [api_portal.database]
 driver   = '{{ env "APIP_AP_DATABASE_DRIVER" "postgres" }}'
@@ -40,3 +41,15 @@ role_to_scope_mapping = "/etc/api-portal/role-to-scope-mapping.yaml"
 [api_portal.security]
 encryption_key = '{{ env "APIP_AP_SECURITY_ENCRYPTION_KEY" }}'
 session_secret = '{{ env "APIP_AP_SECURITY_SESSION_SECRET" }}'
+
+# Key managers created through the API point at endpoints inside this compose
+# network — plaintext, on container names that resolve to private addresses.
+# Both guards are off by default (an API-created key manager must use https on a
+# public address until an operator says otherwise), so without this the portal
+# refuses to store the key managers these scenarios create.
+#
+# The same opt-in a developer takes to point at an identity server on
+# localhost — not a relaxation invented for the suite.
+[api_portal.key_manager_provisioning]
+allow_http_endpoints    = true
+allow_private_endpoints = true

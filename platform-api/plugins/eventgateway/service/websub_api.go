@@ -20,6 +20,7 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -80,6 +81,7 @@ func (s *WebSubAPIService) toWebSubAPI(m *model.WebSubAPI) (*api.WebSubAPI, erro
 	if resp == nil {
 		return nil, nil
 	}
+	resp.ProjectId = projectHandleFor(s.projectRepo, m.ProjectUUID)
 	if err := s.identity.ResolveIdentityField(&resp.CreatedBy); err != nil {
 		return nil, err
 	}
@@ -100,21 +102,25 @@ func (s *WebSubAPIService) Create(orgUUID, createdBy string, req *api.WebSubAPI)
 	if req.ProjectId == "" {
 		return nil, apperror.ValidationFailed.New("The projectId field is required.")
 	}
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see coreservice.CheckRequestURLs).
+	if err := coreservice.CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
 
 	handle := utils.ValueOrEmpty(req.Id)
 
 	// Validate project exists
+	projectUUID := req.ProjectId
 	if s.projectRepo != nil {
-		project, err := s.projectRepo.GetProjectByUUID(req.ProjectId)
+		project, err := resolveProjectRef(s.projectRepo, req.ProjectId, orgUUID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to validate project: %w", err)
 		}
 		if project == nil {
 			return nil, apperror.ProjectRefNotFound.New()
 		}
-		if project.OrganizationID != orgUUID {
-			return nil, apperror.ProjectRefNotFound.New()
-		}
+		projectUUID = project.ID
 	}
 
 	// Check if already exists
@@ -147,7 +153,7 @@ func (s *WebSubAPIService) Create(orgUUID, createdBy string, req *api.WebSubAPI)
 	m := &model.WebSubAPI{
 		Handle:           handle,
 		OrganizationUUID: orgUUID,
-		ProjectUUID:      req.ProjectId,
+		ProjectUUID:      projectUUID,
 		Name:             req.DisplayName,
 		Description:      utils.ValueOrEmpty(req.Description),
 		CreatedBy:        createdBy,
@@ -199,6 +205,15 @@ func (s *WebSubAPIService) Get(orgUUID, handle string) (*api.WebSubAPI, error) {
 
 // List retrieves WebSub APIs for an organization filtered by project
 func (s *WebSubAPIService) List(orgUUID, projectUUID string, limit, offset int) (*api.WebSubAPIListResponse, error) {
+	if projectUUID != "" && s.projectRepo != nil {
+		project, err := resolveProjectRef(s.projectRepo, projectUUID, orgUUID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve project: %w", err)
+		}
+		if project != nil {
+			projectUUID = project.ID
+		}
+	}
 	apis, err := s.repo.List(orgUUID, projectUUID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list WebSub APIs: %w", err)
@@ -230,6 +245,7 @@ func (s *WebSubAPIService) List(orgUUID, projectUUID string, limit, offset int) 
 		if item == nil {
 			continue
 		}
+		item.ProjectId = utils.StringPtrIfNotEmpty(projectHandleFor(s.projectRepo, a.ProjectUUID))
 		resp.List = append(resp.List, *item)
 		createdByFields = append(createdByFields, &resp.List[len(resp.List)-1].CreatedBy)
 	}
@@ -247,6 +263,11 @@ func (s *WebSubAPIService) Update(orgUUID, handle, updatedBy string, req *api.We
 	}
 	if req.DisplayName == "" || req.Version == "" {
 		return nil, apperror.ValidationFailed.New("The displayName and version fields are required.")
+	}
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see coreservice.CheckRequestURLs).
+	if err := coreservice.CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
 	}
 	// Get existing
 	existing, err := s.repo.GetByHandle(handle, orgUUID)
@@ -279,6 +300,11 @@ func (s *WebSubAPIService) Update(orgUUID, handle, updatedBy string, req *api.We
 		subscriptionPlans = *req.SubscriptionPlans
 	}
 
+	// Captured before Configuration is replaced below: reads redact the
+	// upstream auth value, so an update that did not retype it arrives empty
+	// and has to fall back to what is already stored.
+	storedUpstream := existing.Configuration.Upstream
+
 	existing.Name = req.DisplayName
 	existing.Version = req.Version
 	existing.Description = utils.ValueOrEmpty(req.Description)
@@ -290,7 +316,7 @@ func (s *WebSubAPIService) Update(orgUUID, handle, updatedBy string, req *api.We
 		Context:           req.Context,
 		Transport:         transport,
 		Channels:          mapWebSubChannelsAPIToModel(&req.Channels),
-		Upstream:          *mapUpstreamAPIToModel(req.Upstream),
+		Upstream:          *mapUpstreamAPIToModel(preserveWebSubUpstreamAuth(storedUpstream, req.Upstream)),
 		AllChannels:       mapWebSubAllChannelPoliciesAPIToModel(req.AllChannels),
 		SubscriptionPlans: subscriptionPlans,
 	}

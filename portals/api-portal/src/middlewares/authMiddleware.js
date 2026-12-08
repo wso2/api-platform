@@ -34,7 +34,8 @@
  */
 
 const { safeDecodeJwt, getNestedClaim } = require('../utils/jwtDecode');
-const { jwtVerify, createRemoteJWKSet } = require('jose');
+const { jwtVerify } = require('jose');
+const { getJwksResolver } = require('../utils/jwksResolver');
 
 const { config } = require('../config/configLoader');
 const constants = require('../utils/constants');
@@ -43,9 +44,10 @@ const { verifyPlatformJwtClaims, decodePlatformJwtClaims } = require('../utils/p
 const { accessTokenPresent, refreshAccessToken, verifyWithCertificate, resolveOrgIdp } = require('../utils/tokenUtil');
 const orgDao = require('../dao/organizationDao');
 const orgContext = require('../utils/orgContext');
+const { matchOrgIssuer } = require('../utils/orgIssuer');
 const userIdpReferenceDao = require('../dao/userIdpReferenceDao');
 const { effectiveScopes, isAuthorizationEnabled, isRoleMode } = require('./authorization');
-const { NotFoundError } = require('../utils/errors/customErrors');
+const { CustomError, NotFoundError } = require('../utils/errors/customErrors');
 const userOrganizationMappingDao = require('../dao/userOrganizationMappingDao');
 const sharedKeyAuth = require('./sharedKeyAuth');
 
@@ -56,9 +58,9 @@ const sharedKeyAuth = require('./sharedKeyAuth');
 // past USER_UUID_CACHE_MAX_ENTRIES rather than tracking per-entry recency.
 const USER_UUID_CACHE_TTL_MS = 5 * 60 * 1000;
 const USER_UUID_CACHE_MAX_ENTRIES = 5000;
-const userUuidCache = new Map(); // sub -> { uuid, expiresAt }
+const userUuidCache = new Map(); // sub -> { uuid, displayName, expiresAt }
 const orgMappingCache = new Map(); // `${userUuid}:${orgId}` -> expiresAt
-const pendingUserUuidLookups = new Map(); // sub -> in-flight resolveUuid() promise
+const pendingUserUuidLookups = new Map(); // `${sub}\0${displayName}` -> in-flight resolveReference() promise
 
 function getCached(cache, key) {
     const entry = cache.get(key);
@@ -76,6 +78,15 @@ function setCached(cache, key, entry, maxEntries) {
 }
 
 /**
+ * The configured display-name claim from a decoded token, or undefined.
+ * Never required: the claim is for display only.
+ */
+function displayNameClaim(decoded) {
+    const claim = config.auth.claimMappings?.displayName;
+    return claim && decoded ? getNestedClaim(decoded, claim) : undefined;
+}
+
+/**
  * Resolves the durable user_idp_references uuid for this sub claim, and
  * records that the user has been seen in the current org (if known). This
  * uuid — not the raw sub — is what flows into created_by/updated_by columns.
@@ -85,28 +96,39 @@ function setCached(cache, key, entry, maxEntries) {
  * authentication for an otherwise valid token/session. A resource write made
  * with the resulting undefined userId will fail at that write with a clear
  * validation error instead of taking down login.
+ *
+ * displayName is the configured display-name claim, if the token carried one. It
+ * is stored on the reference row for display only; when absent nothing about the
+ * lookup changes. A name the cache has not seen for this sub costs one more
+ * lookup, which stores it; the cache records a name only once it is saved, so a
+ * failed save is retried on the next request.
  */
-async function resolveUserUuid(req, sub) {
+async function resolveUserUuid(req, sub, displayName) {
     if (!sub) return undefined;
 
-    let userUuid = getCached(userUuidCache, sub)?.uuid;
-    if (userUuid === undefined) {
-        let pending = pendingUserUuidLookups.get(sub);
+    const name = userIdpReferenceDao.normalizeDisplayName(displayName);
+    const cached = getCached(userUuidCache, sub);
+    let userUuid = cached?.uuid;
+    if (userUuid === undefined || (name && cached.displayName !== name)) {
+        const pendingKey = `${sub}\0${name}`;
+        let pending = pendingUserUuidLookups.get(pendingKey);
         if (!pending) {
-            pending = userIdpReferenceDao.resolveUuid(sub).finally(() => {
-                pendingUserUuidLookups.delete(sub);
+            pending = userIdpReferenceDao.resolveReference(sub, name).finally(() => {
+                pendingUserUuidLookups.delete(pendingKey);
             });
-            pendingUserUuidLookups.set(sub, pending);
+            pendingUserUuidLookups.set(pendingKey, pending);
         }
+        let displayNameSaved;
         try {
-            userUuid = await pending;
+            ({ uuid: userUuid, displayNameSaved } = await pending);
         } catch (err) {
             logger.error('Failed to resolve user identity reference; continuing without one', {
                 error: err.message, operation: 'resolveUserUuid',
             });
             return undefined;
         }
-        setCached(userUuidCache, sub, { uuid: userUuid }, USER_UUID_CACHE_MAX_ENTRIES);
+        const knownName = name && displayNameSaved ? name : cached?.displayName;
+        setCached(userUuidCache, sub, { uuid: userUuid, displayName: knownName }, USER_UUID_CACHE_MAX_ENTRIES);
     }
 
     if (req.orgId) {
@@ -126,13 +148,37 @@ async function resolveUserUuid(req, sub) {
     return userUuid;
 }
 
+/**
+ * Multi-organization mode: when the token names a per-organization issuer
+ * (orgIssuer.js), the key set and exact issuer to verify it against, plus the
+ * organization the token must then carry. null — the single-issuer path — otherwise.
+ */
+function perOrgVerification(token) {
+    if (!orgContext.isMultiOrganizationEnabled()) return null;
+    const unverifiedIss = safeDecodeJwt(token)?.iss;
+    if (!unverifiedIss || unverifiedIss === config.auth.idp?.issuer) return null;
+    return matchOrgIssuer(unverifiedIss);
+}
+
 async function verifyJwksWithRefresh(token, jwksURL, req) {
     try {
-        const jwks = await createRemoteJWKSet(new URL(jwksURL));
+        // Multi-org mode: route per-org issuers to their own JWKS URL; everything
+        // else goes to the config-driven URL. getJwksResolver caches per URL, so
+        // both paths reuse keys across requests and bound their total entries.
+        const perOrg = perOrgVerification(token);
+        const jwks = getJwksResolver(perOrg ? perOrg.jwksUrl : jwksURL);
         const jwtVerifyOptions = { algorithms: constants.JWT_ASYMMETRIC_ALGORITHMS };
-        if (config.auth.idp?.issuer) jwtVerifyOptions.issuer = config.auth.idp.issuer;
+        if (perOrg) jwtVerifyOptions.issuer = perOrg.issuer;
+        else if (config.auth.idp?.issuer) jwtVerifyOptions.issuer = config.auth.idp.issuer;
         if (config.auth.idp?.audience) jwtVerifyOptions.audience = config.auth.idp.audience;
         const { payload } = await jwtVerify(token, jwks, jwtVerifyOptions);
+        if (perOrg && !tokenClaimsOrg(payload, perOrg.org)) {
+            // Signed by one organization's keys but claiming another organization.
+            logger.warn('Rejected bearer token whose org claim does not match its issuer\'s organization', {
+                operation: 'verifyJwksWithRefresh',
+            });
+            return { valid: false, scopes: '' };
+        }
         const rawScope = payload.scope ?? payload.scp;
         const scopes = Array.isArray(rawScope) ? rawScope.join(' ') : (rawScope || '');
         return { valid: true, scopes };
@@ -158,6 +204,24 @@ async function verifyJwksWithRefresh(token, jwksURL, req) {
             operation: 'verifyJwksWithRefresh',
         });
         return { valid: false, scopes: '' };
+    }
+}
+
+/**
+ * True when a token verified against `org`'s own issuer is bound to that organization:
+ * the claim named by auth.idp.template_org_claim (the organization
+ * claim when unset) equals `org`. The token must also carry the organization claim
+ * itself — a token without one would otherwise fall back to the configured organization,
+ * letting one organization's issuer vouch for a credential acting in another.
+ */
+function tokenClaimsOrg(payload, org) {
+    const orgKey = config.auth.claimMappings?.organization;
+    const bindingKey = config.auth.idp?.templateOrgClaim || orgKey;
+    try {
+        if (!orgKey || !orgContext.normalizeOrgClaim(getNestedClaim(payload, orgKey))) return false;
+        return orgContext.normalizeOrgClaim(bindingKey ? getNestedClaim(payload, bindingKey) : undefined) === org;
+    } catch {
+        return false;
     }
 }
 
@@ -196,10 +260,31 @@ async function verifyBearerToken(token, req) {
  * and orgDao resolves all three. Comparing after resolution makes every spelling of
  * this organization match and every spelling of any other organization not match.
  *
+ * In multi-organization mode (orgContext.isMultiOrganizationEnabled) a credential's org
+ * claim is resolved by orgContext.resolveClaimOrg instead, which accepts whichever
+ * organization the claim names. `fromClaim: false` keeps the pinned-org rule regardless:
+ * the `organization` header of an mTLS or shared-key caller is a request header, not
+ * something a verified credential asserted. For shared-key calls this is what keeps
+ * platform-api publishing in the configured organization in multi-organization mode: the
+ * portal holds one shared key for every caller, so it can't vouch for which organization
+ * a call is for.
+ *
  * @returns {Promise<Error|null>} null on success, or an Error with .status
  */
-async function resolveScopedOrg(req, identifier, source) {
+async function resolveScopedOrg(req, identifier, source, { fromClaim = true, provision = false, orgNames } = {}) {
     if (!identifier) return null;
+    if (fromClaim && orgContext.isMultiOrganizationEnabled()) {
+        try {
+            req.orgId = await orgContext.resolveClaimOrg(identifier, source, { provision, orgNames });
+            return null;
+        } catch (e) {
+            const forbidden = e instanceof CustomError && e.statusCode === 403;
+            if (!forbidden) logger.error('Org lookup failed', { error: e.message, source });
+            const err = new Error(forbidden ? 'Forbidden' : 'Internal Server Error');
+            err.status = forbidden ? 403 : 500;
+            return err;
+        }
+    }
     let resolvedUuid;
     try {
         resolvedUuid = await orgDao.getId(identifier);
@@ -244,7 +329,8 @@ async function resolveScopedOrg(req, identifier, source) {
 }
 
 /**
- * Sets req.orgId for credentials that carry no organization of their own (mTLS) —
+ * Sets req.orgId for credentials that carry no organization of their own (mTLS, and
+ * platform-api's shared key) —
  * they are authenticated as this portal's operator, so the only organization they
  * can be acting on is the one this instance serves.
  *
@@ -258,8 +344,30 @@ async function resolveScopedOrg(req, identifier, source) {
 async function resolvePortalOrg(req) {
     const orgHeader = req.headers.organization;
     if (orgHeader) {
-        return resolveScopedOrg(req, orgHeader, 'organization header');
+        return resolveScopedOrg(req, orgHeader, 'organization header', { fromClaim: false });
     }
+    try {
+        req.orgId = await orgContext.getOrgUuid();
+        return null;
+    } catch (e) {
+        logger.error('Configured organization could not be resolved', {
+            error: e.message,
+            handle: orgContext.getHandle(),
+        });
+        const err = new Error('Internal Server Error');
+        err.status = 500;
+        return err;
+    }
+}
+
+/**
+ * For an IDP-mode credential carrying no organization claim: it is admitted to this
+ * instance's configured organization, in either mode (docs/administer/authentication.md,
+ * "Organization claims").
+ *
+ * @returns {Promise<Error|null>} null on success, or an Error with .status
+ */
+async function resolveMissingOrgClaim(req) {
     try {
         req.orgId = await orgContext.getOrgUuid();
         return null;
@@ -326,7 +434,7 @@ async function authResolver(req, res, next) {
             }
             const orgErr = await resolveScopedOrg(req, orgHandle, 'platform-jwt session');
             if (orgErr) return next(orgErr);
-            const userUuid = await resolveUserUuid(req, req.user[constants.USER_ID]);
+            const userUuid = await resolveUserUuid(req, req.user[constants.USER_ID], req.user.displayName);
             req.auth = {
                 mode: 'platform-jwt',
                 preauthorized: false,
@@ -358,17 +466,17 @@ async function authResolver(req, res, next) {
             // gate on config.auth.idp.claims.orgId, which has no default and is unset
             // in typical IDP configs, which would leave req.orgId empty and break every
             // tenant-scoped operation (reads return the wrong scope; writes fail the
-            // org_uuid foreign key). Fail closed when no org claim is present.
+            // org_uuid foreign key).
+            // No claim: admitted to the configured organization (resolveMissingOrgClaim).
+            // A login without a claim already records the configured organization's
+            // (passportConfig), so this covers sessions from before it did.
             const sessionOrgClaim = req.user[constants.ROLES.ORGANIZATION_CLAIM];
-            if (!sessionOrgClaim) {
-                const err = new Error('Missing organization claim in session');
-                err.status = 403;
-                return next(err);
-            }
-            const orgErr = await resolveScopedOrg(req, sessionOrgClaim, 'idp session');
+            const orgErr = sessionOrgClaim
+                ? await resolveScopedOrg(req, sessionOrgClaim, 'idp session')
+                : await resolveMissingOrgClaim(req);
             if (orgErr) return next(orgErr);
             const rawSub = req.user[constants.USER_ID];
-            const userUuid = await resolveUserUuid(req, rawSub);
+            const userUuid = await resolveUserUuid(req, rawSub, req.user.displayName);
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',
@@ -398,20 +506,33 @@ async function authResolver(req, res, next) {
             // platform-JWT tokens carry no org claim.
             if (config.auth.mode === 'idp') {
                 const orgClaimKey = config.auth.claimMappings?.organization;
-                const tokenOrgClaim = (orgClaimKey ? getNestedClaim(decoded, orgClaimKey) : undefined) || decoded.org_handle;
-                if (!tokenOrgClaim) {
-                    const err = new Error('Missing organization claim in token');
-                    err.status = 403;
-                    return next(err);
+                const mappedOrgClaim = orgClaimKey ? getNestedClaim(decoded, orgClaimKey) : undefined;
+                // Multi-organization mode matches claims against idp_ref_id only, so a
+                // handle is never a stand-in for the organization id there; the
+                // org_handle fallback stays for single-organization mode, whose lookup
+                // also accepts a handle.
+                let tokenOrgClaim = mappedOrgClaim
+                    || (orgContext.isMultiOrganizationEnabled() ? undefined : decoded.org_handle);
+                if (orgContext.isMultiOrganizationEnabled()) {
+                    try {
+                        tokenOrgClaim = orgContext.normalizeOrgClaim(tokenOrgClaim);
+                    } catch {
+                        const err = new Error('Forbidden');
+                        err.status = 403;
+                        return next(err);
+                    }
                 }
-                const orgErr = await resolveScopedOrg(req, tokenOrgClaim, 'bearer token claim');
+                const orgErr = tokenOrgClaim
+                    ? await resolveScopedOrg(req, tokenOrgClaim, 'bearer token claim',
+                        { provision: 'bearer', orgNames: orgContext.orgNameClaims(decoded) })
+                    : await resolveMissingOrgClaim(req);
                 if (orgErr) return next(orgErr);
             } else if (decoded.org_handle) {
                 const orgErr = await resolveScopedOrg(req, decoded.org_handle, 'bearer token org_handle');
                 if (orgErr) return next(orgErr);
             }
             const rawSub = decoded[constants.USER_ID];
-            const userUuid = await resolveUserUuid(req, rawSub);
+            const userUuid = await resolveUserUuid(req, rawSub, displayNameClaim(decoded));
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',

@@ -80,11 +80,24 @@ type Deps struct {
 var runnerOutputMu sync.Mutex
 
 // flushRunnerOutput writes one runner report without interleaving it with another report.
-func flushRunnerOutput(dst io.Writer, label string, buf *bytes.Buffer) {
+//
+// A child process sharing stdout (the browser driver, a container runtime) can leave it in
+// non-blocking mode, where one large write stops at the pipe's capacity — about 64 KiB —
+// and the rest of a report, failure summary included, is lost. Fd puts an *os.File back
+// into blocking mode first, and any error is returned rather than dropped.
+func flushRunnerOutput(dst io.Writer, label string, buf *bytes.Buffer) error {
 	runnerOutputMu.Lock()
 	defer runnerOutputMu.Unlock()
-	fmt.Fprintf(dst, "\n=== %s ===\n", label)
-	_, _ = io.Copy(dst, buf)
+	if f, ok := dst.(*os.File); ok {
+		f.Fd()
+	}
+	if _, err := fmt.Fprintf(dst, "\n=== %s ===\n", label); err != nil {
+		return fmt.Errorf("writing the %s report: %w", label, err)
+	}
+	if _, err := io.Copy(dst, buf); err != nil {
+		return fmt.Errorf("writing the %s report: %w", label, err)
+	}
+	return nil
 }
 
 // Run executes a resolved suite with parallel blocks and sequential scenarios per runner.
@@ -139,8 +152,15 @@ func runBlock(
 ) {
 	t.Helper()
 
-	bootCtx, cancel := context.WithTimeout(context.Background(), resolved.Timeouts.Boot)
-	defer cancel()
+	// The containers' log streams run on this context, and the runners are parallel subtests
+	// that start only after runBlock returns. Cancelling it on return, or on a deadline, stops
+	// the block's log capture at the end of boot, so the boot timeout is a timer stopped once
+	// boot finishes, and the context ends with the block's cleanup.
+	bootCtx, cancel := context.WithCancelCause(context.Background())
+	t.Cleanup(func() { cancel(nil) })
+	bootTimer := time.AfterFunc(resolved.Timeouts.Boot, func() {
+		cancel(fmt.Errorf("boot timed out after %s", resolved.Timeouts.Boot))
+	})
 
 	var logWriter *logcapture.Writer
 	if deps.Logs != nil {
@@ -165,7 +185,11 @@ func runBlock(
 
 	start := time.Now()
 	topo, err := BootBlock(bootCtx, block, deps.RepoRoot, logWriter, deps.Logs)
+	bootTimer.Stop()
 	if err != nil {
+		if cause := context.Cause(bootCtx); cause != nil {
+			err = fmt.Errorf("%w (%v)", err, cause)
+		}
 		t.Fatalf("block %q failed to boot after %s: %v",
 			block.Name, time.Since(start).Round(time.Millisecond), err)
 	}
@@ -278,7 +302,9 @@ func runRunner(
 
 	status := suite.Run()
 
-	flushRunnerOutput(os.Stdout, topo.Block.Name+"/"+runner.Name, &out)
+	if err := flushRunnerOutput(os.Stdout, topo.Block.Name+"/"+runner.Name, &out); err != nil {
+		t.Errorf("runner %q: %v", runner.Name, err)
+	}
 
 	if status != 0 {
 		t.Errorf("runner %q finished with status %d", runner.Name, status)

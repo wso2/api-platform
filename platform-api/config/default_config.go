@@ -31,6 +31,20 @@ func defaultConfig() *Server {
 			Level:  "info",
 			Format: "text",
 		},
+		Health: Health{
+			CacheTTL:       3 * time.Second,
+			AllowedClients: ClientList{},
+			Database: HealthDatabase{
+				CheckTimeout:   2 * time.Second,
+				StartupWait:    5 * time.Minute,
+				FailureWindow:  30 * time.Second,
+				FailureRatio:   0.5,
+				MinAttempts:    5,
+				IdlePeriod:     10 * time.Second,
+				PoolSaturation: 0.9,
+				PoolWaitLimit:  5 * time.Second,
+			},
+		},
 		DBSchemaPath:               "./internal/database/schema.sql",
 		OpenAPISpecPath:            "./resources/openapi.yaml",
 		LLMTemplateDefinitionsPath: "./resources/default-llm-provider-templates",
@@ -57,14 +71,22 @@ func defaultConfig() *Server {
 			// probes are internal gateway routes authenticated via gateway token instead.
 			SkipPaths: []string{
 				"/health",
+				"/ready",
 				"/metrics",
 				"/api/portal/v0.9/auth/login",
+				// Public: the caller has no token yet, and a public key is public.
+				// Skip matching covers every child path, so nothing authenticated may
+				// live under these.
+				constants.APIBasePath + "/service-accounts/token",
+				constants.JWKSPath,
 				"/api/internal/v1/ws/gateways/connect",
 				"/api/internal/v1/apis",
 				"/api/internal/v1/llm-providers",
 				"/api/internal/v1/llm-proxies",
 				"/api/internal/v1/subscription-plans",
 				"/api/internal/v1/mcp-proxies",
+				"/api/internal/v1/agents",
+				"/api/internal/v1/graphql-apis",
 				"/api/internal/v1/gateways",
 				"/api/internal/v1/deployments",
 				"/api/internal/v1/artifacts",
@@ -77,6 +99,17 @@ func defaultConfig() *Server {
 				Issuer:   "platform-api",
 				TokenTTL: time.Hour,
 			},
+			ServiceAccount: ServiceAccount{
+				// Off by default: on Postgres and SQL Server the tables must be
+				// provisioned first.
+				Enabled: false,
+				// Shorter than auth.jwt.token_ttl: a workload re-exchanges in a loop anyway.
+				TokenTTL: 15 * time.Minute,
+				Audience: "platform-api",
+				Revocation: ServiceAccountRevocation{
+					PollInterval: 5 * time.Second,
+				},
+			},
 			ClaimMappings: ClaimMappings{
 				Organization: "organization",
 				OrgName:      "org_name",
@@ -85,6 +118,7 @@ func defaultConfig() *Server {
 				Username:     "username",
 				Email:        "email",
 				Scope:        "scope",
+				DisplayName:  "name",
 				// Default to the flat "roles" claim — what Asgardeo and Entra ID
 				// emit, and what the file-mode login endpoint signs — so switching
 				// auth.authorization.mode to "role" needs no extra claim wiring.
@@ -143,12 +177,29 @@ func defaultConfig() *Server {
 				Write:      120 * time.Second,
 				Idle:       120 * time.Second,
 			},
+			// Outbound access control for tenant- and user-supplied URLs. On by
+			// default with the behaviour platform-api already had for them:
+			// private and in-cluster destinations stay reachable, and only
+			// link-local/metadata, unspecified and multicast addresses are refused.
+			NetworkSecurity: NetworkSecurity{
+				AccessControl: AccessControl{
+					Enabled:             true,
+					Mode:                "deny",
+					Hostnames:           []string{},
+					DenyPrivateNetworks: false,
+					MaxRedirects:        5,
+					AllowedSchemes:      []string{"http", "https"},
+				},
+			},
+			// The largest route limit is publication content (10 MiB).
+			MaxRequestBodyBytes: 10 << 20, // 10 MiB
 			WebSocket: WebSocket{
-				MaxConnections:     1000,
-				ConnectionTimeout:  30,
-				RateLimitPerMin:    1000,
-				MetricsLogEnabled:  true,
-				MetricsLogInterval: 10,
+				MaxConnections:           1000,
+				MaxConnectionsPerGateway: -1, // unlimited
+				ConnectionTimeout:        30,
+				RateLimitPerMin:          1000,
+				MetricsLogEnabled:        true,
+				MetricsLogInterval:       10,
 			},
 		},
 		Security: Security{
@@ -161,11 +212,14 @@ func defaultConfig() *Server {
 			CleanupInterval: 10 * time.Minute,
 			RetentionPeriod: 1 * time.Hour,
 		},
+		FeatureUsage: defaultFeatureUsage(),
 		Webhook: Webhook{
 			Enabled:            false,
 			SignatureTolerance: 5 * time.Minute,
 			MaxBodySize:        1 << 20, // 1 MiB
 			SignatureHeader:    "X-Api-Portal-Signature",
+
+			LegacySharedSecret: false,
 		},
 		HTTPClient: HTTPClientConfig{
 			Pooling: HTTPClientPoolingConfig{
@@ -197,12 +251,55 @@ func defaultConfig() *Server {
 			Proxy: HTTPClientProxyConfig{
 				Mode: "none",
 			},
-			SSRF: HTTPClientSSRFConfig{
+			DestinationGuard: HTTPClientDestinationGuardConfig{
 				Enabled:        true,
 				Preset:         "permit_private_block_metadata",
 				MaxRedirects:   5,
 				AllowedSchemes: []string{"http", "https"},
 			},
+		},
+		APIPortalPublication: APIPortalPublication{
+			RequestTimeout:        5 * time.Second,
+			ContentRequestTimeout: 10 * time.Second,
+			MaxRetries:            1,
+			RetryBackoff:          1 * time.Second,
+			OverallTimeout:        65 * time.Second,
+		},
+		// Short enough that an operator fixing a broken upstream sees the result
+		// within about a minute without hunting for a flush, long enough that a
+		// page opened repeatedly does not re-contact the upstream each time. The
+		// negative TTL is deliberately much shorter: a recovered upstream should
+		// come back quickly, and a failure costs nothing to re-establish.
+		AgentCardCache: AgentCardCache{
+			PositiveTTL: 60 * time.Second,
+			NegativeTTL: 10 * time.Second,
+			MaxEntries:  512,
+			MaxBytes:    32 << 20, // 32 MiB — 512 entries cannot all be 1 MiB cards
+		},
+		// The allow list names only a gateway on this host, so a deployment that
+		// sets nothing reaches no other address.
+		GatewayRelay: GatewayRelay{
+			RequestTimeout:   30 * time.Second,
+			MaxRequestBytes:  2 << 20, // 2 MiB
+			MaxResponseBytes: 8 << 20, // 8 MiB
+			MaxConcurrent:    32,
+			MaxPending:       64,
+			Egress: GatewayRelayEgress{
+				AllowHosts: []string{"https://localhost:8443"},
+			},
+		},
+		// TEMP-READ-ONLY-MODE: remove with config/readonly.go. Off by default — the
+		// read-only (maintenance) mode is an explicit, operator-driven posture.
+		ReadOnly: ReadOnly{
+			Enabled:               false,
+			WritableOrganizations: nil,
+		},
+		MCPServer: MCPServer{
+			Enabled:         false,
+			MaxRequestBytes: 1 << 20,
+		},
+		Organizations: Organizations{
+			CreateDefaultProject: true,
 		},
 	}
 }

@@ -17,7 +17,9 @@
  */
 
 /**
- * The API layer's outbound event: "the server says this session is gone".
+ * The API layer's outbound events — the two things the server can say that the
+ * rest of the app has to react to: "this request had no live session" (401) and
+ * "this session may not do that" (403).
  *
  * This lives in its own module, apart from the transport, because the two have
  * opposite audiences. The transport is internal — nothing outside `src/api`
@@ -28,50 +30,103 @@
  * Publishing rather than calling into `AuthProvider` directly keeps the
  * dependency one-way. The transport importing the auth provider would be a
  * cycle, and would make the HTTP client impossible to test without mounting
- * React.
+ * React. The 403 channel exists for the same reason: the transport cannot ask
+ * `PermissionProvider` what it had predicted without importing React.
  */
 
-type SessionExpiredListener = () => void;
+/* -------------------------------------------------------------------------- */
+/* Unauthorized (401)                                                          */
+/* -------------------------------------------------------------------------- */
 
-const listeners = new Set<SessionExpiredListener>();
+/** Re-checks the session and resolves whether it is still alive. */
+export type UnauthorizedHandler = () => Promise<boolean>;
+
+let unauthorizedHandler: UnauthorizedHandler | undefined;
+
+/** The check in flight, shared by every 401 that arrives while it runs. */
+let pending: Promise<boolean> | undefined;
 
 /**
- * Subscribes to session expiry. Returns an unsubscribe function suitable for
+ * Registers what a 401 triggers. Returns an unregister function suitable for
  * returning straight from a `useEffect`.
  */
-export const onSessionExpired = (listener: SessionExpiredListener): (() => void) => {
-  listeners.add(listener);
+export const onUnauthorized = (handler: UnauthorizedHandler): (() => void) => {
+  unauthorizedHandler = handler;
   return () => {
-    listeners.delete(listener);
+    if (unauthorizedHandler === handler) unauthorizedHandler = undefined;
   };
 };
 
-/** Window within which repeat notifications collapse into one. */
-const DEBOUNCE_MS = 3_000;
+/**
+ * Announces a 401 and resolves whether the session is still alive, so the
+ * request is worth sending again. Parallel 401s share one check: a dashboard
+ * with eight failing queries asks once. False when nothing is registered or the
+ * check fails.
+ */
+export const notifyUnauthorized = (): Promise<boolean> => {
+  const handler = unauthorizedHandler;
+  if (!handler) return Promise.resolve(false);
+  pending ??= Promise.resolve()
+    .then(handler)
+    .catch(() => false)
+    .finally(() => {
+      pending = undefined;
+    });
+  return pending;
+};
 
-let lastNotifiedAt = 0;
+/* -------------------------------------------------------------------------- */
+/* Forbidden (403)                                                             */
+/* -------------------------------------------------------------------------- */
 
 /**
- * Announces that the session is gone.
+ * A 403 the server returned, tagged with the operation that drew it.
  *
- * Debounced because a dashboard commonly has several queries in flight at once:
- * without it, eight parallel 401s would queue eight re-checks and eight
- * redirects to the login page.
+ * The operation is what makes this worth publishing rather than handling in
+ * place: it is the key `PermissionProvider` needs to ask whether the console had
+ * predicted the call would be *allowed*; a mismatch between the generated scope
+ * map and the deployed backend, which is otherwise invisible.
  */
-export const notifySessionExpired = (): void => {
-  const now = Date.now();
-  if (now - lastNotifiedAt < DEBOUNCE_MS) return;
-  lastNotifiedAt = now;
-  for (const listener of listeners) listener();
+export type ForbiddenEvent = {
+  /** The spec `operationId`, when the caller supplied one. */
+  operation?: string;
+};
+
+type ForbiddenListener = (event: ForbiddenEvent) => void;
+
+const forbiddenListeners = new Set<ForbiddenListener>();
+
+/**
+ * Subscribes to authorization failures. Returns an unsubscribe function
+ * suitable for returning straight from a `useEffect`.
+ */
+export const onForbidden = (listener: ForbiddenListener): (() => void) => {
+  forbiddenListeners.add(listener);
+  return () => {
+    forbiddenListeners.delete(listener);
+  };
 };
 
 /**
- * Clears the debounce window so the next notification fires again.
- *
- * Test seam, like `resetHttpClient`: the window is module state, so without
- * this a spec that triggers a 401 would silently suppress the notification in
- * every spec running within the next few seconds, making tests order-dependent.
+ * Debounce repeated failures per operation, rather than globally. Different
+ * operations represent distinct authorization events; only repeated failures
+ * for the same operation are suppressed.
  */
-export const resetSessionExpiryNotice = (): void => {
-  lastNotifiedAt = 0;
+const FORBIDDEN_DEBOUNCE_MS = 3_000;
+
+const lastForbiddenAt = new Map<string, number>();
+
+/** Announces that the server refused an operation for this session. */
+export const notifyForbidden = (operation?: string): void => {
+  const key = operation ?? '';
+  const now = Date.now();
+  const previous = lastForbiddenAt.get(key) ?? 0;
+  if (now - previous < FORBIDDEN_DEBOUNCE_MS) return;
+  lastForbiddenAt.set(key, now);
+  for (const listener of forbiddenListeners) listener({ operation });
+};
+
+/** Clears the per-operation debounce windows. Test seam, as above. */
+export const resetForbiddenNotice = (): void => {
+  lastForbiddenAt.clear();
 };

@@ -24,12 +24,59 @@ const { parseJsonColumn } = require('../../db/rows');
 const eventDao = require('../../dao/eventDao');
 const { getSubscriber } = require('./subscriberRegistry');
 const { sign } = require('./signer');
+const { secretHash, encryptField, SEALED_WITH_KEY } = require('./envelopeCrypto');
+const { openAtRest, SEALED_AT_REST_KEY } = require('./fieldAtRest');
 const logger = require('../../config/logger');
 const orgContext = require('../../utils/orgContext');
 const { buildOutboundAgents } = require('../../config/httpClientOptions');
+const {
+    createGuardedLookup,
+    assertUserUrl,
+    getAccessControl,
+    effectiveAllowPrivate,
+} = require('../../utils/destinationGuard');
 
 let running = false;
+// Keyed by whether TLS verification is skipped.
+const deliveryAgents = new Map();
+
+/*
+ * Webhook delivery's agents. Subscriber URLs come from tenant input, so these
+ * agents carry the guarded lookup: a target hostname is checked against the
+ * address ranges and [api_portal.server.network_security.access_control] at the
+ * moment it resolves. Private networks are permitted unless access control
+ * denies them; link-local and cloud-metadata addresses never are. tlsSkipVerify
+ * only affects these agents, so the shared ones keep verifying certificates.
+ * Built once, so deliveries to the same subscriber reuse connections.
+ */
+function agentsFor(cfg) {
+    const skipVerify = cfg.webhooks?.delivery?.tlsSkipVerify === true;
+    if (!deliveryAgents.has(skipVerify)) {
+        const { tlsOptions, pooling } = buildOutboundAgents(cfg);
+        const accessControl = getAccessControl();
+        const lookup = createGuardedLookup({ allowPrivate: effectiveAllowPrivate(true, accessControl), accessControl });
+        deliveryAgents.set(skipVerify, {
+            http: new http.Agent({ ...pooling, lookup }),
+            https: new https.Agent({ ...pooling, ...tlsOptions, lookup, rejectUnauthorized: !skipVerify }),
+        });
+    }
+    return deliveryAgents.get(skipVerify);
+}
+
+// Kept for the TLS tests: the HTTPS agent a delivery uses.
+function deliveryHttpsAgent(cfg) {
+    return agentsFor(cfg).https;
+}
+
+/** The organization to claim work for, or null for every organization (multi-organization mode). */
+async function claimScope() {
+    return orgContext.isMultiOrganizationEnabled() ? null : orgContext.getOrgUuid();
+}
 let intervalHandle = null;
+// True while a batch is in progress, so a batch that outlasts the poll interval
+// (each delivery can wait up to its subscriber's timeout) isn't overlapped by the
+// next tick competing for the same rows.
+let batchInProgress = false;
 
 /**
  * POST a single delivery to the subscriber's target URL.
@@ -39,6 +86,8 @@ let intervalHandle = null;
  *   event_id, event_type, occurred_at,
  *   org: { ref_id },          — CP_REF_ID, falls back to internal ORG_UUID
  *   encrypted_fields: [],     — names of fields in `data` that carry an encrypted envelope
+ *   secret_hash,   — hash of the subscriber secret that signs and encrypts this
+ *                               delivery; present only when the subscriber has a secret
  *   data: {
  *     ...event payload,
  *     [fieldName]: { iv, tag, ciphertext }  — per encrypted field
@@ -58,7 +107,29 @@ async function post(delivery, event) {
     const deliveryId = delivery.uuid;
     const timeoutMs = (sub && sub.timeoutMs) || 5000;
 
-    const encryptedFields = delivery.encrypted_fields || {};
+    const { [SEALED_WITH_KEY]: sealedWith, [SEALED_AT_REST_KEY]: sealedAtRest, ...storedFields } = delivery.encrypted_fields || {};
+    let encryptedFields = storedFields;
+    if (sealedAtRest) {
+        // Stored under the portal key. Open and re-encrypt under the subscriber's current secret
+        // here, from the same `sub` that signs below, so the fields, secret_hash and signature
+        // always agree even if the secret was rotated since the event was published.
+        if (!sub.secret) {
+            return { ok: false, error: 'Subscriber has no secret to encrypt the event fields with' };
+        }
+        try {
+            encryptedFields = {};
+            for (const [fieldName, sealed] of Object.entries(storedFields)) {
+                encryptedFields[fieldName] = encryptField(sub.secret, openAtRest(fieldName, sealed));
+            }
+        } catch (err) {
+            logger.error('Failed to re-encrypt event fields for delivery', { deliveryId, error: err.message });
+            return { ok: false, error: 'Event fields could not be re-encrypted for the subscriber' };
+        }
+    } else if (sealedWith && sub.secret && secretHash(sub.secret) !== sealedWith) {
+        // Legacy row, sealed under the subscriber's secret of that time. If the secret has been
+        // replaced since, signing with the new one would send fields the receiver cannot decrypt.
+        return { ok: false, error: 'Subscriber secret changed after the event was sealed' };
+    }
     const outgoing = {
         event_id: event.uuid,
         event_type: event.type,
@@ -67,6 +138,11 @@ async function post(delivery, event) {
         encrypted_fields: Object.keys(encryptedFields),
         data: { ...(event.payload || {}), ...encryptedFields }
     };
+
+    // Inside the signed body, so a receiver can trust it to select the secret before decrypting.
+    if (sub.secret) {
+        outgoing.secret_hash = secretHash(sub.secret);
+    }
 
     const body = JSON.stringify(outgoing);
 
@@ -82,11 +158,20 @@ async function post(delivery, event) {
         headers['X-Api-Portal-Signature'] = sigHeader;
     }
 
+    // An IP-literal host never reaches the agents' lookup hook, so it (and access
+    // control's host rule, and the scheme) is checked here before anything is sent.
+    // The refusal reason stays in the log; the delivery record gets a generic one.
+    try {
+        assertUserUrl(delivery.target_url, { allowHttp: true, allowPrivate: true, accessControl: getAccessControl() });
+    } catch (err) {
+        logger.warn('Webhook delivery refused: destination not permitted', { deliveryId, reason: err.message });
+        return { ok: false, error: 'Destination is not allowed' };
+    }
+
     return new Promise((resolve) => {
         const parsedUrl = new URL(delivery.target_url);
         const isHttps = parsedUrl.protocol === 'https:';
         const transport = isHttps ? https : http;
-        const agents = buildOutboundAgents(config);
         const options = {
             hostname: parsedUrl.hostname,
             port: parsedUrl.port || (isHttps ? 443 : 80),
@@ -94,10 +179,9 @@ async function post(delivery, event) {
             method: 'POST',
             headers,
             timeout: timeoutMs,
-            // Shared, pooled agent: reuses TCP+TLS handshakes across deliveries to the
-            // same subscriber instead of paying a fresh one per delivery, and carries
-            // the configured cipher/curve/version tuning on the HTTPS side.
-            agent: isHttps ? agents.httpsAgent : agents.httpAgent,
+            // Pooled agents: reuse TCP+TLS handshakes across deliveries to the same
+            // subscriber and carry the configured cipher/curve/version tuning.
+            agent: isHttps ? agentsFor(config).https : agentsFor(config).http,
         };
 
         const req = transport.request(options, (res) => {
@@ -106,7 +190,11 @@ async function post(delivery, event) {
         });
 
         req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-        req.on('error', (err) => resolve({ ok: false, error: err.message }));
+        req.on('error', (err) => resolve({
+            ok: false,
+            // A guarded-lookup refusal names no address; keep it generic either way.
+            error: err.code === 'DESTINATION_NOT_ALLOWED' ? 'Destination is not allowed' : err.message,
+        }));
         req.write(body);
         req.end();
     });
@@ -118,12 +206,16 @@ async function runBatch() {
     // Scoped to the organization this instance serves: the deliveries table is shared
     // with every other instance on this database, and each one must only make the
     // outbound calls for its own organization's subscribers.
-    const deliveries = await eventDao.claimDueDeliveries(batchSize, await orgContext.getOrgUuid());
+    // Multi-organization mode delivers for every organization under this portal_id —
+    // this deployment owns it (see orgContext.isMultiOrganizationEnabled) — so the
+    // claim drops the organization filter there.
+    const deliveries = await eventDao.claimDueDeliveries(batchSize, await claimScope());
     if (deliveries.length === 0) return;
 
     const eventIds = [...new Set(deliveries.map(d => d.event_uuid))];
     const eventPlaceholders = eventIds.map(() => '?').join(', ');
-    const events = await db.query(`SELECT * FROM events WHERE uuid IN (${eventPlaceholders})`, eventIds);
+    const events = await db.query(`SELECT * FROM events WHERE uuid IN (${eventPlaceholders}) AND portal_id = ?`,
+        [...eventIds, orgContext.getPortalId()]);
     // payload is JSONB on postgres (auto-parsed by `pg`) but TEXT on sqlite/mssql —
     // parse it back into an object here, matching eventDao.js's own parseEventRow.
     // Without this, `{ ...event.payload }` below silently spreads a JSON STRING
@@ -138,8 +230,8 @@ async function runBatch() {
     if (orgIds.length > 0) {
         const orgPlaceholders = orgIds.map(() => '?').join(', ');
         const orgs = await db.query(
-            `SELECT uuid, cp_ref_id FROM organizations WHERE uuid IN (${orgPlaceholders})`,
-            orgIds
+            `SELECT uuid, cp_ref_id FROM organizations WHERE uuid IN (${orgPlaceholders}) AND portal_id = ?`,
+            [...orgIds, orgContext.getPortalId()]
         );
         orgCpRefIdMap = Object.fromEntries(orgs.map(o => [o.uuid, o.cp_ref_id]));
     }
@@ -187,6 +279,8 @@ function start() {
     const pollMs = (wdelivery && wdelivery.pollIntervalMs) || 2000;
 
     async function tick() {
+        if (batchInProgress) return;
+        batchInProgress = true;
         try {
             // See db.runDetached()'s doc comment (src/db/driver.js) and
             // webhooks/dispatcher.js's identical use: this poll loop only fires
@@ -196,6 +290,8 @@ function start() {
             await db.runDetached(runBatch);
         } catch (err) {
             logger.error('Batch error', { error: err.message || String(err) });
+        } finally {
+            batchInProgress = false;
         }
     }
 
@@ -211,4 +307,4 @@ function stop() {
     }
 }
 
-module.exports = { start, stop };
+module.exports = { start, stop, deliveryHttpsAgent, post };

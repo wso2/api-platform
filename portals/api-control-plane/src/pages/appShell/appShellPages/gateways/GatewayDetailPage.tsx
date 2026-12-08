@@ -16,14 +16,16 @@
  * under the License.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Box, PageTitle, Stack, Tab, Tabs } from '@wso2/oxygen-ui';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { Link, useParams } from 'react-router-dom';
 
+import { AppPage } from '@/components/AppPage';
 import { useGateway } from '@/api/resources/gateways';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { runtimeConfig } from '@/config/runtime';
+import { useTrackFeature } from '@/featureUsage';
 import { routes } from '@/routes/paths';
 import { GatewayDetailHeader } from './components/GatewayDetailHeader';
 import { GatewayGetStartedPanel } from './components/GatewayGetStartedPanel';
@@ -74,6 +76,14 @@ type GatewayTab = 'configurations' | 'policies';
  * gateway finally connects updates the banner and the header on its own.
  */
 export function GatewayDetailPage() {
+  return (
+    <AppPage>
+      <GatewayDetailPageContent />
+    </AppPage>
+  );
+}
+
+function GatewayDetailPageContent() {
   const { orgHandle = '', gatewayId = '' } = useParams();
   const intl = useIntl();
   const gatewayQuery = useGateway(gatewayId, { poll: true });
@@ -82,6 +92,17 @@ export function GatewayDetailPage() {
   // reappear, then held in state so closing it this time takes effect at once.
   const [bannerDismissed, setBannerDismissed] = useState(() => isSetupBannerDismissed(gatewayId));
   const [tab, setTab] = useState<GatewayTab>('configurations');
+  const trackFeature = useTrackFeature();
+  // The Policies tab is reported once per visit, the first time it is opened.
+  const policiesReported = useRef(false);
+
+  const changeTab = (next: GatewayTab) => {
+    if (next === 'policies' && !policiesReported.current) {
+      policiesReported.current = true;
+      trackFeature('apip.policies.gateway-policies-view');
+    }
+    setTab(next);
+  };
 
   const dismissBanner = () => {
     dismissSetupBanner(gatewayId);
@@ -126,7 +147,7 @@ export function GatewayDetailPage() {
 
         <Box>
           <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-            <Tabs onChange={(_event, next: GatewayTab) => setTab(next)} value={tab}>
+            <Tabs onChange={(_event, next: GatewayTab) => changeTab(next)} value={tab}>
               <Tab label={intl.formatMessage(messages.tabConfigurations)} value="configurations" />
               <Tab label={intl.formatMessage(messages.tabPolicies)} value="policies" />
             </Tabs>
@@ -138,6 +159,7 @@ export function GatewayDetailPage() {
                 controlPlaneHost={runtimeConfig.gatewayControlPlaneHost}
                 gateway={gateway}
                 gatewayId={gatewayId}
+                gatewayVersions={runtimeConfig.gatewayVersions}
               />
             ) : (
               <GatewayPoliciesPanel gatewayId={gatewayId} />

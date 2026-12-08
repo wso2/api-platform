@@ -27,12 +27,38 @@ const { isBinaryParam } = require('../paramTypes');
  * produces exactly that placeholder form for the mssql dialect, so binding
  * here just needs to name each incoming param `p1, p2, ...` in order.
  */
+// node-mssql's own connect timeout when none is configured.
+const MSSQL_DEFAULT_CONNECTION_TIMEOUT_MS = 15000;
+// How much longer the pool waits than a connect attempt may take (see poolTimeoutMs).
+const POOL_TIMEOUT_MARGIN_MS = 5000;
+
+/*
+ * The pool (tarn) times out its acquires and connection creates on its own clock,
+ * 30s by default, and starts that clock just before the driver starts its connect
+ * timer. Left at the default, a connect that hangs (a host that has gone dark rather
+ * than refusing) is cut off by tarn first, with a TimeoutError that carries no code
+ * and does not read as a connection failure, so the database check keeps counting
+ * those operations as healthy. Waiting a little longer than the connect timeout lets
+ * the driver's ConnectionError ETIMEOUT reach the caller instead.
+ */
+function poolTimeoutMs(connectionTimeoutMs) {
+    return (connectionTimeoutMs || MSSQL_DEFAULT_CONNECTION_TIMEOUT_MS) + POOL_TIMEOUT_MARGIN_MS;
+}
+
 function buildConnectionConfig(config) {
     const db = config.database;
     // sslMode is shared with the postgres adapter's config.database.sslMode
-    // (see ../dbSsl.js) — 'verify-full' here maps to encrypt+cert verification,
-    // 'disable' to a plain, unencrypted connection.
-    const verifyFull = db.sslMode === 'verify-full';
+    // (see ../dbSsl.js). SQL Server only supports 'disable' and 'verify-full';
+    // 'require' and 'verify-ca' are PostgreSQL-only modes with no equivalent
+    // in the SQL Server driver and must be rejected explicitly.
+    const sslMode = db.sslMode || 'disable';
+    if (sslMode !== 'disable' && sslMode !== 'verify-full') {
+        throw new Error(
+            `ssl_mode "${sslMode}" is not supported for SQL Server — use "disable" or "verify-full"`
+        );
+    }
+    const poolTimeout = poolTimeoutMs(db.poolConnectionTimeoutMs);
+    const verifyFull = sslMode === 'verify-full';
     return {
         server: db.host,
         port: db.port,
@@ -43,13 +69,43 @@ function buildConnectionConfig(config) {
             encrypt: verifyFull,
             trustServerCertificate: !verifyFull,
         },
-        pool: { max: db.maxOpenConns, min: db.minOpenConns, idleTimeoutMillis: db.poolIdleTimeoutMs },
+        pool: {
+            max: db.maxOpenConns,
+            min: db.minOpenConns,
+            idleTimeoutMillis: db.poolIdleTimeoutMs,
+            acquireTimeoutMillis: poolTimeout,
+            createTimeoutMillis: poolTimeout,
+        },
         connectionTimeout: db.poolConnectionTimeoutMs,
         requestTimeout: db.poolRequestTimeoutMs,
     };
 }
 
-function createMssqlAdapter(config) {
+/*
+ * The driver binds every JS string as NVARCHAR. Compared against a VARCHAR column —
+ * every uuid/handle key in this schema — SQL Server has to CONVERT_IMPLICIT the
+ * column side, which turns a primary-key seek into a full clustered-index scan. Inside
+ * a transaction that scan takes update locks on every row, including other
+ * transactions' uncommitted inserts, so concurrent writers deadlock on each other
+ * (parallel API key generation hit this on `UPDATE events ... WHERE uuid = ?`).
+ *
+ * An ASCII-only string is byte-for-byte identical as VARCHAR and NVARCHAR, so binding
+ * it as VARCHAR loses nothing: against a VARCHAR column it seeks directly, and against
+ * an NVARCHAR column the parameter (not the column) is the side converted, which still
+ * seeks. A string with any non-ASCII character keeps the driver's NVARCHAR binding —
+ * as VARCHAR it would be squeezed into the database's code page. One fixed length
+ * keeps every such parameter on the same cached plan; longer strings (document
+ * bodies, not keys) also keep the default, since VARCHAR(MAX) would not seek anyway.
+ */
+const VARCHAR_PARAM_LENGTH = 8000;
+const ASCII_ONLY = /^[\x00-\x7F]*$/; // eslint-disable-line no-control-regex
+
+function isVarcharSafe(value) {
+    return typeof value === 'string' && value.length <= VARCHAR_PARAM_LENGTH && ASCII_ONLY.test(value);
+}
+
+/** `hooks.onPoolError(err)` receives every connection error the pool raises. */
+function createMssqlAdapter(config, hooks = {}) {
     const pool = new sql.ConnectionPool(buildConnectionConfig(config));
     const ready = pool.connect();
     // Every caller awaits `ready` before issuing a query (see run()/withTransaction()
@@ -58,9 +114,13 @@ function createMssqlAdapter(config) {
     // the process. Attach a no-op catch immediately to prevent that; the real error
     // still propagates through every `await ready` call site.
     ready.catch(() => { /* surfaced to callers via query rejections */ });
-    // Surface pool-level connection errors instead of letting them crash the
-    // process as unhandled 'error' events (mssql/tedious convention).
-    pool.on('error', () => { /* connection errors surface to callers via query rejections */ });
+    // Surface pool-level errors instead of letting them crash the process as unhandled
+    // 'error' events (mssql/tedious convention). The pool raises one for every failed
+    // acquire, which the caller also sees through its own rejection, so the hook must
+    // not count it as another outcome (see OutcomeWindow.notePoolError).
+    pool.on('error', (err) => {
+        if (hooks.onPoolError) hooks.onPoolError(err);
+    });
 
     // Unlike `pg`, the `mssql` package does not serialize plain JS objects for
     // NVARCHAR(MAX) "JSON column" storage (this schema has no native JSON type on
@@ -86,7 +146,12 @@ function createMssqlAdapter(config) {
                 request.input(name, sql.VarBinary(sql.MAX), value.value);
                 return;
             }
-            request.input(name, coerceParamValue(value));
+            const coerced = coerceParamValue(value);
+            if (isVarcharSafe(coerced)) {
+                request.input(name, sql.VarChar(VARCHAR_PARAM_LENGTH), coerced);
+                return;
+            }
+            request.input(name, coerced);
         });
     }
 
@@ -135,7 +200,13 @@ function createMssqlAdapter(config) {
 
     handle.close = async () => pool.close();
 
+    handle.poolStats = () => ({
+        max: pool.config?.pool?.max,
+        borrowed: pool.borrowed,
+        pending: pool.pending,
+    });
+
     return handle;
 }
 
-module.exports = { createMssqlAdapter };
+module.exports = { createMssqlAdapter, buildConnectionConfig };

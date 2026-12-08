@@ -1,40 +1,76 @@
 # Test Framework Engineering Rules
 
-## Architecture
+## Suites: Where a Test Goes
 
-Integration-test steps should use this structure:
+| Suite | Tests | Runs against | Suite file |
+|---|---|---|---|
+| `suites/it` | On-premises products at the API level: REST calls, the `ap` CLI and gateway traffic, no browser | Containers the framework starts (`testbench` mocks the backends) | `it-suite.yaml` + `blocks/*.yaml` |
+| `suites/ui` | On-premises portals through the browser (Playwright journeys) | Containers the framework starts, plus a browser container | `ui-suite.yaml` |
+| `suites/cloud` | The hosted APIP cloud: behaviour only the cloud has, such as the cloud console, managed gateways, environments and promotion | An external cloud environment; nothing is started locally | `cloud-suite.yaml` |
+
+- Test on-premises product behaviour in `suites/it`, and its portal journeys in `suites/ui`.
+  Test behaviour that exists only in the hosted cloud in `suites/cloud`.
+- Every product test starts from an entry in a scenario list: `scenarios/on-prem/` for
+  `suites/it` and `suites/ui`, `scenarios/cloud/` for `suites/cloud`. See "Scenario Lists".
+  A framework-support feature takes an exclusion annotation instead ("Scenario Annotations").
+- `.agents/skills/write-framework-tests/SKILL.md` (at the repository root) walks through
+  writing a test from its scenario-list entry to a passing scenario, step by step.
+- The cloud suite runs from the apim-saas e2e image against a shared organisation. On a pull
+  request it is only compiled and its step unit tests run, so its scenarios must be safe to
+  run repeatedly against shared, long-lived resources.
+
+### Feature files
+
+| Suite | Layout | Example |
+|---|---|---|
+| `suites/it` | `features/<product>/<area>/`, kebab-case folders | `features/gateway/mtls/`, `features/management-portal/deployments/lifecycle/` |
+| `suites/ui` | `features/<portal>/`, snake_case folders | `features/apiportal/`, `features/management_portal/` |
+| `suites/cloud` | `features/apip_<area>.feature`, one file per cloud area | `features/apip_gateway.feature` |
+
+`suites/it` product folders:
+
+- `gateway/`: the gateway on its own (deploy, policies, routes, security, mTLS, GraphQL,
+  observability, control-plane connection).
+- `management-portal/`: the control plane (Platform API) that backs the Management Portal.
+- `apiportal/`: the API Portal server.
+- `ai-workspace/`: AI Workspace resources through the control plane.
+- `ai-workspace-gateway/`: AI Workspace proxies (LLM, MCP, agent) deployed straight to the
+  gateway.
+- `cli/`: the `ap` CLI.
+
+`suites/ui` portal folders: `ai_workspace/` and `aiw_llm/` (AI Workspace; `aiw_llm/` holds
+the journeys of the `AIW-LLM` scenario list), `apiportal/` and `management_portal/`.
+
+### Step packages
 
 ```text
 suites/it/steps/
-├── base.go
-├── request.go
-├── assertions.go
-├── health.go
-│
-├── common/
-│   ├── request.go
-│   ├── json.go
-│   └── polling.go
-│
-└── platformgateway/
-    ├── gateway.go
-    ├── endpoint.go
-    ├── health.go
-    ├── resource.go
-    ├── policy.go
-    └── template.go
+├── base.go            suite construction and common step registration
+├── common/            product-independent step mechanics (naming, polling, templates)
+├── platformgateway/   gateway endpoints, resources, health, policies, mTLS
+├── platformapi/       control plane (Platform API) resources and deployments
+├── apiportal/         API Portal server
+├── apcli/             the ap CLI session shared by CLI step packages
+└── aiworkspacecli/    the ap CLI's ai-workspace commands
+
+suites/ui/steps/
+├── base.go, browser.go  suite construction and browser mechanics
+├── uivalue/           placeholder resolution for UI steps
+├── aiworkspace/       AI Workspace pages
+├── apiportal/         API Portal pages
+└── managementportal/  Management Portal (API Control Plane) pages
+
+suites/cloud/steps/cloudconsole/   cloud control-plane and data-plane steps
+suites/cloud/setup/                run-level starter and finalizer for the shared organisation
 ```
 
 `base.go` is the entry point for suite construction and step registration.
 
 The root `steps` package contains suite-wide behavior. The `common` package
-contains reusable step mechanics that are independent of a product. The
-`platformgateway` package contains platform-gateway-specific endpoints,
-resources, health checks, policies, and template behavior.
-
-When steps for another product are introduced, place them in a product-specific
-package using the same structure. Do not reference product step packages that do
-not yet exist, and do not add product-specific behavior to `common`.
+contains reusable step mechanics that are independent of a product. Each product
+package contains that product's endpoints, resources, health checks and
+assertions. Put a new product's steps in a package of its own, and do not add
+product-specific behavior to `common`.
 
 Before adding a helper, step, or dependency:
 
@@ -48,8 +84,8 @@ Before adding a helper, step, or dependency:
 
 ## Product and Framework Test Boundaries
 
-- `suites/it` and `suites/ui` contain product user journeys and product
-  integration behavior defined by suite YAML.
+- `suites/it`, `suites/ui` and `suites/cloud` contain product user journeys and
+  product integration behavior defined by suite YAML.
 - Do not use product feature files to test framework scheduling, runner or
   block isolation, cleanup ownership, concurrency orchestration, or topology
   mechanics.
@@ -59,7 +95,11 @@ Before adding a helper, step, or dependency:
 - A product scenario may test concurrent product requests only when that
   concurrency is part of user-visible product behavior. Use deterministic
   synchronization; runner parallelism alone is not a concurrency guarantee.
-- Keep framework-only tests out of `it-suite.yaml` and `ui-suite.yaml`.
+- Keep framework-only tests out of `it-suite.yaml` (and its `blocks/` files), `ui-suite.yaml`
+  and `cloud-suite.yaml`.
+- In `suites/it` and `suites/ui`, put each feature file in a product folder under
+  `features/`, such as `features/gateway/mtls/`, never at the root of `features/`. See
+  "Feature files" above for each suite's layout.
 
 ## Step Definitions
 
@@ -129,6 +169,12 @@ Before adding a helper, step, or dependency:
   template and renderer tests pass.
 - `resources/apis/` is not a second template catalogue. Do not add runtime
   fixtures there when the canonical template can express the resource.
+- A control-plane resource authored through the Platform API, such as
+  `agent-proxy.yaml`, has a canonical template too. Its envelope is the
+  publisher-API payload rather than the gateway `apiVersion`/`kind`/`spec`
+  envelope; the step renders it and sends it as JSON. The same rules apply:
+  one template per resource kind, variation through the values table, and
+  omission preserved for every field the table does not supply.
 
 ## Version-Aware Product Contracts
 
@@ -156,19 +202,47 @@ Before adding a helper, step, or dependency:
   The Platform Gateway template binding translates the compatible policy shape
   and the LLM-provider assertion binding selects the returned field. Feature
   files must describe the attached-policy behavior, not either representation.
-- Gateway `1.1.0` semantic-cache configuration uses the legacy root Redis keys;
-  the semantic-AI overlay and Redis provisioner must keep those keys and the
-  per-topology password available alongside the current vector-store keys.
-  Gateway-version-specific semantic-cache behavior must be isolated in a
-  runner selector: the cross-authenticated-caller isolation scenario is gated
-  to Gateway `>=1.2.0`, where that contract exists. Do not weaken the
-  isolation assertion to make an older Gateway pass.
+- The Redis provisioner passes its per-topology password through both the
+  legacy root Redis key, which Gateway `1.1.0` semantic-cache reads, and the
+  current vector-store key. Keep both.
 - Keep version-specific response or request handling in the relevant product
   step package. Do not make generic JSON assertions silently accept multiple
   data types or response shapes.
 - Add unit tests for every supported contract and for unsupported or malformed
   version information. A new supported version must include its contract
   behavior before it is added to suite configuration.
+
+## Module Consumption and Embedded Assets
+
+The framework is imported as a Go module by projects that have no api-platform checkout, so
+every repository file the engine reads at run time must be available without one.
+
+- Read a repository-relative file through `core/assets` (`assets.Resolve`), never with
+  `filepath.Join(repoRoot, ...)` and `os.ReadFile`. It prefers the workspace copy and falls back
+  to the embedded copy.
+- A file under `tests/framework` that the engine reads (compose files, version profiles,
+  overlays) must be listed in the `go:embed` directive of `assets.go`.
+- A file outside the module (database schemas, data files) needs an entry in
+  `assets.SnapshotSources`. Its embedded copy is generated, never committed: the release workflow
+  runs `go run ./cmd/syncassets` and commits `snapshots/` on the release tag only. Run
+  `make snapshots` to use the module through a `replace` before a release.
+- Never snapshot key material, certificates or secrets. Generate them per process in
+  `core/catalog/shared` (as `GatewayListenerTLS` and `GatewayEncryptionKey` do) and mount them
+  through `GeneratedFiles` or a content-backed `FileMount`; the repository ignores `*.key` and a
+  secret scanner would flag an embedded copy.
+- Do not add `runtime.Caller` or checkout-relative lookups to code a released-gateway run reaches.
+  Such code works in the checkout and fails for every consumer.
+- Keep the public API of `core/suiterun` and the packages a consumer imports stable; the module
+  is versioned and consumers pin it.
+- The canonical resource templates in `suites/it/resources/templates` are embedded, and
+  `stepscommon.ResourceTemplatePath` falls back to them when the suite root does not hold the
+  named `resources/templates/<kind>.yaml`. A project supplies only the templates that differ; a
+  file it supplies replaces the framework's file of the same name, with no merging. Changing a
+  canonical template is a change to the module's public surface.
+- A consumer registers the gateway cleanup deleters with `platformgateway.RegisterDeleters` in
+  `suiterun.Options.CleanupDeleters` instead of writing its own; it deletes through the
+  controller's management API and, on releases with the snapshot race, waits for the controller
+  to apply each deletion. Add a resource kind to the deleters here, not in a consumer.
 
 ## Components and Runtime
 
@@ -374,42 +448,112 @@ boot instead of reporting a test failure.
   concurrency requires comparison of resource state, partitions, browser
   diagnostics, and product logs before declaring a framework limitation.
 
-## Capability Map
+## Integration Suite Blocks
 
-`docs/capability-map.yml` is the source of truth for the integration suite's
-capability and feature vocabulary. Capability and feature identifiers used by
-scenario annotations must be defined in that file.
+`suites/it/it-suite.yaml` holds only the suite-wide settings (`defaults`, timeouts) and lists,
+under `blockFiles`, the files that hold its blocks. Each file under `suites/it/blocks/` covers
+one combination of the products its tests check. Helper services (`testbench`, `tls-backend`,
+`a2a-trip-planner`) do not count towards the combination, and neither does a product a block
+starts only because another needs it (the Platform API an API Portal depends on).
 
-Before adding or modifying a product scenario:
+| File | Products the tests check | Generic block |
+|---|---|---|
+| `blocks/gateway.yaml` | gateway | `gateway-core` |
+| `blocks/platform-api.yaml` | Platform API | (its only block) |
+| `blocks/platform-api-gateway.yaml` | Platform API + gateway | `platform-api-core` |
+| `blocks/api-portal.yaml` | API Portal | `api-portal-core` |
+| `blocks/platform-api-gateway-api-portal.yaml` | Platform API + API Portal + gateway | `platform-api-gateway-api-portal` |
 
-1. Identify the capability and feature being tested in the map.
-2. Review the existing feature files and coverage documentation.
-3. Extend an existing capability or feature when it already represents the
-   behavior. Add a new map entry only when the behavior is genuinely new.
+To add a feature to the suite:
 
-Unknown capability or feature identifiers must fail validation. Do not invent
-similar identifiers or use free-form capability names.
+1. Pick the file by the products the feature's scenarios check.
+2. Add the feature to an existing runner in that file whose setup, dependencies and tags fit
+   it. Otherwise add a runner to an existing block that fits: one whose product settings
+   (overlay) and isolation the feature can run with. Most features fit the file's generic
+   block in the table above; a feature that needs a special setting or isolation may fit an
+   existing block that already has it.
+3. Add a new block only as the last resort, when no existing block fits: the feature needs a
+   product setting (an overlay) other runners must not see, or must run alone because it
+   restarts or stops a product, reads gateway-wide counters or logs, or expects a product with
+   no other state. Write the reason as a comment above the new block.
+4. A new combination of products is an even worse last resort: check that the feature cannot
+   be tested with an existing combination first. If it really needs one, add
+   `blocks/<products>.yaml` with the same header as the other files, list it in
+   `blockFiles`, and add it to the table above.
+
+- Keep a general-purpose block first in each block file. When a step package changes, CI runs
+  the first block of every file as a sample (`cmd/affectedblocks`), to catch a step hook that
+  fails in blocks without that package's product.
+- Do not put blocks back in `it-suite.yaml`.
+- Block names are unique across all the files; the loader rejects a duplicate.
+- Feature paths in a block file are relative to `suites/it`, the same as in `it-suite.yaml`.
+- Find the block that runs a feature with `grep -rn "<feature>.feature" suites/it/blocks/`.
+- The API Portal release workflow (`.github/workflows/devportal-release.yml`) runs
+  `make test-api-portal`, which runs the blocks listed in `API_PORTAL_IT_BLOCKS` and
+  `API_PORTAL_UI_BLOCKS` in `tests/framework/Makefile`. Adding, renaming or removing a block in
+  `blocks/api-portal.yaml`, or an `api-portal-*` block in `suites/ui/ui-suite.yaml`, updates
+  those lists in the same change; a block missing from them is never run at release. Blocks that
+  combine the API Portal with other products (`blocks/platform-api-gateway-api-portal.yaml`) or
+  start it only as a dependency (`management-portal-publish`) do not belong in the lists.
+
+## Scenario Lists
+
+Every product test starts from a scenario list: one file per product feature, one entry per
+scenario ID, kept by hand. A framework-support feature has no list entry; it carries an
+exclusion annotation instead ("Scenario Annotations").
+
+| Lists | For | Layers each entry records |
+|---|---|---|
+| `scenarios/on-prem/<CODE>.yaml` (for example `scenarios/on-prem/AIW-LLM.yaml`) | `suites/it` and `suites/ui` | `it` (API-level scenarios under `suites/it`) and `ui` (browser journeys under `suites/ui`) |
+| `scenarios/cloud/<CODE>.yaml` | `suites/cloud` | `cloud` (scenarios under `suites/cloud`) |
+
+Before writing a scenario, find the entry it automates in its feature's list. If the entry
+does not exist, add it in the same change as the scenario; if the feature has no list, start
+one. The lists in the repository are where IDs are created and kept.
+
+- A layer's status is `automated`, `known-issue` (with `issue`), `exempt` (with `reason`,
+  approved by the feature owner) or `planned`, and `refs` names the feature file and
+  scenario that automate it.
+- Tag each scenario with every ID it covers (`@AIW-PRV-001`), on the scenario only, and the
+  feature with the list's code (`@AIW-LLM`). Update the entry's `refs` and status with the
+  scenario.
+- An ID whose expected result the product does not meet is never asserted to the product's
+  current behaviour without the feature owner's decision. If it is a product defect, keep
+  the expected result, put the ID in a scenario of its own tagged `@known-issue`, and record
+  the issue in the entry.
+- IT coverage is one scenario per ID (or a Scenario Outline) through the publisher REST API,
+  the contract the UI, the CLI and customers share.
+- UI coverage is a journey: one browser scenario that walks a user task and covers several
+  IDs, not one scenario per ID.
+- Tag a scenario with an ID, and mark its layer `automated`, only when the scenario performs
+  the ID's action and asserts its expected result. Seeing that something cannot be opened
+  does not prove a write against it is refused. When a layer cannot perform the action (the
+  UI offers no control for it), mark that layer `exempt` with the reason instead.
+- Pair every negative assertion (a 404, an absent list entry, a hidden control) with a
+  positive control for the same request or page that succeeds for the owner, so that the
+  negative cannot pass because the request or page is broken.
+- A scenario that covers an ID is done when it has passed three consecutive local runs and an
+  assertion check: temporarily break the condition it asserts and confirm that it fails.
+- A new entry takes the next free number for its ID prefix (after `APIDEF-014` comes
+  `APIDEF-015`; a list may use one prefix per sub-feature, as `AIW-LLM` does with `AIW-PRV`
+  and `AIW-PRX`), with a title that states the action and the expected result, and a
+  priority. A new list takes a short code of its own. The pull request review approves new
+  entries and codes, and the feature owner reviews them.
+- Never reuse, renumber or delete an ID that has been merged; retire an entry by marking its
+  layers `exempt` with the reason. An ID is added to its list before a scenario is tagged
+  with it.
 
 ## Scenario Annotations
 
-Every product scenario must identify what it tests and how it is classified:
+Classify a scenario with the tags that apply:
 
 | Annotation | Cardinality | Meaning |
 |---|---:|---|
-| `@cap:<id>` | 1 | The capability under test and the subject of the assertions. |
-| `@feat:<id>` | 1 | The feature within that capability. |
-| `@rule:<slug>` | 0..1 | An optional subgroup within the feature. |
+| `@<CODE-AREA-NNN>` | 0..N | A scenario ID the scenario covers; see Scenario Lists. |
 | `@type:smoke`, `@type:negative`, `@type:regression` | 0..N | The nature or selection category of the scenario. |
-| `@dep:<cap>` | 0..N | A cross-capability prerequisite, not coverage of that capability. |
-| `@legacy:<id>` | 0..N | An optional legacy test identifier used for parity tracking. |
+| `@known-issue` | 0..1 | Asserts expected behaviour the product does not meet yet; excluded by runner tags. |
 
-Use exactly one `@cap` and one `@feat` for each product scenario. If a scenario
-tests multiple capabilities, split it unless one capability is clearly the
-subject and the others are only prerequisites. Do not use `@dep` for universal
-baseline requirements.
-
-Non-product or framework-support features must use one exclusion annotation
-instead of product capability annotations:
+Non-product or framework-support features must use one exclusion annotation instead:
 
 ```text
 @setup    @infra    @framework    @migration
@@ -427,8 +571,8 @@ duplicating it.
 
 ### Feature level
 
-- Search `docs/capability-map.yml` and existing `.feature` files for the
-  capability and feature under test.
+- Search the feature's scenario list under `scenarios/on-prem/` or `scenarios/cloud/` and the
+  existing `.feature` files for the behaviour under test.
 - Add scenarios to the existing feature file when it already owns the behavior.
 - Extend a `Scenario Outline` with another example when only the inputs differ.
 - Create a new feature file only when no existing feature represents the
@@ -467,6 +611,13 @@ duplicating it.
   shared block overlay. Malformed selectors, a missing Godog expression after
   `;`, or more than one `;` are configuration errors and must not be worked
   around with looser tags.
+- `-gateway-version` selects the Gateway release and its version-specific
+  configuration and management contracts. When the same release images are
+  published under another repository prefix, `-host` may be supplied with
+  `-gateway-version` to replace `ghcr.io/wso2/api-platform` for the Gateway
+  controller and runtime images only. The value is an image repository prefix,
+  such as `registry.example/test-gateway`, not a URL and not the Testcontainers host
+  override. Do not use `-host` without `-gateway-version`.
 - Use `defaults.components.platform-gateway.dbCompatibility` for Gateway database
   support boundaries shared by matrix blocks, for example
   `sqlserver: "gateway-version>=1.2.0"`. Its values use the same strict selector

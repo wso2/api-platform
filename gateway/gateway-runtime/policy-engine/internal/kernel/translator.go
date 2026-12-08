@@ -24,6 +24,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/utils"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -345,8 +346,8 @@ func translateRequestActionsCore(result *executor.RequestExecutionResult, execCt
 					// Set the finalized headers to the analytics data
 					originalHeaders := execCtx.requestBodyCtx.Headers.GetAll()
 					finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-					out.AnalyticsData["request_headers"] = finalizedHeaders
-					execCtx.analyticsMetadata["request_headers"] = finalizedHeaders
+					out.AnalyticsData[analytics.RequestHeadersKey] = finalizedHeaders
+					execCtx.analyticsMetadata[analytics.RequestHeadersKey] = finalizedHeaders
 				}
 
 				// Handle UpstreamName for dynamic cluster routing (last one wins)
@@ -511,7 +512,7 @@ func mergePolicyAnalytics(
 ) {
 	maps.Copy(dest, metadata)
 	if dropAction.Action != "" || len(dropAction.Headers) > 0 {
-		dest["request_headers"] = finalizeAnalyticsHeaders(dropAction, execCtx.requestBodyCtx.Headers.GetAll())
+		dest[analytics.RequestHeadersKey] = finalizeAnalyticsHeaders(dropAction, execCtx.requestBodyCtx.Headers.GetAll())
 	}
 }
 
@@ -618,8 +619,8 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
 			originalHeaders := execCtx.requestBodyCtx.Headers.GetAll()
 			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["request_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["request_headers"] = finalizedHeaders
+			analyticsData[analytics.RequestHeadersKey] = finalizedHeaders
+			execCtx.analyticsMetadata[analytics.RequestHeadersKey] = finalizedHeaders
 		}
 	}
 
@@ -649,6 +650,7 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 		ModeOverride: execCtx.getModeOverride(),
 	}
 
+	execCtx.noteRoutedPath(mutations.Path)
 	analyticsStruct, err := buildAnalyticsStruct(analyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -700,6 +702,7 @@ func TranslateRequestHeaderActionsWithBodyMerge(
 		ModeOverride: execCtx.getModeOverride(),
 	}
 
+	execCtx.noteRoutedPath(merged.Mutations.Path)
 	analyticsStruct, err := buildAnalyticsStruct(merged.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -744,6 +747,7 @@ func TranslateRequestBodyActionsWithHeaderMerge(
 		ModeOverride: execCtx.getModeOverride(),
 	}
 
+	execCtx.noteRoutedPath(merged.Mutations.Path)
 	analyticsStruct, err := buildAnalyticsStruct(merged.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -851,8 +855,8 @@ func mergeRequestHeaderAndBodyResults(
 		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
 			originalHeaders := execCtx.requestBodyCtx.Headers.GetAll()
 			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["request_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["request_headers"] = finalizedHeaders
+			analyticsData[analytics.RequestHeadersKey] = finalizedHeaders
+			execCtx.analyticsMetadata[analytics.RequestHeadersKey] = finalizedHeaders
 		}
 	}
 
@@ -911,8 +915,8 @@ func mergeRequestHeaderAndBodyResults(
 		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
 			originalHeaders := execCtx.requestBodyCtx.Headers.GetAll()
 			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["request_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["request_headers"] = finalizedHeaders
+			analyticsData[analytics.RequestHeadersKey] = finalizedHeaders
+			execCtx.analyticsMetadata[analytics.RequestHeadersKey] = finalizedHeaders
 		}
 	}
 
@@ -990,6 +994,7 @@ func TranslateResponseHeaderActions(result *executor.ResponseHeaderExecutionResu
 	}
 	mergeDynamicMetadata(dynamicMetadata, execCtx.dynamicMetadata)
 
+	var responseHeaderDropAction *policy.DropHeaderAction
 	for _, pr := range result.Results {
 		if pr.Skipped || pr.Action == nil {
 			continue
@@ -1015,13 +1020,18 @@ func TranslateResponseHeaderActions(result *executor.ResponseHeaderExecutionResu
 			mergeDynamicMetadata(dynamicMetadata, mods.DynamicMetadata)
 			mergeDynamicMetadata(execCtx.dynamicMetadata, mods.DynamicMetadata)
 		}
-		dropAction := mods.AnalyticsHeaderFilter
-		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
-			originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
-			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["response_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["response_headers"] = finalizedHeaders
+		if dropAction := mods.AnalyticsHeaderFilter; dropAction.Action != "" || len(dropAction.Headers) > 0 {
+			responseHeaderDropAction = &dropAction
 		}
+	}
+
+	// Apply the filter after the loop so a later policy's response_headers (e.g. the
+	// system analytics header capture) cannot overwrite it.
+	if responseHeaderDropAction != nil {
+		originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
+		finalizedHeaders := finalizeAnalyticsHeaders(*responseHeaderDropAction, originalHeaders)
+		analyticsData[analytics.ResponseHeadersKey] = finalizedHeaders
+		execCtx.analyticsMetadata[analytics.ResponseHeadersKey] = finalizedHeaders
 	}
 
 	mergeHeaderMutations(headerMutation, headerOps)
@@ -1090,6 +1100,8 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 	}
 	mergeDynamicMetadata(dynamicMetadata, execCtx.dynamicMetadata)
 
+	var responseHeaderDropAction *policy.DropHeaderAction
+
 	// Collect mutations from header-phase policies (DownstreamResponseHeaderModifications).
 	for _, pr := range headerResult.Results {
 		if pr.Skipped || pr.Action == nil {
@@ -1116,12 +1128,8 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 			mergeDynamicMetadata(dynamicMetadata, mods.DynamicMetadata)
 			mergeDynamicMetadata(execCtx.dynamicMetadata, mods.DynamicMetadata)
 		}
-		dropAction := mods.AnalyticsHeaderFilter
-		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
-			originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
-			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["response_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["response_headers"] = finalizedHeaders
+		if dropAction := mods.AnalyticsHeaderFilter; dropAction.Action != "" || len(dropAction.Headers) > 0 {
+			responseHeaderDropAction = &dropAction
 		}
 	}
 
@@ -1161,13 +1169,18 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 			mergeDynamicMetadata(dynamicMetadata, mods.DynamicMetadata)
 			mergeDynamicMetadata(execCtx.dynamicMetadata, mods.DynamicMetadata)
 		}
-		dropAction := mods.AnalyticsHeaderFilter
-		if dropAction.Action != "" || len(dropAction.Headers) > 0 {
-			originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
-			finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-			analyticsData["response_headers"] = finalizedHeaders
-			execCtx.analyticsMetadata["response_headers"] = finalizedHeaders
+		if dropAction := mods.AnalyticsHeaderFilter; dropAction.Action != "" || len(dropAction.Headers) > 0 {
+			responseHeaderDropAction = &dropAction
 		}
+	}
+
+	// Apply the filter after both loops so a later policy's response_headers (e.g. the
+	// system analytics header capture) cannot overwrite it.
+	if responseHeaderDropAction != nil {
+		originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
+		finalizedHeaders := finalizeAnalyticsHeaders(*responseHeaderDropAction, originalHeaders)
+		analyticsData[analytics.ResponseHeadersKey] = finalizedHeaders
+		execCtx.analyticsMetadata[analytics.ResponseHeadersKey] = finalizedHeaders
 	}
 
 	// Re-compress body if a policy modified it and the original response was compressed.
@@ -1242,6 +1255,7 @@ func TranslateRequestHeadersActions(result *executor.RequestExecutionResult, cha
 	}
 
 	// Add analytics metadata
+	execCtx.noteRoutedPath(rsl.Mutations.Path)
 	analyticsStruct, err := buildAnalyticsStruct(rsl.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -1277,6 +1291,7 @@ func TranslateRequestBodyActions(result *executor.RequestExecutionResult, chain 
 	}
 
 	// Add analytics metadata
+	execCtx.noteRoutedPath(rsl.Mutations.Path)
 	analyticsStruct, err := buildAnalyticsStruct(rsl.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -1330,6 +1345,8 @@ func translateResponseActionsCore(result *executor.ResponseExecutionResult, exec
 	var finalBodyLength int
 	bodyModified := false
 
+	var responseHeaderDropAction *policy.DropHeaderAction
+
 	// Collect all operations in order
 	for _, policyResult := range result.Results {
 		if policyResult.Skipped || policyResult.Error != nil {
@@ -1380,23 +1397,27 @@ func translateResponseActionsCore(result *executor.ResponseExecutionResult, exec
 					mergeDynamicMetadata(execCtx.dynamicMetadata, mods.DynamicMetadata)
 				}
 
-				dropAction := mods.AnalyticsHeaderFilter
-				if dropAction.Action != "" || len(dropAction.Headers) > 0 {
+				if dropAction := mods.AnalyticsHeaderFilter; dropAction.Action != "" || len(dropAction.Headers) > 0 {
 					slog.Debug("Translator: Found analytics header filter action (RESPONSE)",
 						"action", dropAction.Action,
 						"headers", dropAction.Headers,
 						"headers_count", len(dropAction.Headers))
-
-					originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
-					finalizedHeaders := finalizeAnalyticsHeaders(dropAction, originalHeaders)
-					analyticsData["response_headers"] = finalizedHeaders
-
-					// Include request_headers from execution context if it was set in a previous phase
-					if _, exists := execCtx.analyticsMetadata["request_headers"]; exists {
-						analyticsData["request_headers"] = execCtx.analyticsMetadata["request_headers"]
-					}
+					responseHeaderDropAction = &dropAction
 				}
 			}
+		}
+	}
+
+	// Apply the filter after the loop so a later policy's response_headers (e.g. the
+	// system analytics header capture) cannot overwrite it.
+	if responseHeaderDropAction != nil {
+		originalHeaders := execCtx.responseBodyCtx.ResponseHeaders.GetAll()
+		finalizedHeaders := finalizeAnalyticsHeaders(*responseHeaderDropAction, originalHeaders)
+		analyticsData[analytics.ResponseHeadersKey] = finalizedHeaders
+
+		// Include request_headers from execution context if it was set in a previous phase
+		if _, exists := execCtx.analyticsMetadata[analytics.RequestHeadersKey]; exists {
+			analyticsData[analytics.RequestHeadersKey] = execCtx.analyticsMetadata[analytics.RequestHeadersKey]
 		}
 	}
 
@@ -1602,6 +1623,7 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 		if namespace == constants.ExtProcFilterName {
 			// Prevent policies from overwriting reserved keys managed by the engine.
 			delete(metaStruct.Fields, "analytics_data")
+			delete(metaStruct.Fields, analytics.CorrelationTokenKey)
 			delete(metaStruct.Fields, "path")
 			delete(metaStruct.Fields, "method")
 			delete(metaStruct.Fields, "host")
@@ -1811,7 +1833,7 @@ func TranslateStreamingResponseChunkAction(result *executor.StreamingResponseExe
 	// Seed with request-phase analytics so they are not lost when the final streaming
 	// chunk overwrites the analytics_data set by TranslateResponseHeaderActions.
 	for key, value := range execCtx.analyticsMetadata {
-		if key != "request_headers" {
+		if key != analytics.RequestHeadersKey {
 			analyticsData[key] = value
 		}
 	}

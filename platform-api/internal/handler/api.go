@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 
 	"github.com/wso2/api-platform/platform-api/api"
@@ -34,6 +36,7 @@ import (
 	"github.com/wso2/api-platform/platform-api/internal/middleware"
 	"github.com/wso2/api-platform/platform-api/internal/router"
 	"github.com/wso2/api-platform/platform-api/internal/service"
+	"github.com/wso2/api-platform/platform-api/internal/utils"
 
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
@@ -162,6 +165,29 @@ func (h *APIHandler) ListAPIs(w http.ResponseWriter, r *http.Request) error {
 			Offset: opts.Offset,
 			Limit:  opts.Limit,
 		},
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, response)
+	return nil
+}
+
+// ListAPIVersions returns the versions of a REST API with the given display name.
+// No match is a 200 with versionsAvailable false, not a 404.
+func (h *APIHandler) ListAPIVersions(w http.ResponseWriter, r *http.Request) error {
+	// Organization comes from the verified JWT claim (GO-AUTH-005).
+	orgId, exists := middleware.GetOrganizationFromRequest(r)
+	if !exists {
+		return apperror.Unauthorized.New().
+			WithLogMessage("organization claim not found in token")
+	}
+
+	displayName := strings.TrimSpace(r.URL.Query().Get("displayName"))
+	if displayName == "" {
+		return apperror.ValidationFailed.New("displayName query parameter is required")
+	}
+	response, err := h.apiService.GetAPIVersions(orgId, displayName)
+	if err != nil {
+		return serviceError(err, fmt.Sprintf("failed to get API versions in org %s", orgId))
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, response)
@@ -299,23 +325,17 @@ func (h *APIHandler) GetAPIGateways(w http.ResponseWriter, r *http.Request) erro
 }
 
 // ImportOpenAPI handles POST /api/v0.9/rest-apis/import-openapi.
-// It accepts multipart/form-data with either a spec file upload or a URL, parses the
-// OpenAPI 3.x spec to extract operations, creates the API, and persists the raw spec.
-// Swagger 2.x specs are rejected.
+// Accepts multipart/form-data with either a spec `file` upload OR a `url`
+// only supports OpenApi 3.x and Swagger 2.x specs are rejected.
 func (h *APIHandler) ImportOpenAPI(w http.ResponseWriter, r *http.Request) error {
 	orgId, exists := middleware.GetOrganizationFromRequest(r)
 	if !exists {
 		return apperror.Unauthorized.New().WithLogMessage("organization claim not found in token")
 	}
 
-	importOpenAPIMaxBytes := h.getOpenAPISpecMaxBytes()
-	r.Body = http.MaxBytesReader(w, r.Body, importOpenAPIMaxBytes)
-	if err := r.ParseMultipartForm(importOpenAPIMaxBytes); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return apperror.PayloadTooLarge.New("request body exceeds the maximum allowed size")
-		}
-		return apperror.ValidationFailed.New("invalid multipart form")
+	maxBytes := h.getOpenAPISpecMaxBytes()
+	if err := h.parseSpecMultipartForm(w, r, maxBytes); err != nil {
+		return err
 	}
 
 	var req api.ImportOpenAPIRequest
@@ -354,27 +374,18 @@ func (h *APIHandler) ImportOpenAPI(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 
-	// Obtain spec content from the uploaded file
-	file, header, fileErr := r.FormFile("file")
-	if fileErr != nil {
-		return apperror.ValidationFailed.New("a spec file is required")
-	}
-	defer file.Close()
-
-	specContent, err := io.ReadAll(io.LimitReader(file, importOpenAPIMaxBytes+1))
+	spec, err := h.readOpenAPISpecFromMultipart(w, r, maxBytes)
 	if err != nil {
-		return apperror.ValidationFailed.New("failed to read uploaded spec file")
-	}
-	if int64(len(specContent)) > importOpenAPIMaxBytes {
-		return apperror.PayloadTooLarge.New("spec file exceeds maximum allowed size")
+		return err
 	}
 
-	specFileName := h.apiDocumentService.NormalizeSpecFileName(header.Filename)
- 
+	specContent := spec.content
+	specFileName := spec.filename
+
 	// Validate and extract operations from spec
 	operations, err := h.apiDocumentService.ExtractOperationsFromSpec(specContent)
 	if err != nil {
-		return err
+		return utils.HandleSpecValidationError(w, err)
 	}
 
 	// Create the API with extracted operations
@@ -443,13 +454,15 @@ func (h *APIHandler) GetOpenAPISpec(w http.ResponseWriter, r *http.Request) erro
 		return serviceError(err, "failed to resolve API "+restApiId+" in org "+orgId)
 	}
 
-	// Retrieve document
-	doc, err := h.apiDocumentService.GetDocument(artifactUUID, orgId)
+	// Retrieve document — strict match on handle AND type so a user doc that
+	// somehow registered at the reserved handle can't be returned here.
+	_, contentBytes, err := h.apiDocumentService.GetDocumentWithContent(artifactUUID, constants.DocumentHandleDefinition, orgId,
+		constants.DocumentTypeDefinition)
 	if err != nil {
 		return serviceError(err, "failed to fetch openapi spec for API "+restApiId)
 	}
 
-	content := string(doc.Content)
+	content := string(contentBytes)
 	httputil.WriteJSON(w, http.StatusOK, api.OpenAPIContent{Content: &content})
 	return nil
 }
@@ -468,31 +481,13 @@ func (h *APIHandler) PutOpenAPISpec(w http.ResponseWriter, r *http.Request) erro
 		return apperror.ValidationFailed.New("API ID is required")
 	}
 
-	importOpenAPIMaxBytes := h.getOpenAPISpecMaxBytes()
-	r.Body = http.MaxBytesReader(w, r.Body, importOpenAPIMaxBytes)
-	if err := r.ParseMultipartForm(importOpenAPIMaxBytes); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return apperror.PayloadTooLarge.New("request body exceeds the maximum allowed size")
-		}
-		return apperror.ValidationFailed.New("failed to parse multipart form: request too large or malformed")
-	}
-
-	file, header, err := r.FormFile("file")
+	maxBytes := h.getOpenAPISpecMaxBytes()
+	spec, err := h.readOpenAPISpecFromMultipart(w, r, maxBytes)
 	if err != nil {
-		return apperror.ValidationFailed.New("spec file is required (field: file)")
+		return err
 	}
-	defer file.Close()
-
-	specContent, err := io.ReadAll(io.LimitReader(file, importOpenAPIMaxBytes+1))
-	if err != nil {
-		return apperror.ValidationFailed.New("failed to read spec file")
-	}
-	if int64(len(specContent)) > importOpenAPIMaxBytes {
-		return apperror.PayloadTooLarge.New("spec file exceeds maximum allowed size")
-	}
-
-	specFileName := h.apiDocumentService.NormalizeSpecFileName(header.Filename)
+	specContent := spec.content
+	specFileName := spec.filename
 
 	updatedBy, err := resolveActorErr(r, h.identity, "update API openapi spec")
 	if err != nil {
@@ -516,17 +511,13 @@ func (h *APIHandler) PutOpenAPISpec(w http.ResponseWriter, r *http.Request) erro
 	if existingAPI.ReadOnly != nil && *existingAPI.ReadOnly {
 		// Read-only API: validate the spec but do not update operations.
 		if result := h.apiDocumentService.ValidateOpenAPISpec(specContent); !result.IsValid {
-			msg := "invalid OpenAPI specification"
-			if len(result.Errors) > 0 {
-				msg = result.Errors[0].Message
-			}
-			return apperror.ValidationFailed.New(msg)
+			return utils.WriteSpecValidationErrors(w, result.Errors)
 		}
 	} else {
 		// Non-read-only: validate, extract operations, merge with existing policies.
 		syncedOps, err := h.apiDocumentService.ExtractAndMergeOperations(specContent, existingAPI.Operations)
 		if err != nil {
-			return err
+			return utils.HandleSpecValidationError(w, err)
 		}
 		if len(syncedOps) > 0 {
 			updatedAPI := *existingAPI
@@ -540,15 +531,15 @@ func (h *APIHandler) PutOpenAPISpec(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	// Update document
-	docReq := &dto.PutAPIDocumentRequest{
-		Type:             constants.DocumentTypeDefinition,
-		Handle:           constants.DocumentHandleDefinition,
-		DisplayName:      constants.DocumentDisplayNameDefinition,
-		FileName:         specFileName,
-		Content:		  specContent,
+	docReq := &dto.CreateAPIDocumentRequest{
+		Type:        constants.DocumentTypeDefinition,
+		Handle:      constants.DocumentHandleDefinition,
+		DisplayName: constants.DocumentDisplayNameDefinition,
+		FileName:    specFileName,
+		Content:     specContent,
 	}
 
-	if err := h.apiDocumentService.PutDocument(docReq, orgId, updatedBy, artifactUUID); err != nil {
+	if err := h.apiDocumentService.UpsertDocument(docReq, orgId, updatedBy, artifactUUID); err != nil {
 		h.slogger.Error("Failed to persist spec", "api", restApiId, "error", err)
 		if operationsUpdated {
 			if _, rollbackErr := h.apiService.UpdateAPIByHandle(restApiId, existingAPI, orgId, updatedBy); rollbackErr != nil {
@@ -566,37 +557,121 @@ func (h *APIHandler) PutOpenAPISpec(w http.ResponseWriter, r *http.Request) erro
 
 // ValidateOpenAPI handles POST /api/v0.9/rest-apis/validate-openapi.
 // Validates an OpenAPI 3.x spec without creating or modifying any resource.
-// Swagger 2.x specs are rejected. Accepts multipart/form-data with a `file` field
-// containing the raw spec (.json, .yaml, .yml).
 func (h *APIHandler) ValidateOpenAPI(w http.ResponseWriter, r *http.Request) error {
-	importOpenAPIMaxBytes := h.getOpenAPISpecMaxBytes()
-	r.Body = http.MaxBytesReader(w, r.Body, importOpenAPIMaxBytes)
-	if err := r.ParseMultipartForm(importOpenAPIMaxBytes); err != nil {
+	maxBytes := h.getOpenAPISpecMaxBytes()
+	spec, err := h.readOpenAPISpecFromMultipart(w, r, maxBytes)
+	if err != nil {
+		return err
+	}
+
+	result := h.apiDocumentService.ValidateOpenAPISpec(spec.content)
+	if !spec.fromURL || result.IsValid {
+		content := string(spec.content)
+		result.Content = &content
+	}
+	httputil.WriteJSON(w, http.StatusOK, result)
+	return nil
+}
+
+// openAPISpecUpload is the resolved-spec form of a validate/import multipart request.
+type openAPISpecUpload struct {
+	content  []byte
+	filename string
+	fromURL bool
+}
+
+// Parses the incoming multipart form under a body cap.
+func (h *APIHandler) parseSpecMultipartForm(w http.ResponseWriter, r *http.Request, maxBytes int64) error {
+	// The body cap has to allow for multipart boundaries, part headers, and
+	// (for import) the sibling form fields (displayName, context, upstream, …)
+	// on top of the spec itself.
+	const multipartOverhead = 1 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+multipartOverhead)
+	if parseErr := r.ParseMultipartForm(maxBytes); parseErr != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if errors.As(parseErr, &maxErr) {
 			return apperror.PayloadTooLarge.New("request body exceeds the maximum allowed size")
 		}
 		return apperror.ValidationFailed.New("invalid multipart form")
 	}
-
-	file, _, fileErr := r.FormFile("file")
-	if fileErr != nil {
-		return apperror.ValidationFailed.New("a spec file is required")
-	}
-	defer file.Close()
-
-	data, err := io.ReadAll(io.LimitReader(file, importOpenAPIMaxBytes+1))
-	if err != nil {
-		return apperror.ValidationFailed.New("failed to read spec file")
-	}
-	if int64(len(data)) > importOpenAPIMaxBytes {
-		return apperror.PayloadTooLarge.New("spec file exceeds maximum allowed size")
-	}
-
-	// Delegate to service for validation
-	result := h.apiDocumentService.ValidateOpenAPISpec(data)
-	httputil.WriteJSON(w, http.StatusOK, result)
 	return nil
+}
+
+// Extracts an OpenAPI spec from a multipart form that carries either a `file` upload or a `url` for the backend to fetch.
+func (h *APIHandler) readOpenAPISpecFromMultipart(w http.ResponseWriter, r *http.Request, maxBytes int64) (openAPISpecUpload, error) {
+	if err := h.parseSpecMultipartForm(w, r, maxBytes); err != nil {
+		return openAPISpecUpload{}, err
+	}
+
+	specURL := strings.TrimSpace(r.FormValue("url"))
+	file, header, fileErr := r.FormFile("file")
+	hasFile := fileErr == nil
+	hasURL := specURL != ""
+
+	// Enforce exactly-one-of at the boundary so downstream never sees an
+	// ambiguous request. Reject BOTH-supplied outright rather than picking a
+	// silent winner, so a caller that sent both by mistake finds out.
+	if (hasFile && hasURL) || (!hasFile && !hasURL) {
+		if hasFile {
+			file.Close()
+		}
+		return openAPISpecUpload{}, apperror.ValidationFailed.New("provide either `file` or `url`")
+	}
+
+	if hasFile {
+		defer file.Close()
+		data, readErr := io.ReadAll(io.LimitReader(file, maxBytes+1))
+		if readErr != nil {
+			return openAPISpecUpload{}, apperror.ValidationFailed.New("failed to read spec file")
+		}
+		if int64(len(data)) > maxBytes {
+			return openAPISpecUpload{}, apperror.PayloadTooLarge.New("file exceeds maximum allowed size")
+		}
+		return openAPISpecUpload{
+			content:  data,
+			filename: h.apiDocumentService.NormalizeSpecFileName(header.Filename),
+			fromURL:  false,
+		}, nil
+	}
+
+	content, fetchErr := utils.FetchOpenAPISpecFromURL(r.Context(), specURL, maxBytes)
+	if fetchErr != nil {
+		h.slogger.Warn("failed to fetch OpenAPI spec from URL", "error", fetchErr)
+		var appErr *apperror.Error
+		if errors.As(fetchErr, &appErr) {
+			return openAPISpecUpload{}, fetchErr
+		}
+		return openAPISpecUpload{}, apperror.ValidationFailed.New("failed to fetch OpenAPI spec from the provided URL")
+	}
+	contentBytes := []byte(content)
+	return openAPISpecUpload{
+		content:  contentBytes,
+		filename: h.apiDocumentService.NormalizeSpecFileName(specFileNameFromURL(specURL, contentBytes)),
+		fromURL:  true,
+	}, nil
+}
+
+func specFileNameFromURL(rawURL string, content []byte) string {
+	ext := ".yaml"
+	if utils.IsJSONBytes(content) {
+		ext = ".json"
+	}
+	if parsed, err := url.Parse(rawURL); err == nil {
+		base := path.Base(parsed.Path)
+		if base != "" && base != "." && base != "/" {
+			lower := strings.ToLower(base)
+			if strings.HasSuffix(lower, ".json") ||
+				strings.HasSuffix(lower, ".yaml") ||
+				strings.HasSuffix(lower, ".yml") {
+				return base
+			}
+			return base + ext
+		}
+	}
+	if ext == ".json" {
+		return constants.DefaultOpenAPISpecJSONFileName
+	}
+	return constants.DefaultOpenAPISpecYAMLFileName
 }
 
 // RegisterRoutes registers all API routes
@@ -607,6 +682,7 @@ func (h *APIHandler) RegisterRoutes(mux router.Router) {
 	mux.HandleFunc("POST "+base+"/import-openapi", middleware.MapErrors(h.slogger, h.ImportOpenAPI))
 	mux.HandleFunc("POST "+base, middleware.MapErrors(h.slogger, h.CreateAPI))
 	mux.HandleFunc("GET "+base, middleware.MapErrors(h.slogger, h.ListAPIs))
+	mux.HandleFunc("GET "+base+"/versions", middleware.MapErrors(h.slogger, h.ListAPIVersions))
 	mux.HandleFunc("GET "+base+"/{restApiId}", middleware.MapErrors(h.slogger, h.GetAPI))
 	mux.HandleFunc("PUT "+base+"/{restApiId}", middleware.MapErrors(h.slogger, h.UpdateAPI))
 	mux.HandleFunc("DELETE "+base+"/{restApiId}", middleware.MapErrors(h.slogger, h.DeleteAPI))

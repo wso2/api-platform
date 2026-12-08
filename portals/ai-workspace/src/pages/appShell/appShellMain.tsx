@@ -17,7 +17,7 @@
  */
 
 import type { JSX } from 'react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 // import { useAuthContext } from '@asgardeo/auth-react'; // [standalone]
 import {
@@ -38,6 +38,7 @@ import { useAppAuth } from '../../contexts/AppAuthContext';
 import AppHeader from './AppHeader';
 import AppSidebar from './AppSidebar';
 import AppNotifications from './AppNotifications';
+import ReadOnlyBanner from '../../Components/common/ReadOnlyBanner';
 import AILoader from '../../Components/AILoader';
 import OrgProvisioningPage from '../register/OrgProvisioningPage';
 import {
@@ -48,9 +49,16 @@ import {
 import { logger } from '../../utils/logger';
 import { FormattedMessage } from 'react-intl';
 import OoopsImage from '../../assets/images/Ooops.svg';
-import { AI_WORKSPACE_SIDEBAR_SLOT, type AIWorkspaceExtension } from '../../extensions';
+import {
+  AI_WORKSPACE_APP_GATE_SLOT,
+  AI_WORKSPACE_SIDEBAR_SLOT,
+  type AIWorkspaceAppGate,
+  type AIWorkspaceExtension,
+} from '../../extensions';
 import { useSlot } from '../../slots';
+import { getBillingOrganization } from '../../billing/organization';
 import { extensionApiFetch, PortProvider, type AIWorkspaceHostPort, type NotifySeverity } from '../../hostPort';
+import { useResourceLimits } from '../../hooks/useResourceLimits';
 import useAIWorkspaceSnackbar from '../../hooks/aiWorkspaceSnackbar';
 
 type SelectableOrg = {
@@ -70,12 +78,13 @@ export default function AppLayout(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
   const extensions = useSlot<AIWorkspaceExtension>(AI_WORKSPACE_SIDEBAR_SLOT);
-  const { logout } = useAppAuth();
+  const { logout, hasPermission } = useAppAuth();
   // [standalone] const { signOut } = useAuthContext();
 
   const {
     userName,
     userEmail,
+    userPicture,
 
     currentOrganization,
     organizations,
@@ -105,16 +114,78 @@ export default function AppLayout(): JSX.Element {
     },
     [showSnackbar]
   );
+  // Read rather than owned here: ResourceLimitsProvider sits above this component
+  // (App.tsx) so the value can ride the Port. A cloud plugin mounted on app.gate
+  // supplies the numbers through `resourceLimits.set`; this portal only carries them.
+  const {
+    canCreate,
+    limitMessage,
+    setResourceLimits,
+    refresh,
+    refreshSignal,
+    readOnly,
+    readOnlyMessage,
+    readOnlyBanner,
+    setReadOnly,
+  } = useResourceLimits();
+  const resourceLimits = useMemo(
+    () => ({
+      canCreate,
+      limitMessage,
+      set: setResourceLimits,
+      refresh,
+      refreshSignal,
+      readOnly,
+      readOnlyMessage,
+      readOnlyBanner,
+      setReadOnly,
+    }),
+    [
+      canCreate,
+      limitMessage,
+      readOnly,
+      readOnlyBanner,
+      readOnlyMessage,
+      refresh,
+      refreshSignal,
+      setReadOnly,
+      setResourceLimits,
+    ]
+  );
   const port: AIWorkspaceHostPort = useMemo(
     () => ({
       orgHandle: getOrgSlug(currentOrganization),
+      orgUuid: currentOrganization?.uuid,
       projectHandle: currentProject ? getProjectSlug(currentProject) : undefined,
       navigate,
       notify,
       apiFetch: extensionApiFetch,
+      resourceLimits,
+      billing: { organization: getBillingOrganization },
+      // Without this the cloud plugins fall back to allowing every control
+      // (`permissionsOf` in each plugin), whatever the user's scopes.
+      permissions: { canAny: (scopes) => scopes.some(hasPermission) },
     }),
-    [currentOrganization, currentProject, navigate, notify]
+    [currentOrganization, currentProject, hasPermission, navigate, notify, resourceLimits]
   );
+
+  // The first-run wizard owns the whole viewport: a user with nothing set up yet
+  // has nothing to navigate to, so the shell's navbar/sidebar/footer would only
+  // be chrome around a dead end. Matching on the route (rather than a flag the
+  // page sets) keeps the decision in one place and out of the wizard itself.
+  const isFullScreenRoute = useMemo(() => {
+    const segments = location.pathname.split('/').filter(Boolean);
+    return (
+      segments[0] === 'organizations' &&
+      Boolean(segments[1]) &&
+      segments[2] === 'quickstart'
+    );
+  }, [location.pathname]);
+
+  // Headless policy hooks, mounted on every in-shell route — see
+  // AI_WORKSPACE_APP_GATE_SLOT. Deliberately not mounted on the full-screen
+  // route above, so a gate that redirects there cannot bounce in a loop.
+  const appGates = useSlot<AIWorkspaceAppGate>(AI_WORKSPACE_APP_GATE_SLOT);
 
   const { state: shellState, actions: shellActions } = useOxygenAppShell({
     initialCollapsed: false,
@@ -217,10 +288,6 @@ export default function AppLayout(): JSX.Element {
       shellActions.setActiveMenuItem('overview');
       return;
     }
-    if (primarySegment === 'quick-start') {
-      shellActions.setActiveMenuItem('quick-start');
-      return;
-    }
     if (primarySegment === 'projects') {
       if (!secondarySegment) {
         shellActions.setActiveMenuItem('projects');
@@ -250,8 +317,15 @@ export default function AppLayout(): JSX.Element {
         shellActions.setActiveMenuItem('provider-template');
         return;
       }
-      if (tertiarySegment === 'external-servers') {
+      if (
+        tertiarySegment === 'external-servers' ||
+        tertiarySegment === 'mcp-proxy'
+      ) {
         shellActions.setActiveMenuItem('external-servers');
+        return;
+      }
+      if (tertiarySegment === 'agent-proxy') {
+        shellActions.setActiveMenuItem('agent-proxies');
         return;
       }
       if (tertiarySegment === 'registries') {
@@ -264,10 +338,6 @@ export default function AppLayout(): JSX.Element {
       }
       if (tertiarySegment === 'insights') {
         shellActions.setActiveMenuItem('insights');
-        return;
-      }
-      if (tertiarySegment === 'quick-start') {
-        shellActions.setActiveMenuItem('quick-start');
         return;
       }
       if (tertiarySegment === 'settings') {
@@ -291,8 +361,15 @@ export default function AppLayout(): JSX.Element {
       shellActions.setActiveMenuItem('provider-template');
       return;
     }
-    if (primarySegment === 'external-servers') {
+    if (
+      primarySegment === 'external-servers' ||
+      primarySegment === 'mcp-proxy'
+    ) {
       shellActions.setActiveMenuItem('external-servers');
+      return;
+    }
+    if (primarySegment === 'agent-proxy') {
+      shellActions.setActiveMenuItem('agent-proxies');
       return;
     }
     if (primarySegment === 'registries') {
@@ -420,6 +497,16 @@ export default function AppLayout(): JSX.Element {
     );
   }
 
+  if (isFullScreenRoute) {
+    // Still inside PortProvider: the route's own element resolves the Port the
+    // same way every other extension-aware route does.
+    return (
+      <PortProvider value={port}>
+        <Outlet />
+      </PortProvider>
+    );
+  }
+
   return (
     <AppShell>
       <AppShell.Navbar>
@@ -429,6 +516,7 @@ export default function AppLayout(): JSX.Element {
           navigate={navigate}
           userName={userName ?? undefined}
           userEmail={userEmail ?? undefined}
+          userPicture={userPicture ?? undefined}
           currentOrganization={
             currentOrganization
               ? {
@@ -473,7 +561,35 @@ export default function AppLayout(): JSX.Element {
 
       <AppShell.Main>
         <PortProvider value={port}>
-          <Outlet />
+          {appGates.map((gate) => (
+            <Fragment key={gate.id}>{gate.render(port)}</Fragment>
+          ))}
+          {/* The workspace is read-only — in this product, a cloud plugin has
+              said so through `setReadOnly`. Stated once here because every
+              write control is already disabled and a disabled button explains
+              nothing.
+
+              The column exists ONLY while there is a banner to show: the shell
+              renders this slot into a `display: flex` box with the default ROW
+              direction, so a banner needs one or it lands beside the page. With
+              no banner — every on-prem and standalone deployment, and every
+              organization that may write — the page is the sole child exactly
+              as before and nothing about its layout changes. The inner box is
+              the one the page used to be a child of, kept so `PageContent`'s
+              `height: 100%` resolves against the space left for the page rather
+              than against the banner's as well. */}
+          {readOnly && readOnlyMessage ? (
+            <Box
+              sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}
+            >
+              <ReadOnlyBanner content={readOnlyBanner ?? readOnlyMessage} />
+              <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
+                <Outlet />
+              </Box>
+            </Box>
+          ) : (
+            <Outlet />
+          )}
         </PortProvider>
       </AppShell.Main>
 

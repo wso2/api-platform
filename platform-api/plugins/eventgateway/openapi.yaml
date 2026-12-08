@@ -767,8 +767,8 @@ components:
           example: v1.0
         projectId:
           type: string
-          description: UUID of the project this API belongs to
-          example: 550e8400-e29b-41d4-a716-446655440000
+          description: Handle of the project this API belongs to (the project UUID is also accepted)
+          example: my-project
         context:
           type: string
           description: Base path for the API (must start with /)
@@ -776,6 +776,16 @@ components:
           example: /my-websub-api
         upstream:
           type: object
+          description: |
+            Upstream endpoint configuration. `auth.value` is write-only: supply
+            it when configuring the API, and it is not returned on reads.
+
+            On update, an omitted or empty `auth.value` keeps the stored
+            credential — the two are equivalent, so a client may safely send
+            back what it read. A new value replaces the stored one. To drop a
+            credential, change `auth.type` (use `none` to remove upstream
+            authentication): the stored value is never carried across a change
+            of scheme.
           x-go-type: Upstream
         allChannels:
           $ref: '#/components/schemas/WebSubAllChannelPolicies'
@@ -859,7 +869,7 @@ components:
           example: v1.0
         projectId:
           type: string
-          example: 550e8400-e29b-41d4-a716-446655440000
+          example: my-project
         context:
           type: string
           example: /my-websub-api
@@ -1075,8 +1085,8 @@ components:
           example: v1.0
         projectId:
           type: string
-          description: UUID of the project this API belongs to
-          example: 550e8400-e29b-41d4-a716-446655440000
+          description: Handle of the project this API belongs to (the project UUID is also accepted)
+          example: my-project
         context:
           type: string
           description: Base path for the API (must start with /)
@@ -1117,6 +1127,14 @@ components:
               example: kafka
             properties:
               type: object
+              description: |
+                Driver-specific connection properties.
+
+                Credential properties (for kafka: sasl_password, sasl.password,
+                ssl.key.password, ssl.keystore.key, sasl.kerberos.keytab) are
+                write-only. A read returns the key with an empty value, never the
+                stored credential. On update, an empty value keeps the stored
+                credential, null clears it, and any other value replaces it.
               additionalProperties: true
         allChannels:
           $ref: '#/components/schemas/WebBrokerAllChannelPolicies'
@@ -1200,7 +1218,7 @@ components:
           example: v1.0
         projectId:
           type: string
-          example: 550e8400-e29b-41d4-a716-446655440000
+          example: my-project
         context:
           type: string
           example: /my-webbroker-api

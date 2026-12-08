@@ -16,6 +16,7 @@
  * under the License.
  */
 
+import { useCallback } from 'react';
 import {
   keepPreviousData,
   useMutation,
@@ -24,6 +25,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 
+import { useResourceLimits } from '../../../hooks/useResourceLimits';
 import type { ApiError } from '../../core/errors';
 import { HANDLED_LOCALLY } from '../../core/queryClient';
 import { useApiScope } from '../../core/scope';
@@ -42,7 +44,9 @@ import {
   type RestApiListResponse,
   type UpdateRestApiBody,
   type ValidateOpenAPIResponse,
+  type ValidateOpenApiSpecInput,
 } from './restApis.endpoints';
+import { graphQLApiKeys } from '../graphqlApis/graphqlApis.queries';
 import { restApiKeys, restApiQueries } from './restApis.queries';
 
 /**
@@ -130,6 +134,15 @@ export const useRestApiCounts = (
 const LIST_MAX_PAGE_SIZE = 100;
 
 /**
+ * Options for the fetch-everything list hook.
+ *
+ * `max` fetches only the first `max` items (in as many requests as that takes)
+ * rather than the whole collection; `pagination.total` still reports every
+ * item. `enabled: false` skips the request, for a list a filter has ruled out.
+ */
+type AllApisOptions = { enabled?: boolean; max?: number };
+
+/**
  * Every REST API in scope, fetched across as many pages as required.
  *
  * `ListRESTAPIs` caps `limit` at {@link LIST_MAX_PAGE_SIZE} server-side, so a
@@ -143,23 +156,37 @@ const LIST_MAX_PAGE_SIZE = 100;
 export const useAllRestApis = (
   filters: Omit<RestApiListFilters, 'limit' | 'offset'> = {},
   overrides: { orgId?: string; projectId?: string } = {},
+  options: AllApisOptions = {},
 ) => {
   const { org, projectId } = useApiScope(overrides);
-  const enabled = Boolean(org && projectId);
+  const enabled = Boolean(org && projectId) && options.enabled !== false;
+  // `max: 0` is a real limit (nothing wanted), not "no limit": ask for one item
+  // so `pagination.total` still arrives, and return none of it.
+  const firstLimit =
+    options.max === undefined
+      ? LIST_MAX_PAGE_SIZE
+      : Math.min(LIST_MAX_PAGE_SIZE, Math.max(1, options.max));
 
   const firstPage = useQuery({
     ...restApiQueries.list(org!, {
       projectId: projectId!,
       ...filters,
-      limit: LIST_MAX_PAGE_SIZE,
+      limit: firstLimit,
       offset: 0,
     }),
     enabled,
+    // A filter change (e.g. `query`) is a new cache key with no data of its
+    // own yet — without this, a caller merging this into a live search would
+    // flash back to a full loading state on every debounced keystroke instead
+    // of dimming what's already on screen (`isPlaceholderData`, below).
+    placeholderData: keepPreviousData,
   });
 
   const total = firstPage.data?.pagination.total ?? 0;
+  // With `max`, only the first `max` items are wanted, however many exist.
+  const wanted = options.max === undefined ? total : Math.min(total, options.max);
   const remainingOffsets = Array.from(
-    { length: Math.max(0, Math.ceil(total / LIST_MAX_PAGE_SIZE) - 1) },
+    { length: Math.max(0, Math.ceil(wanted / LIST_MAX_PAGE_SIZE) - 1) },
     (_, index) => (index + 1) * LIST_MAX_PAGE_SIZE,
   );
 
@@ -177,14 +204,19 @@ export const useAllRestApis = (
 
   const isPending = firstPage.isPending || remainingPages.some((page) => page.isPending);
   const error = firstPage.error ?? remainingPages.find((page) => page.error)?.error;
+  // Whole server pages are fetched, so trim back to the `max` that was asked for.
   const list = firstPage.isSuccess
-    ? [...firstPage.data.list, ...remainingPages.flatMap((page) => page.data?.list ?? [])]
+    ? [...firstPage.data.list, ...remainingPages.flatMap((page) => page.data?.list ?? [])].slice(
+        0,
+        options.max,
+      )
     : undefined;
 
   return {
     data: list ? { list, pagination: firstPage.data!.pagination } : undefined,
     error,
     isPending,
+    isPlaceholderData: firstPage.isPlaceholderData,
   };
 };
 
@@ -232,6 +264,7 @@ export const useImportOpenApi = (
   const { org, orgId } = useApiScope(overrides);
   const queryClient = useQueryClient();
   const invalidate = useInvalidateRestApis(orgId);
+  const { refresh: refreshResourceLimits } = useResourceLimits();
 
   return useMutation<RestApi, ApiError, FormData>({
     meta: overrides.handlesErrors ? HANDLED_LOCALLY : undefined,
@@ -242,6 +275,9 @@ export const useImportOpenApi = (
       }
       invalidate();
     },
+    // This, not `useCreateRestApi`, is what the creation wizard actually
+    // calls, so without it a create never asks for the counts to be re-read.
+    onSettled: () => refreshResourceLimits(),
   });
 };
 
@@ -255,6 +291,7 @@ export const useCreateRestApi = (
   const { org, orgId } = useApiScope(overrides);
   const queryClient = useQueryClient();
   const invalidate = useInvalidateRestApis(orgId);
+  const { refresh: refreshResourceLimits } = useResourceLimits();
 
   return useMutation<RestApi, ApiError, CreateRestApiBody>({
     meta: overrides.handlesErrors ? HANDLED_LOCALLY : undefined,
@@ -268,6 +305,13 @@ export const useCreateRestApi = (
       }
       invalidate();
     },
+    // Whatever the outcome, the counts the create limits were read from may
+    // have moved, so ask whoever supplies them to re-read. Deliberately on
+    // settle rather than success: a refused create is the case that needs it
+    // most, since being refused is evidence the local count was stale-low.
+    // Says only "something changed" — no limit, quota or billing vocabulary
+    // crosses into this layer, and it is inert with no supplier mounted.
+    onSettled: () => refreshResourceLimits(),
   });
 };
 
@@ -317,6 +361,7 @@ export const useDeleteRestApi = (overrides: { orgId?: string } = {}) => {
   const { org, orgId } = useApiScope(overrides);
   const queryClient = useQueryClient();
   const invalidate = useInvalidateRestApis(orgId);
+  const { refresh: refreshResourceLimits } = useResourceLimits();
 
   return useMutation<void, ApiError, { restApiId: string }>({
     mutationFn: ({ restApiId }) => deleteRestApi(restApiId, { orgId }),
@@ -328,6 +373,10 @@ export const useDeleteRestApi = (overrides: { orgId?: string } = {}) => {
         queryClient.removeQueries({ queryKey: restApiKeys.detail(org, restApiId) });
       }
       invalidate();
+      // A delete frees budget. Without this the supplied counts stay as they
+      // were last read, so a user who deletes an API keeps seeing the old
+      // number until the tab is refocused or the backstop fires.
+      refreshResourceLimits();
     },
   });
 };
@@ -433,18 +482,35 @@ export const usePutRestApiOpenApi = (overrides: { orgId?: string } = {}) => {
 };
 
 /**
- * Validates an OpenAPI spec string against the backend validator (kin-openapi).
+ * Validates an OpenAPI spec against the backend validator (libopenapi).
  *
- * Errors are handled locally — the caller decides how to show them, so the
- * global snackbar doesn't fire on a failed validation call.
+ * Accepts a discriminated input: `{ file }` uploads the raw bytes, `{ url }`
+ * has the backend fetch the URL server-side.
  */
 export const useValidateOpenApiSpec = () => {
-  return useMutation<ValidateOpenAPIResponse, ApiError, string>({
+  return useMutation<ValidateOpenAPIResponse, ApiError, ValidateOpenApiSpecInput>({
     meta: HANDLED_LOCALLY,
-    mutationFn: (inlineDefinition) => validateOpenApiSpec(inlineDefinition),
+    mutationFn: (input) => validateOpenApiSpec(input),
   });
 };
 
 /** Re-export so consumers can type validation errors without reaching into endpoints. */
-export type { OpenAPIValidationError, ValidateOpenAPIResponse };
+export type { OpenAPIValidationError, ValidateOpenAPIResponse, ValidateOpenApiSpecInput };
 
+/**
+ * Drops everything cached about APIs in this org: their lists, details, gateway
+ * associations and deployments. For the app shell to call on behalf of a cloud
+ * extension that deploys through its own client, which cannot reach this cache:
+ * a deploy creates the API's gateway association on the server, so a cached
+ * (empty) gateway list would otherwise keep the Test page saying "not deployed".
+ */
+export const useInvalidateApiDeployments = (orgId?: string) => {
+  const queryClient = useQueryClient();
+  const { org } = useApiScope({ orgId });
+
+  return useCallback(() => {
+    if (!org) return;
+    void queryClient.invalidateQueries({ queryKey: restApiKeys.all(org) });
+    void queryClient.invalidateQueries({ queryKey: graphQLApiKeys.all(org) });
+  }, [org, queryClient]);
+};

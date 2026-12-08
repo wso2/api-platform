@@ -1,5 +1,5 @@
 -- SQL Server Schema for Gateway-Controller API Configurations
--- Version: 5
+-- Version: 6
 --
 -- Portable counterpart of gateway-controller-db.postgres.sql. Type mapping:
 --   TEXT (keyed)      -> NVARCHAR(64)/NVARCHAR(255)  (NVARCHAR(MAX) cannot be indexed;
@@ -120,6 +120,19 @@ CREATE TABLE dbo.agents (
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- GraphQL is not a separate product the way event-gateway is (see the websub_apis/
+-- webbroker_apis note above), so graphql_apis is defined directly here as a
+-- one-column-identical clone of rest_apis, instead of being owned by a separate
+-- supplemental-DDL module.
+IF OBJECT_ID(N'dbo.graphql_apis', N'U') IS NULL
+CREATE TABLE dbo.graphql_apis (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Table for custom TLS certificates
 IF OBJECT_ID(N'dbo.certificates', N'U') IS NULL
 CREATE TABLE dbo.certificates (
@@ -132,6 +145,22 @@ CREATE TABLE dbo.certificates (
     not_before DATETIME2(7) NOT NULL,
     not_after DATETIME2(7) NOT NULL,
     cert_count INT NOT NULL DEFAULT 1,
+    -- usage separates backend/upstream trust, a pooled client certificate
+    -- authority (mTLS), and (usage: identity) a gateway identity — a
+    -- certificate chain plus its encrypted private key presented to a
+    -- backend requiring mutual TLS on outbound connections; the three
+    -- purposes never share a trust bundle. role client and relay apply to
+    -- usage: downstream, and role default to usage: identity.
+    -- private_key_ciphertext/key_algorithm only apply to usage: identity and
+    -- stay NULL for every other usage.
+    usage NVARCHAR(20) NOT NULL DEFAULT 'upstream',
+    role NVARCHAR(20) NOT NULL DEFAULT 'client',
+    -- match_json narrows a role: relay entry to the connections it vouches
+    -- for (JSON-encoded {"dnsSANs": [...], "uriSANs": [...]}); NULL means
+    -- unnarrowed. Only meaningful for role: relay.
+    match_json NVARCHAR(MAX) NULL,
+    private_key_ciphertext NVARCHAR(MAX) NULL,
+    key_algorithm NVARCHAR(32) NULL,
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     PRIMARY KEY (gateway_id, uuid),

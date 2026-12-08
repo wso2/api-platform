@@ -39,6 +39,8 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
+	"github.com/wso2/api-platform/tests/framework/suites/it/steps/aiworkspacecli"
+	"github.com/wso2/api-platform/tests/framework/suites/it/steps/apcli"
 	"github.com/wso2/api-platform/tests/framework/suites/it/steps/apiportal"
 	stepscommon "github.com/wso2/api-platform/tests/framework/suites/it/steps/common"
 	"github.com/wso2/api-platform/tests/framework/suites/it/steps/platformapi"
@@ -60,9 +62,16 @@ func parseSeconds(value string) (float64, error) {
 
 // Base holds shared state and request steps for one integration-test block.
 type Base struct {
-	topo        *frameworkruntime.Topology
-	funnel      *httpx.Funnel
-	featureRoot string
+	topo   *frameworkruntime.Topology
+	funnel *httpx.Funnel
+	// gatewayTLSFunnel carries data-plane requests to the gateway's HTTPS listener. It is
+	// separate from funnel because that client verifies peers as the Platform API; both
+	// publish into the same scenario response slot.
+	gatewayTLSFunnel *httpx.Funnel
+	// portalFunnel carries requests to the API Portal, which serves its own certificate. It
+	// publishes into the same scenario response slot as funnel.
+	portalFunnel *httpx.Funnel
+	featureRoot  string
 }
 
 // FeatureRoot returns the root directory containing suite feature assets.
@@ -102,14 +111,30 @@ type Suite struct {
 
 // New creates isolated step bindings for one runner in a resolved block.
 func New(topo *frameworkruntime.Topology, featureRoot ...string) (*Suite, error) {
-	return newSuite(topo, shared.ControlPlaneCrypto()["certs/cert.pem"], featureRoot...)
+	listenerPEM, err := gatewayListenerCertificate()
+	if err != nil {
+		return nil, err
+	}
+	return newSuite(topo, shared.ControlPlaneCrypto()["certs/cert.pem"], listenerPEM, featureRoot...)
 }
 
-func newSuite(topo *frameworkruntime.Topology, caPEM []byte, featureRoot ...string) (*Suite, error) {
+func newSuite(
+	topo *frameworkruntime.Topology, caPEM, gatewayListenerPEM []byte, featureRoot ...string,
+) (*Suite, error) {
 	tlsConfig, err := platformAPITLSConfig(caPEM)
 	if err != nil {
 		return nil, err
 	}
+	gatewayTLSConfig, err := gatewayListenerTLSConfig(gatewayListenerPEM)
+	if err != nil {
+		return nil, err
+	}
+	gatewayTLSClient := httpx.NewClient(httpx.Options{
+		Timeout:         30 * time.Second,
+		MaxRetries:      3,
+		RetryDelay:      2 * time.Second,
+		TLSClientConfig: gatewayTLSConfig,
+	})
 	client := httpx.NewClient(httpx.Options{
 		Timeout:         30 * time.Second,
 		MaxRetries:      3,
@@ -120,10 +145,18 @@ func newSuite(topo *frameworkruntime.Topology, caPEM []byte, featureRoot ...stri
 	if len(featureRoot) > 0 {
 		root = featureRoot[0]
 	}
+	portalClient := httpx.NewClient(httpx.Options{
+		Timeout:         30 * time.Second,
+		MaxRetries:      3,
+		RetryDelay:      2 * time.Second,
+		TLSClientConfig: shared.APIPortalClientTLS(),
+	})
 	base := &Base{
-		topo:        topo,
-		funnel:      httpx.NewFunnel(client, 3, 2*time.Second),
-		featureRoot: root,
+		topo:             topo,
+		funnel:           httpx.NewFunnel(client, 3, 2*time.Second),
+		gatewayTLSFunnel: httpx.NewFunnel(gatewayTLSClient, 3, 2*time.Second),
+		portalFunnel:     httpx.NewFunnel(portalClient, 3, 2*time.Second),
+		featureRoot:      root,
 	}
 	stepscommon.ConfigureExpansion()
 	return &Suite{Base: base}, nil
@@ -143,12 +176,33 @@ func platformAPITLSConfig(caPEM []byte) (*tls.Config, error) {
 	return &tls.Config{RootCAs: rootCAs, ServerName: "platform-api"}, nil
 }
 
+// gatewayListenerCertificate returns the certificate the gateway serves on its default HTTPS
+// listener. The framework generates it once per process and mounts the same one into every
+// gateway stack, so the steps and the gateway always agree on it.
+func gatewayListenerCertificate() ([]byte, error) {
+	return shared.GatewayListenerTLS().CertPEM, nil
+}
+
+// gatewayListenerTLSConfig trusts only the gateway's listener certificate. The name is pinned
+// to the certificate's own subject because the mapped address the suite dials varies by Docker
+// host, while scenarios that override the Host header still verify the same certificate.
+func gatewayListenerTLSConfig(pem []byte) (*tls.Config, error) {
+	rootCAs := x509.NewCertPool()
+	if !rootCAs.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("loading the gateway listener certificate")
+	}
+	return &tls.Config{RootCAs: rootCAs, ServerName: "localhost"}, nil
+}
+
 // Register binds shared and product-specific Gherkin steps.
 func (s *Suite) Register(sc *godog.ScenarioContext) {
 	s.registerBaseSteps(sc)
+	s.registerHealthSteps(sc)
 	platformgateway.Register(sc, s.Base, s.topo, s.funnel)
-	platformapi.Register(sc, s.topo, s.funnel.Client())
-	apiportal.Register(sc, s.topo, s.funnel.Client())
+	trackPortalPlan := apiportal.Register(sc, s.topo, s.funnel.Client(), s.featureRoot)
+	platformapi.Register(sc, s.topo, s.funnel, s.featureRoot, trackPortalPlan)
+	aiworkspacecli.Register(sc, s.topo, s.funnel, s.featureRoot)
+	apcli.Register(sc, s.topo, s.featureRoot)
 }
 
 // Request-shaping state is stored in the scenario context.
@@ -177,16 +231,19 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the response should be successful$`, b.responseSuccessful)
 	sc.Step(`^the response should be a client error$`, b.responseClientError)
 	sc.Step(`^the response should be (valid JSON|empty)$`, b.responseShapeIs)
+	sc.Step(`^the response should match the expected error response "([^"]*)"$`, b.responseMatchesExpectedError)
 	sc.Step(`^the response body should be empty$`, func(ctx context.Context) error { return b.responseShapeIs(ctx, "empty") })
 	sc.Step(`^the response body should be:$`, b.responseBodyIs)
 	sc.Step(`^the response body should contain "([^"]*)"$`, b.responseContains)
 	sc.Step(`^the response body should not contain "([^"]*)"$`, b.responseNotContains)
 	sc.Step(`^the response body should match pattern "([^"]*)"$`, b.responseMatchesPattern)
+	sc.Step(`^the response should have arrived within (\d+(?:\.\d+)?) seconds$`, b.responseArrivedWithin)
 	sc.Step(`^the response should contain Prometheus metrics$`, b.responseContainsPrometheusMetrics)
 	sc.Step(`^the response should contain metric "([^"]*)"$`, b.responseContainsMetric)
 	sc.Step(`^the response header "([^"]*)" should be "([^"]*)"$`, b.responseHeaderEquals)
 	sc.Step(`^the response header "([^"]*)" should contain "([^"]*)"$`, b.responseHeaderContains)
 	sc.Step(`^the response header "([^"]*)" should not contain "([^"]*)"$`, b.responseHeaderNotContains)
+	sc.Step(`^the response header "([^"]*)" should not be "([^"]*)"$`, b.responseHeaderNotEquals)
 	sc.Step(`^the response header "([^"]*)" should match pattern "([^"]*)"$`,
 		b.responseHeaderMatchesPattern)
 	sc.Step(`^the response header "([^"]*)" should (exist|not exist)$`, b.responseHeaderPresence)
@@ -194,14 +251,19 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.echoedHeaderEquals)
 	sc.Step(`^the response should contain echoed header "([^"]*)" with exact value:$`,
 		b.echoedHeaderEqualsDoc)
+	sc.Step(`^the response should contain echoed header "([^"]*)" containing "([^"]*)"$`,
+		b.echoedHeaderContains)
 	sc.Step(`^the response should not contain echoed header "([^"]*)"$`, b.echoedHeaderAbsent)
 	sc.Step(`^the JSON response should have field "([^"]*)"$`, b.jsonFieldExists)
 	sc.Step(`^the JSON response field "([^"]*)" should not exist$`, b.jsonFieldAbsent)
+	sc.Step(`^the JSON response field "([^"]*)" should be null$`, b.jsonFieldIsNull)
 	sc.Step(`^the JSON response field "([^"]*)" should be (\d+)$`, b.jsonFieldIsNumber)
+	sc.Step(`^the JSON response field "([^"]*)" should be (true|false)$`, b.jsonFieldIsBool)
 	sc.Step(`^the JSON response field "([^"]*)" should be "([^"]*)"$`, b.jsonFieldIs)
 	sc.Step(`^the JSON response field "([^"]*)" should not equal "([^"]*)"$`, b.jsonFieldNotEqual)
 	sc.Step(`^the JSON response field "([^"]*)" should be:$`, b.jsonFieldIsDoc)
 	sc.Step(`^the JSON response field "([^"]*)" should contain "([^"]*)"$`, b.jsonFieldContains)
+	sc.Step(`^the JSON response field "([^"]*)" should match pattern "([^"]*)"$`, b.jsonFieldMatchesPattern)
 	sc.Step(`^the JSON response field "([^"]*)" should contain "([^"]*)" before "([^"]*)"$`,
 		b.jsonFieldContainsBefore)
 	sc.Step(`^the JSON response field "([^"]*)" should be greater than (\d+)$`,
@@ -218,6 +280,16 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		})
 	sc.Step(`^I store the JSON response field "([^"]*)" as "([^"]*)"$`,
 		b.storeJSONField)
+	sc.Step(`^I store the response body as "([^"]*)"$`, b.storeResponseBody)
+	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, b.storeResponseHeader)
+	sc.Step(`^the JSON response array "([^"]*)" should (contain|not contain) an item with "([^"]*)" equal to "([^"]*)"$`,
+		b.jsonArrayItemPresence)
+	sc.Step(`^the JSON response array "([^"]*)" item with "([^"]*)" equal to "([^"]*)" should have "([^"]*)" equal to "([^"]*)"$`,
+		b.jsonArrayItemFieldIs)
+	sc.Step(`^the JSON response array "([^"]*)" item with "([^"]*)" equal to "([^"]*)" should not have field "([^"]*)"$`,
+		b.jsonArrayItemFieldAbsent)
+	sc.Step(`^the JSON response array "([^"]*)" item with "([^"]*)" equal to "([^"]*)" should come before the item with "([^"]*)" equal to "([^"]*)"$`,
+		b.jsonArrayItemOrder)
 	sc.Step(`^I set header "([^"]*)" to "([^"]*)"$`, b.setHeader)
 	sc.Step(`^I clear all headers$`, b.clearHeaders)
 	sc.Step(`^I reset the request$`, b.resetRequest)
@@ -226,17 +298,25 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.generateUniqueValue)
 	sc.Step(`^I generate a unique API version from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueAPIVersion)
+	sc.Step(`^I generate a unique resource name of (\d+) characters from "([^"]*)" and store it as "([^"]*)"$`,
+		b.generateUniqueResourceNameOfLength)
 	sc.Step(`^I generate a unique resource name from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueResourceName)
 	sc.Step(`^I generate a unique API context from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueContext)
-	sc.Step(`^I send a "([^"]*)" request to "([^"]*)"$`, b.sendRequest)
+	sc.Step(`^I generate a UUID and store it as "([^"]*)"$`, b.generateUUID)
+	sc.Step(`^I generate a string of (\d+) characters and store it as "([^"]*)"$`,
+		stepscommon.GenerateStringAndStore)
+	sc.Step(`^I send a "([^"]*)" request( over HTTPS)? to "([^"]*)"$`, b.sendRequestOnListener)
 	sc.Step(`^I send (\d+) "([^"]*)" requests to "([^"]*)"$`, b.sendRepeated)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with body:$`, b.sendRequestWithBody)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with a JSON body of (\d+) bytes$`, b.sendSizedJSONBody)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+)$`, b.sendUntilStatus)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) or (\d+)$`, b.sendUntilStatusOneOf)
 	sc.Step(`^I send a "([^"]*)" request to the (first|second) gateway "([^"]*)" until status (\d+)$`,
 		b.sendUntilStatusAt)
+	sc.Step(`^I send a "([^"]*)" request to (?:the (first|second) gateway )?"([^"]*)" and it never returns status (\d+)$`,
+		b.sendNeverStatusAt)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) with body:$`,
 		b.sendUntilStatusWithBody)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until header "([^"]*)" is "([^"]*)"$`,
@@ -255,6 +335,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		})
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response body contains "([^"]*)" with body:$`,
 		b.sendUntilBodyContains)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)" with body:$`,
+		b.sendUntilStatusAndBodyContains)
 }
 
 func (b *Base) responseSuccessful(ctx context.Context) error {
@@ -275,6 +357,24 @@ func (b *Base) responseClientError(ctx context.Context) error {
 	}
 	if resp.StatusCode < 400 || resp.StatusCode >= 500 {
 		return fmt.Errorf("expected a client error response, got %s", resp.Describe())
+	}
+	return nil
+}
+
+// responseArrivedWithin verifies that the published response, body included, took no longer
+// than the given number of seconds.
+func (b *Base) responseArrivedWithin(ctx context.Context, value string) error {
+	seconds, err := parseSeconds(value)
+	if err != nil {
+		return err
+	}
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	limit := time.Duration(seconds * float64(time.Second))
+	if resp.Elapsed > limit {
+		return fmt.Errorf("the response took %s, longer than %s: %s", resp.Elapsed, limit, resp.Describe())
 	}
 	return nil
 }
@@ -348,6 +448,31 @@ func prometheusMetricPresent(body, name string) bool {
 	return false
 }
 
+// sendRequestOnListener invokes a data-plane path once on the gateway's HTTP listener, or on
+// its HTTPS listener when overHTTPS is non-empty.
+func (b *Base) sendRequestOnListener(ctx context.Context, method, overHTTPS, path string) error {
+	if overHTTPS == "" {
+		return b.sendRequest(ctx, method, path)
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURLOn("https", resolved)
+	if err != nil {
+		return err
+	}
+	method = strings.ToUpper(method)
+	if _, err := b.gatewayTLSFunnel.Send(ctx, httpx.Request{
+		Method: method, URL: url,
+		Headers: b.scenarioHeaders(ctx),
+		Host:    b.requestHost(ctx),
+	}); err != nil {
+		return fmt.Errorf("invoking %s %s: %w", method, url, err)
+	}
+	return nil
+}
+
 // sendRequest invokes a data-plane path once, without retrying.
 func (b *Base) sendRequest(ctx context.Context, method, path string) error {
 	return b.sendRequestWithBody(ctx, method, path, nil)
@@ -358,6 +483,38 @@ func (b *Base) sendRequestWithBody(
 	ctx context.Context, method, path string, body *godog.DocString,
 ) error {
 	return b.sendRequestWithHeaders(ctx, method, path, body, nil)
+}
+
+// sendSizedJSONBody invokes a data-plane path once with a JSON body of exactly size bytes, for
+// scenarios whose subject is the body's size - a multi-MiB payload no feature file can hold inline.
+func (b *Base) sendSizedJSONBody(ctx context.Context, method, path string, size int) error {
+	payload, err := sizedJSONBody(size)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	if headers["Content-Type"] == "" {
+		headers["Content-Type"] = "application/json"
+	}
+	return b.invokeWith(ctx, strings.ToUpper(method), url, headers, payload)
+}
+
+// sizedJSONBody returns {"data":"aaa…"} padded to exactly size bytes.
+func sizedJSONBody(size int) ([]byte, error) {
+	const prefix, suffix = `{"data":"`, `"}`
+	padding := size - len(prefix) - len(suffix)
+	if padding < 0 {
+		return nil, fmt.Errorf("a JSON body needs at least %d bytes, got %d", len(prefix)+len(suffix), size)
+	}
+	return []byte(prefix + strings.Repeat("a", padding) + suffix), nil
 }
 
 // sendRequestWithHeaders invokes a data-plane path with scenario and request-specific headers.
@@ -501,6 +658,43 @@ func (b *Base) sendUntilStatusAt(ctx context.Context, method, ordinalWord, path 
 	}, func(resp *httpx.Response) bool {
 		return resp != nil && resp.StatusCode == want
 	}, fmt.Sprintf("waiting for %s %s to return %d", strings.ToUpper(method), url, want))
+}
+
+// neverStatusWindow is how long a gateway must keep refusing a status. Callers first prove
+// a positive deployment reached a gateway, so the window only has to outlast a delayed one.
+const neverStatusWindow = 15 * time.Second
+
+// sendNeverStatusAt polls a gateway replica's data plane for the whole window and fails the
+// moment it answers with the forbidden status.
+func (b *Base) sendNeverStatusAt(ctx context.Context, method, ordinalWord, path string, forbidden int) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if ordinalWord != "" {
+		url, err = b.gatewayURLAt(ordinalWord, resolved)
+	}
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	_, err = retry.Never(ctx, retry.Options{Interval: time.Second}, neverStatusWindow,
+		func(ctx context.Context) (*httpx.Response, error) {
+			resp, sendErr := b.funnel.Send(ctx, httpx.Request{
+				Method: strings.ToUpper(method), URL: url, Headers: headers, Host: b.requestHost(ctx),
+			})
+			if sendErr != nil {
+				return nil, retry.Transient(sendErr)
+			}
+			return resp, nil
+		}, func(resp *httpx.Response) bool {
+			return resp != nil && resp.StatusCode == forbidden
+		})
+	if err != nil {
+		return fmt.Errorf("checking that %s %s never returns %d: %w", strings.ToUpper(method), url, forbidden, err)
+	}
+	return nil
 }
 
 // sendUntilTimedOut polls a data-plane path until it fails with the wanted status AND its
@@ -671,6 +865,15 @@ func (b *Base) sendUntilJSONFieldStringLength(
 // overall length, leaving a length check satisfied against wording that has not actually
 // changed to what the scenario expects next. A substring check catches that case.
 func (b *Base) sendUntilBodyContains(ctx context.Context, method, path, want string, body *godog.DocString) error {
+	return b.sendUntilStatusAndBodyContains(ctx, method, path, 200, want, body)
+}
+
+// sendUntilStatusAndBodyContains polls until a response has the given status and carries
+// want, telling apart two answers that share a status — e.g. an upstream's 401 from the
+// gateway's own while a new consumer key is still propagating.
+func (b *Base) sendUntilStatusAndBodyContains(
+	ctx context.Context, method, path string, status int, want string, body *godog.DocString,
+) error {
 	resolved, err := stepscommon.Expand(ctx, path)
 	if err != nil {
 		return err
@@ -701,10 +904,10 @@ func (b *Base) sendUntilBodyContains(ctx context.Context, method, path, want str
 			return response, nil
 		},
 		func(r *httpx.Response) bool {
-			return r != nil && r.StatusCode == 200 && strings.Contains(string(r.Body), wantValue)
+			return r != nil && r.StatusCode == status && strings.Contains(string(r.Body), wantValue)
 		},
-		fmt.Sprintf("waiting for %s %s to answer with a body containing %q",
-			strings.ToUpper(method), url, wantValue))
+		fmt.Sprintf("waiting for %s %s to answer %d with a body containing %q",
+			strings.ToUpper(method), url, status, wantValue))
 }
 
 func (b *Base) statusCodeIs(ctx context.Context, want int) error {
@@ -874,6 +1077,26 @@ func (b *Base) jsonFieldAbsent(ctx context.Context, field string) error {
 	return nil
 }
 
+// jsonFieldIsNull asserts the field is present and holds JSON null, which the text "null" does not.
+func (b *Base) jsonFieldIsNull(ctx context.Context, field string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	if got != nil {
+		return fmt.Errorf("JSON field %q is %v (%T), want null", field, got, got)
+	}
+	return nil
+}
+
 // responseMatchesPattern asserts the body matches a regular expression.
 //
 // Kept for SET MEMBERSHIP, which no other step expresses: the failover scenarios assert the
@@ -955,6 +1178,24 @@ func (b *Base) responseHeaderNotContains(ctx context.Context, name, want string)
 	return nil
 }
 
+// responseHeaderNotEquals asserts a header does not carry one exact value, such as a validator
+// that must have changed. An absent header passes; pair it with a presence assertion when the
+// header must also be sent.
+func (b *Base) responseHeaderNotEquals(ctx context.Context, name, unwanted string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, unwanted)
+	if err != nil {
+		return err
+	}
+	if got := resp.Headers.Get(name); got == resolved {
+		return fmt.Errorf("expected header %q not to be %q, but it is (%s)", name, resolved, resp.Describe())
+	}
+	return nil
+}
+
 // responseHeaderMatchesPattern asserts a response header against an expanded regular expression.
 func (b *Base) responseHeaderMatchesPattern(ctx context.Context, name, pattern string) error {
 	resp, err := httpx.Published(ctx)
@@ -1028,6 +1269,30 @@ func (b *Base) jsonFieldContains(ctx context.Context, field, want string) error 
 	}
 	if got := fmt.Sprintf("%v", value); !strings.Contains(got, resolved) {
 		return fmt.Errorf("expected field %q to contain %q, got %q", field, resolved, got)
+	}
+	return nil
+}
+
+// jsonFieldMatchesPattern asserts a JSON string field matches a regular expression.
+func (b *Base) jsonFieldMatchesPattern(ctx context.Context, field, pattern string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, pattern)
+	if err != nil {
+		return err
+	}
+	re, err := regexp.Compile(resolved)
+	if err != nil {
+		return fmt.Errorf("the expected pattern %q is not a valid regular expression: %w", resolved, err)
+	}
+	value, err := jsonStringField(resp.Body, field)
+	if err != nil {
+		return err
+	}
+	if !re.MatchString(value) {
+		return fmt.Errorf("expected JSON field %q to match %q, got %q", field, resolved, value)
 	}
 	return nil
 }
@@ -1185,40 +1450,66 @@ func (b *Base) echoedHeaderAbsent(ctx context.Context, name string) error {
 }
 
 func (b *Base) assertEchoedHeader(ctx context.Context, name, want string) error {
-	resp, err := httpx.Published(ctx)
+	values, resolved, err := b.echoedHeaderValues(ctx, name, want)
 	if err != nil {
 		return err
+	}
+	if len(values) != 1 || values[0] != resolved {
+		return fmt.Errorf("expected echoed header %q to be exactly %q, got %q", name, resolved, values)
+	}
+	return nil
+}
+
+// echoedHeaderContains asserts the gateway forwarded a header upstream with a value that
+// contains the given text.
+func (b *Base) echoedHeaderContains(ctx context.Context, name, want string) error {
+	values, resolved, err := b.echoedHeaderValues(ctx, name, want)
+	if err != nil {
+		return err
+	}
+	for _, value := range values {
+		if strings.Contains(value, resolved) {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected echoed header %q to contain %q, got %q", name, resolved, values)
+}
+
+// echoedHeaderValues returns every value of an echoed header and the expanded expectation.
+func (b *Base) echoedHeaderValues(ctx context.Context, name, want string) ([]string, string, error) {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return nil, "", err
 	}
 	resolved, err := stepscommon.Expand(ctx, want)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	headers, err := echoedHeaders(resp)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	value, found := lookupEchoed(headers, name)
 	if !found {
-		return fmt.Errorf("expected echoed header %q to exist in response", name)
+		return nil, "", fmt.Errorf("expected echoed header %q to exist in response", name)
 	}
 
-	// A JSON echo may render a header as a string or an array; compare the first value.
+	// A JSON echo may render a header as a string or an array of values.
 	switch v := value.(type) {
 	case string:
-		if v != resolved {
-			return fmt.Errorf("expected echoed header %q to be %q, got %q", name, resolved, v)
-		}
+		return []string{v}, resolved, nil
 	case []any:
 		if len(v) == 0 {
-			return fmt.Errorf("expected echoed header %q to be %q, got empty array", name, resolved)
+			return nil, "", fmt.Errorf("expected echoed header %q to hold %q, got empty array", name, resolved)
 		}
-		if got := fmt.Sprintf("%v", v[0]); got != resolved {
-			return fmt.Errorf("expected echoed header %q to be %q, got %q", name, resolved, got)
+		values := make([]string, len(v))
+		for i, item := range v {
+			values[i] = fmt.Sprintf("%v", item)
 		}
+		return values, resolved, nil
 	default:
-		return fmt.Errorf("expected echoed header %q to be string or array, got %T", name, value)
+		return nil, "", fmt.Errorf("expected echoed header %q to be string or array, got %T", name, value)
 	}
-	return nil
 }
 
 // echoedHeaders pulls the request headers the backend reflected back in its JSON body.
@@ -1357,6 +1648,31 @@ func (b *Base) jsonFieldIsNumber(ctx context.Context, field string, want int) er
 	return nil
 }
 
+// jsonFieldIsBool asserts the field at a dotted path holds the given JSON boolean, not a
+// string spelling it.
+func (b *Base) jsonFieldIsBool(ctx context.Context, field, want string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	value, ok := got.(bool)
+	if !ok {
+		return fmt.Errorf("JSON field %q holds %v (%T), not a boolean: %s", field, got, got, resp.Describe())
+	}
+	if value != (want == "true") {
+		return fmt.Errorf("JSON field %q: expected %s, got %t: %s", field, want, value, resp.Describe())
+	}
+	return nil
+}
+
 // storeJSONField stores a string field from the published JSON response in runner-local context.
 func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	resp, err := httpx.Published(ctx)
@@ -1378,6 +1694,213 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	return nil
 }
 
+// storeResponseBody stores the published response body, byte for byte, in runner-local context,
+// so a later response can be compared with it exactly through "the response body should be:".
+func (b *Base) storeResponseBody(ctx context.Context, key string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("cannot store a response body with an empty key")
+	}
+	if !resp.HasBody() {
+		return fmt.Errorf("cannot store an empty response body as %q: %s", key, resp.Describe())
+	}
+	local, ok := tcontext.LocalOf(ctx)
+	if !ok || local == nil {
+		return fmt.Errorf("cannot store a response body without runner context")
+	}
+	local.Set(key, resp.Text())
+	return nil
+}
+
+// storeResponseHeader stores one response header value in runner-local context. An absent or
+// empty header is an error: storing nothing would make a later comparison against it vacuous.
+func (b *Base) storeResponseHeader(ctx context.Context, name, key string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("cannot store a response header with an empty key")
+	}
+	value := resp.Headers.Get(name)
+	if value == "" {
+		return fmt.Errorf("cannot store header %q: the response did not send it (%s)", name, resp.Describe())
+	}
+	local, ok := tcontext.LocalOf(ctx)
+	if !ok || local == nil {
+		return fmt.Errorf("cannot store a response header without runner context")
+	}
+	local.Set(key, value)
+	return nil
+}
+
+// jsonArrayItems decodes the published response and returns the array at a dotted path. An
+// empty path names the document itself, for an endpoint whose body is a bare JSON array.
+func jsonArrayItems(ctx context.Context, field string) ([]any, *httpx.Response, error) {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var doc any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return nil, resp, fmt.Errorf("response is not JSON: %w (%s)", err, resp.Describe())
+	}
+	value, ok := traverseJSON(doc, field)
+	if !ok {
+		return nil, resp, fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, resp, fmt.Errorf("JSON field %q holds %T, not an array: %s", field, value, resp.Describe())
+	}
+	return items, resp, nil
+}
+
+// jsonArrayItemsMatching returns the objects in an array whose key field renders as want.
+//
+// A shared collection — another runner's keys in a user listing, another scenario's deployments —
+// has no stable element order, so the item is selected by an identifying field rather than an
+// index. Matching compares the rendered value exactly, as jsonFieldIs does.
+func jsonArrayItemsMatching(items []any, key, want string) []map[string]any {
+	var matched []map[string]any
+	for _, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		value, ok := traverseJSON(object, key)
+		if ok && fmt.Sprintf("%v", value) == want {
+			matched = append(matched, object)
+		}
+	}
+	return matched
+}
+
+func (b *Base) jsonArrayItemPresence(ctx context.Context, field, presence, key, want string) error {
+	expected, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	items, resp, err := jsonArrayItems(ctx, field)
+	if err != nil {
+		return err
+	}
+	matched := jsonArrayItemsMatching(items, key, expected)
+	switch presence {
+	case "contain":
+		if len(matched) == 0 {
+			return fmt.Errorf("JSON array %q has no item with %q equal to %q: %s", field, key, expected, resp.Describe())
+		}
+	case "not contain":
+		if len(matched) != 0 {
+			return fmt.Errorf("JSON array %q has %d item(s) with %q equal to %q: %s", field, len(matched), key, expected, resp.Describe())
+		}
+	default:
+		return fmt.Errorf("unknown array presence %q", presence)
+	}
+	return nil
+}
+
+// jsonArrayItemOrder asserts two items of a JSON array appear in the stated order. It
+// compares positions within one response, so items other runners add in between do not
+// affect it.
+func (b *Base) jsonArrayItemOrder(ctx context.Context, field, firstKey, firstWant, secondKey, secondWant string) error {
+	items, resp, err := jsonArrayItems(ctx, field)
+	if err != nil {
+		return err
+	}
+	position := func(key, want string) (int, error) {
+		expected, err := stepscommon.Expand(ctx, want)
+		if err != nil {
+			return 0, err
+		}
+		found := -1
+		for i, item := range items {
+			if len(jsonArrayItemsMatching([]any{item}, key, expected)) == 1 {
+				if found >= 0 {
+					return 0, fmt.Errorf("JSON array %q has several items with %q equal to %q: %s", field, key, expected, resp.Describe())
+				}
+				found = i
+			}
+		}
+		if found < 0 {
+			return 0, fmt.Errorf("JSON array %q has no item with %q equal to %q: %s", field, key, expected, resp.Describe())
+		}
+		return found, nil
+	}
+	first, err := position(firstKey, firstWant)
+	if err != nil {
+		return err
+	}
+	second, err := position(secondKey, secondWant)
+	if err != nil {
+		return err
+	}
+	if first >= second {
+		return fmt.Errorf("JSON array %q has the %q=%q item at %d, not before the %q=%q item at %d",
+			field, firstKey, firstWant, first, secondKey, secondWant, second)
+	}
+	return nil
+}
+
+// jsonArrayItem returns the single array item selected by key; zero or several matches are an
+// error, since an assertion against an ambiguous item proves nothing about the intended one.
+func jsonArrayItem(ctx context.Context, field, key, want string) (map[string]any, *httpx.Response, error) {
+	expected, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, resp, err := jsonArrayItems(ctx, field)
+	if err != nil {
+		return nil, resp, err
+	}
+	matched := jsonArrayItemsMatching(items, key, expected)
+	if len(matched) != 1 {
+		return nil, resp, fmt.Errorf("JSON array %q has %d items with %q equal to %q, want exactly one: %s",
+			field, len(matched), key, expected, resp.Describe())
+	}
+	return matched[0], resp, nil
+}
+
+func (b *Base) jsonArrayItemFieldIs(ctx context.Context, field, key, keyValue, itemField, want string) error {
+	item, resp, err := jsonArrayItem(ctx, field, key, keyValue)
+	if err != nil {
+		return err
+	}
+	expected, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	got, ok := traverseJSON(item, itemField)
+	if !ok {
+		return fmt.Errorf("the selected item of %q has no field %q: %s", field, itemField, resp.Describe())
+	}
+	gotText := fmt.Sprintf("%v", got)
+	if got == nil {
+		gotText = "null"
+	}
+	if gotText != expected {
+		return fmt.Errorf("the selected item of %q field %q: expected %q, got %q: %s",
+			field, itemField, expected, gotText, resp.Describe())
+	}
+	return nil
+}
+
+func (b *Base) jsonArrayItemFieldAbsent(ctx context.Context, field, key, keyValue, itemField string) error {
+	item, resp, err := jsonArrayItem(ctx, field, key, keyValue)
+	if err != nil {
+		return err
+	}
+	if got, ok := traverseJSON(item, itemField); ok {
+		return fmt.Errorf("the selected item of %q should not have field %q, but it holds %v: %s",
+			field, itemField, got, resp.Describe())
+	}
+	return nil
+}
+
 func jsonStringField(body []byte, field string) (string, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -1395,8 +1918,11 @@ func jsonStringField(body []byte, field string) (string, error) {
 }
 
 // gatewayURL builds a data-plane URL, where deployed APIs are invoked.
-func (b *Base) gatewayURL(path string) (string, error) {
-	base, err := b.topo.URL("platform-gateway", "http")
+func (b *Base) gatewayURL(path string) (string, error) { return b.gatewayURLOn("http", path) }
+
+// gatewayURLOn resolves a path against the named gateway listener endpoint.
+func (b *Base) gatewayURLOn(endpoint, path string) (string, error) {
+	base, err := b.topo.URL("platform-gateway", endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -1526,8 +2052,43 @@ func (b *Base) generateUniqueResourceName(ctx context.Context, base, key string)
 	return stepscommon.GenerateResourceAndStore(ctx, base, key)
 }
 
+// generateUniqueResourceNameOfLength stores a unique DNS-style name padded to exactly length
+// characters, for boundary cases where the length is what is under test.
+func (b *Base) generateUniqueResourceNameOfLength(ctx context.Context, length int, base, key string) error {
+	local, ok := tcontext.LocalOf(ctx)
+	if !ok || local == nil {
+		return fmt.Errorf("cannot store generated value %q without runner context", key)
+	}
+	if err := stepscommon.GenerateResourceAndStore(ctx, base, key); err != nil {
+		return err
+	}
+	value, err := stepscommon.StoredValue(ctx, key)
+	if err != nil {
+		return err
+	}
+	padded, err := padToLength(value, length)
+	if err != nil {
+		return err
+	}
+	local.Set(strings.TrimSpace(key), padded)
+	return nil
+}
+
+// padToLength extends value with 'a' to exactly length characters. A value already longer is an
+// error rather than a truncation, which would lose its uniqueness.
+func padToLength(value string, length int) (string, error) {
+	if len(value) > length {
+		return "", fmt.Errorf("unique name %q is longer than the %d characters requested", value, length)
+	}
+	return value + strings.Repeat("a", length-len(value)), nil
+}
+
 func (b *Base) generateUniqueContext(ctx context.Context, base, key string) error {
 	return stepscommon.GenerateContextAndStore(ctx, base, key)
+}
+
+func (b *Base) generateUUID(ctx context.Context, key string) error {
+	return stepscommon.GenerateUUIDAndStore(ctx, key)
 }
 
 // traverseJSON walks a dotted path, honouring [n] array indices.

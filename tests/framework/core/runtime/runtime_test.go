@@ -23,12 +23,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	dockercontainer "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/wso2/api-platform/tests/framework/core/catalog/apiportal"
+	"github.com/wso2/api-platform/tests/framework/core/catalog/platformgateway"
 	"github.com/wso2/api-platform/tests/framework/core/components"
 	"github.com/wso2/api-platform/tests/framework/core/logcapture"
 	"github.com/wso2/api-platform/tests/framework/core/topology"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +43,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -63,6 +69,41 @@ func newTestHTTPServer(t *testing.T, handler http.Handler, tls bool) *httptest.S
 	}
 	t.Cleanup(server.Close)
 	return server
+}
+
+func TestLaunchComposeInstanceRefusesWhatItCannotStart(t *testing.T) {
+	container := &components.Definition{Name: "platform-api"}
+	block := &topology.ResolvedBlock{
+		Name:       "management-portal-deploy",
+		Components: []topology.ResolvedComponent{{Def: container}},
+	}
+	tests := []struct {
+		name      string
+		topology  *Topology
+		component string
+		suffix    string
+		wantErr   string
+	}{
+		{name: "nil topology", component: "platform-gateway", suffix: "-x", wantErr: "topology is required"},
+		{name: "no suffix", topology: &Topology{Block: block}, component: "platform-gateway", wantErr: "needs a suffix"},
+		{name: "not in the block", topology: &Topology{Block: block}, component: "platform-gateway", suffix: "-x", wantErr: "runs no compose component"},
+		{name: "not a compose component", topology: &Topology{Block: block}, component: "platform-api", suffix: "-x", wantErr: "runs no compose component"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stack, err := tt.topology.LaunchComposeInstance(context.Background(), tt.component, tt.suffix, nil)
+			require.ErrorContains(t, err, tt.wantErr)
+			require.Nil(t, stack)
+		})
+	}
+}
+
+func TestClaimSuffixRefusesANameAlreadyOnTheNetwork(t *testing.T) {
+	topo := &Topology{}
+	require.ErrorContains(t, topo.claimSuffix("platform-gateway", "-2", 2), "replica 2 already uses")
+	require.NoError(t, topo.claimSuffix("platform-gateway", "-console", 1))
+	require.ErrorContains(t, topo.claimSuffix("platform-gateway", "-console", 1), "already uses the suffix")
+	require.NoError(t, topo.claimSuffix("platform-api", "-console", 1))
 }
 
 func TestComponentVersion(t *testing.T) {
@@ -96,6 +137,111 @@ func TestComponentVersion(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestCallbackURL(t *testing.T) {
+	container := &components.Definition{
+		Name: "platform-api", Image: components.ImageRef{Ref: "platform-api:test"}, Alias: "platform-api",
+		Endpoints: []components.Endpoint{{Name: "https", Port: 9243, Scheme: "https"}},
+	}
+	testbench := &components.Definition{
+		Name: "testbench", Image: components.ImageRef{Ref: "testbench:test"}, Alias: "testbench", Shared: true,
+		Endpoints: []components.Endpoint{{Name: "stripe", Port: 3022, Scheme: "http"}},
+	}
+	gateway := &components.Definition{
+		Name: "gateway", Alias: "gateway", Compose: &components.ComposeSpec{PrimaryService: "gateway-controller"},
+		Endpoints: []components.Endpoint{
+			{Name: "admin", Port: 9090, Scheme: "http"},
+			{Name: "http", Port: 8080, Scheme: "http", Service: "router"},
+		},
+	}
+	block := &topology.ResolvedBlock{Name: "billing"}
+	topo := &Topology{
+		Block: block, Instances: components.NewSet(), stacks: map[string]*ComposeStack{},
+		network: &Network{name: "6f1c2b9e-net", block: "billing"},
+	}
+	add := func(topo *Topology, def *components.Definition, ordinal, replicas int) {
+		inst, err := components.NewInstance(def, ordinal, replicas, "127.0.0.1", nil)
+		require.NoError(t, err)
+		require.NoError(t, topo.Instances.Add(inst))
+		if def.Compose != nil {
+			topo.stacks[inst.Label()] = &ComposeStack{Instance: inst, def: def, suffix: instanceSuffix(ordinal, replicas)}
+		}
+	}
+	add(topo, container, 0, 1)
+	add(topo, testbench, 0, 1)
+	add(topo, apiportal.APIPortal(), 0, 1)
+	add(topo, gateway, 1, 2)
+	newTopology := func() *Topology {
+		return &Topology{Block: block, Instances: components.NewSet(), stacks: map[string]*ComposeStack{}, network: topo.network}
+	}
+	otherOrg := newTopology()
+	add(otherOrg, apiportal.APIPortalOtherOrg(), 0, 1)
+	foreignOrg := newTopology()
+	add(foreignOrg, apiportal.APIPortal(), 0, 1)
+	add(foreignOrg, apiportal.APIPortalOtherOrg(), 0, 1)
+
+	tests := []struct {
+		name, component, endpoint, want string
+	}{
+		{name: "a block's container is named by its alias on its block's network",
+			component: "platform-api", endpoint: "https", want: "https://platform-api.6f1c2b9e-net:9243"},
+		{name: "a shared component keeps its own alias",
+			component: "testbench", endpoint: "stripe", want: "http://testbench:3022"},
+		{name: "the API Portal the billing steps call back is named by its service",
+			component: "api-portal", endpoint: "https", want: "https://api-portal.6f1c2b9e-net:9543"},
+		{name: "a replica's primary service carries its instance suffix",
+			component: "gateway", endpoint: "admin", want: "http://gateway-controller-2.6f1c2b9e-net:9090"},
+		{name: "an endpoint is named by the service that serves it",
+			component: "gateway", endpoint: "http", want: "http://router-2.6f1c2b9e-net:8080"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := topo.CallbackURL(tt.component, tt.endpoint)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("a compose component is named by its service, not its alias", func(t *testing.T) {
+		got, err := otherOrg.CallbackURL("api-portal-other-org", "https")
+		require.NoError(t, err)
+		require.Equal(t, "https://api-portal.6f1c2b9e-net:9543", got)
+	})
+
+	t.Run("two compose components running the same service have no address of their own", func(t *testing.T) {
+		for _, component := range []string{"api-portal", "api-portal-other-org"} {
+			_, err := foreignOrg.CallbackURL(component, "https")
+			require.ErrorContains(t, err, `both run the "api-portal" service`)
+		}
+	})
+
+	t.Run("an unknown component or endpoint is reported", func(t *testing.T) {
+		_, err := topo.CallbackURL("missing", "https")
+		require.Error(t, err)
+		_, err = topo.CallbackURL("api-portal", "nope")
+		require.ErrorContains(t, err, `no endpoint "nope"`)
+	})
+
+	t.Run("a compose component without its running stack is refused", func(t *testing.T) {
+		portals := components.NewSet()
+		inst, err := components.NewInstance(apiportal.APIPortal(), 0, 1, "127.0.0.1", nil)
+		require.NoError(t, err)
+		require.NoError(t, portals.Add(inst))
+		_, err = (&Topology{Block: block, Instances: portals, network: topo.network}).CallbackURL("api-portal", "https")
+		require.ErrorContains(t, err, "has no running compose stack")
+	})
+
+	t.Run("a block without a network is refused", func(t *testing.T) {
+		_, err := (&Topology{Block: block, Instances: topo.Instances}).CallbackURL("platform-api", "https")
+		require.ErrorContains(t, err, `block "billing" has no network`)
+	})
+
+	t.Run("a nil topology is refused", func(t *testing.T) {
+		var missing *Topology
+		_, err := missing.CallbackURL("api-portal", "https")
+		require.ErrorContains(t, err, "topology is required")
+	})
 }
 
 func TestComposeStackCoverageServicesPreservesOutputNames(t *testing.T) {
@@ -164,6 +310,49 @@ func writeReportLikeGodog(dst io.Writer, runner string, scenarios int) {
 	fmt.Fprintf(dst, " [%s]\n", runner)
 }
 
+// shortWriter accepts at most limit bytes and then fails, the way a write to a full
+// non-blocking pipe does.
+type shortWriter struct {
+	limit int
+	got   bytes.Buffer
+}
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	room := w.limit - w.got.Len()
+	if room <= 0 {
+		return 0, errors.New("resource temporarily unavailable")
+	}
+	if len(p) > room {
+		w.got.Write(p[:room])
+		return room, errors.New("resource temporarily unavailable")
+	}
+	return w.got.Write(p)
+}
+
+func TestFlushRunnerOutputReportsAShortWrite(t *testing.T) {
+	report := bytes.NewBufferString(strings.Repeat("x", 1000))
+	err := flushRunnerOutput(&shortWriter{limit: 100}, "block/runner", report)
+	require.ErrorContains(t, err, "block/runner")
+
+	require.ErrorContains(t, flushRunnerOutput(&shortWriter{limit: 0}, "block/runner", &bytes.Buffer{}), "block/runner")
+
+	full := &shortWriter{limit: 1 << 20}
+	require.NoError(t, flushRunnerOutput(full, "block/runner", bytes.NewBufferString("report")))
+	require.Equal(t, "\n=== block/runner ===\nreport", full.got.String())
+}
+
+func TestFlushRunnerOutputWritesALargeReportToAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer f.Close()
+	report := strings.Repeat("0123456789abcdef", 1<<14) // 256 KiB, well past a pipe's capacity
+	require.NoError(t, flushRunnerOutput(f, "block/runner", bytes.NewBufferString(report)))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "\n=== block/runner ===\n"+report, string(got))
+}
+
 func TestRunnerOutputIsNotInterleaved(t *testing.T) {
 	const runners, scenariosEach = 12, 7
 
@@ -176,7 +365,7 @@ func TestRunnerOutputIsNotInterleaved(t *testing.T) {
 			defer wg.Done()
 			var own bytes.Buffer
 			writeReportLikeGodog(&own, fmt.Sprintf("runner-%02d", i), scenariosEach)
-			flushRunnerOutput(shared, fmt.Sprintf("block/runner-%02d", i), &own)
+			require.NoError(t, flushRunnerOutput(shared, fmt.Sprintf("block/runner-%02d", i), &own))
 		}(i)
 	}
 	wg.Wait()
@@ -351,6 +540,43 @@ func TestServerDefinitionsUseConfiguredImages(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "mcr.microsoft.com/mssql/server:2022-latest", sqlserverDefault.Image.Ref)
 	require.Equal(t, "mcr.microsoft.com/azure-sql-edge:latest", sqlserverDefault.Image.ByArch["arm64"])
+}
+
+func TestIsFloatingImageTag(t *testing.T) {
+	require.True(t, isFloatingImageTag("ghcr.io/wso2/api-platform/testbench:latest"),
+		"only the framework's own published :latest is force-pulled")
+
+	require.False(t, isFloatingImageTag("ghcr.io/wso2/api-platform/testbench:test"),
+		"the local-build-only tag is never pushed to a registry, so it must never be force-pulled")
+	require.False(t, isFloatingImageTag("ghcr.io/wso2/api-platform/testbench:0.3.1"))
+	require.False(t, isFloatingImageTag(""), "an empty, build-only resolved image must never be force-pulled")
+	require.False(t, isFloatingImageTag("postgres"), "an upstream image's own :latest default is left alone")
+	require.False(t, isFloatingImageTag("postgres:16-alpine"))
+	require.False(t, isFloatingImageTag("localhost:5000/testbench:latest"),
+		"a different repository must never be force-pulled, even sharing the tag and image name —"+
+			" this also covers an operator override that happens to be tagged :latest for a local build")
+}
+
+func TestBuildRequestNeverForcePullsAnEmptyImage(t *testing.T) {
+	net := &Network{name: "test-net", block: "test-block"}
+
+	buildOnly := &components.Definition{
+		Name:  "build-only",
+		Image: components.ImageRef{Build: &components.ImageBuild{Context: "."}},
+	}
+	req, err := buildRequest(buildOnly, Options{Network: net}, "build-only", "amd64", 1)
+	require.NoError(t, err)
+	require.Empty(t, req.Image, "Resolve returns Ref, which is empty for a build-only definition")
+	require.False(t, req.AlwaysPullImage,
+		"an empty resolved image must never be marked for a forced pull")
+
+	pullBased := &components.Definition{
+		Name:  "pull-based",
+		Image: components.ImageRef{Ref: "ghcr.io/wso2/api-platform/testbench:latest"},
+	}
+	req, err = buildRequest(pullBased, Options{Network: net}, "pull-based", "amd64", 1)
+	require.NoError(t, err)
+	require.True(t, req.AlwaysPullImage)
 }
 
 func TestBuildPlanSchema(t *testing.T) {
@@ -882,6 +1108,13 @@ func TestReadAllString(t *testing.T) {
 	})
 }
 
+func TestReadLimitedStringKeepsAWholeLogOverTheOutputLimit(t *testing.T) {
+	input := bytes.Repeat([]byte{'x'}, int(maxOutputBytes)*2)
+	got, err := readLimitedString(bytes.NewReader(input), maxLogBytes)
+	require.NoError(t, err)
+	require.Len(t, got, len(input))
+}
+
 func TestCopyFileFromContainerEnforcesFileSizeLimit(t *testing.T) {
 	oldLimit := maxComponentDBFileBytes
 	maxComponentDBFileBytes = 4
@@ -1000,6 +1233,143 @@ func TestContainedSourceSkipsTheCheckWithoutARepositoryRoot(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "/anywhere/compose.yaml", resolved)
+}
+
+// A stack that names ${BLOCK} cannot be staged without its block's partition: Compose would
+// otherwise fill the name in from its own environment, or leave it empty.
+func TestStagingAStackThatNamesBLOCKNeedsThePartition(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	gateway := platformgateway.PlatformGateway()
+	network := &Network{name: "apip-net", block: "a network label"}
+
+	_, err := stageComposeFiles(gateway, gateway.Compose, t.TempDir(),
+		composeSubstitutions(gateway.Compose, Options{Network: network}, ""))
+	require.ErrorContains(t, err, "${BLOCK}")
+
+	dir, err := stageComposeFiles(gateway, gateway.Compose, t.TempDir(),
+		composeSubstitutions(gateway.Compose, Options{Network: network, Partition: "azure-authentication-sqlite"}, ""))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	staged, err := os.ReadFile(filepath.Join(dir, gateway.Compose.StagingName()))
+	require.NoError(t, err)
+	require.Contains(t, string(staged), "https://testbench:3029/azure-authentication-sqlite/msi/token")
+	require.NotContains(t, string(staged), "${BLOCK}")
+}
+
+// A stack that doesn't name ${BLOCK} needs no partition.
+func TestInterpolateStagedFileNeedsNoPartitionWithoutBLOCK(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "docker-compose.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("image: ${IMAGE}\n"), 0o644))
+	require.NoError(t, interpolateStagedFile(path, map[string]string{"IMAGE": "img:1", components.VarBlock: ""}))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "image: img:1\n", string(got))
+}
+
+// A project that imports the framework has no api-platform checkout, so the gateway stack must
+// stage from the framework's embedded copies and generated key material alone.
+func TestStageComposeFilesStagesTheGatewayWithoutACheckout(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	definition := platformgateway.PlatformGateway()
+
+	dir, err := stageComposeFiles(definition, definition.Compose, t.TempDir(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	for _, name := range []string{
+		definition.Compose.StagingName(),
+		"aesgcm-keys/default-aesgcm256-v1.bin",
+		"listener-certs/default-listener.crt",
+		"listener-certs/default-listener.key",
+		"certificates/default-listener.crt",
+		"llm-pricing/model_prices.json",
+	} {
+		require.FileExists(t, filepath.Join(dir, filepath.FromSlash(name)))
+	}
+	key, err := os.ReadFile(filepath.Join(dir, "aesgcm-keys", "default-aesgcm256-v1.bin"))
+	require.NoError(t, err)
+	require.Len(t, key, 32)
+}
+
+// A generated file mount is sent to the container from memory; a host-path mount is read from
+// disk.
+func TestResolveFilesSendsGeneratedContentFromMemory(t *testing.T) {
+	definition := &components.Definition{
+		Name: "gateway-controller",
+		Files: []components.FileMount{
+			{Content: []byte("generated"), ContainerPath: "/app/key", Mode: 0o600},
+			{HostPath: "host/file", ContainerPath: "/app/file"},
+		},
+	}
+
+	files, err := resolveFiles(definition, Options{RepoRoot: "/workspace"})
+
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.Empty(t, files[0].HostFilePath)
+	require.NotNil(t, files[0].Reader)
+	require.Equal(t, int64(0o600), files[0].FileMode)
+	require.Equal(t, filepath.Join("/workspace", "host", "file"), files[1].HostFilePath)
+	require.Nil(t, files[1].Reader)
+}
+
+// A file the workspace holds wins over the embedded copy, so a run inside a checkout reads
+// the live source.
+func TestStageComposeFilesPrefersTheWorkspaceCopy(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	workspace := t.TempDir()
+	live := filepath.Join(workspace, "gateway", "configs", "llm-pricing", "model_prices.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(live), 0o755))
+	require.NoError(t, os.WriteFile(live, []byte(`{"live":true}`), 0o644))
+	spec := &components.ComposeSpec{
+		ComposeFile: "tests/framework/core/catalog/platformgateway/docker-compose.yaml",
+		StagedFiles: map[string]string{"llm-pricing/model_prices.json": "gateway/configs/llm-pricing/model_prices.json"},
+	}
+
+	dir, err := stageComposeFiles(&components.Definition{Name: "platform-gateway"}, spec, workspace, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	content, err := os.ReadFile(filepath.Join(dir, "llm-pricing", "model_prices.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"live":true}`, string(content))
+}
+
+// The embedded directory is trusted only for files the framework carries; a source that
+// resolves outside both the workspace and the embedded tree is still refused.
+func TestContainedSourceStillRefusesFilesOutsideTheWorkspaceAndEmbeddedTree(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	require.NoError(t, os.WriteFile(outside, []byte("x"), 0o644))
+
+	_, err := containedSource(workspace, outside)
+
+	require.ErrorContains(t, err, "resolves outside the repository")
+}
+
+// A schema the workspace does not hold is read from the framework's embedded snapshot.
+func TestResolveDDLFallsBackToTheEmbeddedSchema(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+
+	for _, engine := range []string{"postgres", "sqlserver"} {
+		ddl := "gateway/gateway-controller/pkg/storage/gateway-controller-db." + engine + ".sql"
+
+		content, err := os.ReadFile(resolveDDL(t.TempDir(), ddl))
+
+		require.NoError(t, err, engine)
+		require.Contains(t, strings.ToUpper(string(content)), "CREATE TABLE", engine)
+	}
 }
 
 // Each replica must provision under its own identity; sharing one would hand every instance
@@ -1129,4 +1499,275 @@ func TestCloseSharedLogsReleasesEveryWriter(t *testing.T) {
 	remaining := len(sharedLogs)
 	sharedMu.Unlock()
 	require.Zero(t, remaining)
+}
+
+func TestDatabaseServerResolvesTheBlockServer(t *testing.T) {
+	postgres := &Container{}
+	block := &topology.ResolvedBlock{Name: "health"}
+
+	tests := []struct {
+		name    string
+		topo    *Topology
+		engine  components.DBType
+		want    *Container
+		wantErr string
+	}{
+		{name: "nil topology", topo: nil, engine: components.Postgres,
+			wantErr: "block has no provisioned storage"},
+		{name: "no storage", topo: &Topology{Block: block}, engine: components.Postgres,
+			wantErr: "block has no provisioned storage"},
+		{name: "no servers", topo: &Topology{Block: block, Storage: &Provisioned{}}, engine: components.Postgres,
+			wantErr: `no "postgres" database server is running in block "health"; it runs []`},
+		{name: "embedded engine has no server",
+			topo:    &Topology{Block: block, Storage: &Provisioned{Servers: map[components.DBType]*Container{components.Postgres: postgres}}},
+			engine:  components.SQLite,
+			wantErr: `no "sqlite" database server is running in block "health"; it runs [postgres]`},
+		{name: "nil server entry is not running",
+			topo: &Topology{Storage: &Provisioned{Servers: map[components.DBType]*Container{
+				components.Postgres: nil, components.SQLServer: {},
+			}}},
+			engine:  components.Postgres,
+			wantErr: `no "postgres" database server is running in block "<unknown>"; it runs [sqlserver]`},
+		{name: "running server",
+			topo:   &Topology{Block: block, Storage: &Provisioned{Servers: map[components.DBType]*Container{components.Postgres: postgres}}},
+			engine: components.Postgres, want: postgres},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := tt.topo.DatabaseServer(tt.engine)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, "runtime: "+tt.wantErr)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Same(t, tt.want, got)
+		})
+	}
+}
+
+func TestContainerLifecycleControlsRequireAContainer(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []*Container{nil, {}} {
+		require.EqualError(t, c.Halt(ctx), "runtime: no container to halt")
+		require.EqualError(t, c.Resume(ctx), "runtime: no container to resume")
+		require.EqualError(t, c.Pause(ctx), "runtime: no container to pause")
+		require.EqualError(t, c.Unpause(ctx), "runtime: no container to unpause")
+	}
+}
+
+func pipeNonblock(t *testing.T, f *os.File) bool {
+	t.Helper()
+	raw, err := f.SyscallConn()
+	require.NoError(t, err)
+	var flags uintptr
+	var errno syscall.Errno
+	require.NoError(t, raw.Control(func(fd uintptr) {
+		flags, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_GETFL, 0)
+	}))
+	require.Zero(t, errno)
+	return flags&syscall.O_NONBLOCK != 0
+}
+
+func TestFlushRunnerOutputRestoresABlockingPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer r.Close()
+	defer w.Close()
+	require.True(t, pipeNonblock(t, w), "precondition: the os.Pipe write end is non-blocking")
+	require.NoError(t, flushRunnerOutput(w, "block/runner", bytes.NewBufferString("report")))
+	require.False(t, pipeNonblock(t, w), "flushRunnerOutput must restore blocking mode")
+}
+
+// A compose stack's staged files are filled with ${BLOCK}, the block's testbench partition the
+// options carry, so a service can address a block-partitioned testbench route the way a config
+// overlay does. Neither the definition nor the options' env can override it.
+func TestComposeSubstitutionsCarryTheBlockPartition(t *testing.T) {
+	spec := &components.ComposeSpec{Env: map[string]string{"IMAGE": "img:1", components.VarBlock: "spoofed"}}
+	opts := Options{
+		Network:   &Network{name: "apip-net", block: "a network label that is not the partition"},
+		Partition: "azure-authentication-sqlite",
+		Env:       map[string]string{"EXTRA": "x", components.VarBlock: "spoofed"},
+	}
+
+	got := composeSubstitutions(spec, opts, "-2")
+
+	require.Equal(t, "apip-net", got[EnvComposeNetwork])
+	require.Equal(t, "-2", got[EnvInstanceSuffix])
+	require.Equal(t, "img:1", got["IMAGE"])
+	require.Equal(t, "x", got["EXTRA"])
+	require.Equal(t, "azure-authentication-sqlite", got[components.VarBlock])
+}
+
+// fakeExitContainer stands in for a Docker container in the teardown-warning tests: it records
+// whether it runs, its exit code and the exit time of its latest execution, and can fail
+// chosen State reads.
+type fakeExitContainer struct {
+	testcontainers.Container
+	running    bool
+	exitCode   int
+	finishedAt string
+	executions int
+	// startErr fails Start; startRuns says whether a new execution began (and exited) first,
+	// as when a readiness hook fails after Docker started the container.
+	startErr  error
+	startRuns bool
+	// failReads lists the State calls, counted from 1, that fail.
+	failReads map[int]bool
+	reads     int
+}
+
+func (f *fakeExitContainer) State(context.Context) (*dockercontainer.State, error) {
+	f.reads++
+	if f.failReads[f.reads] {
+		return nil, errors.New("docker did not answer")
+	}
+	status := "exited"
+	if f.running {
+		status = "running"
+	}
+	return &dockercontainer.State{Status: dockercontainer.ContainerState(status), Running: f.running, ExitCode: f.exitCode, FinishedAt: f.finishedAt}, nil
+}
+
+// Stop stops a running container and, like Docker, does nothing to one that already exited.
+func (f *fakeExitContainer) Stop(context.Context, *time.Duration) error {
+	if f.running {
+		f.running = false
+		f.executions++
+		f.finishedAt = fmt.Sprintf("stopped-%d", f.executions)
+	}
+	return nil
+}
+
+func (f *fakeExitContainer) Start(context.Context) error {
+	if f.startErr != nil && !f.startRuns {
+		return f.startErr
+	}
+	f.executions++
+	f.running = f.startErr == nil
+	if !f.running {
+		f.finishedAt = fmt.Sprintf("exited-after-start-%d", f.executions)
+	}
+	return f.startErr
+}
+
+func (f *fakeExitContainer) Terminate(context.Context, ...testcontainers.TerminateOption) error {
+	return nil
+}
+
+// exitWarnings runs fn with slog captured and returns how many teardown warnings it logged.
+func exitWarnings(t *testing.T, fn func()) int {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	fn()
+	return strings.Count(logs.String(), "container had exited before teardown")
+}
+
+func newFakeExitContainer(f *fakeExitContainer) *Container {
+	return &Container{container: f, def: &components.Definition{Name: "fake"}}
+}
+
+func TestHaltReportsAContainerThatHadAlreadyExited(t *testing.T) {
+	ctx := context.Background()
+	c := newFakeExitContainer(&fakeExitContainer{running: false, exitCode: 137, finishedAt: "crashed"})
+	require.Equal(t, 1, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}), "the exit before Halt is reported once, and not again at teardown")
+}
+
+func TestHaltedContainerIsNotReportedAtTeardown(t *testing.T) {
+	ctx := context.Background()
+	c := newFakeExitContainer(&fakeExitContainer{running: true})
+	require.Equal(t, 0, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+func TestResumeThatFailsBeforeStartingKeepsTheHalt(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeExitContainer{running: true}
+	c := newFakeExitContainer(f)
+	require.Equal(t, 0, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		f.startErr = errors.New("docker refused the start")
+		require.Error(t, c.Resume(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+func TestResumeThatFailsAfterStartingIsReportedWhenItExits(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeExitContainer{running: true}
+	c := newFakeExitContainer(f)
+	require.Equal(t, 1, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		f.startErr, f.startRuns, f.exitCode = errors.New("readiness failed"), true, 1
+		require.Error(t, c.Resume(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+func TestResumedContainerThatLaterExitsIsReported(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeExitContainer{running: true}
+	c := newFakeExitContainer(f)
+	require.Equal(t, 1, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Resume(ctx))
+		f.running, f.exitCode, f.finishedAt = false, 2, "crashed-after-resume"
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+// A deliberate stop whose exit time could not be read records nothing, so the stopped container
+// is reported at teardown rather than possibly hiding an exit of its own.
+func TestDeliberateStopWithAnUnreadableExitTimeIsReported(t *testing.T) {
+	ctx := context.Background()
+	// Halt reads the state before stopping (read 1) and after (read 2); read 2 fails.
+	c := newFakeExitContainer(&fakeExitContainer{running: true, failReads: map[int]bool{2: true}})
+	require.Equal(t, 1, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+func TestUnreadableStateAtTeardownIsNotReported(t *testing.T) {
+	ctx := context.Background()
+	c := newFakeExitContainer(&fakeExitContainer{running: false, exitCode: 1, finishedAt: "crashed", failReads: map[int]bool{1: true}})
+	require.Equal(t, 0, exitWarnings(t, func() {
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+// When the state before a deliberate stop cannot be read, an exit that had already happened is
+// not recorded as deliberate, so teardown still reports it.
+func TestHaltOfAnExitedContainerWithAnUnreadableStateIsReported(t *testing.T) {
+	ctx := context.Background()
+	// Halt's read before stopping (read 1) fails; the container had already crashed.
+	c := newFakeExitContainer(&fakeExitContainer{running: false, exitCode: 137, finishedAt: "crashed", failReads: map[int]bool{1: true}})
+	require.Equal(t, 1, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
+}
+
+// A second deliberate stop whose state before it cannot be read keeps the first stop's record, so
+// a container still stopped from that first stop is not reported.
+func TestRepeatedHaltWithAnUnreadableStateKeepsTheEarlierStop(t *testing.T) {
+	ctx := context.Background()
+	// The first Halt reads the state before (read 1) and after (read 2) stopping; the second
+	// Halt's read before stopping (read 3) fails.
+	c := newFakeExitContainer(&fakeExitContainer{running: true, failReads: map[int]bool{3: true}})
+	require.Equal(t, 0, exitWarnings(t, func() {
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Halt(ctx))
+		require.NoError(t, c.Stop(ctx))
+	}))
 }

@@ -46,6 +46,51 @@ import { TestPage } from './TestPage';
  * captured and asserted on explicitly.
  */
 
+vi.mock('@/components/ApiTestConsole', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ApiTestConsole')>()),
+  // The route label is surfaced as an attribute because it is what the page
+  // derives from the transport it hands the console: asserting the switch's own
+  // highlight would only prove the button moved, not that the next request
+  // would travel differently. The switch is the page's real one, passed in as
+  // `toolbar`, so clicking it exercises the whole wiring — callback to state to
+  // persistence.
+  ApiTestConsole: ({
+    baseUrl,
+    onRequestChange,
+    routeLabel,
+    toolbar,
+    transport,
+  }: {
+    baseUrl: string;
+    onRequestChange?: unknown;
+    routeLabel: string;
+    toolbar?: React.ReactNode;
+    transport: (request: unknown, signal: AbortSignal) => Promise<unknown>;
+  }) => (
+    // `data-mirroring` shows whether the page is listening to the console's requests.
+    <div
+      data-mirroring={onRequestChange ? 'true' : 'false'}
+      data-route={routeLabel}
+      data-testid="spec-viewer"
+    >
+      {baseUrl}
+      {toolbar}
+      {/* Sends one request through the transport the page handed over, so a test can see where it goes. */}
+      <button
+        onClick={() =>
+          void transport(
+            { baseUrl, headers: [], method: 'GET', path: '/payments', query: [] },
+            new AbortController().signal,
+          ).catch(() => undefined)
+        }
+        type="button"
+      >
+        probe send
+      </button>
+    </div>
+  ),
+}));
+
 const API = aRestApi({ context: '/payments', id: 'payments-api' });
 
 /**
@@ -108,6 +153,28 @@ const pathFor = (api: object) => [
   }),
 ];
 
+/** Every request the page makes on mount. */
+const happyPath = () => [
+  http.get(apiUrl('/rest-apis/payments-api'), () => HttpResponse.json(API)),
+  http.get(apiUrl('/rest-apis/payments-api/gateways'), () =>
+    HttpResponse.json(
+      listEnvelope([{ ...GATEWAY, associatedAt: '2026-01-01T00:00:00Z', isDeployed: true }]),
+    ),
+  ),
+  http.get(apiUrl('/rest-apis/payments-api/deployments'), () =>
+    HttpResponse.json(listEnvelope([aDeployment({ gatewayId: 'default-gateway' })])),
+  ),
+  openApiHandler(),
+  http.post(apiUrl('/rest-apis/payments-api/api-keys'), () =>
+    HttpResponse.json({
+      apiKey: 'live-test-credential',
+      keyId: 'k1',
+      message: 'ok',
+      status: 'success',
+    }),
+  ),
+];
+
 /** Every request the page makes when the API is deployed nowhere. */
 const undeployed = () => [
   http.get(apiUrl('/rest-apis/payments-api'), () => HttpResponse.json(API)),
@@ -156,6 +223,9 @@ let consoleErrors: string[] = [];
 
 beforeEach(() => {
   mintCalls = 0;
+  // The call mode persists across visits, so a choice made in one test would
+  // otherwise be the starting state of the next.
+  window.localStorage.clear();
   // Test keys are remembered for the browser session in a module-scoped map, so
   // without this a key minted by one test would satisfy the next and "mints a
   // key" assertions would pass on a request that never happened.
@@ -188,7 +258,9 @@ describe('TestPage — the cURL builder', () => {
   it('builds a command against the deployed gateway from the first operation', async () => {
     server.use(...pathFor(API));
 
-    renderPage();
+    const { user } = renderPage();
+    await screen.findByTestId('spec-viewer');
+    await user.click(screen.getByRole('button', { name: /cURL view/i }));
 
     // The builder seeds itself from the document's first operation, so the
     // command is addressed before anyone touches a control.
@@ -216,9 +288,10 @@ describe('TestPage — the cURL builder', () => {
     expectNoRenderLoop();
   });
 
-  // A `404` is the API simply never having had a definition uploaded, which is
-  // a prompt to add one — not the failure the message above describes.
-  it('shows the add-a-definition empty state when the API has no definition', async () => {
+  // A `404` is the API simply never having had a definition uploaded — not the
+  // failure the message above describes. A deployed API can still be called, so
+  // the page falls back to the cURL builder alone.
+  it('shows only the cURL builder when the API has no definition', async () => {
     server.use(
       ...pathFor(API).slice(0, 3),
       http.get(apiUrl('/rest-apis/payments-api/openapi'), () =>
@@ -231,10 +304,11 @@ describe('TestPage — the cURL builder', () => {
 
     renderPage();
 
-    expect(
-      await screen.findByText(/You must add an API definition to start testing/i),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/cURL command/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(/cURL command/i)).toBeInTheDocument();
+    await waitFor(() => expect(curlText()).toMatch(/https:\/\/gw\.example\.com/));
+    expect(screen.queryByTestId('spec-viewer')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Console view/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/definition could not be loaded/i)).not.toBeInTheDocument();
     expectNoRenderLoop();
   });
 });
@@ -277,7 +351,9 @@ describe('TestPage — the api-key-auth gate', () => {
   it('renders no key panel for an API that needs no key', async () => {
     server.use(...pathFor(API));
 
-    renderPage();
+    const { user } = renderPage();
+    await screen.findByTestId('spec-viewer');
+    await user.click(screen.getByRole('button', { name: /cURL view/i }));
 
     await screen.findByText(/cURL command/i);
     expect(screen.queryByText(/Test key/i)).not.toBeInTheDocument();
@@ -455,6 +531,8 @@ describe('TestPage', () => {
     server.use(...pathFor(securedApi({ in: 'header', key: 'X-API-Key' })));
 
     const { user } = renderPage();
+    await screen.findByTestId('spec-viewer');
+    await user.click(screen.getByRole('button', { name: /cURL view/i }));
 
     await waitFor(() => expect(curlText()).toMatch(/X-API-Key/));
     expect(curlText()).not.toMatch(/live-test-credential/);
@@ -479,6 +557,141 @@ describe('TestPage', () => {
     // real failure read as a working credential. Nothing masks it now.
     expect(await screen.findByText(/Could not create a test key/i)).toBeInTheDocument();
     expect(screen.queryByDisplayValue(/•/)).toBeNull();
+    expectNoRenderLoop();
+  });
+});
+
+describe('TestPage — proxy or direct', () => {
+  it('relays by default, and says what that buys', async () => {
+    server.use(...happyPath());
+
+    renderPage();
+
+    const viewer = await screen.findByTestId('spec-viewer');
+    // The relay is what makes a cloud-managed gateway testable at all, so a
+    // first visit must not land on the mode that needs a CORS policy.
+    expect(viewer).toHaveAttribute('data-route', 'via proxy');
+    expectNoRenderLoop();
+  });
+
+  it('hands the console the direct mode, and warns what it now needs', async () => {
+    server.use(...happyPath());
+
+    const { user } = renderPage();
+    await screen.findByTestId('spec-viewer');
+
+    await user.click(screen.getByRole('button', { name: /^direct$/i }));
+
+    // The attribute is the whole point: the switch has to reach the transport,
+    // not just repaint.
+    await waitFor(() =>
+      expect(screen.getByTestId('spec-viewer')).toHaveAttribute('data-route', 'direct'),
+    );
+    expectNoRenderLoop();
+  });
+
+  it('sends through the relay in proxy mode and straight to the gateway in direct mode', async () => {
+    server.use(
+      ...happyPath(),
+      http.post(apiUrl('/gateway-relay/invoke'), () => HttpResponse.json({})),
+      http.get('https://gw.example.com/*', () => new HttpResponse('ok')),
+    );
+    // The relay goes through the portal's axios client, which MSW sees; the direct
+    // transport calls `fetch`, which is spied on because that request cannot
+    // complete in jsdom (no real gateway, no CORS). What is asserted is where each was *sent*.
+    const requested: string[] = [];
+    const record = ({ request }: { request: Request }) => {
+      requested.push(request.url);
+    };
+    server.events.on('request:start', record);
+    const realFetch = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      requested.push(input instanceof Request ? input.url : String(input));
+      return realFetch(input, init);
+    });
+
+    try {
+      const { user } = renderPage();
+      await screen.findByTestId('spec-viewer');
+
+      await user.click(screen.getByRole('button', { name: /probe send/i }));
+      await waitFor(() =>
+        expect(requested.some((url) => url.includes('/gateway-relay/invoke'))).toBe(true),
+      );
+      expect(requested.some((url) => url.startsWith('https://gw.example.com'))).toBe(false);
+
+      requested.length = 0;
+      await user.click(screen.getByRole('button', { name: /^direct$/i }));
+      await waitFor(() =>
+        expect(screen.getByTestId('spec-viewer')).toHaveAttribute('data-route', 'direct'),
+      );
+      await user.click(screen.getByRole('button', { name: /probe send/i }));
+      await waitFor(() =>
+        expect(requested.some((url) => url.startsWith('https://gw.example.com'))).toBe(true),
+      );
+      expect(requested.some((url) => url.includes('/gateway-relay/invoke'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      server.events.removeListener('request:start', record);
+    }
+  });
+
+  it('remembers the choice for the next visit', async () => {
+    server.use(...happyPath());
+
+    const first = renderPage();
+    await screen.findByTestId('spec-viewer');
+    await first.user.click(screen.getByRole('button', { name: /^direct$/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId('spec-viewer')).toHaveAttribute('data-route', 'direct'),
+    );
+    first.unmount();
+
+    renderPage();
+
+    // Direct is picked because of where the user's browser sits relative to
+    // the gateway, which does not change between page loads. Re-picking it
+    // every visit would make the escape hatch tiring to use.
+    await waitFor(() =>
+      expect(screen.getByTestId('spec-viewer')).toHaveAttribute('data-route', 'direct'),
+    );
+    expectNoRenderLoop();
+  });
+
+  it('stops the hidden console from overwriting cURL edits, and resumes when it is shown again', async () => {
+    server.use(...happyPath());
+
+    const { user } = renderPage();
+    const viewer = await screen.findByTestId('spec-viewer');
+
+    // The console mirrors its request into the page while it is the active view.
+    expect(viewer).toHaveAttribute('data-mirroring', 'true');
+
+    // The console stays mounted while hidden and rebuilds its request when the
+    // gateway or the test key changes. If it still mirrored, that would replace
+    // the method, path, headers and body the user edited in the cURL builder.
+    await user.click(screen.getByRole('button', { name: /cURL view/i }));
+    expect(viewer).toHaveAttribute('data-mirroring', 'false');
+
+    await user.click(screen.getByRole('button', { name: /Console view/i }));
+    expect(viewer).toHaveAttribute('data-mirroring', 'true');
+    expectNoRenderLoop();
+  });
+
+  it('offers no transport choice in the cURL view', async () => {
+    server.use(...happyPath());
+
+    const { user } = renderPage();
+    await screen.findByTestId('spec-viewer');
+
+    await user.click(screen.getByRole('button', { name: /cURL view/i }));
+
+    // A copied command leaves from the user's own terminal, so neither mode
+    // applies to it — and the switch lives inside the console view, which stays
+    // mounted (to keep its drafts) but is hidden.
+    await waitFor(() => expect(curlText()).toContain('curl --globoff -X'));
+    expect(screen.getByTestId('spec-viewer')).not.toBeVisible();
+    expect(screen.queryByRole('button', { name: /Through proxy/i })).toBeNull();
     expectNoRenderLoop();
   });
 });

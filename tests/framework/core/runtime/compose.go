@@ -28,8 +28,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -37,6 +39,7 @@ import (
 	tccompose "github.com/testcontainers/testcontainers-go/modules/compose"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/wso2/api-platform/tests/framework/core/assets"
 	"github.com/wso2/api-platform/tests/framework/core/components"
 	"github.com/wso2/api-platform/tests/framework/core/logcapture"
 )
@@ -62,6 +65,24 @@ const (
 
 var maxComponentDBFileBytes = defaultMaxComponentDBFileBytes
 
+// composeSubstitutions returns the values substituted into a stack's staged compose files: the
+// network name, which the definition's and the options' env may override, then the instance suffix
+// and the block's testbench partition, which they cannot. The partition is substituted as ${BLOCK},
+// the name config overlays use for the same value, so a service can address a block-partitioned
+// testbench route such as https://testbench:3029/${BLOCK}/….
+func composeSubstitutions(spec *components.ComposeSpec, opts Options, suffix string) map[string]string {
+	substitutions := map[string]string{EnvComposeNetwork: opts.Network.Name()}
+	for k, v := range spec.Env {
+		substitutions[k] = v
+	}
+	for k, v := range opts.Env {
+		substitutions[k] = v
+	}
+	substitutions[EnvInstanceSuffix] = suffix
+	substitutions[components.VarBlock] = opts.Partition
+	return substitutions
+}
+
 func instanceSuffix(ordinal, replicas int) string {
 	if replicas <= 1 {
 		return ""
@@ -82,6 +103,11 @@ type ComposeStack struct {
 	// stopLogProducers stops each service's attached log producer, populated only when
 	// the block is capturing container output.
 	stopLogProducers []func() error
+
+	// stopped maps each service StopService stopped on purpose, such as for coverage collection
+	// before teardown, to the exit time Docker recorded for that stop, so only an exit that
+	// differs from it is reported.
+	stopped sync.Map
 }
 
 // LaunchCompose starts a compose-backed component and presents it as one instance.
@@ -97,16 +123,11 @@ func LaunchCompose(
 	if opts.Network == nil {
 		return nil, fmt.Errorf("runtime: %s needs a block label for its compose stack", def)
 	}
-	suffix := instanceSuffix(opts.Ordinal, opts.Replicas)
-	// Values substituted into the staged compose file.
-	substitutions := map[string]string{EnvComposeNetwork: opts.Network.Name()}
-	for k, v := range spec.Env {
-		substitutions[k] = v
+	suffix := opts.InstanceSuffix
+	if suffix == "" {
+		suffix = instanceSuffix(opts.Ordinal, opts.Replicas)
 	}
-	for k, v := range opts.Env {
-		substitutions[k] = v
-	}
-	substitutions[EnvInstanceSuffix] = suffix
+	substitutions := composeSubstitutions(spec, opts, suffix)
 
 	stageDir, err := stageComposeFiles(def, spec, opts.RepoRoot, substitutions)
 	if err != nil {
@@ -148,6 +169,9 @@ func LaunchCompose(
 		env[k] = v
 	}
 	for k, v := range opts.Env {
+		env[k] = v
+	}
+	for k, v := range spec.ProjectEnv {
 		env[k] = v
 	}
 	// Join the block network so the stack can reach other components.
@@ -365,8 +389,9 @@ func absoluteRealPath(path string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-// containedSource resolves src and asserts it stays inside repoRoot. Both sides are resolved
-// so a symlinked checkout compares in the same namespace as the sources it holds.
+// containedSource resolves src and asserts it stays inside repoRoot or the directory the
+// framework's embedded assets were extracted to. Both sides are resolved so a symlinked
+// checkout compares in the same namespace as the sources it holds.
 func containedSource(repoRoot, src string) (string, error) {
 	if strings.TrimSpace(repoRoot) == "" {
 		return src, nil
@@ -381,7 +406,8 @@ func containedSource(repoRoot, src string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving %q: %w", src, err)
 	}
-	if resolved != root && !strings.HasPrefix(resolved, filepath.Clean(root)+string(filepath.Separator)) {
+	if resolved != root && !strings.HasPrefix(resolved, filepath.Clean(root)+string(filepath.Separator)) &&
+		!assets.Within(resolved) {
 		return "", fmt.Errorf("source %q resolves outside the repository", src)
 	}
 	return resolved, nil
@@ -418,11 +444,7 @@ func stageComposeFiles(
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return fmt.Errorf("runtime: creating %q: %w", filepath.Dir(target), err)
 		}
-		src := source
-		if !filepath.IsAbs(src) && repoRoot != "" {
-			src = filepath.Join(repoRoot, source)
-		}
-		src, err := containedSource(repoRoot, src)
+		src, err := containedSource(repoRoot, assets.Resolve(repoRoot, source))
 		if err != nil {
 			return fmt.Errorf("runtime: staging %s for %s: %w", source, def, err)
 		}
@@ -508,6 +530,11 @@ func interpolateStagedFile(path string, values map[string]string) error {
 		text = replaceDefaulted(text, key, value)
 		text = strings.ReplaceAll(text, "${"+key+"}", value)
 	}
+	// Without the block's partition, Compose would fill ${BLOCK} in from its own environment.
+	if block, ok := values[components.VarBlock]; ok && block == "" && strings.Contains(text, "${"+components.VarBlock+"}") {
+		return fmt.Errorf("runtime: staged compose file %q uses ${%s}, but the stack has no block partition",
+			path, components.VarBlock)
+	}
 
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		return fmt.Errorf("runtime: writing staged compose file %q: %w", path, err)
@@ -575,6 +602,13 @@ func uniqueStackID(block, component string) (string, error) {
 func (c *ComposeStack) Stop(ctx context.Context) error {
 	if c == nil {
 		return nil
+	}
+	if c.stack != nil {
+		for _, svc := range c.services() {
+			if container, err := c.stack.ServiceContainer(ctx, svc); err == nil {
+				warnIfExited(ctx, svc, container, c.stoppedAt(svc))
+			}
+		}
 	}
 	for _, stop := range c.stopLogProducers {
 		_ = stop()
@@ -696,7 +730,7 @@ func (c *ComposeStack) Logs(ctx context.Context) string {
 			fmt.Fprintf(&b, "(could not read logs: %v)\n", err)
 			continue
 		}
-		text, readErr := readAllString(rc)
+		text, readErr := readLimitedString(rc, maxLogBytes)
 		_ = rc.Close()
 		if readErr != nil {
 			fmt.Fprintf(&b, "(log read failed: %v)\n", readErr)
@@ -729,11 +763,26 @@ func (c *ComposeStack) StopService(ctx context.Context, service string) error {
 	if err != nil {
 		return err
 	}
+	// Stopping an already exited service succeeds, so an exit of its own is reported before the
+	// deliberate stop is recorded over it.
+	readBefore := warnIfExited(ctx, service, container, c.stoppedAt(service))
 	timeout := 30 * time.Second
 	if err := container.Stop(ctx, &timeout); err != nil {
 		return fmt.Errorf("runtime: stopping service %q: %w", service, err)
 	}
+	// When the state before the stop could not be read, the service may already have exited on
+	// its own, so the stop is not recorded and the earlier record, if any, stands.
+	if readBefore {
+		c.stopped.Store(service, exitTime(ctx, container))
+	}
 	return nil
+}
+
+// stoppedAt returns the exit time recorded when StopService last stopped service, or "".
+func (c *ComposeStack) stoppedAt(service string) string {
+	v, _ := c.stopped.Load(service)
+	s, _ := v.(string)
+	return s
 }
 
 // StartService starts a stopped service and refreshes its published ports.
@@ -765,11 +814,7 @@ func (c *ComposeStack) RefreshPorts(ctx context.Context) error {
 
 	mapped := make(map[int]int, len(c.def.Endpoints))
 	for _, e := range c.def.Endpoints {
-		service := c.def.Compose.PrimaryService
-		if e.Service != "" {
-			service = e.Service
-		}
-		service += c.suffix
+		service := c.endpointService(e)
 		container, err := c.stack.ServiceContainer(ctx, service)
 		if err != nil {
 			return fmt.Errorf("runtime: locating service %q while refreshing ports: %w", service, err)
@@ -784,6 +829,32 @@ func (c *ComposeStack) RefreshPorts(ctx context.Context) error {
 
 	c.Instance.RefreshPorts(mapped)
 	return nil
+}
+
+// endpointService is the service, with this stack's instance suffix, that serves an endpoint: the
+// endpoint's own service, or the primary one. It is also the service's name on the block network.
+func (c *ComposeStack) endpointService(e components.Endpoint) string {
+	service := c.def.Compose.PrimaryService
+	if e.Service != "" {
+		service = e.Service
+	}
+	return service + c.suffix
+}
+
+// runsService reports whether this stack runs a service named name on the block network.
+func (c *ComposeStack) runsService(name string) bool {
+	if c == nil || c.def == nil || c.def.Compose == nil {
+		return false
+	}
+	if c.PrimaryService() == name || slices.Contains(c.Services(), name) {
+		return true
+	}
+	for _, e := range c.def.Endpoints {
+		if c.endpointService(e) == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *ComposeStack) serviceContainer(ctx context.Context, service string) (testcontainers.Container, error) {

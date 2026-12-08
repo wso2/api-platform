@@ -32,7 +32,18 @@ import {
   http,
   resetHttpClient,
 } from './http';
-import { onSessionExpired, resetSessionExpiryNotice } from './sessionEvents';
+import {
+  notifyUnauthorized,
+  onForbidden,
+  onUnauthorized,
+  resetForbiddenNotice,
+} from './sessionEvents';
+
+// Passes through, so a test can tell when a request has joined the session check.
+vi.mock('./sessionEvents', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./sessionEvents')>();
+  return { ...actual, notifyUnauthorized: vi.fn(actual.notifyUnauthorized) };
+});
 
 /**
  * Transport-level behaviour, exercised through MSW rather than by stubbing
@@ -212,6 +223,18 @@ describe('request bodies', () => {
     await http.post('/secrets', form);
 
     expect(captured?.headers.get('Content-Type')).not.toContain('application/json');
+  });
+
+  it('sends a URLSearchParams body form-encoded, as the OAuth2 token exchange needs', async () => {
+    server.use(recording('post', '/service-accounts/token', ok()));
+
+    await http.post(
+      '/service-accounts/token',
+      new URLSearchParams({ client_id: 'sa_acme_ci', grant_type: 'client_credentials' })
+    );
+
+    expect(captured?.headers.get('Content-Type')).toContain('application/x-www-form-urlencoded');
+    expect(new URLSearchParams(captured!.body).get('client_id')).toBe('sa_acme_ci');
   });
 
   it('sends no body at all when none is given', async () => {
@@ -488,55 +511,232 @@ describe('cancellation and deadlines', () => {
   });
 });
 
-describe('session expiry', () => {
-  // The notification is debounced across a few seconds of real time, so without
-  // clearing that window each test would be suppressed by whichever earlier
-  // test happened to trigger a 401 first.
-  beforeEach(resetSessionExpiryNotice);
+describe('a 401', () => {
+  const unauthorized = () =>
+    HttpResponse.json(
+      { status: 'error', code: 'UNAUTHORIZED', message: 'Session expired.' },
+      { status: 401 }
+    );
 
-  const failWith401 = () =>
+  /** Answers `path` with each status in turn (the last repeats) and records the bodies. */
+  const answerInTurn = (method: 'get' | 'post', path: string, statuses: number[]) => {
+    const bodies: string[] = [];
     server.use(
-      mswHttp.get(`${BASE}/rest-apis`, () =>
+      mswHttp[method](`${BASE}${path}`, async ({ request }) => {
+        bodies.push(await request.clone().text());
+        const status = statuses[Math.min(bodies.length, statuses.length) - 1];
+        return status === 401 ? unauthorized() : HttpResponse.json({ ok: true }, { status });
+      })
+    );
+    return bodies;
+  };
+
+  let unregister: (() => void) | undefined;
+  const registerCheck = (alive: boolean | (() => Promise<boolean>)) => {
+    const check = vi.fn(typeof alive === 'boolean' ? () => Promise.resolve(alive) : alive);
+    unregister = onUnauthorized(check);
+    return check;
+  };
+  afterEach(() => {
+    unregister?.();
+    unregister = undefined;
+  });
+
+  it('is sent once more when the session check finds the session alive', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401, 200]);
+    const check = registerCheck(true);
+
+    await expect(http.get('/rest-apis')).resolves.toEqual({ ok: true });
+
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('fails without a second attempt when the session check finds it gone', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401, 200]);
+    const check = registerCheck(false);
+
+    const error = await rejection(http.get('/rest-apis'));
+
+    expect(error.status).toBe(401);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('is retried at most once: a second 401 is final', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401]);
+    const check = registerCheck(true);
+
+    const error = await rejection(http.get('/rest-apis'));
+
+    expect(error.status).toBe(401);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it('is final at once when the request says the 401 is about its own credentials', async () => {
+    const bodies = answerInTurn('post', '/service-accounts/token', [401, 200]);
+    const check = registerCheck(true);
+
+    const error = await rejection(
+      http.post('/service-accounts/token', undefined, { authFailureIsSession: false })
+    );
+
+    expect(error.status).toBe(401);
+    expect(check).not.toHaveBeenCalled();
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('still checks the session when the BFF says it is gone, even for a request with its own credentials', async () => {
+    server.use(
+      mswHttp.post(`${BASE}/service-accounts/token`, () =>
         HttpResponse.json(
-          { status: 'error', code: 'UNAUTHORIZED', message: 'Session expired.' },
+          { status: 'error', code: 'SESSION_EXPIRED', message: 'session expired' },
           { status: 401 }
         )
       )
     );
+    const check = registerCheck(false);
 
-  it('notifies subscribers when the BFF reports the session is gone', async () => {
-    failWith401();
+    const error = await rejection(
+      http.post('/service-accounts/token', undefined, { authFailureIsSession: false })
+    );
+
+    expect(error.status).toBe(401);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a POST again with the same body', async () => {
+    const bodies = answerInTurn('post', '/rest-apis', [401, 201]);
+    registerCheck(true);
+
+    await http.post('/rest-apis', { name: 'pizza-shack' });
+
+    expect(bodies).toEqual(['{"name":"pizza-shack"}', '{"name":"pizza-shack"}']);
+  });
+
+  it('shares one session check among parallel 401s, so a dashboard asks once', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [...Array(8).fill(401), 200]);
+    let answer: (alive: boolean) => void = () => undefined;
+    const check = registerCheck(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    vi.mocked(notifyUnauthorized).mockClear();
+
+    const requests = Array.from({ length: 8 }, () => http.get('/rest-apis'));
+    // Answer only once every 401 has joined the open check.
+    await vi.waitFor(() => expect(notifyUnauthorized).toHaveBeenCalledTimes(8));
+    answer(true);
+
+    await expect(Promise.all(requests)).resolves.toHaveLength(8);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(bodies).toHaveLength(16);
+  });
+
+  it('is not sent again once the caller has cancelled it', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401, 200]);
+    const controller = new AbortController();
+    registerCheck(async () => {
+      controller.abort();
+      return true;
+    });
+
+    const error = await rejection(http.get('/rest-apis', { signal: controller.signal }));
+
+    expect(error.kind).toBe('aborted');
+    expect(bodies).toHaveLength(1);
+  });
+
+  // TanStack Query cancels a query on unmount: it shouldn't wait out the check.
+  it('fails as cancelled at once, without waiting for the session check', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401, 200]);
+    const controller = new AbortController();
+    let answer: (alive: boolean) => void = () => undefined;
+    const check = registerCheck(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+
+    const request = rejection(http.get('/rest-apis', { signal: controller.signal }));
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    controller.abort();
+
+    expect((await request).kind).toBe('aborted');
+    answer(true);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('fails as it is when nothing checks the session, or the check throws', async () => {
+    const bodies = answerInTurn('get', '/rest-apis', [401]);
+
+    expect((await rejection(http.get('/rest-apis'))).status).toBe(401);
+
+    registerCheck(() => Promise.reject(new Error('session endpoint down')));
+    expect((await rejection(http.get('/rest-apis'))).status).toBe(401);
+    expect(bodies).toHaveLength(2);
+  });
+});
+
+describe('forbidden operations', () => {
+  beforeEach(resetForbiddenNotice);
+
+  const failWith403 = (path: string) =>
+    server.use(
+      mswHttp.get(`${BASE}${path}`, () =>
+        HttpResponse.json(
+          { status: 'error', code: 'FORBIDDEN', message: 'Insufficient scope.' },
+          { status: 403 }
+        )
+      )
+    );
+
+  it('publishes the operation that was refused, so drift can be detected', async () => {
+    failWith403('/projects');
     const notified = vi.fn();
-    const unsubscribe = onSessionExpired(notified);
+    const unsubscribe = onForbidden(notified);
 
-    await http.get('/rest-apis').catch(() => undefined);
+    await http
+      .get('/projects', { operationName: 'ListProjects' })
+      .catch(() => undefined);
 
-    expect(notified).toHaveBeenCalledTimes(1);
+    expect(notified).toHaveBeenCalledWith({ operation: 'ListProjects' });
     unsubscribe();
   });
 
-  it('notifies once for a burst of parallel 401s, so a dashboard triggers one redirect', async () => {
-    // Eight widgets loading against a dead session must not queue eight
-    // redirects to the login page.
-    failWith401();
+  it('collapses a burst of 403s for the same operation into one report', async () => {
+    failWith403('/projects');
     const notified = vi.fn();
-    const unsubscribe = onSessionExpired(notified);
+    const unsubscribe = onForbidden(notified);
 
     await Promise.all(
-      Array.from({ length: 8 }, () => http.get('/rest-apis').catch(() => undefined))
+      Array.from({ length: 5 }, () =>
+        http.get('/projects', { operationName: 'ListProjects' }).catch(() => undefined)
+      )
     );
 
     expect(notified).toHaveBeenCalledTimes(1);
     unsubscribe();
   });
 
-  it('stops notifying a subscriber that has unsubscribed', async () => {
-    failWith401();
+  it('reports two different refused operations separately', async () => {
+    // Unlike a 401, two 403s are two distinct facts: one may be a real denial
+    // and the other a stale scope map. Collapsing them would hide the latter.
+    failWith403('/projects');
+    failWith403('/gateways');
     const notified = vi.fn();
-    onSessionExpired(notified)();
+    const unsubscribe = onForbidden(notified);
 
-    await http.get('/rest-apis').catch(() => undefined);
+    await http.get('/projects', { operationName: 'ListProjects' }).catch(() => undefined);
+    await http.get('/gateways', { operationName: 'ListGateways' }).catch(() => undefined);
 
-    expect(notified).not.toHaveBeenCalled();
+    expect(notified).toHaveBeenCalledTimes(2);
+    expect(notified).toHaveBeenCalledWith({ operation: 'ListGateways' });
+    unsubscribe();
+  });
+
+  it('does not treat a 403 as a dead session', async () => {
+    failWith403('/projects');
+    const check = vi.fn(() => Promise.resolve(true));
+    const unregister = onUnauthorized(check);
+
+    await http.get('/projects', { operationName: 'ListProjects' }).catch(() => undefined);
+
+    expect(check).not.toHaveBeenCalled();
+    unregister();
   });
 });

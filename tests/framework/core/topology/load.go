@@ -79,12 +79,21 @@ type ResolvedBlock struct {
 	// Source is the block name as written, before matrix expansion.
 	Source string
 
-	// DB is the matrix engine for this variant, or empty when no matrix is declared.
+	// File is the blockFiles entry that declares the block, or empty when the suite file
+	// declares it.
+	File string
+
+	// DB is the engine when exactly one component's db varies in this block; empty when none
+	// or several vary (each component's own DB then holds its engine).
 	DB components.DBType
 
 	Parallel   int
 	Components []ResolvedComponent
 	Runners    []Runner
+
+	// RunnersFrom is the source that supplies Runners at selection time, or empty when the
+	// block declares them itself.
+	RunnersFrom string
 }
 
 // ResolvedComponent is one component with its engine and wiring resolved.
@@ -101,6 +110,9 @@ type ResolvedComponent struct {
 
 	// AddPoliciesFrom is the local policy tree used to build a custom gateway image.
 	AddPoliciesFrom string
+
+	// ReleasedPoliciesOnly builds only the policies a released Gateway ships; see Component.
+	ReleasedPoliciesOnly bool
 
 	// DB is the resolved component engine, or empty for a stateless component.
 	DB components.DBType
@@ -169,43 +181,116 @@ func (b *ResolvedBlock) PartitionKey() string {
 	return strings.Trim(out.String(), "-")
 }
 
-// LoadFile reads and resolves a suite file.
+// LoadFile reads and resolves a suite file, adding the blocks of the files it names in
+// blockFiles.
 func LoadFile(path string, registry *components.Registry) (*Resolved, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("topology: reading suite file %q: %w", path, err)
 	}
-	resolved, err := Load(raw, registry)
+	var suite Suite
+	if err := decodeStrict(raw, &suite); err != nil {
+		return nil, fmt.Errorf("topology: in suite file %q: parsing suite: %w", path, err)
+	}
+	// declaredIn records where each block name is declared, so a name used twice is reported
+	// with both files rather than only the suite file.
+	declaredIn := make(map[string]string, len(suite.Blocks))
+	for _, block := range suite.Blocks {
+		declaredIn[block.Name] = filepath.Base(path)
+	}
+	for _, name := range suite.BlockFiles {
+		blocks, err := readBlockFile(filepath.Dir(path), name)
+		if err != nil {
+			return nil, fmt.Errorf("topology: in suite file %q: %w", path, err)
+		}
+		for _, block := range blocks {
+			if first, seen := declaredIn[block.Name]; seen {
+				return nil, fmt.Errorf("topology: in suite file %q: block %q is declared in both %q and %q",
+					path, block.Name, first, name)
+			}
+			declaredIn[block.Name] = name
+		}
+		suite.Blocks = append(suite.Blocks, blocks...)
+	}
+	resolved, err := resolveAndValidate(&suite, registry)
 	if err != nil {
 		return nil, fmt.Errorf("topology: in suite file %q: %w", path, err)
+	}
+	for i := range resolved.Blocks {
+		if file := declaredIn[resolved.Blocks[i].Source]; file != filepath.Base(path) {
+			// Clean and slash-separated, as Git names it: ./blocks/a.yaml is blocks/a.yaml.
+			resolved.Blocks[i].File = filepath.ToSlash(filepath.Clean(file))
+		}
 	}
 	return resolved, nil
 }
 
+// readBlockFile reads the blocks of one blockFiles entry, relative to the suite directory.
+func readBlockFile(dir, name string) ([]Block, error) {
+	// IsLocal refuses an empty path, an absolute one and one that leaves the suite directory.
+	if !filepath.IsLocal(name) {
+		return nil, fmt.Errorf("blockFiles entry %q must be a path inside the suite file's directory", name)
+	}
+	path := filepath.Join(dir, name)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading block file %q: %w", name, err)
+	}
+	var file blockFile
+	if err := decodeStrict(raw, &file); err != nil {
+		return nil, fmt.Errorf("parsing block file %q: %w", name, err)
+	}
+	if len(file.Blocks) == 0 {
+		return nil, fmt.Errorf("block file %q declares no blocks", name)
+	}
+	for i, block := range file.Blocks {
+		if strings.TrimSpace(block.Name) == "" {
+			return nil, fmt.Errorf("block file %q: block %d has no name", name, i+1)
+		}
+	}
+	return file.Blocks, nil
+}
+
 // Load parses and resolves a suite from YAML.
 //
-// Parsing is strict and rejects unknown fields and multiple YAML documents.
+// Parsing is strict and rejects unknown fields and multiple YAML documents. A suite that
+// names blockFiles must be read with LoadFile, which knows where they are.
 func Load(raw []byte, registry *components.Registry) (*Resolved, error) {
 	if registry == nil {
 		return nil, fmt.Errorf("topology: a component registry is required")
 	}
+	var suite Suite
+	if err := decodeStrict(raw, &suite); err != nil {
+		return nil, fmt.Errorf("topology: parsing suite: %w", err)
+	}
+	if len(suite.BlockFiles) > 0 {
+		return nil, fmt.Errorf("topology: blockFiles are relative to the suite file; load it with LoadFile")
+	}
+	return resolveAndValidate(&suite, registry)
+}
 
+// decodeStrict decodes one YAML document, rejecting unknown fields and further documents.
+func decodeStrict(raw []byte, out any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
-
-	var suite Suite
-	if err := dec.Decode(&suite); err != nil {
-		return nil, fmt.Errorf("topology: parsing suite: %w", err)
+	if err := dec.Decode(out); err != nil {
+		return err
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return nil, fmt.Errorf("topology: parsing suite: multiple YAML documents are not allowed")
+			return fmt.Errorf("multiple YAML documents are not allowed")
 		}
-		return nil, fmt.Errorf("topology: parsing suite: %w", err)
+		return err
 	}
+	return nil
+}
 
-	resolved, err := resolve(&suite, registry)
+func resolveAndValidate(suite *Suite, registry *components.Registry) (*Resolved, error) {
+	if registry == nil {
+		return nil, fmt.Errorf("topology: a component registry is required")
+	}
+	resolved, err := resolve(suite, registry)
 	if err != nil {
 		return nil, err
 	}
@@ -281,12 +366,8 @@ func resolve(suite *Suite, registry *components.Registry) (*Resolved, error) {
 	return out, nil
 }
 
-// variant describes one matrix expansion.
-type variant struct {
-	// name is the matrix suffix appended to the block name.
-	name string
-
-	// component is the component whose engine varies.
+// sweep is one component's resolved engine for one matrix combination.
+type sweep struct {
 	component string
 
 	// db is the selected database engine.
@@ -294,26 +375,44 @@ type variant struct {
 
 	// image is the selected database variant.
 	image DBVariant
+
+	// name is this sweep's suffix piece, e.g. "postgres" or "sqlserver-2022-latest".
+	name string
 }
 
-// expandMatrix returns the concrete variants for a block.
+// variant is one concrete combination of every varying component's engine.
+type variant struct {
+	// name is the matrix suffix appended to the block name.
+	name string
+
+	// sweeps holds one entry per component whose engine varies in this combination.
+	sweeps []sweep
+}
+
+func (v variant) sweepFor(component string) (sweep, bool) {
+	for _, s := range v.sweeps {
+		if s.component == component {
+			return s, true
+		}
+	}
+	return sweep{}, false
+}
+
+// matrixAxis is one component's resolved list of database variant keys to sweep.
+type matrixAxis struct {
+	component string
+	variants  []string
+}
+
+// expandMatrix returns a block's variants: the cartesian product of its components' db.matrix.
 func expandMatrix(block *Block) ([]variant, error) {
-	var (
-		matrixComponent string
-		variants        []string
-	)
+	var axes []matrixAxis
 	for i := range block.Components {
 		c := &block.Components[i]
 		if !c.DB.IsMatrix() {
 			continue
 		}
-		if matrixComponent != "" {
-			return nil, fmt.Errorf(
-				"block %q: components %q and %q both declare db.matrix; at most one component "+
-					"per block may be a matrix", block.Name, matrixComponent, c.Name)
-		}
-		matrixComponent = c.Name
-		variants = c.DB.Variants
+		variants := c.DB.Variants
 		if len(variants) == 0 {
 			for _, engine := range c.DB.Matrix {
 				key, _, ok := defaultVariant(engine)
@@ -323,30 +422,65 @@ func expandMatrix(block *Block) ([]variant, error) {
 				variants = append(variants, key)
 			}
 		}
+		seen := make(map[string]bool, len(variants))
+		for _, key := range variants {
+			if seen[key] {
+				return nil, fmt.Errorf("block %q: db.matrix contains duplicate engine %q or variant", block.Name, dbEngineName(key))
+			}
+			seen[key] = true
+			if _, ok := SupportedDBVariants[key]; !ok {
+				return nil, fmt.Errorf("block %q: unsupported database variant %q", block.Name, key)
+			}
+		}
+		axes = append(axes, matrixAxis{component: c.Name, variants: variants})
 	}
 
-	if matrixComponent == "" {
+	if len(axes) == 0 {
 		return []variant{{}}, nil
 	}
 
-	out := make([]variant, 0, len(variants))
-	seen := make(map[string]bool, len(variants))
-	for _, key := range variants {
-		if seen[key] {
-			return nil, fmt.Errorf("block %q: db.matrix contains duplicate engine %q or variant", block.Name, dbEngineName(key))
+	combos := [][]string{{}}
+	for _, axis := range axes {
+		next := make([][]string, 0, len(combos)*len(axis.variants))
+		for _, combo := range combos {
+			for _, key := range axis.variants {
+				next = append(next, append(append([]string(nil), combo...), key))
+			}
 		}
-		seen[key] = true
-		db, ok := SupportedDBVariants[key]
-		if !ok {
-			return nil, fmt.Errorf("block %q: unsupported database variant %q", block.Name, key)
+		combos = next
+	}
+
+	multiAxis := len(axes) > 1
+	out := make([]variant, 0, len(combos))
+	for _, combo := range combos {
+		sweeps := make([]sweep, len(axes))
+		parts := make([]string, len(axes))
+		for i, axis := range axes {
+			key := combo[i]
+			db := SupportedDBVariants[key]
+			suffix := variantSuffix(key, db)
+			sweeps[i] = sweep{component: axis.component, db: db.Engine, image: db, name: suffix}
+			parts[i] = suffix
+			if multiAxis {
+				parts[i] = multiAxisLabel(axis.component) + "-" + suffix
+			}
 		}
-		suffix := strings.ReplaceAll(key, ":", "-")
-		if defaultKey, ok := DefaultDBVariants[db.Engine]; ok && key == defaultKey {
-			suffix = string(db.Engine)
-		}
-		out = append(out, variant{name: suffix, component: matrixComponent, db: db.Engine, image: db})
+		out = append(out, variant{name: strings.Join(parts, "_"), sweeps: sweeps})
 	}
 	return out, nil
+}
+
+// multiAxisLabel shortens a component name for a multi-axis variant suffix
+func multiAxisLabel(component string) string {
+	return strings.TrimPrefix(component, "platform-")
+}
+
+// variantSuffix suffixes an engine: its bare name for the default variant, else the variant key.
+func variantSuffix(key string, db DBVariant) string {
+	if defaultKey, ok := DefaultDBVariants[db.Engine]; ok && key == defaultKey {
+		return string(db.Engine)
+	}
+	return strings.ReplaceAll(key, ":", "-")
 }
 
 func dbEngineName(key string) string {
@@ -358,8 +492,8 @@ func dbEngineName(key string) string {
 
 // componentEngine selects the component-specific or default engine.
 func componentEngine(c *Component, v variant, defaults map[string]ComponentDefaults) components.DBType {
-	if v.component != "" && c.Name == v.component {
-		return v.db
+	if s, ok := v.sweepFor(c.Name); ok {
+		return s.db
 	}
 	if c.DB.One != "" {
 		return c.DB.One
@@ -371,12 +505,12 @@ func componentEngine(c *Component, v variant, defaults map[string]ComponentDefau
 }
 
 func componentVariant(c *Component, v variant, defaults map[string]ComponentDefaults) (string, DBVariant, bool) {
-	if v.component != "" && c.Name == v.component {
-		if v.image.Engine == "" {
-			key, image, ok := defaultVariant(v.db)
+	if s, ok := v.sweepFor(c.Name); ok {
+		if s.image.Engine == "" {
+			key, image, ok := defaultVariant(s.db)
 			return key, image, ok
 		}
-		return v.name, v.image, true
+		return s.name, s.image, true
 	}
 	if c.DB.Variant != "" {
 		variant, ok := SupportedDBVariants[c.DB.Variant]
@@ -490,12 +624,19 @@ func resolveBlock(
 		name = block.Name + "/" + v.name
 	}
 
+	var singleAxisDB components.DBType
+	if len(v.sweeps) == 1 {
+		singleAxisDB = v.sweeps[0].db
+	}
+
 	rb := &ResolvedBlock{
 		Name:     name,
 		Source:   block.Name,
-		DB:       v.db,
+		DB:       singleAxisDB,
 		Parallel: block.EffectiveParallel(),
 		Runners:  block.Runners,
+
+		RunnersFrom: block.RunnersFrom,
 	}
 
 	var errs errorList
@@ -521,6 +662,8 @@ func resolveBlock(
 			} else if filepath.IsAbs(source) {
 				errs.addf("block %q: addPoliciesFrom must be a relative path, got %q", name, source)
 			}
+		} else if c.ReleasedPoliciesOnly {
+			errs.addf("block %q: component %q sets releasedPoliciesOnly without addPoliciesFrom", name, c.Name)
 		}
 
 		version := c.Version
@@ -540,15 +683,20 @@ func resolveBlock(
 			def = versionedDef
 		}
 
-		dbType, err := def.ResolveDBType(engineFor(c, v, defaults, block, registry), "")
-		if err != nil {
-			errs.addf("block %q: %v", name, err)
-			continue
-		}
-
 		wiring, err := resolveWiring(block, name, c.Name, def)
 		if err != nil {
 			errs.add(err)
+			continue
+		}
+		def, err = applyWiring(name, c.Name, def, wiring)
+		if err != nil {
+			errs.add(err)
+			continue
+		}
+
+		dbType, err := def.ResolveDBType(engineFor(c, v, defaults, block, registry), "")
+		if err != nil {
+			errs.addf("block %q: %v", name, err)
 			continue
 		}
 		if len(c.StagedFiles) > 0 {
@@ -570,10 +718,18 @@ func resolveBlock(
 				name, c.Name, replicas)
 			continue
 		}
+		// Wiring that names replicas is checked against the replicas this block runs.
+		if bounded, ok := wiring.(interface{ ValidateReplicas(int) error }); ok {
+			if err := bounded.ValidateReplicas(replicas); err != nil {
+				errs.addf("block %q: component %q wiring: %v", name, c.Name, err)
+				continue
+			}
+		}
 
 		_, dbVariant, _ := componentVariant(c, v, defaults)
 		rb.Components = append(rb.Components, ResolvedComponent{
-			Def: def, Version: version, BuildFromSource: version == "", AddPoliciesFrom: strings.TrimSpace(c.AddPoliciesFrom), DB: dbType,
+			Def: def, Version: version, BuildFromSource: version == "", AddPoliciesFrom: strings.TrimSpace(c.AddPoliciesFrom),
+			ReleasedPoliciesOnly: c.ReleasedPoliciesOnly, DB: dbType,
 			DBCompatibility: maps.Clone(defaults[c.Name].DBCompatibility),
 			Image:           dbVariant.Image, Overlay: c.Overlay, StagedFiles: maps.Clone(c.StagedFiles),
 			Replicas: replicas, Wiring: wiring,
@@ -609,6 +765,30 @@ func resolveWiring(
 		return nil, fmt.Errorf("block %q: wiring for %q: %w", blockName, component, err)
 	}
 	return value, nil
+}
+
+// applyWiring returns the validated definition a component's wiring selects. A component
+// without wiring, or without an ApplyWiring hook, keeps its definition.
+func applyWiring(
+	blockName, component string, def *components.Definition, wiring any,
+) (*components.Definition, error) {
+	if wiring == nil || def.ApplyWiring == nil {
+		return def, nil
+	}
+	wired, err := def.ApplyWiring(def, wiring)
+	if err != nil {
+		return nil, fmt.Errorf("block %q: wiring for %q: %w", blockName, component, err)
+	}
+	if wired == nil {
+		return nil, fmt.Errorf("block %q: wiring for %q selected no definition", blockName, component)
+	}
+	if wired.Name != def.Name {
+		return nil, fmt.Errorf("block %q: wiring for %q renamed the component to %q", blockName, component, wired.Name)
+	}
+	if err := wired.Validate(); err != nil {
+		return nil, fmt.Errorf("block %q: wiring for %q: %w", blockName, component, err)
+	}
+	return wired, nil
 }
 
 // Block returns a resolved block by name.

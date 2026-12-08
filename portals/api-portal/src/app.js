@@ -23,13 +23,17 @@ const session = require('express-session');
 const path = require('path');
 const logger = require('./config/logger');
 const { auditMiddleware } = require('./middlewares/auditLogger');
+const { SENSITIVE_FIELDS, redactUrl } = require('./utils/logRedaction');
 const authRoute = require('./routes/pages/authRoute');
 const orgContent = require('./routes/pages/orgContentRoute');
 const apiContent = require('./routes/pages/apiContentRoute');
 const applicationContent = require('./routes/pages/applicationsContentRoute');
 const customContent = require('./routes/pages/customPageRoute');
 const subscriptionsContent = require('./routes/pages/subscriptionsContentRoute');
+const usageContent = require('./routes/pages/usageContentRoute');
+const billingContent = require('./routes/pages/billingContentRoute');
 const apiKeysOverviewContent = require('./routes/pages/apiKeysOverviewRoute');
+const oauth2KeysContent = require('./routes/pages/oauth2KeysRoute');
 const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
 const { config } = require('./config/configLoader');
 const Handlebars = require('handlebars');
@@ -44,10 +48,18 @@ const sessionStore = require('./db/sessionStoreConfig');
 const sessionCookies = require('./utils/sessionCookies');
 const { registerHelpers } = require('./helpers/handlebarsHelpers');
 const { configurePassport } = require('./middlewares/passportConfig');
+const { HealthChecker } = require('./health/checker');
+const { createDatabaseCheck } = require('./health/databaseCheck');
+const { parseAllowedClients } = require('./health/allowedClients');
+const { registerHealthRoutes } = require('./health/routes');
 
 const app = express();
 // Do not advertise Express in response headers.
 app.disable('x-powered-by');
+// TLS is often terminated in front of the portal (kgateway in the cloud, where
+// server.https.enabled is false). Trusting that one hop lets req.secure and req.protocol
+// follow its X-Forwarded-Proto, which the session and XSRF cookies' Secure flag rely on.
+app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
@@ -72,7 +84,7 @@ registerHelpers();
 // to the prefix keeps the root a clean 404 (and keeps healthcheck probes off the session
 // store entirely).
 //
-// The routes that DO answer at the root — /health, /, /robots.txt, /llms.txt — are
+// The routes that DO answer at the root — /health, /ready, /, /robots.txt, /llms.txt — are
 // registered below and need no session, so they are unaffected either way.
 const sessionMiddleware = session({
     store: sessionStore,
@@ -82,26 +94,35 @@ const sessionMiddleware = session({
     name: sessionCookies.SESSION_COOKIE_NAME,
     resave: false,
     saveUninitialized: true,
-    cookie: {
-        secure: config.server.https.enabled && !config.designMode?.enabled,
-        maxAge: 60 * 60 * 1000,
-        // Must match the paths the browser actually requests — a mismatched cookie path
-        // is a silent login loop. See the note above on why the mount matches it.
-        path: constants.ROUTE.BASE_PATH,
-    },
+    // Path must match the paths the browser actually requests — see the note above on
+    // why the mount matches it.
+    cookie: sessionCookies.sessionCookieOptions({ designMode: config.designMode?.enabled }),
 });
 
-// Registered at BOTH the true root and under the prefix, because the two ways this gets
-// probed see different paths: a container HEALTHCHECK or a Kubernetes probe dials the pod
-// directly, with no ingress to add the prefix, while anything routed through the ingress
-// that fronts a shared host only ever sees `${BASE_PATH}/*`. Registered up here so health
-// never touches the session store — a probe every few seconds otherwise churns a row per
-// check.
-const healthHandler = (req, res) => {
-    res.status(200).json({ status: 'ok' });
-};
-app.get('/health', healthHandler);
-app.get(`${constants.ROUTE.BASE_PATH}/health`, healthHandler);
+// /health and /ready, registered at BOTH the true root and under the prefix, because the
+// two ways they get probed see different paths: a container HEALTHCHECK or a Kubernetes
+// probe dials the pod directly, with no ingress to add the prefix, while anything routed
+// through the ingress that fronts a shared host only ever sees `${BASE_PATH}/*`.
+// Registered up here, ahead of session, passport, audit and CSRF handling, so a probe
+// never touches the session store (a probe every few seconds otherwise churns a row per
+// check) and never writes an audit entry. Design mode has no database, so it registers
+// no database check and always answers healthy.
+const healthChecker = new HealthChecker({ cacheTtlMs: config.health.cacheTtlMs });
+if (!config.designMode?.enabled) {
+    const db = require('./db/driver');
+    const dbHealth = config.health.database;
+    healthChecker.register('database', createDatabaseCheck({
+        window: db.outcomeWindow,
+        ping: db.healthPing,
+        poolStats: db.poolStats,
+        settings: dbHealth,
+    }), { timeoutMs: dbHealth.checkTimeoutMs });
+}
+registerHealthRoutes(app, {
+    checker: healthChecker,
+    allowedClients: parseAllowedClients('api_portal.health', config.health.allowedClients),
+    basePath: constants.ROUTE.BASE_PATH,
+});
 
 // Convenience redirect for anyone hitting the container's true root directly (a
 // path-routing proxy only ever forwards ${BASE_PATH}/*, so this never fires behind one):
@@ -148,17 +169,21 @@ const tryoutProxy = require('./routes/pages/tryoutProxyRoute');
 const skipForTryoutProxy = (parser) => (req, res, next) =>
     (tryoutProxy.BODY_PARSER_SKIP_PATTERN.test(req.path) ? next() : parser(req, res, next));
 
+// Stripe webhook events: raw body, no session, verified by Stripe's signature. Registered
+// ahead of the parsers below so they never consume the body it verifies.
+require('./routes/billingWebhookRoute').mount(app);
+
 app.use(skipForTryoutProxy(express.json({ limit: bodyLimit })));
 app.use(skipForTryoutProxy(express.urlencoded({ extended: true, limit: bodyLimit })));
 
 // Add audit logging middleware. Runs at the app level (before the BASE_PATH parent
 // router strips the prefix), so the static-asset exclude paths carry BASE_PATH to match
-// the real request paths; /health and /metrics stay at the true root.
+// the real request paths; /health, /ready and /metrics stay at the true root.
 const BP = constants.ROUTE.BASE_PATH;
 app.use(auditMiddleware({
-    excludePaths: ['/health', '/metrics', '/favicon.ico', `${BP}/health`,
+    excludePaths: ['/health', '/ready', '/metrics', '/favicon.ico', `${BP}/health`, `${BP}/ready`,
         `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
-    sensitiveFields: ['password', 'token', 'secret', 'key', 'authorization', 'idToken', 'accessToken', 'refreshToken']
+    sensitiveFields: SENSITIVE_FIELDS,
 }));
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
@@ -175,13 +200,8 @@ app.use(constants.ROUTE.BASE_PATH, passport.session());
 const { getSessionCsrfToken } = require('./middlewares/csrfProtection');
 app.use(constants.ROUTE.BASE_PATH, (req, res, next) => {
     if (req.session) {
-        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req), {
-            sameSite: 'lax',
-            secure: config.server.https.enabled && !config.designMode?.enabled,
-            // Same scope as the session cookie above — the double-submit token is only
-            // ever echoed back from pages served under BASE_PATH.
-            path: constants.ROUTE.BASE_PATH,
-        });
+        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req),
+            sessionCookies.csrfCookieOptions(req, { designMode: config.designMode?.enabled }));
     }
     next();
 });
@@ -231,6 +251,10 @@ portal.use((req, res, next) => {
 const apiPortalRouter = require('./routes/api/apiPortalRouter');
 portal.use(constants.ROUTE.DEFAULT, apiPortalRouter);
 
+// The page renderers are not given the request. This keeps it available to them while a page
+// request runs, so they offer only the account actions the signed-in user may take (utils/pageAccess).
+portal.use(require('./utils/requestContext').middleware);
+
 // MCP Server Registry (OpenAPI v0.1)
 portal.use('/registry/:orgHandle', mcpRegistryRoute);
 portal.use('/:orgHandle/registry', mcpRegistryRoute);
@@ -261,7 +285,11 @@ if (config.designMode?.enabled) {
     portal.use(constants.ROUTE.DEFAULT, settingsRoute);
     portal.use(constants.ROUTE.DEFAULT, apiWorkflowsRoute);
     portal.use(constants.ROUTE.DEFAULT, subscriptionsContent);
+    portal.use(constants.ROUTE.DEFAULT, usageContent);
+    portal.use(constants.ROUTE.DEFAULT, billingContent);
     portal.use(constants.ROUTE.DEFAULT, apiKeysOverviewContent);
+    portal.use(constants.ROUTE.DEFAULT, oauth2KeysContent);
+    // customContent is the catch-all page router and must stay last.
     portal.use(constants.ROUTE.DEFAULT, customContent);
 }
 
@@ -296,7 +324,7 @@ app.use(async (err, req, res, next) => {
         logger.error('Application error', {
             error: err.message,
             stack: err.stack,
-            url: req.url,
+            url: redactUrl(req.url),
             method: req.method,
             operation: 'expressErrorHandler'
         });
@@ -317,7 +345,7 @@ app.use(async (err, req, res, next) => {
         if (!Handlebars.partials[name]) Handlebars.registerPartial(name, '');
     });
 
-    const errorType = status === 404 ? '404' : status === 403 ? '403' : '500';
+    const errorType = err.errorType || (status === 404 ? '404' : status === 403 ? '403' : '500');
     // Always this instance's own organization — never the first path segment of the
     // failed request. A 404 from orgGuard means that segment named some *other*
     // organization, and echoing it back would point the error page's "home" link
@@ -326,11 +354,20 @@ app.use(async (err, req, res, next) => {
     // view that exists after that one has been renamed or deleted. Never throws — see
     // orgContext.getFallbackViewHandle — which matters on this path above all others.
     const baseUrl = constants.ROUTE.BASE_PATH + '/' + orgContext.getHandle() + constants.ROUTE.VIEWS_PATH + await orgContext.getFallbackViewHandle();
-    const templateContent = {
-        baseUrl,
-        errorType,
-        profile: typeof req.isAuthenticated === 'function' && req.isAuthenticated() ? req.user : null,
-    };
+    let profile = typeof req.isAuthenticated === 'function' && req.isAuthenticated() ? req.user : null;
+    // The page's links point at the configured organization; in multi-organization mode a
+    // user of another one is no administrator there (see orgGuard). Compared with the
+    // stored idp_ref_id — what sign-ins are matched against, which auth.idp_org_id need
+    // not equal (an unset setting leaves the stored value alone). Must not throw on this
+    // path, so a failed lookup counts as foreign: a missing admin link is the safe
+    // default.
+    if (profile && orgContext.isMultiOrganizationEnabled()) {
+        const idpRefId = await orgContext.getConfiguredOrgIdpRefId().catch(() => null);
+        if (orgContext.isForeignOrgSession(profile, { idp_ref_id: idpRefId })) {
+            profile = { ...profile, isAdmin: false };
+        }
+    }
+    const templateContent = { baseUrl, errorType, profile, signUpEnabled: Boolean(config.auth?.idp?.signUpUrl) };
 
     const html = util.renderTemplate('../pages/error-page/page.hbs', './src/defaultContent/layout/main.hbs', templateContent, true);
     res.status(status).send(html);

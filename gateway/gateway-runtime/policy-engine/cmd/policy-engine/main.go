@@ -39,9 +39,11 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/admin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/health"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/pkg/cel"
@@ -51,6 +53,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/tracing"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/utils"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/xdsclient"
+	"github.com/wso2/api-platform/sdk/core/signing"
 	sdkutils "github.com/wso2/api-platform/sdk/core/utils"
 )
 
@@ -193,8 +196,32 @@ func main() {
 		slog.ErrorContext(ctx, "Failed to build shared outbound HTTP client for policies", "error", err)
 		os.Exit(1)
 	}
+	if sharedHTTPClientCfg.TLS.InsecureSkipVerify {
+		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_verify is enabled: certificate verification is disabled for every outbound call made by every policy")
+	}
+	if sharedHTTPClientCfg.TLS.InsecureSkipHostnameVerify {
+		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_hostname_verify is enabled: server certificate names are not checked for any outbound call made by any policy")
+	}
 	sdkutils.SetSharedHTTPClient(sharedHTTPClient)
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
+
+	// Install the gateway signing keys every signing policy uses through
+	// sdk/core/signing, and that the gateway JWKS endpoint publishes. Installed
+	// before the registry builds any policy instance, and never replaced. With
+	// no [signing] keys an empty keyring is installed: the JWKS is empty and
+	// signing.Available() is false, so policies keep their own fallback.
+	signingKeyring, err := config.BuildSigningKeyring(cfg.Signing)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to load gateway signing keys", "error", err)
+		os.Exit(1)
+	}
+	signing.Install(signingKeyring)
+	if active, ok := signing.ActiveKey(); ok {
+		slog.InfoContext(ctx, "Gateway signing keys loaded",
+			"active_kid", active.Kid, "algorithm", string(active.Algorithm), "published_keys", len(cfg.Signing.Keys))
+	} else {
+		slog.InfoContext(ctx, "No gateway signing keys configured; the JWKS is empty and gateway signing is unavailable")
+	}
 
 	// Initialize CEL evaluator
 	celEvaluator, err := cel.NewCELEvaluator()
@@ -250,8 +277,34 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The ext_proc↔ALS correlation store (see internal/analytics/correlation) is
+	// only used while the collector is active, and only when the ext_proc and ALS
+	// streams of a request are guaranteed to reach this process (see
+	// config.CorrelationStoreConfig.Mode). Without a store, every captured field
+	// travels through Envoy metadata.
+	var corrStore *correlation.Store
+	if cfg.CorrelationStoreEnabled() {
+		corrStore = correlation.NewStoreFromConfig(cfg.Collector)
+	} else if cfg.IsCollectorEnabled() {
+		slog.InfoContext(ctx, "Correlation store disabled; captured headers and bodies travel through Envoy metadata",
+			"mode", cfg.Collector.CorrelationStore.Mode,
+			"policy_engine_server_mode", cfg.PolicyEngine.Server.Mode,
+			"collector_server_mode", cfg.Collector.Server.Mode)
+	}
+
 	// Create and start ext_proc gRPC server
-	extprocServer := kernel.NewExternalProcessorServer(k, chainExecutor, cfg.TracingConfig, cfg.PolicyEngine.TracingServiceName, cfg.PolicyEngine.RequestBody.MaxDecompressedBytes, cfg.PolicyEngine.ResponseBody.MaxDecompressedBytes)
+	// The gateway's health routes reach the policy engine like API traffic and are
+	// answered by these checkers.
+	var pythonExecutorCheck health.CheckFunc
+	if pythonbridge.IsAvailable(cfg.PolicyEngine.PythonExecutor) {
+		pythonExecutorCheck = pythonbridge.NewHealthCheck(pythonbridge.GetStreamManager())
+	}
+	livenessChecker, readinessChecker := buildHealthCheckers(cfg, logger, healthProvider, xdsClient, pythonExecutorCheck)
+
+	extprocServer := kernel.NewExternalProcessorServer(k, chainExecutor, cfg.TracingConfig, cfg.PolicyEngine.TracingServiceName, cfg.PolicyEngine.RequestBody.MaxDecompressedBytes, cfg.PolicyEngine.ResponseBody.MaxDecompressedBytes, corrStore,
+		kernel.WithHandleUpstreamFaults(cfg.PolicyEngine.FaultPolicies.HandleUpstreamFaults),
+		kernel.WithLLMOpenAIErrors(cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat),
+		kernel.WithHealthRoutes(livenessChecker, readinessChecker))
 
 	// Create listener based on mode (same pattern as gateway-controller)
 	var lis net.Listener
@@ -335,7 +388,7 @@ func main() {
 	if cfg.IsCollectorEnabled() {
 		// Start the access log service server
 		slog.Info("Starting the ALS gRPC server...")
-		alsServer, alsAnalytics = utils.StartAccessLogServiceServer(cfg)
+		alsServer, alsAnalytics = utils.StartAccessLogServiceServer(cfg, corrStore)
 	}
 
 	// Setup graceful shutdown
@@ -494,6 +547,8 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 		RequestTimeout:        cfg.PolicyEngine.XDS.RequestTimeout,
 		InitialReconnectDelay: cfg.PolicyEngine.XDS.InitialReconnectDelay,
 		MaxReconnectDelay:     cfg.PolicyEngine.XDS.MaxReconnectDelay,
+		KeepaliveTime:         cfg.PolicyEngine.XDS.KeepaliveTime,
+		KeepaliveTimeout:      cfg.PolicyEngine.XDS.KeepaliveTimeout,
 		TLSEnabled:            cfg.PolicyEngine.XDS.TLS.Enabled,
 		TLSCertPath:           cfg.PolicyEngine.XDS.TLS.CertPath,
 		TLSKeyPath:            cfg.PolicyEngine.XDS.TLS.KeyPath,

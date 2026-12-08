@@ -19,6 +19,9 @@
 package platformgateway
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wso2/api-platform/tests/framework/core/catalog/shared"
@@ -37,11 +40,20 @@ const (
 	svcRuntime    = "gateway-runtime"
 )
 
+// The fixture federated service account tokens of the gateway runtime's Azure Workload Identity.
+const (
+	azureIdentityTokenFile      = "tests/framework/core/catalog/platformgateway/resources/azure/identity-token"
+	azureIdentityTokenEmptyFile = "tests/framework/core/catalog/platformgateway/resources/azure/identity-token-empty"
+)
+
 // PlatformGateway returns the Platform Gateway component definition.
 func PlatformGateway() *components.Definition {
 	env := map[string]string{
 		EnvImagePGController: shared.Image(shared.EnvImageGatewayController, shared.GatewayControllerRunImage()).Ref,
 		EnvImagePGRuntime:    shared.Image(shared.EnvImageGatewayRuntime, shared.GatewayRuntimeRunImage()).Ref,
+		// The controller reads both: the router value shapes the runtime's health routes.
+		envControllerHealthAllowedClients: shared.HealthAllowedClients,
+		envRouterHealthAllowedClients:     shared.HealthAllowedClients,
 	}
 	for key, value := range runtimeCoverageEnvironment() {
 		env[key] = value
@@ -56,12 +68,17 @@ func PlatformGateway() *components.Definition {
 			Services:       []string{svcController, svcRuntime},
 
 			StagedFiles: map[string]string{
-				"aesgcm-keys/default-aesgcm256-v1.bin": "gateway/it/it-aesgcm-keys/default-aesgcm256-v1.bin",
-				"listener-certs":                       "gateway/gateway-controller/listener-certs",
-				"certificates":                         "gateway/gateway-controller/certificates",
-				"llm-pricing/model_prices.json":        "gateway/configs/llm-pricing/model_prices.json",
+				"llm-pricing/model_prices.json": "gateway/configs/llm-pricing/model_prices.json",
+				// A block overrides this with resources/aws/workload-credentials to give the
+				// runtime AWS workload credentials.
+				"aws-credentials": "tests/framework/core/catalog/platformgateway/resources/aws/credentials",
+				// The federated service account token the azure-authentication policy reads through
+				// AZURE_FEDERATED_TOKEN_FILE. A block overrides this with
+				// resources/azure/identity-token-empty to give the runtime an empty token.
+				"azure-identity-token": azureIdentityTokenFile,
 			},
-			Env: env,
+			GeneratedFiles: gatewayGeneratedFiles(),
+			Env:            env,
 
 			CoverageServices: []components.CoverageService{
 				{Name: svcRuntime, Types: []string{"go"}},
@@ -110,7 +127,8 @@ func PlatformGateway() *components.Definition {
 			Versioned:     gatewayConfigProfiles(),
 		},
 
-		Wiring: components.TypedWiring[PlatformGatewayWiring](),
+		Wiring:      components.TypedWiring[PlatformGatewayWiring](),
+		ApplyWiring: applyPlatformGatewayWiring,
 
 		Limits: components.ResourceLimits{CPUs: 2, MemoryMB: 3000},
 	}
@@ -143,4 +161,64 @@ type PlatformGatewayWiring struct {
 	ControlPlaneToken string `yaml:"controlPlaneToken"`
 	// LogLevel sets the gateway log level.
 	LogLevel string `yaml:"logLevel"`
+	// Controllers is 1 by default. 2 adds a controller that shares the first one's
+	// PostgreSQL database and alone feeds the runtime over xDS, so every change reaches the
+	// runtime through the event path between the controllers.
+	Controllers int `yaml:"controllers"`
+	// SigningKeys gives the runtime the fixed integration-test signing keys at
+	// /secrets/gateway-runtime/signing. The block's overlay configures them under [signing].
+	SigningKeys bool `yaml:"signingKeys"`
+	// CustomPolicies makes the controller load the integration-test policy definitions under
+	// resources/custom-policies, and report all but it-builtin as custom policies. It needs the
+	// one-controller gateway.
+	CustomPolicies bool `yaml:"customPolicies"`
+	// SecondOrganizationReplicas lists the replicas, numbered from 1 as in platform-gateway#2,
+	// that register in the control plane's second organization instead of the default one.
+	SecondOrganizationReplicas []int `yaml:"secondOrganizationReplicas"`
+}
+
+// InSecondOrganization reports whether the gateway instance labelled dependent registers in
+// the control plane's second organization.
+func (w *PlatformGatewayWiring) InSecondOrganization(dependent string) bool {
+	replica := "1"
+	if _, number, found := strings.Cut(dependent, "#"); found {
+		replica = number
+	}
+	for _, listed := range w.SecondOrganizationReplicas {
+		if strconv.Itoa(listed) == replica {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateReplicas rejects a second-organization replica the block does not run, which would
+// otherwise leave the second organization without its gateway.
+func (w *PlatformGatewayWiring) ValidateReplicas(replicas int) error {
+	for _, replica := range w.SecondOrganizationReplicas {
+		if replica > replicas {
+			return fmt.Errorf("secondOrganizationReplicas: replica %d exceeds the block's %d replica(s)", replica, replicas)
+		}
+	}
+	return nil
+}
+
+// gatewayGeneratedFiles returns the key material every gateway stack mounts. It is generated
+// per process, never read from the repository: the listener certificate and key serve the
+// default HTTPS listener and are trusted as the controller's upstream certificate, and the AES
+// key encrypts stored secrets.
+func gatewayGeneratedFiles() map[string][]byte {
+	listener := shared.GatewayListenerTLS()
+	return map[string][]byte{
+		"listener-certs/default-listener.crt":  listener.CertPEM,
+		"listener-certs/default-listener.key":  listener.PrivateKeyPEM,
+		"certificates/default-listener.crt":    listener.CertPEM,
+		"aesgcm-keys/default-aesgcm256-v1.bin": shared.GatewayEncryptionKey(),
+		// The testbench Jev service's certificate, which the runtime trusts through
+		// SSL_CERT_DIR so a Jev policy can call the mock over HTTPS.
+		"testbench-ca/jev.pem": shared.JevTLS().CertPEM,
+		// The testbench OIDC identity provider's certificate, trusted the same way so a policy
+		// can fetch the provider's keys over HTTPS without disabling certificate verification.
+		"testbench-ca/oidc.pem": shared.IdentityProviderTLS().CertPEM,
+	}
 }

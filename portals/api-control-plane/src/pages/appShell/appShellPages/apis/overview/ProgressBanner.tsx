@@ -28,10 +28,16 @@ import {
 import { defineMessages, useIntl } from 'react-intl';
 import { useNavigate, useParams } from 'react-router-dom';
 
+import { REST_API_TYPE, useApiPublications } from '@/api/resources/apiPublications';
 import type { RestApi } from '@/api/resources/restApis';
 import { routes } from '@/routes/paths';
+import { useCan } from '@/permissions';
 
-const messages = defineMessages({
+// Same cap `ApiPortalPublicationsList` uses to read every portal in one page.
+const LIST_LIMIT = 100;
+
+/** The stepper's step labels, shared with the other API kinds' banners. */
+export const progressStepMessages = defineMessages({
   stepCreate: {
     id: 'apiControlPlane.pages.appShell.appShellPages.apis.overview.ProgressBanner.step.create',
     defaultMessage: 'Create',
@@ -46,9 +52,9 @@ const messages = defineMessages({
   },
   stepPublish: {
     id: 'apiControlPlane.pages.appShell.appShellPages.apis.overview.ProgressBanner.step.publish',
-    defaultMessage: 'Publish to Devportal',
+    defaultMessage: 'Publish',
     description:
-      'Fourth step of the API progress stepper — the API is listed in the developer portal.',
+      'Fourth step of the API progress stepper — the API is listed in the developer portal. A stage name, not a button command.',
   },
   stepTest: {
     id: 'apiControlPlane.pages.appShell.appShellPages.apis.overview.ProgressBanner.step.test',
@@ -60,7 +66,7 @@ const messages = defineMessages({
 
 type StepState = 'complete' | 'active' | 'upcoming';
 
-type ProgressStep = {
+export type ProgressStep = {
   key: string;
   label: string;
   Icon: LucideIcon;
@@ -75,56 +81,76 @@ type ProgressStep = {
  * shows the overall percentage.
  *
  * Completion is derived from the API's real lifecycle, which is monotonic —
- * publishing implies the API was deployed and tested, staging implies deploy
- * + test — so earlier steps stay green once a later one is reached:
+ * reaching PUBLISHED/STAGED on the API's own record implies it was deployed
+ * and tested — so earlier steps stay green once a later one is reached:
  *   Create   → always done (the API record exists)
  *   Deploy   → live on a gateway, or STAGED/PUBLISHED
  *   Test     → STAGED or PUBLISHED
- *   Publish  → PUBLISHED to the dev portal
+ *   Publish  → PUBLISHED on at least one API Portal (`/api-publications`,
+ *              not the API's own `lifeCycleStatus` — publishing is per-portal,
+ *              so a single global field on the API can't represent it)
  * The steps double as the navigation the old Deploy/Test/Manage buttons gave.
  */
 export function ProgressBanner({ api, deployed }: { api: RestApi; deployed: boolean }) {
   const { orgHandle = '', projectHandler = '', apiHandler = '' } = useParams();
   const navigate = useNavigate();
   const intl = useIntl();
+  // The Publish step links to publishing only for a user who may publish.
+  const canPublish = useCan('publishRestApiToApiPortal');
 
-  const published = api.lifeCycleStatus === 'PUBLISHED';
+  const publicationsQuery = useApiPublications(REST_API_TYPE, apiHandler, { limit: LIST_LIMIT });
+  // isPlaceholderData excludes the previous API's publish status left over from keepPreviousData.
+  const published =
+    !publicationsQuery.isPlaceholderData &&
+    (publicationsQuery.data?.list.some((publication) => publication.status === 'PUBLISHED') ?? false);
   const staged = api.lifeCycleStatus === 'STAGED';
-  const deployComplete = deployed || staged || published;
-  const testComplete = staged || published;
+  const lifecyclePublished = api.lifeCycleStatus === 'PUBLISHED';
+  const deployComplete = deployed || staged || lifecyclePublished;
+  const testComplete = staged || lifecyclePublished;
 
   // Formatted here rather than held as descriptors: `label` is both the pill's
   // text and its `aria-label`, and the latter is a string-only prop.
   const steps: ProgressStep[] = [
     {
       key: 'create',
-      label: intl.formatMessage(messages.stepCreate),
+      label: intl.formatMessage(progressStepMessages.stepCreate),
       Icon: FilePlus2,
       complete: true,
     },
     {
       key: 'deploy',
-      label: intl.formatMessage(messages.stepDeploy),
+      label: intl.formatMessage(progressStepMessages.stepDeploy),
       Icon: Rocket,
       complete: deployComplete,
       onClick: () => navigate(routes.apiDeploy(orgHandle, projectHandler, apiHandler)),
     },
     {
       key: 'test',
-      label: intl.formatMessage(messages.stepTest),
+      label: intl.formatMessage(progressStepMessages.stepTest),
       Icon: FlaskConical,
       complete: testComplete,
       onClick: () => navigate(routes.apiTest(orgHandle, projectHandler, apiHandler)),
     },
     {
       key: 'publish',
-      label: intl.formatMessage(messages.stepPublish),
+      label: intl.formatMessage(progressStepMessages.stepPublish),
       Icon: Globe,
       complete: published,
-      onClick: () => navigate(routes.apiPortals(orgHandle, projectHandler, apiHandler)),
+      onClick: canPublish
+        ? () => navigate(routes.apiPortals(orgHandle, projectHandler, apiHandler))
+        : undefined,
     },
   ];
 
+  return <ProgressStepper steps={steps} />;
+}
+
+/**
+ * The stepper itself: one pill per step, joined by connectors, with the first
+ * incomplete step as the current one. Shared by every API kind's progress
+ * banner — each decides its own steps and what completes them.
+ */
+export function ProgressStepper({ steps }: { steps: ProgressStep[] }) {
   // The first not-yet-complete step is the current, actionable one.
   const activeIndex = steps.findIndex((step) => !step.complete);
 

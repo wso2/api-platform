@@ -14,11 +14,15 @@
  * under the License.
  */
 
-// Package session holds the BFF's session helpers. The access JWT now travels in
-// the HttpOnly cookie itself, so the proxy forwards it without any lookup. The
-// store survives only to hold OIDC refresh/id tokens (keyed by the access token)
-// so the proxy can renew the access token. The BFF does NOT validate tokens — it
-// forwards them, and only decodes (without verifying) their claims for display.
+// Package session holds the BFF's session helpers. The access JWT travels in the
+// HttpOnly cookie itself, so the proxy forwards it without any lookup. The store
+// holds what the cookie pair cannot: the OIDC refresh/id tokens (keyed by the access
+// token) used to renew it, the cached exchanged token, and the selected org. Under
+// [session] store = "cookie" that record is itself carried by the client, sealed — see
+// CookieCodec — so no replica has to be the one that served this user last, which is
+// what a multi-replica deployment needs. The BFF does NOT validate
+// tokens; it forwards them, and only decodes (without verifying) their claims for
+// display.
 package session
 
 import (
@@ -37,6 +41,7 @@ const (
 type User struct {
 	Name          string   `json:"name"`
 	Email         string   `json:"email"`
+	Picture       string   `json:"picture,omitempty"`
 	Role          string   `json:"role,omitempty"`
 	Scopes        []string `json:"scopes"`
 	Org           *Org     `json:"org,omitempty"`
@@ -61,6 +66,59 @@ type Session struct {
 	AccessExpiry   time.Time // from exp claim / expires_in (read, not verified)
 	AbsoluteExpiry time.Time // hard cap
 	User           User
+	Exchanged      ExchangedToken
+	// OrgHandle is the org currently selected in the SPA, set only by the
+	// /api/session/org switch handler. Read on every exchange to decide which org
+	// to request/validate the cached token against; "" until first selected, or
+	// when org-scoped exchange isn't configured.
+	OrgHandle string
+
+	// OrgDiscovered records that org discovery has already run to a definitive
+	// answer for this session — including the answer "this user belongs to no
+	// organization", which OrgHandle alone cannot express, since "" is also its
+	// initial value. Without it a user with no memberships would re-run the lookup
+	// on every single exchange. A lookup that FAILED does not set it: a briefly
+	// unreachable Platform API must not pin the session to default_org for its
+	// whole life.
+	OrgDiscovered bool
+}
+
+// ExchangedToken is a cached token-exchange result; the zero value is a cache miss.
+// Scopes is what /api/session reports in exchange mode, since the exchanged token is
+// what the Platform API authorizes.
+type ExchangedToken struct {
+	// Token, not AccessToken: Session.AccessToken is the login token, and confusing
+	// the two is precisely what this feature exists to prevent.
+	Token             string
+	Expiry            time.Time
+	Scopes            []string
+	ConfigFingerprint string
+	// OrgHandle is the org this token was actually minted for (see
+	// [auth.oidc.token_exchange] org_param); "" when org-scoped exchange isn't
+	// configured. Compared against the session's current OrgHandle in Usable, so a
+	// switch to a different org always forces a fresh exchange.
+	OrgHandle string
+
+	// Org is what the issued token ASSERTS about the caller's org — distinct from
+	// OrgHandle above, which is what was requested. Cached with the token so a cache
+	// hit reports the same org a fresh exchange would, rather than falling back to
+	// the login token's org for the token's whole lifetime.
+	Org *Org
+}
+
+// Usable reports whether the cached token can still be forwarded upstream. An unknown
+// expiry is never usable: freshness cannot be checked, so reusing it would risk
+// forwarding an expired credential. orgHandle is the session's currently selected
+// org — a mismatch against the org this token was minted for is always a miss, even
+// if the token is otherwise still fresh.
+func (e ExchangedToken) Usable(now time.Time, minValidity time.Duration, fingerprint, orgHandle string) bool {
+	if e.Token == "" || e.Expiry.IsZero() {
+		return false
+	}
+	if e.ConfigFingerprint != fingerprint || e.OrgHandle != orgHandle {
+		return false
+	}
+	return now.Add(minValidity).Before(e.Expiry)
 }
 
 // Expired reports whether the session has passed its absolute lifetime.
@@ -68,8 +126,12 @@ func (s *Session) Expired(now time.Time) bool {
 	return !s.AbsoluteExpiry.IsZero() && !now.Before(s.AbsoluteExpiry)
 }
 
-// Store is the swappable session backend. The default is in-memory; a Redis
-// implementation can satisfy the same interface for horizontal scaling.
+// Store is the session backend. One implementation — server.cookieStore — which keeps
+// nothing in this process. The interface survives that on purpose: it is what let the
+// process-local map be replaced without touching a call site, and what a deployment
+// wanting a shared store would implement instead.
+//
+// File-based auth never reaches this: its JWT is self-contained in the cookie pair.
 type Store interface {
 	Put(ctx context.Context, s *Session) error
 	Get(ctx context.Context, id string) (*Session, bool, error)

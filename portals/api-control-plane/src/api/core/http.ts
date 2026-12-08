@@ -30,7 +30,7 @@ import {
   CSRF_HEADER_VALUE,
 } from '../../contexts/auth/authConstants';
 import { ApiErrorKind, platformErrorFromBody, platformErrorFromTransport } from './errors';
-import { notifySessionExpired } from './sessionEvents';
+import { notifyForbidden, notifyUnauthorized } from './sessionEvents';
 
 /**
  * Per-request context carried on the axios config. Declared via module
@@ -51,6 +51,8 @@ declare module 'axios' {
     requestId?: string;
     /** Human label for logs/telemetry, e.g. `ListRESTAPIs`. */
     operationName?: string;
+    /** A `TextBody`'s own content type, which replaces the JSON default. */
+    textContentType?: string;
   }
 }
 
@@ -62,7 +64,7 @@ declare module 'axios' {
 export const ORG_HEADER = 'X-Org-Id';
 
 /** Default per-request deadline. Long operations override it per call. */
-export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_TIMEOUT_MS = 70_000;
 
 /**
  * Base for every platform-api call: the BFF's same-origin proxy prefix plus the
@@ -105,6 +107,10 @@ const attachRequestContext = (
     // a body the server cannot split.
     if (config.data instanceof FormData) {
         config.headers.delete('Content-Type');
+    } else if (config.textContentType) {
+        config.headers.set('Content-Type', config.textContentType);
+    } else if (config.data instanceof URLSearchParams) {
+        config.headers.set('Content-Type', 'application/x-www-form-urlencoded');
     } else {
         config.headers.set('Content-Type', 'application/json');
     }
@@ -169,6 +175,21 @@ const attachRequestContext = (
 //     ...shared,
 //   });
 // };
+
+/**
+ * Waits for `promise`, or until `signal` aborts, whichever is first. A
+ * cancelled caller stops waiting; the promise itself, which other callers may
+ * share, carries on.
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(undefined);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 /* -------------------------------------------------------------------------- */
 /* Deadline composed with the caller's signal                                  */
@@ -333,10 +354,47 @@ export type RequestOptions = {
   query?: Query;
   headers?: Record<string, string>;
   body?: unknown;
+  /**
+   * Whether a 401 can mean the session is gone. `false` for a request carrying
+   * its own credentials (the service-account token exchange): there a 401 means
+   * those were wrong, so the session is not re-checked and nothing is retried,
+   * unless the BFF itself answers that the session is gone.
+   */
+  authFailureIsSession?: boolean;
+};
+
+/** Codes of the BFF's own 401s, which are about the session whatever the request carried. */
+const BFF_SESSION_CODES: ReadonlySet<unknown> = new Set(['NOT_AUTHENTICATED', 'SESSION_EXPIRED']);
+
+const isBffSessionFailure = (data: unknown): boolean => {
+  let body = data;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return false;
+    }
+  }
+  return typeof body === 'object' && body !== null && BFF_SESSION_CODES.has((body as { code?: unknown }).code);
 };
 
 const isFormData = (value: unknown): value is FormData =>
   typeof FormData !== 'undefined' && value instanceof FormData;
+
+const isUrlEncoded = (value: unknown): value is URLSearchParams =>
+  typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams;
+
+/**
+ * A request body sent as-is under its own content type, for an endpoint that
+ * takes a document rather than JSON (e.g. a GraphQL SDL as
+ * `application/graphql`). Anything else is JSON-encoded.
+ */
+export class TextBody {
+  constructor(
+    readonly text: string,
+    readonly contentType: string,
+  ) {}
+}
 
 
 /**
@@ -384,12 +442,17 @@ const classifyTransportFailure = (
  * Sends one request and returns the raw success response, or throws `ApiError`.
  * `responseType: 'text'` keeps the body exactly as sent instead of letting axios
  * guess at JSON.
+ *
+ * A 401 is sent once more when the session turns out to be alive (the check
+ * refreshed the token, or signed the browser back in). Safe for any method: a
+ * 401 comes from authentication, before the Platform API acts on the request.
  */
 async function send(
   method: string,
   path: string,
   options: RequestOptions,
-  responseType?: 'text'
+  responseType?: 'text' | 'blob',
+  retried = false
 ): Promise<AxiosResponse<unknown>> {
   const verb = method.toUpperCase();
   const requestId = newRequestId();
@@ -407,15 +470,18 @@ async function send(
     requestId,
     operationName: options.operationName,
     ...(responseType ? { responseType } : {}),
-    // FormData is passed through untouched; anything else is serialized here
-    // so the Content-Type set above is always accurate.
-    ...(options.body !== undefined
-      ? {
-          data: isFormData(options.body)
-            ? options.body
-            : JSON.stringify(options.body),
-        }
-      : {}),
+    // FormData and URLSearchParams are passed through untouched; anything else
+    // is serialized here so the Content-Type set above is always accurate.
+    ...(options.body instanceof TextBody
+      ? { data: options.body.text, textContentType: options.body.contentType }
+      : options.body !== undefined
+        ? {
+            data:
+              isFormData(options.body) || isUrlEncoded(options.body)
+                ? options.body
+                : JSON.stringify(options.body),
+          }
+        : {}),
   };
 
   let response: AxiosResponse<unknown>;
@@ -432,6 +498,23 @@ async function send(
     deadline.release();
   }
 
+  if (
+    response.status === 401 &&
+    !retried &&
+    (options.authFailureIsSession !== false || isBffSessionFailure(response.data))
+  ) {
+    const alive = await untilAborted(notifyUnauthorized(), options.signal);
+    if (options.signal?.aborted) {
+      throw platformErrorFromTransport(
+        options.signal.reason,
+        'aborted',
+        requestId,
+        options.operationName
+      );
+    }
+    if (alive) return send(method, path, options, responseType, true);
+  }
+
   if (response.status >= 400) {
     let body: unknown = response.data;
     if (typeof body == 'string') {
@@ -442,7 +525,9 @@ async function send(
       }
     }
 
-    if (response.status === 401) notifySessionExpired();
+    // Tagged with the operation so `PermissionProvider` can tell a genuine
+    // denial from the console having predicted this call would succeed.
+    if (response.status === 403) notifyForbidden(options.operationName);
 
     throw platformErrorFromBody(response.status, body, requestId, options.operationName);
   }
@@ -488,6 +573,37 @@ export async function requestText(
   };
 }
 
+/** A binary response body, with the content type the server labelled it with. */
+export type BlobResponse = {
+  blob: Blob;
+  contentType: string;
+};
+
+/**
+ * Like {@link request}, for endpoints that return raw bytes (images, PDFs, ...).
+ * The body comes back as a `Blob` so the caller can `URL.createObjectURL(blob)`
+ * for an `<img>` or save it to disk. Errors are still `ApiError`.
+ *
+ * Returns `null` for 204/205 No Content — endpoints that use the empty response
+ * as a typed "not set" signal (e.g. `GET /thumbnail` when no thumbnail exists).
+ */
+export async function requestBlob(
+  method: string,
+  path: string,
+  options: RequestOptions = {}
+): Promise<BlobResponse | null> {
+  const response = await send(method, path, options, 'blob');
+  if (response.status === 204 || response.status === 205) {
+    return null;
+  }
+  const contentType = String(response.headers['content-type'] ?? '');
+  const blob =
+    response.data instanceof Blob
+      ? response.data
+      : new Blob([response.data as BlobPart], { type: contentType });
+  return { blob, contentType };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Public surface                                                              */
 /* -------------------------------------------------------------------------- */
@@ -509,6 +625,10 @@ export const http = {
   /** GET a stored document as text plus its content type, without parsing it. */
   getText: (path: string, options?: BodylessOptions) =>
     requestText('GET', path, options),
+
+  /** GET raw bytes as a Blob plus its content type (images, downloads, etc.). */
+  getBlob: (path: string, options?: BodylessOptions) =>
+    requestBlob('GET', path, options),
 
   post: <T>(path: string, body?: unknown, options?: BodylessOptions) =>
     request<T>('POST', path, { ...options, body }),

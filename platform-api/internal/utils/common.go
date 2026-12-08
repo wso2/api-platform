@@ -121,7 +121,7 @@ func CreateLLMProxyYamlZip(proxyYamlMap map[string]string) ([]byte, error) {
 
 // CreateBatchDeploymentTarGz creates a TAR.GZ archive containing deployment YAML files
 // organized in directories by deployment ID. The filename prefix is determined
-// by the artifact kind: api-, llm-provider-, or llm-proxy-.
+// by the artifact kind: api-, llm-provider-, llm-proxy-, mcp-proxy- or agent-.
 // Structure:
 //
 //	batch.tar.gz
@@ -151,6 +151,8 @@ func CreateBatchDeploymentTarGz(deploymentContentMap map[string]*model.Deploymen
 			prefix = "llm-proxy"
 		case "Mcp":
 			prefix = "mcp-proxy"
+		case "AgentProxy":
+			prefix = "agent"
 		default: // RestApi and any future kinds
 			prefix = "api"
 		}
@@ -174,6 +176,25 @@ func CreateBatchDeploymentTarGz(deploymentContentMap map[string]*model.Deploymen
 	}
 	if err := gzWriter.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close gzip writer: %w", err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+// CreateGraphQLAPIYamlZip creates a ZIP file containing GraphQL API YAML files
+func CreateGraphQLAPIYamlZip(apiYamlMap map[string]string) ([]byte, error) {
+	var buf bytes.Buffer
+	zipWriter := zip.NewWriter(&buf)
+
+	for apiID, yamlContent := range apiYamlMap {
+		fileName := fmt.Sprintf("graphql-api-%s.yaml", apiID)
+		if err := addFileToZip(zipWriter, fileName, []byte(yamlContent)); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := zipWriter.Close(); err != nil {
+		return nil, fmt.Errorf("failed to close zip writer: %w", err)
 	}
 
 	return buf.Bytes(), nil
@@ -205,6 +226,26 @@ func CreateWebBrokerAPIYamlZip(apiYamlMap map[string]string) ([]byte, error) {
 
 	for apiID, yamlContent := range apiYamlMap {
 		fileName := fmt.Sprintf("webbroker-api-%s.yaml", apiID)
+		if err := addFileToZip(zipWriter, fileName, []byte(yamlContent)); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := zipWriter.Close(); err != nil {
+		return nil, fmt.Errorf("failed to close zip writer: %w", err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+// CreateAgentYamlZip creates a ZIP file containing Agent proxy deployment YAML
+// files. Entries use the gateway's agent- prefix, keyed by artifact ID.
+func CreateAgentYamlZip(agentYamlMap map[string]string) ([]byte, error) {
+	var buf bytes.Buffer
+	zipWriter := zip.NewWriter(&buf)
+
+	for agentID, yamlContent := range agentYamlMap {
+		fileName := fmt.Sprintf("agent-%s.yaml", agentID)
 		if err := addFileToZip(zipWriter, fileName, []byte(yamlContent)); err != nil {
 			return nil, err
 		}
@@ -307,8 +348,8 @@ func defaultStringPtr(value *string) string {
 	return *value
 }
 
-// stringSlicePtr returns a pointer to a non-empty string slice or nil for an empty slice.
-func stringSlicePtr(values []string) *[]string {
+// StringSlicePtr returns a pointer to a non-empty string slice or nil for an empty slice.
+func StringSlicePtr(values []string) *[]string {
 	if len(values) == 0 {
 		return nil
 	}
@@ -492,6 +533,9 @@ func CheckURLReachability(rawURL string, timeout time.Duration) error {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if refused := DestinationNotAllowedError(err); refused != nil {
+			return refused
+		}
 		return fmt.Errorf("URL is not reachable")
 	}
 	defer resp.Body.Close() //nolint:errcheck

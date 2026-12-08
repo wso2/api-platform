@@ -36,11 +36,17 @@ const (
 // User holds the pre-decoded claims surfaced by GET /api/session. The browser
 // never receives the token itself — only these display fields.
 type User struct {
+	// ID is the token's subject ("sub"): an opaque user ID the SPA never
+	// displays. Feature-usage tracking identifies the user to Moesif by it.
+	ID     string   `json:"id,omitempty"`
 	Name   string   `json:"name"`
 	Email  string   `json:"email"`
 	Role   string   `json:"role,omitempty"`
 	Scopes []string `json:"scopes"`
 	Org    *Org     `json:"org,omitempty"`
+	// Picture is the user's avatar URL, when the IDP supplies one; the SPA falls
+	// back to initials when it is empty.
+	Picture string `json:"picture,omitempty"`
 }
 
 // Org mirrors the SPA's org display shape.

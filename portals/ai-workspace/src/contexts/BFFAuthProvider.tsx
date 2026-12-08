@@ -30,7 +30,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppAuthContext, type AppUser, type AppOrg } from './AppAuthContext';
+import { LoginOptions, AppAuthContext, type AppUser, type AppOrg } from './AppAuthContext';
 import { checkPermission, isPlatformRole } from '../auth/permissions';
 import { AUTH_MODE, CSRF_HEADER, CSRF_VALUE } from '../config.env';
 import { BASE_PATH } from '../paths';
@@ -42,6 +42,32 @@ const SESSION_URL = `${BASE_PATH}/api/session`;
 const LOGOUT_URL = `${BASE_PATH}/api/logout`;
 const OIDC_LOGIN_URL = `${BASE_PATH}/api/auth/login`;
 
+/**
+ * Builds the BFF login link for an OIDC sign-in. `login()` below is the only runtime
+ * caller; it is exported so the URL it produces can be pinned by a unit test.
+ *
+ * `returnTo` is where the BFF sends the user after the callback. `fidp` and `loginHint`
+ * are forwarded to the IDP by the BFF, which allowlists them. Passing a provider lets a
+ * login page offer "Continue with Google" and send the user straight there, instead of
+ * to the IDP's own provider chooser; omitting it keeps the original behaviour, where the
+ * IDP asks.
+ *
+ * The account hint goes under two names. `login_hint` is OIDC's own; WSO2 Identity
+ * Server / Asgardeo federated authenticators (the EnterpriseIDP connection, which picks
+ * an organization's IDP by the address's domain) read it from `username` instead. Any
+ * other IDP ignores the name it does not know (RFC 6749 §3.1), so sending both costs
+ * nothing and the login page needs no per-IDP setting.
+ */
+export function oidcLoginUrl(returnTo: string, options?: LoginOptions): string {
+  const params = new URLSearchParams({ return: returnTo });
+  if (options?.fidp) params.set('fidp', options.fidp);
+  if (options?.loginHint) {
+    params.set('login_hint', options.loginHint);
+    params.set('username', options.loginHint);
+  }
+  return `${OIDC_LOGIN_URL}?${params.toString()}`;
+}
+
 interface SessionResponse {
   authenticated: boolean;
   // The full JWT minted/obtained by the BFF. The BFF still injects this same
@@ -52,6 +78,7 @@ interface SessionResponse {
     name?: string | null;
     email?: string | null;
     role?: string | null;
+    picture?: string;
     scopes?: string[];
     org?: { id: string; name: string; handle: string } | null;
     organizations?: string[];
@@ -66,6 +93,7 @@ function toAppUser(u: SessionResponse['user']): AppUser | null {
   return {
     name: u.name ?? null,
     email: u.email ?? null,
+    picture: u.picture ?? null,
     role: isPlatformRole(u.role) ? u.role : null,
     scopes: u.scopes ?? [],
     org,
@@ -81,26 +109,61 @@ function bffHeaders(): Record<string, string> {
 export function BFFAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
+  // A 502 from the BFF means it could not mint the upstream token — the session
+  // itself is intact. Kept apart from `user === null` so route guards can hold the
+  // route instead of redirecting to /login, which over a transient IDP blip would
+  // log the user out of a perfectly good session and into a login that fails the
+  // same way (the OIDC callback runs the same exchange).
+  const [unavailable, setUnavailable] = useState(false);
+
+  // One place that reads the session and decides what each status means, shared by
+  // the initial hydrate, the retry timer, and the manual Retry button — so those
+  // three can never drift into disagreeing about what a 502 is.
+  const loadSession = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch(SESSION_URL, { credentials: 'include', headers: bffHeaders() });
+      if (res.status === 502) {
+        // Leave `user` untouched: an already-hydrated session keeps working from
+        // what it has, and a first load simply has nothing yet.
+        setUnavailable(true);
+        return;
+      }
+      setUnavailable(false);
+      if (!res.ok) {
+        setUser(null);
+        return;
+      }
+      const body = (await res.json()) as SessionResponse;
+      setUser(body.authenticated ? toAppUser(body.user) : null);
+    } catch {
+      setUser(null);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(SESSION_URL, { credentials: 'include', headers: bffHeaders() });
-        if (!cancelled && res.ok) {
-          const body = (await res.json()) as SessionResponse;
-          setUser(body.authenticated ? toAppUser(body.user) : null);
-        } else if (!cancelled) {
-          setUser(null);
-        }
-      } catch {
-        if (!cancelled) setUser(null);
+        await loadSession();
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [loadSession]);
+
+  // Recover on our own once the IDP comes back, so a blip costs a few seconds of
+  // notice rather than a dead tab the user has to reload. Polling only while
+  // unavailable keeps it off the healthy path entirely, and the BFF's own cooldown
+  // gate answers these immediately instead of spending a full exchange timeout on
+  // each — so this cannot pile load onto the component that is already failing.
+  useEffect(() => {
+    if (!unavailable) return undefined;
+    const timer = setInterval(() => { void loadSession(); }, 5000);
+    return () => clearInterval(timer);
+  }, [unavailable, loadSession]);
+
+  const refreshSession = useCallback(() => loadSession(), [loadSession]);
 
   // Fetch the current JWT fresh from the session endpoint rather than returning
   // a value captured at hydrate time: the BFF proxy rotates the cookie token
@@ -109,6 +172,14 @@ export function BFFAuthProvider({ children }: { children: React.ReactNode }) {
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     try {
       const res = await fetch(SESSION_URL, { credentials: 'include', headers: bffHeaders() });
+      // Same classification as loadSession: a 502 is the BFF failing to mint the
+      // upstream token, not a dead session, so the caller gets no token but the
+      // hydrated user stands.
+      if (res.status === 502) {
+        setUnavailable(true);
+        return null;
+      }
+      setUnavailable(false);
       if (!res.ok) return null;
       const body = (await res.json()) as SessionResponse;
       if (!body.authenticated) {
@@ -122,10 +193,12 @@ export function BFFAuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const login = useCallback(async () => {
+  const login = useCallback(async (options?: LoginOptions) => {
     if (AUTH_MODE === 'oidc') {
-      const ret = encodeURIComponent(window.location.pathname + window.location.search);
-      window.location.href = `${OIDC_LOGIN_URL}?return=${ret}`;
+      window.location.href = oidcLoginUrl(
+        window.location.pathname + window.location.search,
+        options
+      );
     }
     // Basic mode: the login page calls POST /api/login and reloads on success.
   }, []);
@@ -159,13 +232,15 @@ export function BFFAuthProvider({ children }: { children: React.ReactNode }) {
     () => ({
       isAuthenticated: user !== null,
       isLoading: loading,
+      sessionUnavailable: unavailable,
+      refreshSession,
       user,
       getAccessToken, // fresh JWT from the BFF session (also injected by the proxy)
       hasPermission,
       login,
       logout,
     }),
-    [user, loading, getAccessToken, hasPermission, login, logout],
+    [user, loading, unavailable, refreshSession, getAccessToken, hasPermission, login, logout],
   );
 
   return <AppAuthContext.Provider value={value}>{children}</AppAuthContext.Provider>;

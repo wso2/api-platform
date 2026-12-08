@@ -17,6 +17,7 @@
  */
 
 import type { Gateway } from '@/api/resources/gateways';
+import { initials } from '@/utils/initials';
 
 /**
  * Display helpers for the spec's `GatewayResponse` shape — the presentation
@@ -46,6 +47,25 @@ export const gatewayMode = (gateway: Gateway): GatewayMode =>
  */
 export const gatewayEndpoint = (gateway: Gateway): string => gateway.endpoints?.[0] ?? '';
 
+/**
+ * `{endpoint}{context}` with a scheme ensured, slashes normalised, and any
+ * `$version` placeholder in `context` resolved against `version` — the same
+ * substitution gateway-controller's `ConstructFullPath` applies server-side
+ * when building the real route, so the URL shown here matches what the
+ * gateway actually answers on instead of a literal, unresolved `$version`
+ * segment.
+ */
+export const buildInvokeUrl = (endpoint: string, context?: string, version?: string): string => {
+  const trimmedEndpoint = endpoint.trim();
+  if (!trimmedEndpoint) return '';
+  const base = /^https?:\/\//i.test(trimmedEndpoint)
+    ? trimmedEndpoint.replace(/\/+$/, '')
+    : `https://${trimmedEndpoint.replace(/\/+$/, '')}`;
+  const resolvedContext = (context || '/').replace(/\$version/g, version ?? '').trim();
+  const path = resolvedContext.startsWith('/') ? resolvedContext : `/${resolvedContext}`;
+  return `${base}${path}`;
+};
+
 /** Kinds of traffic a gateway is provisioned to serve. */
 export type GatewayFunctionality = NonNullable<Gateway['functionalityType']>;
 
@@ -58,15 +78,5 @@ export const gatewaySearchFields = (gateway: Gateway): string[] =>
     Boolean(field),
   );
 
-/** Gateway tile monogram from the first two word initials, or first two letters. */
-export const gatewayInitials = (displayName?: string): string => {
-  const words = (displayName ?? '')
-    .split(/\s+/)
-    .map((word) => word.replace(/[^\p{L}\p{N}]/gu, ''))
-    .filter((word) => word.length > 0);
-
-  if (words.length === 0) return '';
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-
-  return (words[0][0] + words[1][0]).toUpperCase();
-};
+/** Gateway tile monogram. */
+export const gatewayInitials = initials;

@@ -17,16 +17,12 @@
 # --------------------------------------------------------------------
 
 # API Portal Dockerfile
-# Uses node:24-alpine (musl libc) — better-sqlite3 compiles its native binding against musl
-# just as well as glibc (verified). Build tools (python3, make, g++) are installed only in
-# the builder stage and are not carried into the runtime image.
+# Uses node:24-alpine. SQLite is node:sqlite, built into Node, so the production
+# dependencies are plain JavaScript and need no native build tools.
 
-# Build stage — installs production dependencies (including native build of better-sqlite3)
+# Build stage — installs production dependencies
 FROM node:24-alpine AS builder
 WORKDIR /app
-# Install native build tools required by better-sqlite3's node-gyp compilation.
-# python3 is needed by node-gyp; make and g++ compile the C++ binding.
-RUN apk add --no-cache python3 make g++
 COPY package*.json ./
 RUN npm ci --omit=dev
 
@@ -34,6 +30,10 @@ RUN npm ci --omit=dev
 FROM node:24-alpine
 
 ARG ENABLE_COVERAGE=false
+
+# Bring the base image's Alpine packages up to date, so fixes released after
+# node:24-alpine was built are in the image.
+RUN apk upgrade --no-cache
 
 # Set the working directory inside the container
 WORKDIR /app
@@ -54,6 +54,10 @@ RUN --mount=type=bind,from=coverage-scripts,source=instrument-browser-coverage.j
         NODE_PATH=/tmp/coverage-npm-cache/node_modules node /tmp/instrument-browser-coverage.js src/scripts; \
     fi
 
+# Remove the npm CLI bundled with the base image. The entrypoint runs node directly,
+# so npm/npx are never used at runtime (the coverage step above is the last use).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
 # Expose the application port
 EXPOSE 9543
 
@@ -63,9 +67,10 @@ RUN addgroup -g 10001 appgroup && adduser -u 10001 -G appgroup -s /bin/sh -D -H 
 # Pre-create the logs and data directories owned by the non-root user so the
 # app can write log files and its database. The TLS certificate is bind-mounted
 # read-only at /etc/api-portal/tls (generated host-side by setup.sh) — never
-# written to by the container.
-RUN mkdir -p /app/logs /app/data && chown -R 10001:10001 /app/logs /app/data
-RUN if [ "$ENABLE_COVERAGE" = "true" ]; then mkdir -p /coverage && chown 10001:10001 /coverage; fi
+# written to by the container. Both are owned by the root group with group perms
+# matching the owner, so OpenShift's arbitrary UID (always in GID 0) can write to them.
+RUN mkdir -p /app/logs /app/data && chown -R 10001:0 /app/logs /app/data && chmod -R g=u /app/logs /app/data
+RUN if [ "$ENABLE_COVERAGE" = "true" ]; then mkdir -p /coverage && chown 10001:0 /coverage && chmod g=u /coverage; fi
 
 RUN chmod +x /app/docker-entrypoint.sh
 
