@@ -95,7 +95,7 @@ func (r *BudgetUsageReporter) sendStored(store *counterstore.Redis, send func([]
 			if !ok {
 				continue
 			}
-			entries = append(entries, newUsageEntry(nameOf, budgetKey, values, u.Window, u.Spent, u.Unpriced))
+			entries = append(entries, newUsageEntry(nameOf, budgetKey, u.Source, values, u.Window, u.Spent, u.Unpriced))
 		}
 		if len(entries) == 0 {
 			continue

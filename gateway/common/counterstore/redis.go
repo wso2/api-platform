@@ -22,6 +22,7 @@ package counterstore
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"fmt"
 	"log/slog"
@@ -127,6 +128,8 @@ const (
 	costFieldUSD              = "cost"
 	costFieldMissingPrice     = "missing"
 	costFieldUsageUnavailable = "unavailable"
+	// sourceField is the ID a cost hash is given when it is made (see cost.go).
+	sourceField = "id"
 )
 
 // fields says which hash and field the counters of a namespace are (the namespaces of
@@ -152,14 +155,19 @@ func fieldOf(namespace string) (hash, field string) {
 // KEYS[1] is the report marker, KEYS[2] the set of changed hashes, KEYS[3..n+2] the hashes
 // added to and KEYS[n+3..] the hashes read. ARGV[1] is the retention in seconds, ARGV[2]
 // the marker's lifetime in seconds and ARGV[3] the number of adds n. Then come, for each
-// add, its field and its delta, and for each read its field. The last argument is how long a
-// new list of changed hashes is kept, in seconds.
+// add, its field, its delta and the ID to give the hash if this makes it ("" for none: a
+// hash made before hashes had one keeps having none), and for each read its field. The last argument is how long a new list of changed hashes is kept,
+// in seconds.
 var syncScript = redis.NewScript(`
 local n = tonumber(ARGV[3])
 if n > 0 and redis.call('SET', KEYS[1], '1', 'NX', 'EX', tonumber(ARGV[2])) then
   for i = 1, n do
     local key = KEYS[2 + i]
-    redis.call('HINCRBYFLOAT', key, ARGV[2 * i + 2], ARGV[2 * i + 3])
+    local made = redis.call('EXISTS', key) == 0
+    redis.call('HINCRBYFLOAT', key, ARGV[3 * i + 1], ARGV[3 * i + 2])
+    if made and ARGV[3 * i + 3] ~= '' then
+      redis.call('HSET', key, 'id', ARGV[3 * i + 3])
+    end
     redis.call('EXPIRE', key, tonumber(ARGV[1]))
     redis.call('SADD', KEYS[2], key)
   end
@@ -170,7 +178,7 @@ if n > 0 and redis.call('SET', KEYS[1], '1', 'NX', 'EX', tonumber(ARGV[2])) then
 end
 local out = {}
 for j = n + 3, #KEYS do
-  out[#out + 1] = redis.call('HGET', KEYS[j], ARGV[2 * n + 1 + j - n]) or '0'
+  out[#out + 1] = redis.call('HGET', KEYS[j], ARGV[3 * n + 1 + j - n]) or '0'
 end
 return out
 `)
@@ -345,12 +353,20 @@ func (r *Redis) Sync(ctx context.Context, source, reportID string, adds []counte
 	marker := r.prefix + "report:" + source + "/" + reportID
 	scriptKeys := make([]string, 0, 2+len(adds)+len(keys))
 	scriptKeys = append(scriptKeys, marker, r.ChangedKey())
-	args := make([]any, 0, 4+2*len(adds)+len(keys))
+	args := make([]any, 0, 3+3*len(adds)+len(keys))
 	args = append(args, int64(r.retention.Seconds()), int64(AppliedReportTTL.Seconds()), len(adds))
+	newID := "" // one is enough: a total is told apart by its hash and its ID
 	for _, add := range adds {
-		_, field := fieldOf(add.Key.Namespace)
+		name, field := fieldOf(add.Key.Namespace)
+		id := ""
+		if name == costHash || name == spendHash {
+			if newID == "" {
+				newID = rand.Text()
+			}
+			id = newID
+		}
 		scriptKeys = append(scriptKeys, r.Key(add.Key))
-		args = append(args, field, strconv.FormatFloat(add.Delta, 'f', -1, 64))
+		args = append(args, field, strconv.FormatFloat(add.Delta, 'f', -1, 64), id)
 	}
 	for _, k := range keys {
 		_, field := fieldOf(k.Namespace)

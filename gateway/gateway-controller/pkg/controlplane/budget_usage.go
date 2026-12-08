@@ -79,9 +79,13 @@ type UsageEntry struct {
 	// PeriodStart is the period's first day, UTC.
 	PeriodStart string `json:"periodStart"`
 	// UsageUUID keys the usage; Usage holds the values it is separated by.
-	UsageUUID string            `json:"usageUuid"`
-	Usage     map[string]string `json:"usage"`
-	Spent     string            `json:"spent"`
+	UsageUUID string `json:"usageUuid"`
+	// Source tells the counter this total is of apart from others counting the same usage
+	// (another store, or this one before it lost its data): the control plane keeps the highest
+	// total of each source and adds the sources up. Empty for a counter that has none.
+	Source string            `json:"source,omitempty"`
+	Usage  map[string]string `json:"usage"`
+	Spent  string            `json:"spent"`
 	// UnpricedRequests counts the usage's requests charged $0, for any reason.
 	UnpricedRequests int64 `json:"unpricedRequests"`
 }
@@ -94,6 +98,7 @@ type usageKey struct {
 
 type usageEntry struct {
 	budgetKey string
+	source    string
 	values    []budgetspend.Value // the values the usage is separated by
 	spent     float64
 	unpriced  float64
@@ -132,6 +137,9 @@ type BudgetUsageReporter struct {
 	// names the budgets whose current period's totals are to be sent again.
 	budgets PublishedBudgets
 	resend  map[string]bool
+	// sources tells the source of a counter kept in this controller's memory; nil when the
+	// counters are in Redis, which tells it with each total.
+	sources func(counterproto.Key) string
 	// wake tells run that totals changed; one pending signal is enough.
 	wake   chan struct{}
 	now    func() time.Time
@@ -160,6 +168,20 @@ type PublishedBudgets interface {
 // Call before Start.
 func (r *BudgetUsageReporter) SetBudgets(budgets PublishedBudgets) {
 	r.budgets = budgets
+}
+
+// SetSources makes the reporter send each usage with the source of its counter, as kept in
+// the store the counters are in. Call before Start.
+func (r *BudgetUsageReporter) SetSources(sources func(counterproto.Key) string) {
+	r.sources = sources
+}
+
+// sourceOf is the source of the counter key is of, or none. Callers hold mu.
+func (r *BudgetUsageReporter) sourceOf(key counterproto.Key) string {
+	if r.sources == nil {
+		return ""
+	}
+	return r.sources(key)
 }
 
 // Resend sends the named budget's totals of its current period again: called when the
@@ -216,7 +238,7 @@ func (r *BudgetUsageReporter) Observe(adds []counterproto.Add, totals []counterp
 		}
 		key := usageKey{add.Key.ID, add.Key.Window}
 		if r.entries[key] == nil {
-			r.entries[key] = &usageEntry{budgetKey: budgetKey, values: values}
+			r.entries[key] = &usageEntry{budgetKey: budgetKey, values: values, source: r.sourceOf(add.Key)}
 		}
 	}
 	now, changed := r.now(), false
@@ -227,6 +249,13 @@ func (r *BudgetUsageReporter) Observe(adds []counterproto.Add, totals []counterp
 		e := r.entries[usageKey{t.Key.ID, t.Key.Window}]
 		if e == nil {
 			continue
+		}
+		// A counter made again is a new source: it is sent also when its totals equal the old
+		// one's, and nothing of the old one's is carried into it.
+		if source := r.sourceOf(t.Key); source != "" && source != e.source {
+			e.source, e.spent, e.unpriced = source, 0, 0
+			e.dirty, e.writtenAt = true, now
+			changed = true
 		}
 		field := &e.spent
 		if t.Key.Namespace == usageNamespaceUnpriced {
@@ -341,7 +370,7 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 		var entries []UsageEntry
 		for _, p := range batch[start:end] {
 			e := p.sent
-			entries = append(entries, newUsageEntry(nameOf, e.budgetKey, e.values, p.key.window, e.spent, e.unpriced))
+			entries = append(entries, newUsageEntry(nameOf, e.budgetKey, e.source, e.values, p.key.window, e.spent, e.unpriced))
 		}
 		if err := r.sendEntries(entries, send); err != nil {
 			r.logger.Debug("Usage not sent; will retry", slog.Any("error", err))
@@ -355,8 +384,9 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 			return
 		}
 		for _, p := range batch[start:end] {
-			// A total that changed while sending is still marked.
-			if e := r.entries[p.key]; e != nil && e.spent == p.sent.spent && e.unpriced == p.sent.unpriced {
+			// A total or a source that changed while sending is still marked.
+			if e := r.entries[p.key]; e != nil && e.spent == p.sent.spent && e.unpriced == p.sent.unpriced &&
+				e.source == p.sent.source {
 				e.dirty = false
 			}
 		}
@@ -367,14 +397,14 @@ func (r *BudgetUsageReporter) flush(send func([]byte) error) {
 // newUsageEntry is one usage's totals in the period starting at window, as the message
 // carries them: under the name of the budget counting under the key, or under the key
 // when none of this gateway's does.
-func newUsageEntry(nameOf map[string]string, budgetKey string, values []budgetspend.Value, window int64, spent, unpriced float64) UsageEntry {
+func newUsageEntry(nameOf map[string]string, budgetKey, source string, values []budgetspend.Value, window int64, spent, unpriced float64) UsageEntry {
 	name, ok := nameOf[budgetKey]
 	if !ok {
 		name = budgetKey
 	}
 	return UsageEntry{
 		Budget: name, PeriodStart: time.Unix(window, 0).UTC().Format(time.DateOnly),
-		UsageUUID: budgetspend.UsageUUID(name, values), Usage: budgetspend.Labels(values),
+		UsageUUID: budgetspend.UsageUUID(name, values), Source: source, Usage: budgetspend.Labels(values),
 		Spent: budgetspend.FormatUSD(spent), UnpricedRequests: int64(unpriced),
 	}
 }

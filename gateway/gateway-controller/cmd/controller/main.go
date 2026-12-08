@@ -650,7 +650,7 @@ func main() {
 	// The counter store: budget spend in the configured store (Redis or memory), AI cost
 	// counters reported to this controller only in its process memory. With Redis, policy
 	// engines write both there themselves.
-	counterStore, costStore, inRedis := newCounterStore(cfg, log)
+	counterStore, costStore, inRedis, memory := newCounterStore(cfg, log)
 	if counterStore != nil {
 		defer func() { _ = counterStore.Close() }()
 		serverOpts = append(serverOpts, policyxds.WithCounterStore(counterStore))
@@ -663,6 +663,9 @@ func main() {
 		budgetUsage.SetBudgets(budgets)
 		if inRedis != nil {
 			budgetUsage.SetRedis(inRedis)
+		}
+		if memory != nil {
+			budgetUsage.SetSources(memory.SourceOf)
 		}
 		serverOpts = append(serverOpts, policyxds.WithCounterObserver(budgetUsage))
 	}
@@ -1363,26 +1366,29 @@ func deprecatedManagementPathMiddleware(newBasePath string) api.MiddlewareFunc {
 // process's memory (the second result), never to Redis or the controller database, and are
 // sent to the control plane from there. With Redis enabled, the third result returns the
 // store in Redis while it can be reached, for sending on what engines wrote there;
-// otherwise it is nil. With neither budgets nor cost tracking on, there is no store and every
-// result is nil.
-func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis) {
+// otherwise it is nil. Without Redis, the fourth result is the memory store budget spend is in,
+// which tells each counter's source; otherwise it is nil. With neither budgets nor cost
+// tracking on, there is no store and every result is nil.
+func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis, *counters.Memory) {
 	if !cfg.AICostManagement.AnyEnabled() {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	var shared counters.Store
 	var inRedis func() *counterstore.Redis
+	var memory *counters.Memory
 	if !cfg.Counters.Redis.Enabled {
 		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
-		shared = counters.NewMemory(cfg.Counters.Retention)
+		memory = counters.NewMemory(cfg.Counters.Retention)
+		shared = memory
 	} else {
 		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
 		redisStore := counters.NewRedisStore(cfg.Counters.Redis, cfg.Counters.Retention, log)
 		shared, inRedis = redisStore, redisStore.Redis
 	}
 	if !cfg.AICostManagement.Tracking.Enabled {
-		return shared, nil, inRedis
+		return shared, nil, inRedis, memory
 	}
 	costStore := counters.NewCostStore(log)
 	log.Info("AI cost counters reported to this controller are kept only in its memory")
-	return counters.NewRouting(shared, costStore), costStore, inRedis
+	return counters.NewRouting(shared, costStore), costStore, inRedis, memory
 }

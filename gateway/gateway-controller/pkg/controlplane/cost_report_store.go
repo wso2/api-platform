@@ -60,7 +60,7 @@ func (r *CostReporter) sendStored(store *counterstore.Redis) {
 	for start := 0; start < len(costs); start += costMaxRows {
 		var rows []counters.CostRow
 		for _, c := range costs[start:min(start+costMaxRows, len(costs))] {
-			if row, ok := counters.NewCostRow(c.ID, c.Window, c.USD, c.MissingPrice, c.UsageUnavailable); ok {
+			if row, ok := counters.NewCostRow(c.ID, c.Window, c.Source, c.USD, c.MissingPrice, c.UsageUnavailable); ok {
 				rows = append(rows, row)
 			}
 		}

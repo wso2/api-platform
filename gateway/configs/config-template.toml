@@ -1015,8 +1015,7 @@ max_body_bytes = 16777216
 # =============================================================================
 # Budget spend and AI cost are counted in the shared counters ([counters]). Their totals
 # go to the control plane about every second, and in full on every (re)connect; it keeps
-# the highest total, so the gateways of one organization must use the same Redis.
-# With Redis the totals are kept
+# the highest total of each source and adds the sources up. With Redis the totals are kept
 # there; without it only in the gateway-controller's memory, so a crash loses what was not
 # sent. Without a control plane token, nothing is sent.
 [ai_cost_management.tracking]

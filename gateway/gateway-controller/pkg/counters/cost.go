@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/wso2/api-platform/common/budgetspend"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 )
@@ -33,7 +35,8 @@ import (
 const costSweepInterval = time.Minute
 
 // costKeptFor is how long after its month starts a sent total is kept, as budget totals
-// are.
+// are. A cost added after that starts a new total with its own source, which the control
+// plane adds to the old one.
 const costKeptFor = 32 * 24 * time.Hour
 
 // costUnsentKeptFor is how long after its month starts a total is kept whether it was sent
@@ -42,12 +45,15 @@ const costKeptFor = 32 * 24 * time.Hour
 // plane) from piling up.
 const costUnsentKeptFor = 93 * 24 * time.Hour
 
-// CostRow is the running total one combination of values reached in one month. Dimension
-// strings are empty when unknown.
+// CostRow is the running total one combination of values reached in one month, as one
+// source counted it. Dimension strings are empty when unknown.
 type CostRow struct {
 	// Month is the month's first day, UTC, as YYYY-MM-DD.
-	Month                                            string
-	CostKey                                          string
+	Month   string
+	CostKey string
+	// Source tells this total apart from the totals others count for the same values; the
+	// control plane keeps the higher total of a source and adds the sources up.
+	Source                                           string
 	Project, Agent, APIKey, User, LLMProvider, Model string
 	// Environment is the environment of the request's route; empty when it names none.
 	Environment string
@@ -64,9 +70,9 @@ type totalKey struct {
 	window int64
 }
 
-// NewCostRow makes the row of the cost counter id's total in the month starting at window.
-// ok is false when the counter names nothing or the total is nothing.
-func NewCostRow(id string, window int64, usd, missing, unavailable float64) (CostRow, bool) {
+// NewCostRow makes the row of the cost counter id's total in the month starting at window,
+// as source counted it. ok is false when the counter names nothing or the total is nothing.
+func NewCostRow(id string, window int64, source string, usd, missing, unavailable float64) (CostRow, bool) {
 	// The counter's ID names what is known about the cost.
 	values, ok := budgetspend.ParseWho(id)
 	if !ok || len(values) == 0 {
@@ -80,8 +86,8 @@ func NewCostRow(id string, window int64, usd, missing, unavailable float64) (Cos
 	labels := budgetspend.Labels(values)
 	return CostRow{
 		Month:   time.Unix(window, 0).UTC().Format(time.DateOnly),
-		CostKey: budgetspend.CostID(labels),
-		Micros:  micros, MissingPriceRequests: missingCount, UsageUnavailableRequests: unavailableCount,
+		CostKey: budgetspend.CostID(labels), Source: source,
+		Micros: micros, MissingPriceRequests: missingCount, UsageUnavailableRequests: unavailableCount,
 		Project: labels["project"], Agent: labels["agent"], APIKey: labels["apiKey"],
 		User: labels["user"], LLMProvider: labels["llmProvider"], Model: labels["model"],
 		Environment: labels["environment"],
@@ -90,6 +96,7 @@ func NewCostRow(id string, window int64, usd, missing, unavailable float64) (Cos
 
 // costTotal is what one combination of values reached in one month.
 type costTotal struct {
+	source      string
 	cost        float64
 	missing     float64
 	unavailable float64
@@ -97,7 +104,7 @@ type costTotal struct {
 }
 
 func (t *costTotal) row(key totalKey) (CostRow, bool) {
-	row, ok := NewCostRow(key.id, key.window, t.cost, t.missing, t.unavailable)
+	row, ok := NewCostRow(key.id, key.window, t.source, t.cost, t.missing, t.unavailable)
 	row.key = key
 	return row, ok
 }
@@ -166,7 +173,7 @@ func (s *CostStore) addLocked(add counterproto.Add) {
 	key := totalKey{add.Key.ID, add.Key.Window}
 	t := s.totals[key]
 	if t == nil {
-		t = &costTotal{}
+		t = &costTotal{source: uuid.NewString()}
 		s.totals[key] = t
 	}
 	switch add.Key.Namespace {
