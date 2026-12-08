@@ -91,11 +91,11 @@ function displayNameClaim(decoded) {
  * records that the user has been seen in the current org (if known). This
  * uuid — not the raw sub — is what flows into created_by/updated_by columns.
  *
- * Identity bookkeeping (this function) is not security-critical, so a failure
- * here degrades gracefully — logged and swallowed — rather than failing
- * authentication for an otherwise valid token/session. A resource write made
- * with the resulting undefined userId will fail at that write with a clear
- * validation error instead of taking down login.
+ * A failed lookup is logged and returns undefined. Callers refuse the request
+ * when that happens (identityUnavailable): with no user uuid, resolveActor
+ * would fall back to the raw sub or the shared SYSTEM actor, so the request
+ * would run, and own what it writes, as the wrong user. A failure to record
+ * the org mapping is only logged; the identity itself is still known.
  *
  * displayName is the configured display-name claim, if the token carried one. It
  * is stored on the reference row for display only; when absent nothing about the
@@ -122,7 +122,7 @@ async function resolveUserUuid(req, sub, displayName) {
         try {
             ({ uuid: userUuid, displayNameSaved } = await pending);
         } catch (err) {
-            logger.error('Failed to resolve user identity reference; continuing without one', {
+            logger.error('Failed to resolve user identity reference', {
                 error: err.message, operation: 'resolveUserUuid',
             });
             return undefined;
@@ -146,6 +146,19 @@ async function resolveUserUuid(req, sub, displayName) {
     }
 
     return userUuid;
+}
+
+/**
+ * The error for a caller whose subject could not be resolved to a user uuid
+ * (resolveUserUuid returned nothing for a non-empty sub), or null when there is
+ * nothing to refuse. Fails closed rather than letting the request run under a
+ * fallback identity.
+ */
+function identityUnavailable(sub, userUuid) {
+    if (!sub || userUuid) return null;
+    const err = new Error('User identity unavailable');
+    err.status = 503;
+    return err;
 }
 
 /**
@@ -435,6 +448,8 @@ async function authResolver(req, res, next) {
             const orgErr = await resolveScopedOrg(req, orgHandle, 'platform-jwt session');
             if (orgErr) return next(orgErr);
             const userUuid = await resolveUserUuid(req, req.user[constants.USER_ID], req.user.displayName);
+            const idErr = identityUnavailable(req.user[constants.USER_ID], userUuid);
+            if (idErr) return next(idErr);
             req.auth = {
                 mode: 'platform-jwt',
                 preauthorized: false,
@@ -477,6 +492,8 @@ async function authResolver(req, res, next) {
             if (orgErr) return next(orgErr);
             const rawSub = req.user[constants.USER_ID];
             const userUuid = await resolveUserUuid(req, rawSub, req.user.displayName);
+            const idErr = identityUnavailable(rawSub, userUuid);
+            if (idErr) return next(idErr);
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',
@@ -533,6 +550,8 @@ async function authResolver(req, res, next) {
             }
             const rawSub = decoded[constants.USER_ID];
             const userUuid = await resolveUserUuid(req, rawSub, displayNameClaim(decoded));
+            const idErr = identityUnavailable(rawSub, userUuid);
+            if (idErr) return next(idErr);
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',
@@ -639,5 +658,6 @@ module.exports = {
     OAuth2Security,
     apiKeyAuth,
     resolveUserUuid,
+    identityUnavailable,
     verifyBearerToken,
 };
