@@ -238,7 +238,8 @@ func checkExportedTheme(exported, uploaded []byte) error {
 		}
 		found := false
 		for exportedName, exportedContent := range exportedFiles {
-			if exportedName != relative && !strings.HasSuffix(exportedName, "/"+relative) {
+			// The export may hold the theme at its root or below one wrapper directory, never deeper.
+			if wrapper, found := strings.CutSuffix(exportedName, "/"+relative); exportedName != relative && (!found || strings.Contains(wrapper, "/")) {
 				continue
 			}
 			if !bytes.Equal(exportedContent, content) {
