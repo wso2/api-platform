@@ -743,3 +743,33 @@ func TestGeneratePythonArtifacts_KeepsPolicyVersionsInSeparateModules(t *testing
 	assert.Contains(t, string(registry), `"py-policy:v1": "policies.py_policy_v1.policy"`)
 	assert.Contains(t, string(registry), `"py-policy:v2": "policies.py_policy_v2.policy"`)
 }
+
+func TestGeneratePythonArtifacts_RejectsUnsafeModuleName(t *testing.T) {
+	cases := map[string]struct{ name, version string }{
+		"parent traversal":   {"../../escaped", "v1.0.0"},
+		"path separator":     {"nested/policy", "v1.0.0"},
+		"leading digit":      {"1policy", "v1.0.0"},
+		"quote":              {`py"policy`, "v1.0.0"},
+		"version separator":  {"py-policy", "v1/nested.0.0"},
+		"empty version part": {"py-policy", ".1.0"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srcDir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(srcDir, "..", "python-executor"), 0o755))
+			dir := filepath.Join(t.TempDir(), "py-policy")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "policy.py"), []byte("X = 1\n"), 0o644))
+			policies := []*types.DiscoveredPolicy{{
+				Name: tc.name, Version: tc.version, Runtime: "python", PythonSourceDir: dir, Path: dir,
+			}}
+			out := filepath.Join(t.TempDir(), "a", "b", "c")
+
+			err := GeneratePythonArtifacts(srcDir, policies, out)
+
+			require.Error(t, err)
+			_, statErr := os.Stat(filepath.Join(out, "python-executor", "python_policy_registry.py"))
+			assert.True(t, os.IsNotExist(statErr), "no registry must be generated for a rejected policy")
+		})
+	}
+}

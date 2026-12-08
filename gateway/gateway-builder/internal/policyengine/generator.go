@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/errors"
@@ -173,7 +174,14 @@ func GeneratePythonArtifacts(srcDir string, pythonPolicies []*types.DiscoveredPo
 			if p.IsPipPackage {
 				continue
 			}
-			policyDestDir := filepath.Join(policiesDir, localPythonModuleName(p))
+			moduleName, err := validateLocalPythonModuleName(p)
+			if err != nil {
+				return err
+			}
+			policyDestDir := filepath.Join(policiesDir, moduleName)
+			if filepath.Dir(policyDestDir) != filepath.Clean(policiesDir) {
+				return fmt.Errorf("local Python policy %s resolves outside the policies directory", p.Name)
+			}
 			if err := copyDir(p.PythonSourceDir, policyDestDir); err != nil {
 				return fmt.Errorf("failed to copy Python policy %s: %w", p.Name, err)
 			}
@@ -347,6 +355,31 @@ func mergeRequirements(policies []*types.DiscoveredPolicy, baseRequirements stri
 // sharing one directory and one implementation.
 func localPythonModuleName(p *types.DiscoveredPolicy) string {
 	return fmt.Sprintf("%s_%s", sanitizeModuleName(p.Name), strings.Split(p.Version, ".")[0])
+}
+
+var (
+	// pythonModuleNamePattern is a Python identifier; a local policy's module name is
+	// both an import path segment and a directory name, so nothing else is accepted.
+	pythonModuleNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// pythonModuleVersionPattern is the major-version segment appended to the module name.
+	pythonModuleVersionPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+)
+
+// validateLocalPythonModuleName returns localPythonModuleName(p), or an error if the policy
+// name or major version would not yield a plain Python identifier (and so a single, safe
+// directory under the policies directory).
+func validateLocalPythonModuleName(p *types.DiscoveredPolicy) (string, error) {
+	if !pythonModuleNamePattern.MatchString(sanitizeModuleName(p.Name)) {
+		return "", fmt.Errorf("invalid Python policy name %q: must be a valid Python module name (letters, digits, '_' or '-', not starting with a digit)", p.Name)
+	}
+	if !pythonModuleVersionPattern.MatchString(strings.Split(p.Version, ".")[0]) {
+		return "", fmt.Errorf("invalid version %q for Python policy %s", p.Version, p.Name)
+	}
+	moduleName := localPythonModuleName(p)
+	if !pythonModuleNamePattern.MatchString(moduleName) {
+		return "", fmt.Errorf("invalid Python module name %q for policy %s", moduleName, p.Name)
+	}
+	return moduleName, nil
 }
 
 // sanitizeModuleName converts a policy name to a valid Python module name
