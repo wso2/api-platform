@@ -966,6 +966,49 @@ test('refresh: the redrawn table names each subscription, so two on one plan can
         [['Gold', 'Mobile app'], ['Gold', '\u2014']]);
 });
 
+test('refresh: a subscription deleted between two pages starts the read over, so no surviving row is skipped', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    let all = Array.from({ length: 101 }, (_, i) => ({
+        subscriptionId: 'sub-' + (i + 1), subscriptionPlanId: 'gold', subscriptionPlanName: 'gold', status: 'ACTIVE',
+    }));
+    page.respond = async (url) => {
+        const offset = Number(new URL(url, 'http://portal').searchParams.get('offset'));
+        // Another tab deletes the first subscription once the first page has been served.
+        if (offset === 100 && all[0].subscriptionId === 'sub-1') all = all.slice(1);
+        const list = all.slice(offset, offset + 100);
+        return json(200, { count: list.length, list, pagination: { limit: 100, offset, total: all.length } });
+    };
+    await page.window.refreshLandingPageSubscriptions();
+    assert.deepStrictEqual(page.requests.map((r) => r.url), [
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+        '/subscriptions?artifactId=api-1&limit=100&offset=100',
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+    ]);
+    const ids = page.window.existingSubscriptions.map((s) => s.subscriptionId);
+    assert.strictEqual(ids.length, 100);
+    assert.strictEqual(ids.includes('sub-1'), false);
+    assert.strictEqual(ids.includes('sub-101'), true);
+    assert.strictEqual(page.reloads, 0);
+});
+
+test('refresh: subscriptions that keep changing while read reload the page after three tries', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    let count = 150;
+    page.respond = async (url) => {
+        const offset = Number(new URL(url, 'http://portal').searchParams.get('offset'));
+        if (offset === 100) count += 1; // one more subscription arrives before every second page
+        const list = Array.from({ length: Math.max(0, Math.min(100, count - offset)) }, (_, i) => ({
+            subscriptionId: 'sub-' + (offset + i + 1), subscriptionPlanId: 'gold', subscriptionPlanName: 'gold', status: 'ACTIVE',
+        }));
+        return json(200, { count: list.length, list, pagination: { limit: 100, offset, total: count } });
+    };
+    await page.window.refreshLandingPageSubscriptions();
+    assert.strictEqual(page.requests.length, 6);
+    assert.strictEqual(page.reloads, 1);
+});
+
 test('refresh: a page that fails reloads instead of showing part of the list', async () => {
     const page = loadPage({ pageScript: null, subs: [] });
     page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));

@@ -225,11 +225,25 @@ function refreshModalOrReload(orgId) {
 // GET /subscriptions returns one page at a time (20 items unless asked for more, 100 at
 // most). A developer can hold any number of subscriptions to one API, so read every page:
 // a page that replaced its list with only the first would drop the rest from view.
+// A subscription added or removed between two pages shifts every later row by one, so a page
+// whose total differs from the first page's starts the read over; a set that keeps changing
+// rejects after a few tries rather than returning a list with rows missing or repeated.
 // Resolves to the first page's body with `list` holding every subscription; rejects if any
 // page fails.
 var SUBSCRIPTION_PAGE_SIZE = 100;
+var SUBSCRIPTION_READ_ATTEMPTS = 3;
 async function fetchAllSubscriptions(apiId) {
+    for (var attempt = 0; attempt < SUBSCRIPTION_READ_ATTEMPTS; attempt++) {
+        var read = await readSubscriptionPages(apiId);
+        if (read) return read;
+    }
+    throw new Error('Subscriptions kept changing while they were read');
+}
+
+// One pass over every page. Resolves to null when the total changed partway.
+async function readSubscriptionPages(apiId) {
     var first = null;
+    var firstTotal;
     var all = [];
     for (var offset = 0; ; offset += SUBSCRIPTION_PAGE_SIZE) {
         var resp = await fetch(apiPortalApi.root('/subscriptions?artifactId=' + encodeURIComponent(apiId)
@@ -238,10 +252,15 @@ async function fetchAllSubscriptions(apiId) {
         if (!resp.ok) throw new Error('Failed to fetch subscriptions');
         var page = await resp.json();
         var items = (page && page.list) || [];
-        if (!first) first = page || {};
-        all = all.concat(items);
         var total = page && page.pagination ? page.pagination.total : undefined;
-        // An empty page also ends the loop, so a total that grows meanwhile cannot spin it.
+        if (!first) {
+            first = page || {};
+            firstTotal = total;
+        } else if (total !== firstTotal) {
+            return null;
+        }
+        all = all.concat(items);
+        // An empty page also ends the loop, so it cannot spin on a total it never reaches.
         if (items.length === 0 || typeof total !== 'number' || all.length >= total) break;
     }
     return Object.assign({}, first, { list: all });
