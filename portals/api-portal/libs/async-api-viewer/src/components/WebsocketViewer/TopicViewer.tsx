@@ -40,6 +40,7 @@ import {
 import { Box, CircularProgress, Tooltip, Typography, Select, MenuItem, FormControl, Grid } from '@material-ui/core';
 import { PlayArrow, Send } from '@material-ui/icons';
 import { APITypeEnum } from './WebsocketViewer';
+import { sq } from './shellQuote';
 
 export const INTERNAL_KEY_HEADER_NAME = 'choreo-test-key';
 export const DEVPORTAL_TOKEN_HEADER_NAME = 'choreo-oauth2-token';
@@ -90,21 +91,21 @@ const TopicViewer = (props: TopicViewerProps) => {
 
   function generateCurlCommand() {
     const mode = selectedTab === 0 ? 'subscribe' : selectedTab === 1 ? 'unsubscribe' : 'subscribe';
-    let curlCmd = `curl -X POST ${endpoint}`;
+    let curlCmd = `curl -X POST ${sq(endpoint)}`;
     curlCmd += ` -H 'Content-Type: application/x-www-form-urlencoded'`;
-    curlCmd += ` --data-urlencode 'hub.topic=${topic}'`;
-    curlCmd += ` --data-urlencode 'hub.callback=${callbackURL}'`;
+    curlCmd += ` --data-urlencode ${sq(`hub.topic=${topic}`)}`;
+    curlCmd += ` --data-urlencode ${sq(`hub.callback=${callbackURL}`)}`;
     
     curlCmd += ` --data-urlencode 'hub.mode=${mode}'`;
     
     if (mode === 'subscribe') {
       if (leaseSeconds && leaseSeconds.trim()) {
-        curlCmd += ` --data-urlencode 'hub.lease_seconds=${leaseSeconds}'`;
+        curlCmd += ` --data-urlencode ${sq(`hub.lease_seconds=${leaseSeconds}`)}`;
       }
     }
     
     if (webSubHeader && webSubHeader.trim() && webSubHeaderValue && webSubHeaderValue.trim()) {
-      curlCmd += ` -H '${webSubHeader}: ${webSubHeaderValue}'`;
+      curlCmd += ` -H ${sq(`${webSubHeader}: ${webSubHeaderValue}`)}`;
     }
     
     return curlCmd;
