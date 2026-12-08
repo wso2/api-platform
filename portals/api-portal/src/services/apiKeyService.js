@@ -97,6 +97,24 @@ async function resolveSubscription(orgId, subscriptionId) {
     if (!subscriptionId) return null;
     const sub = await subDao.getById(orgId, subscriptionId);
     if (!sub) return null;
+    return subscriptionEventData(sub);
+}
+
+/**
+ * Validate that a subscription exists, belongs to orgId, was created by actor and is
+ * for apiId. Returns its event data, or null when no subscriptionId was given. Throws
+ * 404 otherwise — the same answer for a foreign subscription as for an unknown one.
+ */
+async function resolveOwnSubscription(orgId, subscriptionId, apiId, actor) {
+    if (!subscriptionId) return null;
+    const sub = await subDao.getById(orgId, subscriptionId);
+    if (!sub || sub.created_by !== actor || sub.api_uuid !== apiId) {
+        throw Object.assign(new Error('Subscription not found'), { status: 404 });
+    }
+    return subscriptionEventData(sub);
+}
+
+function subscriptionEventData(sub) {
     const plan = sub.subscription_plan;
     return {
         ref_id: sub.uuid,
@@ -164,9 +182,9 @@ async function generate({ orgId, apiId, subscriptionId, appId, handle, displayNa
     }
 
     const application = await resolveApp(orgId, appId, actor);
+    const subscription = await resolveOwnSubscription(orgId, subscriptionId, api.id, actor);
 
     let plaintext = generateSecret();
-    const subscription = await resolveSubscription(orgId, subscriptionId);
     let keyId;
     let audit;
 
