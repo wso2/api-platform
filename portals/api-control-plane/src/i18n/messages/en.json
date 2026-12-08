@@ -3116,6 +3116,14 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.emptyTitle": {
     "defaultMessage": "No subscription plans"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.expired": {
+    "defaultMessage": "Expired",
+    "description": "Status chip under the name of an attached plan whose expiry date has passed."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.expiredHint": {
+    "defaultMessage": "This plan has expired. It keeps serving the API’s subscribers, but once detached it can’t be attached again.",
+    "description": "Tooltip on the Expired chip of an attached plan."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.inactive": {
     "defaultMessage": "Inactive",
     "description": "Status chip under the name of an attached plan that is no longer active."
@@ -4494,7 +4502,7 @@
     "defaultMessage": "Unpublish this API?"
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected": {
-    "defaultMessage": "{count, plural, one {{names} is deprecated or inactive. Clear it in Subscription Plans to publish.} other {{names} are deprecated or inactive. Clear them in Subscription Plans to publish.}}",
+    "defaultMessage": "{count, plural, one {{names} is deprecated, inactive or expired. Clear it in Subscription Plans to publish.} other {{names} are deprecated, inactive or expired. Clear them in Subscription Plans to publish.}}",
     "description": "Publish refused. {names} is a comma-separated list of plan names."
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublished": {
@@ -4704,6 +4712,18 @@
     "defaultMessage": "Edited since last publish",
     "description": "Helper text on a published plan card whose plan was changed after it was last published."
   },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expired": {
+    "defaultMessage": "Expired",
+    "description": "Status chip after the name of a plan whose expiry date has passed."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredDraftHint": {
+    "defaultMessage": "Plan has expired. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again.",
+    "description": "Tooltip on a draft plan card whose plan has expired."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredPublishedHint": {
+    "defaultMessage": "Plan has expired. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.",
+    "description": "Tooltip on a published plan card whose plan has expired."
+  },
   "apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expires": {
     "defaultMessage": "Expires {date}",
     "description": "Chip under the name of a plan that has an expiry. {date} is a formatted date."
@@ -4886,7 +4906,7 @@
     "description": "{count} is a styled number rendered as a React element, not plain text; {total} is a plain number."
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.unpublishableSelected": {
-    "defaultMessage": "{count, plural, one {{names} is deprecated or inactive. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated or inactive. The draft keeps them selected, but they must be cleared before the listing can be published.}}",
+    "defaultMessage": "{count, plural, one {{names} is deprecated, inactive or expired. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated, inactive or expired. The draft keeps them selected, but they must be cleared before the listing can be published.}}",
     "description": "Draft view error. {names} is a comma-separated list of plan names."
   },
   "apiControlPlane.pages.appShell.appShellPages.portals.utils.publicationDisplay.deprecated": {

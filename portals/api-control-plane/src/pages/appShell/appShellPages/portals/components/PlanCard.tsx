@@ -22,6 +22,7 @@ import { useState, type MouseEvent } from 'react';
 import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
 import { useFormatters } from '@/i18n/useFormatters';
+import { isExpired } from '../../develop/usagePlans/usagePlans';
 import { focusRingSx } from '@/theme/receipes';
 
 const messages = defineMessages({
@@ -62,6 +63,23 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.editedPublishedHint',
     defaultMessage: 'Plan was edited after publishing. Republish to apply changes.',
     description: 'Tooltip on a published plan card whose plan was edited.',
+  },
+  expired: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expired',
+    defaultMessage: 'Expired',
+    description: 'Status chip after the name of a plan whose expiry date has passed.',
+  },
+  expiredDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredDraftHint',
+    defaultMessage:
+      'Plan has expired. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again.',
+    description: 'Tooltip on a draft plan card whose plan has expired.',
+  },
+  expiredPublishedHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredPublishedHint',
+    defaultMessage:
+      'Plan has expired. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.',
+    description: 'Tooltip on a published plan card whose plan has expired.',
   },
   inactivePublishedHint: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactivePublishedHint',
@@ -114,7 +132,7 @@ type PlanCardProps = {
 type Accent = 'primary' | 'success';
 
 /** The states of a card that get a chip. Deleted has none: its name is struck through. */
-type Chipped = 'deprecated' | 'inactive' | 'edited';
+type Chipped = 'deprecated' | 'inactive' | 'expired' | 'edited';
 
 /** Side of the leading checkbox square. */
 const CHECK_SIZE = 20;
@@ -230,11 +248,14 @@ export function PlanCard({
   const accent: Accent = readOnly ? 'success' : 'primary';
   // No longer available: a deleted or inactive plan the listing still holds, or, in the draft, an inactive or
   // deprecated plan. It goes grey; the draft keeps its tick until it is unticked, and can't tick it again.
-  const unavailable = readOnly ? deleted || inactive : inactive || deprecated;
+  // An expired plan (its expiry date has passed) counts as inactive.
+  const expired = !deleted && isExpired({ expiryTime });
+  const unavailable = readOnly ? deleted || inactive || expired : inactive || deprecated || expired;
 
   let chip: Chipped | undefined;
   if (!deleted && deprecated) chip = 'deprecated';
   else if (!deleted && inactive) chip = 'inactive';
+  else if (expired) chip = 'expired';
   else if (readOnly && !deleted && edited) chip = 'edited';
 
   let hint: MessageDescriptor | undefined;
@@ -242,6 +263,7 @@ export function PlanCard({
   else if (chip === 'deprecated')
     hint = readOnly ? messages.deprecatedPublishedHint : messages.deprecatedDraftHint;
   else if (chip === 'inactive') hint = readOnly ? messages.inactivePublishedHint : messages.inactiveDraftHint;
+  else if (chip === 'expired') hint = readOnly ? messages.expiredPublishedHint : messages.expiredDraftHint;
   else if (chip === 'edited') hint = messages.editedPublishedHint;
   const tooltip = hint ? intl.formatMessage(hint) : '';
 

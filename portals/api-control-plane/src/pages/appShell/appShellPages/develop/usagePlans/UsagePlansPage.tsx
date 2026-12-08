@@ -77,6 +77,7 @@ import {
   customPolicyConditions,
   defaultPolicy,
   deprecatedPlanIdsOf,
+  isExpired,
   missingPolicies,
   policiesToAttach,
   policiesToRemove,
@@ -178,6 +179,17 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.inactive',
     defaultMessage: 'Inactive',
     description: 'Status chip under the name of an attached plan that is no longer active.',
+  },
+  expired: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.expired',
+    defaultMessage: 'Expired',
+    description: 'Status chip under the name of an attached plan whose expiry date has passed.',
+  },
+  expiredHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.expiredHint',
+    defaultMessage:
+      'This plan has expired. It keeps serving the API’s subscribers, but once detached it can’t be attached again.',
+    description: 'Tooltip on the Expired chip of an attached plan.',
   },
   selectAll: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectAll',
@@ -331,6 +343,8 @@ type PlanRow = {
   description?: string;
   id: string;
   inactive: boolean;
+  /** The plan's expiry date has passed. */
+  expired: boolean;
   name: string;
   pricing: SubscriptionPlan['pricing'];
 };
@@ -502,10 +516,11 @@ function PlanAttachmentPanel({
   const plansById = new Map(allPlans.map((plan) => [plan.id, plan]));
   const isDeprecated = (plan: DisplayablePlan) =>
     plan.deprecated === true || deprecatedPlanIds.includes(plan.id);
-  // The active current plans, and any attached plan made inactive or deprecated since, so it can be
-  // detached. A deprecated plan, once detached, is not listed again: it can't be attached.
+  // The active current plans, and any attached plan made inactive, expired or deprecated since, so it can be
+  // detached. Such a plan, once detached, is not listed again: it can't be attached.
   const shownPlans = allPlans.filter(
-    (plan) => (plan.status === 'ACTIVE' && !isDeprecated(plan)) || planIds.includes(plan.id),
+    (plan) =>
+      (plan.status === 'ACTIVE' && !isDeprecated(plan) && !isExpired(plan)) || planIds.includes(plan.id),
   );
   // The unit a per-unit price counts (call or token) comes from its meter, as on the plans page.
   const { meters } = useMetersById(shownPlans.flatMap((plan) => summaryMeterIds(plan.pricing)));
@@ -674,6 +689,7 @@ function PlanAttachmentPanel({
     description: plan.description,
     id: plan.id,
     inactive: plan.status !== 'ACTIVE',
+    expired: isExpired(plan),
     name: plan.displayName,
     pricing: plan.pricing,
   }));
@@ -749,15 +765,29 @@ function PlanAttachmentPanel({
                         <TruncatedText primary text={row.name} />
                       </Box>
                       {/* An attached plan since deprecated or made inactive: a status chip under the name. */}
-                      {(row.deprecated || row.inactive) && (
+                      {(row.deprecated || row.inactive || row.expired) && (
                         <Tooltip
-                          disableHoverListener={!row.deprecated}
+                          disableHoverListener={!row.deprecated && (row.inactive || !row.expired)}
                           slotProps={tipSlotProps}
-                          title={row.deprecated ? intl.formatMessage(messages.deprecatedHint) : ''}
+                          title={
+                            row.deprecated
+                              ? intl.formatMessage(messages.deprecatedHint)
+                              : !row.inactive && row.expired
+                                ? intl.formatMessage(messages.expiredHint)
+                                : ''
+                          }
                         >
                           <Chip
                             color="warning"
-                            label={<FormattedMessage {...(row.deprecated ? messages.deprecated : messages.inactive)} />}
+                            label={
+                              <FormattedMessage
+                                {...(row.deprecated
+                                  ? messages.deprecated
+                                  : row.inactive
+                                    ? messages.inactive
+                                    : messages.expired)}
+                              />
+                            }
                             size="small"
                             sx={{ mt: 0.5 }}
                             variant="outlined"

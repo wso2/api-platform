@@ -178,6 +178,24 @@ describe('UsagePlansPanel', () => {
     expect(screen.getByText('Paused')).toBeInTheDocument();
   });
 
+  it('treats an expired plan as inactive: not offered anew, chipped while attached, gone once unticked', async () => {
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const lapsed = aSubscriptionPlan({ displayName: 'Lapsed', expiryTime: past, id: 'lapsed' });
+    const ended = aSubscriptionPlan({ displayName: 'Ended', expiryTime: past, id: 'ended' });
+    server.use(collection('/subscription-plans', [gold, lapsed, ended]));
+    const { user } = renderPanel({ subscriptionPlans: [{ id: 'lapsed' }] });
+
+    await screen.findByText('Lapsed');
+    expect(within(rowOf('Lapsed')).getByText('Expired')).toBeInTheDocument();
+    // Not attached and expired: not offered.
+    expect(screen.queryByText('Ended')).not.toBeInTheDocument();
+
+    await user.click(await boxOf('Lapsed'));
+    const dialog = screen.queryByRole('dialog');
+    if (dialog) await user.click(within(dialog).getByRole('button', { name: /Keep|Skip|Cancel/ }));
+    await waitFor(() => expect(screen.queryByText('Lapsed')).not.toBeInTheDocument());
+  });
+
   it('lists only the required policies the API has not attached yet', async () => {
     renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
 

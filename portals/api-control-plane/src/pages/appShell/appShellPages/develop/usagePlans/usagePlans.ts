@@ -57,6 +57,19 @@ export const attachedPlanIdsOf = (api: {
  * The ids of the attached plans deprecated since they were attached (`sourceStatus` DEPRECATED).
  * They keep serving the API's subscribers, but once detached can't be attached again.
  */
+/**
+ * Whether a plan's expiry time has passed (at `now`). Like an inactive plan, an expired one stays where it is
+ * already offered, but can't be attached or offered anew.
+ */
+export const isExpired = (
+  plan: { readonly expiryTime?: string | null },
+  now: number = Date.now(),
+): boolean => {
+  if (!plan.expiryTime) return false;
+  const at = Date.parse(plan.expiryTime);
+  return !Number.isNaN(at) && at <= now;
+};
+
 export const deprecatedPlanIdsOf = (api: {
   subscriptionPlans?: readonly AttachedPlanRef[];
 }): string[] =>

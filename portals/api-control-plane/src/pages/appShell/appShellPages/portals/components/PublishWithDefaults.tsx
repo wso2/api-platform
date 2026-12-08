@@ -22,6 +22,7 @@ import { defineMessages, useIntl } from 'react-intl';
 import { isApiError } from '@/api/core/errors';
 import { useAllApiDocuments } from '@/api/resources/apiDocuments';
 import { useAllSubscriptionPlans } from '@/api/resources/subscriptionPlans';
+import { isExpired } from '../../develop/usagePlans/usagePlans';
 import {
   usePublishApiToApiPortal,
   useSaveApiPublicationDraft,
@@ -166,7 +167,9 @@ export function PublishWithDefaults({
       docIds: documents.list.map((doc) => doc.id),
       // A first publish offers the API's attached plans that are active and not deprecated.
       subscriptionPlanIds: seed.values.subscriptionPlanIds.filter((id) =>
-        plans.list.some((plan) => plan.id === id && plan.status === 'ACTIVE' && !plan.deprecated),
+        plans.list.some(
+          (plan) => plan.id === id && plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan),
+        ),
       ),
     };
     const definition = definitionBodyOf(target, seed.definition);

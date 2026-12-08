@@ -23,6 +23,7 @@ import {
   attachedPlanIdsOf,
   customPolicyConditions,
   deprecatedPlanIdsOf,
+  isExpired,
   missingPolicies,
   policiesToAttach,
   policiesToRemove,
@@ -38,6 +39,18 @@ const window10 = { limits: [{ count: 10, timeAmount: 1, timeUnit: 'MINUTE' }], o
 const requests = { conditions: [{ id: 'requests', params: window10, type: 'request-count' }] };
 const tools = { conditions: [{ id: 'tool-calls', params: window10, type: 'tool-call-count' }] };
 const none = { attached: new Set<string>(), partial: new Set<string>() };
+
+describe('isExpired', () => {
+  it('is true once the expiry time has passed, and false without one', () => {
+    const now = Date.parse('2026-12-08T10:00:00Z');
+    expect(isExpired({ expiryTime: '2026-12-08T09:59:59Z' }, now)).toBe(true);
+    expect(isExpired({ expiryTime: '2026-12-08T10:00:00Z' }, now)).toBe(true);
+    expect(isExpired({ expiryTime: '2026-12-09T00:00:00Z' }, now)).toBe(false);
+    expect(isExpired({ expiryTime: null }, now)).toBe(false);
+    expect(isExpired({}, now)).toBe(false);
+    expect(isExpired({ expiryTime: 'not a date' }, now)).toBe(false);
+  });
+});
 
 describe('usage plans helpers', () => {
   it('reads the API’s plan references (or older bare handles) and writes { id } references', () => {

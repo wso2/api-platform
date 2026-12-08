@@ -591,6 +591,42 @@ describe('PortalPublishPage', () => {
     expect(screen.getByRole('button', { name: 'Save Draft' })).toBeDisabled();
   });
 
+  it('drops an attached plan that has expired from a first publish, shows it greyed with an Expired chip, and saves without it', async () => {
+    const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'ACTIVE' });
+    const lapsed = aSubscriptionPlan({
+      displayName: 'Lapsed',
+      expiryTime: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      // Attached to the API (the fixture's plans).
+      id: 'retired',
+      status: 'ACTIVE',
+    });
+    servePublicationState({
+      draft: aPublicationDraftDetails({ subscriptionPlans: publicationSelections('gold', 'retired') }),
+      plans: [gold, lapsed],
+    });
+    const draftRequests = recorder();
+    server.use(
+      accepts('put', DRAFT_PATH, aPublicationDraftDetails(), { record: draftRequests }),
+      accepts('put', DRAFT_DEFINITION_PATH, undefined),
+    );
+
+    const { user } = renderPage();
+
+    await screen.findByDisplayValue('Loan Management Service');
+    await makeEdit(user);
+    await user.click(screen.getByRole('tab', { name: 'Subscription Plans' }));
+
+    await screen.findByRole('checkbox', { name: /Gold/ });
+    const lapsedCard = screen.getByRole('checkbox', { name: /Lapsed/ });
+    expect(lapsedCard).toHaveAttribute('aria-checked', 'false');
+    expect(lapsedCard).toHaveAttribute('aria-disabled', 'true');
+    expect(lapsedCard).toHaveTextContent('Expired');
+
+    await user.click(screen.getByRole('button', { name: 'Save Draft' }));
+    await waitFor(() => expect(draftRequests.count()).toBe(1));
+    expect(JSON.parse(draftRequests.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold'] });
+  });
+
   it('drops an attached plan made inactive that the live listing doesn’t offer, shows it greyed and unticked, and saves and publishes without it', async () => {
     const gold = aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'ACTIVE' });
     const retired = aSubscriptionPlan({ displayName: 'Retired', id: 'retired', status: 'INACTIVE' });

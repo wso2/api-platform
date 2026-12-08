@@ -28,6 +28,7 @@ import {
   type DraftFormValues,
 } from '../utils/publicationForm';
 import { PlanCard } from './PlanCard';
+import { isExpired } from '../../develop/usagePlans/usagePlans';
 import { SelectionSummary } from './SelectionSummary';
 
 const messages = defineMessages({
@@ -87,7 +88,7 @@ const messages = defineMessages({
   unpublishableSelected: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.SubscriptionPlansTab.unpublishableSelected',
     defaultMessage:
-      '{count, plural, one {{names} is deprecated or inactive. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated or inactive. The draft keeps them selected, but they must be cleared before the listing can be published.}}',
+      '{count, plural, one {{names} is deprecated, inactive or expired. The draft keeps it selected, but it must be cleared before the listing can be published.} other {{names} are deprecated, inactive or expired. The draft keeps them selected, but they must be cleared before the listing can be published.}}',
     description: 'Draft view error. {names} is a comma-separated list of plan names.',
   },
   selectAll: {
@@ -168,7 +169,8 @@ export function SubscriptionPlansTab({
   const attachedSet = attachedPlanIds ? new Set(attachedPlanIds) : undefined;
   const liveSet = new Set(readOnly ? [] : publishedPlanIds);
   // A plan that can be newly ticked: active and not deprecated.
-  const isAvailable = (plan: DisplayablePlan) => plan.status === 'ACTIVE' && !plan.deprecated;
+  const isAvailable = (plan: DisplayablePlan) =>
+    plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan);
   // The plans the draft lists: the API's usage plans when known (a draft offers only what the API has),
   // otherwise every available plan and any the selection, current or saved, holds.
   const listedPlans = allPlans.filter((plan) =>
@@ -182,7 +184,7 @@ export function SubscriptionPlansTab({
   const shownDeleted = readOnly ? deletedPlans : [];
   const rank = (plan: DisplayablePlan) => {
     if (!readOnly) return savedSet.has(plan.id) ? 0 : 1;
-    if (plan.status !== 'ACTIVE') return 0;
+    if (plan.status !== 'ACTIVE' || isExpired(plan)) return 0;
     return editedSet.has(plan.id) ? 1 : 2;
   };
   // The published view lists whatever the listing holds, active or not; the draft lists the plans above.

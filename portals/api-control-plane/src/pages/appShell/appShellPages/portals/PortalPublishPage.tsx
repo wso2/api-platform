@@ -46,7 +46,7 @@ import { LoadingState } from '@/components/StateViews';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { useCan } from '@/permissions';
 import { parseGraphQLSdl } from '../apis/create/utils/graphqlSchema';
-import { attachedPlanIdsOf } from '../develop/usagePlans/usagePlans';
+import { attachedPlanIdsOf, isExpired } from '../develop/usagePlans/usagePlans';
 import { parseSpecText } from '../apis/create/utils/specText';
 import { ApiDetailsTab } from './components/ApiDetailsTab';
 import { DocumentsTab } from './components/DocumentsTab';
@@ -190,7 +190,7 @@ const messages = defineMessages({
   unpublishablePlansSelected: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected',
     defaultMessage:
-      '{count, plural, one {{names} is deprecated or inactive. Clear it in Subscription Plans to publish.} other {{names} are deprecated or inactive. Clear them in Subscription Plans to publish.}}',
+      '{count, plural, one {{names} is deprecated, inactive or expired. Clear it in Subscription Plans to publish.} other {{names} are deprecated, inactive or expired. Clear them in Subscription Plans to publish.}}',
     description: 'Publish refused. {names} is a comma-separated list of plan names.',
   },
   unpublished: {
@@ -466,7 +466,7 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       plansListed
         ? new Set(
             plansQuery.data.list
-              .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated)
+              .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan))
               .map((plan) => plan.id),
           )
         : undefined,
@@ -510,7 +510,8 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       (plan) =>
         plan.id &&
         values.subscriptionPlanIds.includes(plan.id) &&
-        (plan.deprecated || (plan.status !== 'ACTIVE' && !livePlanIds.has(plan.id))),
+        (plan.deprecated ||
+          ((plan.status !== 'ACTIVE' || isExpired(plan)) && !livePlanIds.has(plan.id))),
     )
     .map((plan) => plan.displayName);
   const unusablePlanSelected =
