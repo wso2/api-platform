@@ -76,7 +76,7 @@ const proxyTryoutRequest = async (req, res) => {
         return res.status(403).json({ error: 'forbidden', message: 'Request origin is not allowed.' });
     }
 
-    const { orgName, apiHandle, apiType } = req.params;
+    const { orgName, viewName, apiHandle, apiType } = req.params;
     if (!['api', 'mcp'].includes(apiType)) {
         return res.status(404).json({ error: 'not_found' });
     }
@@ -89,6 +89,7 @@ const proxyTryoutRequest = async (req, res) => {
     try {
         const upstream = await tryoutProxyService.proxyTryout({
             orgName,
+            viewName,
             apiHandle,
             rawTarget,
             method: req.method,

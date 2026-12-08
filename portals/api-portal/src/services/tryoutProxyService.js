@@ -140,11 +140,17 @@ function getClient() {
  * replaceEndpointParams() publishes as the spec's `servers` entries, so the
  * allowlist cannot drift from what the try-it panel is able to call.
  *
+ * Resolved within the view like the spec page itself: an API the view does not
+ * include, or one that is not published, has no endpoints to try.
+ *
  * @returns {Promise<string[]>}
  */
-async function resolveAllowedEndpoints(orgName, apiHandle) {
+async function resolveAllowedEndpoints(orgName, apiHandle, viewName) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getId(orgId, apiHandle);
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+    if (!apiId) {
+        return [];
+    }
     const metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
     if (!metaData) {
         return [];
@@ -248,6 +254,7 @@ function relayableResponseHeaders(headers) {
  *
  * @param {object} params
  * @param {string} params.orgName
+ * @param {string} params.viewName
  * @param {string} params.apiHandle
  * @param {string} params.rawTarget   absolute target URL
  * @param {string} params.method
@@ -255,8 +262,8 @@ function relayableResponseHeaders(headers) {
  * @param {Buffer} [params.body]
  * @returns {Promise<{status:number, headers:object, body:Buffer}>}
  */
-async function proxyTryout({ orgName, apiHandle, rawTarget, method, headers, body }) {
-    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle);
+async function proxyTryout({ orgName, viewName, apiHandle, rawTarget, method, headers, body }) {
+    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle, viewName);
     if (allowedEndpoints.length === 0) {
         throw Object.assign(new Error('API has no registered endpoints'), { statusCode: 422 });
     }
