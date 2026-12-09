@@ -13547,6 +13547,7 @@ func TestNamedApplicationIsRegisteredForTheConsumersCleanup(t *testing.T) {
 	require.Equal(t, []string{"syn-handle-1"}, pendingOf(registry, kindConsumerApplication))
 	require.ErrorContains(t, steps.registerNamedApplication(ctx, " "), "by its handle")
 	require.ErrorContains(t, steps.registerNamedApplication(ctx, "a/b"), "by its handle")
+}
 
 func TestDoThroughEdgeLimitWaitsOutOnlyTheEdgesOwnRateLimit(t *testing.T) {
 	wait, first := edgeLimitWait, edgeLimitFirstPause
