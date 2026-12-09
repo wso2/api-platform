@@ -111,8 +111,15 @@ func (s *Steps) findGateway(ctx context.Context, extra ...gatewayFilter) error {
 		return fmt.Errorf("decoding APIP gateways: %w", err)
 	}
 	filters := append(gatewayFilters(strings.TrimSpace(os.Getenv(cloudGatewayPinEnv))), extra...)
-	if projectID, resolveErr := tcontext.ResolveString(ctx, keyProjectID); resolveErr == nil && strings.TrimSpace(projectID) != "" {
-		paths, err := s.pipelinePaths(ctx)
+	project := optionalValue(ctx, keyProjectID)
+	if project == "" {
+		// A scenario that never looks its project up still deploys within it, so its gateway stays
+		// in the project's pipeline. Otherwise an environment's default gateway would come first
+		// even when that environment belongs to someone else in the shared organisation.
+		project = optionalValue(ctx, keyScenarioProject)
+	}
+	if project != "" {
+		paths, err := s.projectPipelinePaths(ctx, project)
 		if err != nil {
 			return fmt.Errorf("reading the environments of the project's deployment pipeline: %w", err)
 		}
