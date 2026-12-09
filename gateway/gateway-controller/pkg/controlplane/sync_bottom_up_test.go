@@ -325,7 +325,7 @@ func TestSync_UndeployPreviousTransientErrorIsRetriedWithinTheRun(t *testing.T) 
 	assert.Equal(t, 1, f.count("import"), "only the undeploy call is repeated, not the import")
 }
 
-func TestSync_PermanentPreviousErrorKeepsThePreviousVersionAndDoesNotBlock(t *testing.T) {
+func TestSync_PermanentPreviousErrorKeepsTheNewVersionAndRecordsTheFailure(t *testing.T) {
 	c, db := newSyncTestClient(t)
 	f := newFakeAPIM(t)
 	uuid := syncedShop(t, c, f)
@@ -336,9 +336,10 @@ func TestSync_PermanentPreviousErrorKeepsThePreviousVersionAndDoesNotBlock(t *te
 
 	assert.Equal(t, 1, f.count("undeploy"), "a permanent error is not retried")
 	row := readSyncRow(t, db, uuid)
-	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "the new version is in place; the sync does not stay failed")
-	assert.Equal(t, "apim-2", row.Info.ID)
-	// the permanent failure is logged; the previous id and revision stay stored
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status, "the old version is still deployed: not a success")
+	assert.True(t, row.Info.Permanent, "retrying cannot help until the API is updated")
+	assert.Equal(t, "apim-2", row.Info.ID, "the new version is in place and stays recorded")
+	// the previous id and revision stay stored
 	assert.Equal(t, "apim-1", row.Info.PreviousID, "the cleanup target is not lost")
 	assert.NotEmpty(t, row.Info.PreviousRevision)
 
@@ -424,7 +425,7 @@ func TestSync_SecondVersionChangeWhileUndeployIsBlockedIsPermanent(t *testing.T)
 	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
 	runSync(t, c, f)
 	row = readSyncRow(t, db, uuid)
-	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status, "the blocked undeploy is still reported")
 	assert.Equal(t, "apim-1", row.Info.PreviousID)
 }
 

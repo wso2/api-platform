@@ -307,19 +307,40 @@ func (f *fakeAPIM) serveImport(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 	}()
 
-	require.NoError(f.t, r.ParseMultipartForm(32<<20))
+	// This runs on the server's goroutine: a failed require would call FailNow there and not stop
+	// the test. Report the problem, answer 400 and return.
+	bad := func(err error) {
+		f.t.Errorf("fake APIM: unreadable import request: %v", err)
+		writeStatus(w, http.StatusBadRequest, "")
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		bad(err)
+		return
+	}
 	file, _, err := r.FormFile("file")
-	require.NoError(f.t, err)
+	if err != nil {
+		bad(err)
+		return
+	}
 	defer file.Close()
 	raw, err := io.ReadAll(file)
-	require.NoError(f.t, err)
+	if err != nil {
+		bad(err)
+		return
+	}
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	require.NoError(f.t, err)
+	if err != nil {
+		bad(err)
+		return
+	}
 
 	var rec fakeAPIMImport
 	for _, zf := range zr.File {
 		rc, err := zf.Open()
-		require.NoError(f.t, err)
+		if err != nil {
+			bad(err)
+			return
+		}
 		content, _ := io.ReadAll(rc)
 		_ = rc.Close()
 		switch {
@@ -331,7 +352,10 @@ func (f *fakeAPIM) serveImport(w http.ResponseWriter, r *http.Request) {
 					Context string `yaml:"context"`
 				} `yaml:"data"`
 			}
-			require.NoError(f.t, yaml.Unmarshal(content, &doc))
+			if err := yaml.Unmarshal(content, &doc); err != nil {
+				bad(err)
+				return
+			}
 			rec.Name, rec.Version, rec.Context = doc.Data.Name, doc.Data.Version, doc.Data.Context
 		case strings.HasSuffix(zf.Name, "/swagger.yaml"):
 			rec.Swagger = string(content)
@@ -473,8 +497,23 @@ func seedGatewayAPI(t *testing.T, db storage.Storage, g gatewayAPI) string {
 // editGatewayAPI replaces the manifest of an existing API and marks it pending, like a REST update.
 func editGatewayAPI(t *testing.T, db storage.Storage, uuid string, g gatewayAPI, state models.DesiredState) {
 	t.Helper()
+	require.NoError(t, tryEditGatewayAPI(db, uuid, g, state))
+}
+
+// editGatewayAPIFromHook is editGatewayAPI for a fake APIM hook, which runs on the server's
+// goroutine where a fatal assertion would not stop the test: a failure is reported with Errorf.
+func editGatewayAPIFromHook(t *testing.T, db storage.Storage, uuid string, g gatewayAPI, state models.DesiredState) {
+	t.Helper()
+	if err := tryEditGatewayAPI(db, uuid, g, state); err != nil {
+		t.Errorf("edit from a fake APIM hook failed: %v", err)
+	}
+}
+
+func tryEditGatewayAPI(db storage.Storage, uuid string, g gatewayAPI, state models.DesiredState) error {
 	cur, err := db.GetConfig(uuid)
-	require.NoError(t, err)
+	if err != nil {
+		return err
+	}
 	cfg := g.restAPI()
 	cur.Configuration = cfg
 	cur.SourceConfiguration = cfg
@@ -482,7 +521,7 @@ func editGatewayAPI(t *testing.T, db storage.Storage, uuid string, g gatewayAPI,
 	cur.Version = g.Version
 	cur.DesiredState = state
 	cur.CPSyncStatus = models.CPSyncStatusPending
-	require.NoError(t, db.UpdateConfig(cur))
+	return db.UpdateConfig(cur)
 }
 
 type syncRow struct {

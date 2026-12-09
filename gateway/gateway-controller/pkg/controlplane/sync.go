@@ -832,6 +832,19 @@ func (c *Client) pushGatewayArtifacts() {
 //   - On success: records cp_sync_status=success and stores any returned deploymentId.
 //   - On all retries exhausted: records cp_sync_status=failed with the error reason.
 func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
+	return c.syncArtifactsToOnPremAPIM(apimConfig, false)
+}
+
+// ResyncArtifactsToOnPremAPIM is SyncArtifactsToOnPremAPIM for a (re)connect to the control
+// plane: an API that failed transiently is tried again now instead of waiting for its stored
+// next-retry time, because the connection coming back is the likeliest sign that APIM is healthy
+// again and no other run would be triggered when that time passes. Permanent failures are still
+// left alone until the API is updated.
+func (c *Client) ResyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
+	return c.syncArtifactsToOnPremAPIM(apimConfig, true)
+}
+
+func (c *Client) syncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig, ignoreRetryDelay bool) error {
 	if !c.isOnPrem() {
 		return fmt.Errorf("bottom-up API sync skipped: on-prem control plane mode is not enabled")
 	}
@@ -858,7 +871,7 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 	now := time.Now()
 	due := apis[:0]
 	for _, api := range apis {
-		if retryNotDue(api, now) {
+		if !ignoreRetryDelay && retryNotDue(api, now) {
 			c.logger.Debug("Bottom-up sync: API is waiting for its next retry",
 				slog.String("uuid", api.UUID), slog.String("display_name", api.DisplayName))
 			continue
@@ -1017,6 +1030,14 @@ func (c *Client) undeployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.S
 }
 
 func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.StoredConfig, info models.CPSyncInfoData) {
+	// Local validation first: nothing is sent to APIM for an API that cannot be exported,
+	// including the undeploy of a previous version left by an earlier run.
+	if err := utils.ValidateExportable(api); err != nil {
+		c.recordSyncFailure(api, info, err)
+		return
+	}
+	_, manifestVersion, _ := utils.ExportedNameAndVersion(api) // cannot fail after ValidateExportable
+
 	// An undeploy of the previous version left by an earlier run is finished first.
 	if info.PreviousID != "" {
 		if err := c.undeployPreviousVersion(api, apimConfig, &info); err != nil {
@@ -1024,13 +1045,6 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 			return
 		}
 	}
-
-	// Local validation first: nothing is sent to APIM for an API that cannot be exported.
-	if err := utils.ValidateExportable(api); err != nil {
-		c.recordSyncFailure(api, info, err)
-		return
-	}
-	_, manifestVersion, _ := utils.ExportedNameAndVersion(api) // cannot fail after ValidateExportable
 
 	// Compare the manifest version with the version of the APIM API synced before.
 	versionChanged := false
@@ -1129,6 +1143,14 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 			c.recordSyncFailure(api, info, fmt.Errorf("failed to undeploy the previous version: %w", err))
 			return
 		}
+	}
+	if info.PreviousID != "" {
+		// The new version is deployed, but APIM refused to undeploy the previous one. Success
+		// would drop the API from the next runs while the old version is still deployed here.
+		c.recordSyncFailure(api, info, &utils.PermanentSyncError{Err: fmt.Errorf(
+			"the API was synced, but the previous version (APIM API %s) could not be undeployed; undeploy it in APIM, then update the API again",
+			info.PreviousID)})
+		return
 	}
 	c.recordSyncSuccess(api, info)
 	c.logger.Info("Bottom-up sync: API synced successfully",

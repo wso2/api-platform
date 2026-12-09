@@ -548,7 +548,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -571,7 +571,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync on reconnect
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})

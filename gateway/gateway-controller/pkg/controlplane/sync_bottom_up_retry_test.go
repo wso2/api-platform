@@ -190,10 +190,80 @@ func TestSync_VersionChangeUndeployPermanentFailureIsNotRetried(t *testing.T) {
 	f.failAlways("undeploy:apim-1", 400)
 	runSync(t, c, f)
 
+	// The new version is deployed, but the old one is still deployed here: that is a failure the
+	// next full run must not skip over as a success.
 	row := readSyncRow(t, db, uuid)
-	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "a refused undeploy is reported, it does not fail the sync")
-	assert.Equal(t, "apim-2", row.Info.ID)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status, "a refused undeploy of the old version is not a success")
+	assert.True(t, row.Info.Permanent)
+	assert.Contains(t, row.Info.Error, "previous version")
+	assert.Equal(t, "apim-2", row.Info.ID, "the new version's APIM id is kept")
+	assert.Equal(t, "apim-1", row.Info.PreviousID, "the old version stays recorded")
 	assert.Equal(t, 1, f.count("undeploy"), "a 400 is final: it is not retried")
+
+	f.resetLog()
+	runSync(t, c, f)
+	assert.Zero(t, f.count("import")+f.count("undeploy"), "nothing is retried until the API is updated")
+}
+
+// An API whose previous version could not be undeployed, and whose manifest cannot be exported,
+// is rejected locally before any call is made to APIM.
+func TestSync_UnexportableManifestIsRejectedBeforeTheOldVersionIsUndeployed(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+	require.Equal(t, "apim-1", readSyncRow(t, db, uuid).Info.PreviousID)
+
+	f.clearFailures()
+	f.resetLog()
+	broken := shopV("v3")
+	broken.Upstream = "" // no upstream URL: it cannot be exported
+	editGatewayAPI(t, db, uuid, broken, models.StateDeployed)
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusFailed, row.Status)
+	assert.True(t, row.Info.Permanent, "a local export error is permanent")
+	assert.Zero(t, f.count("undeploy")+f.count("import")+f.count("info"), "APIM is not called for it")
+}
+
+// A reconnect tries a transiently failed API again at once; an ordinary run still waits for it.
+func TestResync_OnReconnectIgnoresTheRetryDelay(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	realWait(t)
+	f := newFakeAPIM(t)
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
+	f.failAlways("import", 503)
+	runSync(t, c, f)
+	row := readSyncRow(t, db, uuid)
+	require.Equal(t, models.CPSyncStatusFailed, row.Status)
+	require.Greater(t, row.Info.NextRetryAt, time.Now().Unix())
+
+	f.clearFailures()
+	f.resetLog()
+	runSync(t, c, f)
+	assert.Zero(t, f.count("import"), "an ordinary run waits for the retry time")
+
+	require.NoError(t, c.ResyncArtifactsToOnPremAPIM(f.config()))
+	assert.Equal(t, 1, f.count("import"), "a reconnect does not")
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
+}
+
+func TestResync_OnReconnectStillSkipsPermanentFailures(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
+	f.failAlways("import", 409)
+	runSync(t, c, f)
+	require.True(t, readSyncRow(t, db, uuid).Info.Permanent)
+
+	f.clearFailures()
+	f.resetLog()
+	require.NoError(t, c.ResyncArtifactsToOnPremAPIM(f.config()))
+	assert.Zero(t, f.count("import"), "a permanent failure waits for an edit")
 }
 
 // An edit that arrives while the run is importing the older content must not be marked synced.
@@ -205,7 +275,7 @@ func TestSync_EditDuringImportLeavesTheAPIPending(t *testing.T) {
 	edited.Context = "/testshop-new"
 	var once sync.Once
 	f.onImport = func() {
-		once.Do(func() { editGatewayAPI(t, db, uuid, edited, models.StateDeployed) })
+		once.Do(func() { editGatewayAPIFromHook(t, db, uuid, edited, models.StateDeployed) })
 	}
 
 	runSync(t, c, f)
@@ -246,7 +316,7 @@ func TestSync_EditJustBeforeTheSuccessWriteLeavesTheAPIPending(t *testing.T) {
 	var once sync.Once
 	c.db = &faultyDB{Storage: c.db, beforeStatusWrite: func(id string, status models.CPSyncStatus) {
 		if status == models.CPSyncStatusSuccess {
-			once.Do(func() { editGatewayAPI(t, db, id, edited, models.StateDeployed) })
+			once.Do(func() { editGatewayAPIFromHook(t, db, id, edited, models.StateDeployed) })
 		}
 	}}
 
@@ -275,7 +345,7 @@ func TestSync_EditDuringThePreviousVersionUndeployLeavesTheAPIPending(t *testing
 	edited.Context = "/testshop-v3-new"
 	var once sync.Once
 	f.onUndeploy = func() {
-		once.Do(func() { editGatewayAPI(t, db, uuid, edited, models.StateDeployed) })
+		once.Do(func() { editGatewayAPIFromHook(t, db, uuid, edited, models.StateDeployed) })
 	}
 
 	runSync(t, c, f)
