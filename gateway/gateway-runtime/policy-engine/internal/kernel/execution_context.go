@@ -1808,6 +1808,11 @@ func (ec *PolicyExecutionContext) processStreamingResponseBody(
 		}, nil
 	}
 
+	// No response policy reads the body, so it is streamed for the GenAI span alone.
+	if ec.genaiStreamsResponse() {
+		return ec.captureStreamedResponse(body), nil
+	}
+
 	ec.responseChunkIndex++
 	chunk := &policy.StreamBody{
 		Chunk:       body.Body,

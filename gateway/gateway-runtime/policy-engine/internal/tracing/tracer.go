@@ -21,6 +21,8 @@ package tracing
 import (
 	"context"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,11 +156,8 @@ func InitTracer(cfg *config.Config) (func(), error) {
 
 // newExporter creates the OTLP span exporter for the configured transport.
 func newExporter(ctx context.Context, cfg config.TracingConfig) (sdktrace.SpanExporter, error) {
-	endpoint := cfg.Endpoint
 	if cfg.Protocol == config.TracingProtocolHTTP {
-		if endpoint == "" {
-			endpoint = "otel-collector:4318"
-		}
+		endpoint := collectorEndpoint(cfg.Endpoint, "4318")
 		slog.InfoContext(ctx, "Initializing OTLP exporter", "endpoint", endpoint, "protocol", cfg.Protocol)
 		opts := []otlptracehttp.Option{otlptracehttp.WithEndpoint(endpoint)}
 		if cfg.Insecure {
@@ -166,15 +165,29 @@ func newExporter(ctx context.Context, cfg config.TracingConfig) (sdktrace.SpanEx
 		}
 		return otlptracehttp.New(ctx, opts...)
 	}
-	if endpoint == "" {
-		endpoint = "otel-collector:4317"
-	}
+	endpoint := collectorEndpoint(cfg.Endpoint, "4317")
 	slog.InfoContext(ctx, "Initializing OTLP exporter", "endpoint", endpoint, "protocol", config.TracingProtocolGRPC)
 	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
 	if cfg.Insecure {
 		opts = append(opts, otlptracegrpc.WithInsecure())
 	}
 	return otlptracegrpc.New(ctx, opts...)
+}
+
+// collectorEndpoint returns the collector's host:port, taking the protocol's standard
+// port when none is given or the given one is not a number, the way the router's
+// collector cluster reads the same setting. A bare or bracketed IPv6 host is accepted.
+func collectorEndpoint(endpoint, defaultPort string) string {
+	if endpoint == "" {
+		return net.JoinHostPort("otel-collector", defaultPort)
+	}
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		host = strings.TrimSuffix(strings.TrimPrefix(endpoint, "["), "]")
+	} else if _, err := strconv.ParseUint(port, 10, 16); err == nil {
+		return endpoint
+	}
+	return net.JoinHostPort(host, defaultPort)
 }
 
 // NewSampler returns the policy-engine sampler for the given rate (> 0).

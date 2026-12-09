@@ -1076,3 +1076,21 @@ func TestInitTracer_UsesParentBasedSampler(t *testing.T) {
 	assert.True(t, start(trace.FlagsSampled).SpanContext().IsSampled(), "sampled parent must be sampled")
 	assert.False(t, start(0).SpanContext().IsSampled(), "unsampled parent must be dropped at sampling_rate 1.0")
 }
+
+// The engine reads the collector endpoint the way the router does: a missing or
+// non-numeric port takes the protocol's standard one, so both export to the same port.
+func TestCollectorEndpoint(t *testing.T) {
+	for _, tc := range []struct{ endpoint, defaultPort, want string }{
+		{"collector:9999", "4318", "collector:9999"},
+		{"collector", "4318", "collector:4318"},
+		{"collector", "4317", "collector:4317"},
+		{"collector:abc", "4318", "collector:4318"},
+		{"10.0.0.5:4318", "4318", "10.0.0.5:4318"},
+		{"[::1]:4318", "4318", "[::1]:4318"},
+		{"[fd00::5]", "4318", "[fd00::5]:4318"},
+		{"::1", "4317", "[::1]:4317"},
+		{"", "4317", "otel-collector:4317"},
+	} {
+		assert.Equal(t, tc.want, collectorEndpoint(tc.endpoint, tc.defaultPort), "endpoint %q", tc.endpoint)
+	}
+}

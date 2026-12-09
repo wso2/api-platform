@@ -350,7 +350,7 @@ func (c *Analytics) lookupCorrelationPayload(token string) (correlation.Payload,
 func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.Event {
 	keyValuePairsFromMetadata := make(map[string]string)
 	typedValuePairsFromMetadata := make(map[string]interface{})
-	var correlationToken string
+	var correlationToken, traceID, spanID string
 
 	// Structured arguments only: slog formats them (including the prototext of the
 	// metadata struct below) only when debug logging is enabled.
@@ -367,8 +367,15 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 							if analyticsStruct := value.GetStructValue(); analyticsStruct != nil {
 								for analyticsKey, analyticsValue := range analyticsStruct.Fields {
 									if analyticsValue != nil {
-										if analyticsKey == CorrelationTokenKey {
+										switch analyticsKey {
+										case CorrelationTokenKey:
 											correlationToken = analyticsValue.GetStringValue()
+											continue
+										case TraceIDKey:
+											traceID = analyticsValue.GetStringValue()
+											continue
+										case SpanIDKey:
+											spanID = analyticsValue.GetStringValue()
 											continue
 										}
 										metadataValue := analyticsValue.AsInterface()
@@ -381,7 +388,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 									}
 								}
 							}
-						} else if key == CorrelationTokenKey {
+						} else if key == CorrelationTokenKey || key == TraceIDKey || key == SpanIDKey {
 							// Reserved for analytics_data: a top-level key of this name
 							// comes from a policy and must not select a stored entry.
 							continue
@@ -531,8 +538,8 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		metaInfo.CorrelationID = logEntry.GetRequest().GetRequestId()
 	}
 	metaInfo.RegionID = keyValuePairsFromMetadata[RegionKey]
-	metaInfo.TraceID = keyValuePairsFromMetadata[TraceIDKey]
-	metaInfo.SpanID = keyValuePairsFromMetadata[SpanIDKey]
+	metaInfo.TraceID = traceID
+	metaInfo.SpanID = spanID
 
 	userAgent := logEntry.GetRequest().GetUserAgent()
 	userName := keyValuePairsFromMetadata[APIUserNameKey]

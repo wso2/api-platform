@@ -102,7 +102,8 @@ spec:
               [tracing.genai]
               enabled = false
 
-            Helm: the same block under gateway.config_toml.
+            Helm: set gateway.config.tracing.genai.enabled to false. The chart renders
+            [tracing.genai] itself, so the block above must not go in gateway.config_toml.
           detail: >
             New in this release and on by default. It applies only when tracing.enabled
             is true, which is off by default, so a gateway without tracing sees nothing.

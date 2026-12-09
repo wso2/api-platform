@@ -19,8 +19,10 @@
 package kernel
 
 import (
+	"log/slog"
 	"time"
 
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/genai"
@@ -47,6 +49,9 @@ type genaiCapture struct {
 	response *genai.Window
 	// responseComplete reports that the whole response body was read.
 	responseComplete bool
+	// responseUndecodable reports that a streamed response read for the span alone did
+	// not decode, which ends the capture and leaves the span marked truncated.
+	responseUndecodable bool
 	// firstChunkAt is when the first response body bytes arrived.
 	firstChunkAt time.Time
 
@@ -84,20 +89,90 @@ func (ec *PolicyExecutionContext) genaiReadsRequestBody() bool {
 // on an LLM provider route for the usage and response metadata, and on the MCP POST
 // route for the JSON-RPC outcome. An A2A response is not read; its span takes the
 // outcome from the status.
+//
+// An MCP response sent as an event stream is not read either. MCP responses are never
+// processed as a stream (see responseStreamingEnabled), so reading one would hold every
+// event, progress notifications included, until the server closes the stream. Its span
+// then has no JSON-RPC outcome.
 func (ec *PolicyExecutionContext) genaiReadsResponseBody() bool {
 	switch ec.genai.kind {
 	case policy.APIKindLlmProvider:
 		return true
 	case policy.APIKindMCP:
-		return ec.resolverName == resolver.MCPResolverName
+		return ec.resolverName == resolver.MCPResolverName && !ec.responseIsEventStream()
 	}
 	return false
+}
+
+// responseIsEventStream reports whether the upstream response is an SSE stream. False
+// before the response headers arrive.
+func (ec *PolicyExecutionContext) responseIsEventStream() bool {
+	return ec.responseHeaderCtx != nil && ec.responseHeaderCtx.ResponseHeaders != nil &&
+		isServerSentEventResponse(ec.responseHeaderCtx.ResponseHeaders)
 }
 
 // genaiStreamsResponse reports whether a streamed LLM response is processed as a stream
 // for the span alone: no response policy reads the body, so nothing else would.
 func (ec *PolicyExecutionContext) genaiStreamsResponse() bool {
 	return ec.genai.kind == policy.APIKindLlmProvider && ec.policyChain != nil && !ec.policyChain.RequiresResponseBody
+}
+
+// captureStreamedResponse handles a chunk of a streamed response the span is the only
+// reader of (genaiStreamsResponse). The upstream's bytes go to the client as they came,
+// so the exchange is what it would be with GenAI tracing off; a copy is decoded for the
+// span. A copy that does not decode, or decodes past the response limit, ends the
+// capture, never the response.
+func (ec *PolicyExecutionContext) captureStreamedResponse(body *extprocv3.HttpBody) *extprocv3.ProcessingResponse {
+	if !ec.genai.responseUndecodable {
+		if decoded, ok := ec.decodeStreamedResponseCopy(body.Body, body.EndOfStream); ok {
+			ec.captureResponse(decoded, body.EndOfStream)
+		} else {
+			ec.genai.responseUndecodable = true
+		}
+	}
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_ResponseBody{
+			ResponseBody: &extprocv3.BodyResponse{
+				Response: &extprocv3.CommonResponse{
+					BodyMutation: &extprocv3.BodyMutation{
+						Mutation: &extprocv3.BodyMutation_StreamedResponse{
+							StreamedResponse: &extprocv3.StreamedBodyResponse{
+								Body:        body.Body,
+								EndOfStream: body.EndOfStream,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// decodeStreamedResponseCopy decodes one chunk of a compressed streamed response for the
+// span, pinning the deflate variant from the leading bytes as the policy path does. It
+// returns no bytes while that evidence is still arriving.
+func (ec *PolicyExecutionContext) decodeStreamedResponseCopy(chunk []byte, endOfStream bool) ([]byte, bool) {
+	if ec.responseContentEncoding == "" {
+		return chunk, true
+	}
+	if ec.responseStreamDecomp == nil {
+		ec.responseDeflatePending = append(ec.responseDeflatePending, chunk...)
+		if needsMoreDeflateVariantEvidence(ec.responseContentEncoding, ec.responseDeflatePending, endOfStream) {
+			return nil, true
+		}
+		chunk, ec.responseDeflatePending = ec.responseDeflatePending, nil
+		encoding := resolveEncodingFromBody(ec.responseContentEncoding, chunk)
+		ec.responseStreamDecomp = newStreamDecompressor(encoding, ec.server.maxResponseDecompressedBytes)
+	}
+	decoded, err := ec.responseStreamDecomp.FeedChunk(chunk, endOfStream)
+	if err != nil {
+		slog.Debug("[genai] streamed response did not decode; ending its capture",
+			"request_id", ec.requestID, "encoding", ec.responseContentEncoding, "error", err)
+		ec.responseStreamDecomp.Close()
+		ec.responseStreamDecomp = nil
+		return nil, false
+	}
+	return decoded, true
 }
 
 // captureRequestBody keeps the forwarded request body, decoded when it is compressed. A

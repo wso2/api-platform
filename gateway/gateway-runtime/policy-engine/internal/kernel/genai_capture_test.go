@@ -96,12 +96,24 @@ func TestGetModeOverride_GenAILeavesStreamedRequestAlone(t *testing.T) {
 func TestGetModeOverride_GenAIMCPResponsePartialNeverStreamed(t *testing.T) {
 	ec := genaiExecCtx(t, policy.APIKindMCP, &registry.PolicyChain{})
 	ec.resolverName = resolver.MCPResolverName
-	ec.buildResponseContexts(sseHeaders())
+	assert.Equal(t, extprocconfigv3.ProcessingMode_BUFFERED_PARTIAL, ec.getModeOverride().ResponseBodyMode,
+		"before the response headers, a JSON response is expected")
+	ec.buildResponseContexts(&extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{
+		{Key: ":status", RawValue: []byte("200")},
+		{Key: "content-type", RawValue: []byte("application/json")},
+	}}})
 
 	assert.False(t, ec.responseStreamingEnabled(false), "MCP responses are buffered")
 	assert.Equal(t, extprocconfigv3.ProcessingMode_BUFFERED_PARTIAL, ec.getModeOverride().ResponseBodyMode)
 	assert.Equal(t, extprocconfigv3.ProcessingMode_NONE, ec.getModeOverride().RequestBodyMode,
 		"the MCP request body is read by the resolver, not on the span's account")
+
+	// An event stream is left alone: buffering it would hold every event until the server
+	// closes the stream.
+	sse := genaiExecCtx(t, policy.APIKindMCP, &registry.PolicyChain{})
+	sse.resolverName = resolver.MCPResolverName
+	sse.buildResponseContexts(sseHeaders())
+	assert.Equal(t, extprocconfigv3.ProcessingMode_NONE, sse.getModeOverride().ResponseBodyMode)
 
 	other := genaiExecCtx(t, policy.APIKindMCP, &registry.PolicyChain{})
 	other.resolverName = resolver.RouteKeyResolverName
@@ -284,4 +296,29 @@ func TestGenAICapture_DecodesRawDeflate(t *testing.T) {
 	require.NotNil(t, ec.genai.response)
 	assert.Equal(t, `{"id":"r1","usage":{}}`, string(ec.genai.response.Bytes()))
 	assert.Equal(t, "deflate", ec.responseContentEncoding, "the stored encoding is left as it was")
+}
+
+// A stream read only for the span is forwarded as the upstream sent it, so a body that
+// does not decode reaches the client unchanged instead of failing the response: the
+// capture stops and the span is marked truncated.
+func TestStreamingResponse_GenAIOnlyUndecodableStreamPassesThrough(t *testing.T) {
+	ec := genaiExecCtx(t, policy.APIKindLlmProvider, &registry.PolicyChain{})
+	ec.buildResponseContexts(&extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{
+		{Key: ":status", RawValue: []byte("200")},
+		{Key: "content-type", RawValue: []byte("text/event-stream")},
+		{Key: "content-encoding", RawValue: []byte("gzip")},
+	}}})
+	ec.isStreamingResponse = ec.responseStreamingEnabled(false)
+	require.True(t, ec.isStreamingResponse)
+
+	chunks := [][]byte{[]byte("not gzip at all, but long enough to be read"), []byte("more"), []byte("end")}
+	for i, c := range chunks {
+		resp, err := ec.processResponseBody(t.Context(), &extprocv3.HttpBody{Body: c, EndOfStream: i == len(chunks)-1})
+		require.NoError(t, err, "chunk %d", i)
+		streamed := streamedChunkOf(t, resp)
+		assert.Equal(t, c, streamed.GetBody(), "chunk %d is forwarded as it came", i)
+		assert.Equal(t, i == len(chunks)-1, streamed.GetEndOfStream())
+	}
+	assert.True(t, ec.genai.responseUndecodable)
+	assert.False(t, ec.genai.responseComplete, "the span is marked truncated")
 }
