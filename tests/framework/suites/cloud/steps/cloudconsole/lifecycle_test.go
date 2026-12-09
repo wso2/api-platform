@@ -4021,6 +4021,89 @@ func TestFinalizerRemovesTheStartersGatewayAfterTheRunnersGateways(t *testing.T)
 	}, gateways, "the starter's gateway goes last, and another run's default gateway stays")
 }
 
+func TestStaleSuiteGatewayIsOnlyAnOldGatewayAScenarioRequested(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	gateway := func(extra map[string]any) map[string]any {
+		item := map[string]any{"id": "development-sg-abcde234-2", "displayName": "sg-abcde234-2",
+			"description": scenarioGatewayDescription, "createdAt": old, "status": "ACTIVE"}
+		for key, value := range extra {
+			item[key] = value
+		}
+		return item
+	}
+	require.True(t, staleSuiteGateway(gateway(nil), now))
+	require.True(t, staleSuiteGateway(gateway(map[string]any{"id": "development-sg-abcde2", "displayName": "sg-abcde234-12"}), now),
+		"a handle cut to its limit is matched by the display name it was cut from")
+	for name, extra := range map[string]map[string]any{
+		"another description":      {"description": "Production edge gateway"},
+		"no description":           {"description": nil},
+		"younger than the limit":   {"createdAt": now.Add(-30 * time.Minute).Format(time.RFC3339Nano)},
+		"no creation time":         {"createdAt": nil},
+		"being deleted":            {"status": "DELETING"},
+		"an environment's default": {"isDefault": true},
+		"a monitor's gateway":      {"id": "development-syn-gw-ogq5fh", "displayName": "syn-gw-ogq5fh"},
+		"the starter's gateway":    {"id": "development-" + defaultGatewayDisplayName + "-abcde234", "displayName": defaultGatewayDisplayName + "-abcde234"},
+		"a name that only ends sg": {"id": "development-edge-sg", "displayName": "edge-sg"},
+	} {
+		require.False(t, staleSuiteGateway(gateway(extra), now), name)
+	}
+}
+
+func TestSweepStaleGatewaysRemovesWhatEarlierRunsLeft(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	now := time.Now()
+	old, recent := now.Add(-3*time.Hour).Format(time.RFC3339Nano), now.Add(-10*time.Minute).Format(time.RFC3339Nano)
+	stub := newLeftoverStub()
+	stub.lists["/managed-gateways"] = []map[string]any{
+		{"id": "development-sg-zzzzz222-1", "description": scenarioGatewayDescription, "createdAt": old, "status": "ACTIVE"},
+		{"id": "development-sg-yyyyy333-4", "description": scenarioGatewayDescription, "createdAt": recent, "status": "ACTIVE"},
+		{"id": "development-default", "description": "default", "createdAt": old, "isDefault": true},
+	}
+	topo := cloudAPIStub(t, stub.handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	finalizer := NewFinalizer()
+	removed, err := finalizer.SweepStaleGateways(context.Background(), now)
+	require.NoError(t, err)
+	require.Empty(t, removed, "a finalizer that saw no runner talks to no platform")
+
+	finalizer.Watch(base, "abcde234")
+	removed, err = finalizer.SweepStaleGateways(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/managed-gateways/development-sg-zzzzz222-1"}, removed,
+		"only the old gateway a scenario requested goes; a running run's and the default stay")
+}
+
+func TestManagedGatewayCleanupWaitsOutAConflict(t *testing.T) {
+	gatewayDeleteWait, gatewayDeleteInterval = 2*time.Second, time.Millisecond
+	t.Cleanup(func() { gatewayDeleteWait, gatewayDeleteInterval = 3*time.Minute, 10*time.Second })
+	answers := []error{&statusError{status: http.StatusConflict}, &statusError{status: http.StatusConflict}, nil}
+	calls := 0
+	deleter := waitOutConflicts(func(context.Context, cleanup.Resource) error {
+		err := answers[calls]
+		calls++
+		return err
+	})
+	require.NoError(t, deleter(context.Background(), cleanup.Resource{ID: "development-sg-abcde234-2"}))
+	require.Equal(t, 3, calls, "a gateway still being built is deleted once it can be")
+
+	calls = 0
+	answers = []error{&statusError{status: http.StatusForbidden, message: "refused"}}
+	require.ErrorContains(t, deleter(context.Background(), cleanup.Resource{ID: "x"}), "refused")
+	require.Equal(t, 1, calls, "any other refusal fails at once")
+
+	conflicts := 0
+	stuck := waitOutConflicts(func(context.Context, cleanup.Resource) error {
+		conflicts++
+		return &statusError{status: http.StatusConflict}
+	})
+	gatewayDeleteWait = 50 * time.Millisecond
+	require.ErrorContains(t, stuck(context.Background(), cleanup.Resource{ID: "stuck"}), "still refused its delete", "the wait is bounded")
+	require.Greater(t, conflicts, 1)
+}
+
 func TestStarterChecksNothingUntilAScenarioNeedsIt(t *testing.T) {
 	platform := &starterPlatform{paths: developmentPipeline(), gateways: activeGatewayList(), noPortals: true}
 	starter := starterAgainst(t, platform)
