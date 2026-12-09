@@ -367,7 +367,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the consumer should be signed in to the managed API Portal
     And a visitor without the consumer's session should be sent to sign in
 
-  @TC_APIP_PORTALRT_019 @ID_APIP_PORTAL_008 @layer:cloud-owned
+  @TC_APIP_PORTALRT_019 @ID_APIP_PORTAL_008 @layer:cloud-owned @fresh-sign-in
   Scenario: A consumer who signed up signs in again with a username and password
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
@@ -384,7 +384,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I sign in to the managed API Portal as the consumer
     Then the consumer should be signed in to the managed API Portal
 
-  @TC_APIP_PORTALRT_027 @ID_APIP_PORTAL_010 @layer:cloud-owned
+  @TC_APIP_PORTALRT_027 @ID_APIP_PORTAL_010 @layer:cloud-owned @fresh-sign-in
   Scenario: Signing out ends the consumer's session
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
@@ -4697,7 +4697,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
   # The cloud counterpart of on-premises APIP-031's session and CSRF checks. A managed portal signs
   # its users in through its identity provider, so the password login checks do not apply here; a
   # refused sign-in and signing out are covered by the portal's own sign-in scenarios.
-  @ID_APIP_PORTAL_114 @layer:inherited @type:security
+  @ID_APIP_PORTAL_114 @layer:inherited @type:security @fresh-sign-in
   Scenario: A portal session cookie is protected and replaced at sign-in, and a session write without a valid CSRF token is refused
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
