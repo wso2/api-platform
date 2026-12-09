@@ -5,7 +5,7 @@
             <h2 class="cfg-panel-title">Portal Access Keys</h2>
             <p class="cfg-panel-desc">Keys that let a control plane publish to this organization. Up to {{controlPlaneKeyLimit}} per organization.</p>
           </div>
-          <button class="cfg-btn-primary" id="cfg-add-cpkey-btn" type="button" data-limit="{{controlPlaneKeyLimit}}">
+          <button class="cfg-btn-primary" id="cfg-add-cpkey-btn" type="button" data-limit="{{controlPlaneKeyLimit}}"{{#if controlPlaneKeysLoadError}} disabled title="The keys could not be loaded."{{/if}}>
             <i class="bi bi-plus"></i> Create key
           </button>
         </div>
@@ -46,9 +46,13 @@
                 </td>
               </tr>
               {{/controlPlaneKeys}}
+              {{#if controlPlaneKeysLoadError}}
+              <tr><td colspan="5" class="cfg-tbl-empty">The keys could not be loaded. Try again later.</td></tr>
+              {{else}}
               {{#unless controlPlaneKeys.length}}
               <tr><td colspan="5" class="cfg-tbl-empty">No keys yet. Create one, then enter it in the control plane.</td></tr>
               {{/unless}}
+              {{/if}}
             </tbody>
           </table>
         </div>

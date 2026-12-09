@@ -112,3 +112,27 @@ test('isDuplicateKeyError rejects other SQLite constraint errors', () => {
     assert.equal(isDuplicateKeyError(DIALECTS.SQLITE, { code: 'SQLITE_CONSTRAINT_NOTNULL', errcode: 1299 }), false);
     assert.equal(isDuplicateKeyError(DIALECTS.SQLITE, null), false);
 });
+
+test('isMissingTableError recognises a missing table on each dialect', () => {
+    const { isMissingTableError } = require('./rebind');
+    assert.equal(isMissingTableError(DIALECTS.POSTGRES, { code: '42P01' }), true);
+    // node:sqlite's own error for SELECT … FROM a table that isn't there.
+    assert.equal(isMissingTableError(DIALECTS.SQLITE,
+        { code: 'ERR_SQLITE_ERROR', errcode: 1, message: 'no such table: control_plane_keys' }), true);
+    assert.equal(isMissingTableError(DIALECTS.MSSQL, { number: 208 }), true);
+    assert.equal(isMissingTableError(DIALECTS.MSSQL, { originalError: { info: { number: 208 } } }), true);
+});
+
+test('isMissingTableError rejects every other failure', () => {
+    const { isMissingTableError } = require('./rebind');
+    assert.equal(isMissingTableError(DIALECTS.POSTGRES, { code: '42703' }), false); // undefined_column
+    assert.equal(isMissingTableError(DIALECTS.POSTGRES, { code: 'ECONNREFUSED' }), false);
+    assert.equal(isMissingTableError(DIALECTS.SQLITE, { code: 'ERR_SQLITE_ERROR', message: 'no such column: x' }), false);
+    assert.equal(isMissingTableError(DIALECTS.SQLITE, { message: 'database is locked' }), false);
+    assert.equal(isMissingTableError(DIALECTS.MSSQL, { number: 207 }), false); // Invalid column name
+    // The code of one dialect means nothing on another.
+    assert.equal(isMissingTableError(DIALECTS.MSSQL, { code: '42P01' }), false);
+    assert.equal(isMissingTableError(DIALECTS.POSTGRES, null), false);
+    // An unknown dialect never reads an error as "table missing".
+    assert.equal(isMissingTableError('oracle', { code: '42P01', number: 208, message: 'no such table: t' }), false);
+});

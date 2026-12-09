@@ -330,15 +330,39 @@ const deleteOrgDependents = async (orgUuid, t) => {
     await exec.execute('DELETE FROM labels WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM tags WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM webhook_subscribers WHERE org_uuid = ?', [orgUuid]);
-    // By group, and with portal_id, so both deletes use the tables' indexes.
+    await deletePortalAccessKeys(exec, orgUuid);
+};
+
+// Portal Access Keys' tables may be missing from an upgraded Postgres or SQL Server
+// database (src/utils/portalAccessKeys.js); the organization is deleted all the same.
+// Removed whether or not the feature is switched on, so no key outlives its organization.
+// Inside a savepoint: on Postgres a failed statement would otherwise abort the whole
+// transaction.
+const deletePortalAccessKeys = async (exec, orgUuid) => {
+    // By group, and with portal_id, so both deletes use the tables' indexes. Each in its own
+    // savepoint, so a missing table doesn't stop the other's rows from being removed.
     const portalId = getPortalId();
-    await exec.execute(
+    // Locks in the order the key code takes them: the organization's row (as creating a key
+    // does, controlPlaneKeyDao.lockOrg), then its groups (as deleteGroup / addKey / deleteKey
+    // do), so an organization delete can't deadlock with a create or a rotation on SQL Server.
+    await exec.execute('UPDATE organizations SET handle = handle WHERE uuid = ? AND portal_id = ?', [orgUuid, portalId]);
+    await runIfTableExists(exec,
+        'UPDATE control_plane_key_groups SET display_name = display_name WHERE portal_id = ? AND org_uuid = ?',
+        [portalId, orgUuid]);
+    await runIfTableExists(exec,
         `DELETE FROM control_plane_keys WHERE portal_id = ? AND group_uuid IN
             (SELECT uuid FROM control_plane_key_groups WHERE portal_id = ? AND org_uuid = ?)`,
-        [portalId, portalId, orgUuid]
-    );
-    await exec.execute('DELETE FROM control_plane_key_groups WHERE portal_id = ? AND org_uuid = ?',
-        [portalId, orgUuid]);
+        [portalId, portalId, orgUuid]);
+    await runIfTableExists(exec,
+        'DELETE FROM control_plane_key_groups WHERE portal_id = ? AND org_uuid = ?', [portalId, orgUuid]);
+};
+
+const runIfTableExists = async (exec, sql, params) => {
+    try {
+        await db.withSavepoint(exec, () => exec.execute(sql, params));
+    } catch (err) {
+        if (!db.isMissingTableError(err)) throw err;
+    }
 };
 
 // NOTE: Removes current portal and all its dependents. In a multi-portal scenario

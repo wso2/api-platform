@@ -285,6 +285,27 @@ function isDuplicateKeyError(dialect, err) {
     return false;
 }
 
+/**
+ * Reports whether `err` says a table the statement names does not exist, for the
+ * active dialect. Lets a feature whose tables an upgraded database may not have yet
+ * tell "not there" apart from every other failure (connection lost, permissions, …),
+ * which must not be read as "not there".
+ */
+function isMissingTableError(dialect, err) {
+    if (!err) return false;
+    if (dialect === DIALECTS.POSTGRES) {
+        return err.code === '42P01'; // undefined_table
+    }
+    if (dialect === DIALECTS.SQLITE) {
+        return typeof err.message === 'string' && err.message.includes('no such table');
+    }
+    if (dialect === DIALECTS.MSSQL) {
+        // 208: Invalid object name
+        return err.number === 208 || err.originalError?.info?.number === 208;
+    }
+    return false;
+}
+
 module.exports = {
     DIALECTS,
     DRIVER_ALIASES,
@@ -295,4 +316,5 @@ module.exports = {
     bindNamedParams,
     savepointStatements,
     isDuplicateKeyError,
+    isMissingTableError,
 };

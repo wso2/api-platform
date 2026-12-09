@@ -53,7 +53,8 @@ admin      = "ap_admin"
 subscriber = "ap_subscriber"
 
 [api_portal.internal_auth]
-# Empty disables shared-key auth. Cloud portal vault does not stage a hash file yet;
+# Empty disables the instance key (Portal Access Keys still work unless
+# [api_portal.portal_access_keys] enabled = false). Cloud portal vault does not stage a hash file yet;
 # switch to {{ file "..." }} once the plugin provisions it.
 hash = ""
 
@@ -64,6 +65,9 @@ portal_id    = '{{ env "APIP_AP_ORGANIZATION_PORTAL_ID" "portal_id" }}'
 
 [api_portal.monetization]
 disabled = '{{ env "APIP_AP_MONETIZATION_DISABLED" "false" }}'
+
+[api_portal.portal_access_keys]
+enabled = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_ENABLED" "true" }}'
 
 [api_portal.billing.moesif]
 collector_application_id = '{{ env "APIP_AP_BILLING_MOESIF_COLLECTOR_APPLICATION_ID" "" }}'

@@ -1,6 +1,6 @@
 <h1 id="wso2-api-portal-and-mcp-hub-portal-access-keys">Portal Access Keys</h1>
 
-Portal Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API a Portal Access Key is a key group (`/control-plane-key-groups`): it holds one key, or two while the key is being rotated.
+Portal Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API a Portal Access Key is a key group (`/control-plane-key-groups`): it holds one key, or two while the key is being rotated. The /control-plane-key-groups operations answer 404 when Portal Access Keys are turned off ([api_portal.portal_access_keys] enabled = false) or the database lacks their tables; /control-plane/connection is always available.
 
 ## Check a control plane's connection
 
@@ -154,6 +154,16 @@ Required scopes (the token must carry at least one of): `dp:control_plane_key:cr
 }
 ```
 
+> 404 Response
+
+```json
+{
+  "status": "error",
+  "code": "ORG_NOT_FOUND",
+  "message": "Organization not found."
+}
+```
+
 > 409 Response
 
 ```json
@@ -181,6 +191,7 @@ Required scopes (the token must carry at least one of): `dp:control_plane_key:cr
 |201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|The Portal Access Key and its first key were created. `key` is the raw key, returned only here.|[ControlPlaneKeyCreatedResponse](schemas.md#schemacontrolplanekeycreatedresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
@@ -269,6 +280,16 @@ Required scopes (the token must carry at least one of): `dp:control_plane_key:re
 }
 ```
 
+> 404 Response
+
+```json
+{
+  "status": "error",
+  "code": "ORG_NOT_FOUND",
+  "message": "Organization not found."
+}
+```
+
 > 500 Response
 
 ```json
@@ -285,6 +306,7 @@ Required scopes (the token must carry at least one of): `dp:control_plane_key:re
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The organization's Portal Access Keys.|Inline|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="list-portal-access-keys-responseschema">Response Schema</h3>

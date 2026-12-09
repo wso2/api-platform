@@ -443,7 +443,7 @@ function validateInternalAuthConfig(cfg) {
             'Refusing to start with a malformed shared-key hash. Regenerate the hash file ' +
             'with portals/scripts/setup.sh (or --rotate-internal-key) and reference it from ' +
             "configs/config.toml, e.g. hash = '{{ file \"/etc/api-portal/keys/api-portal-internal-key-hash\" }}'. " +
-            'Leave the value empty to disable shared-key auth.\n'
+            'Leave the value empty to disable the instance key.\n'
         );
         process.exit(1);
     }
@@ -930,6 +930,20 @@ function validateMultiOrganizationConfig(cfg) {
 }
 
 validateMultiOrganizationConfig(config);
+
+/**
+ * portal_access_keys.enabled must be true or false: a misspelt value silently reading as
+ * "off" (or "on") would change which keys this portal accepts.
+ */
+function validatePortalAccessKeysConfig(cfg) {
+    const raw = cfg.portalAccessKeys?.enabled;
+    if (typeof raw !== 'boolean') {
+        process.stderr.write(`[FATAL] portal_access_keys.enabled must be true or false, got ${JSON.stringify(raw)}.\n`);
+        process.exit(1);
+    }
+}
+
+validatePortalAccessKeysConfig(config);
 
 /**
  * auth.idp.issuer_template / jwks_url_template: each, when set, must

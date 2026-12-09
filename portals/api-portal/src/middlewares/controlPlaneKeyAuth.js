@@ -32,17 +32,21 @@
 
 const sharedKeyAuth = require('./sharedKeyAuth');
 const controlPlaneKeyDao = require('../dao/controlPlaneKeyDao');
+const portalAccessKeys = require('../utils/portalAccessKeys');
 const logger = require('../config/logger');
 const { CONTROL_PLANE_KEY_ACTOR_PREFIX } = require('./auditLogger');
 
 /**
  * Looks the request's SharedKey up among the control plane keys.
- * Returns null when no key matches; { orgId, auth } when one does. Throws when the
- * lookup itself fails, so the caller can fail closed.
+ * Returns null when no key matches, or when Portal Access Keys are off or their tables
+ * are missing (src/utils/portalAccessKeys.js): only the instance key works then, as
+ * before the feature. { orgId, auth } when one matches. Throws when the lookup itself
+ * fails, so the caller can fail closed.
  */
 async function authenticate(req) {
     const parsed = sharedKeyAuth.parseAuthorizationScheme(req?.headers?.authorization);
     if (!parsed || parsed.scheme !== sharedKeyAuth.SHARED_KEY_SCHEME || !parsed.value) return null;
+    if (!(await portalAccessKeys.isAvailable())) return null;
 
     const key = await controlPlaneKeyDao.findByRawKey(parsed.value);
     if (!key) return null;
