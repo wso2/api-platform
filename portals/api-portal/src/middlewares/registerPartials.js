@@ -20,7 +20,7 @@ const path = require('path');
 const fs = require('fs');
 const exphbs = require('express-handlebars');
 const { config } = require('../config/configLoader');
-const markdown = require('marked');
+const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
 const apiFileDao = require('../dao/apiFileDao');
@@ -212,7 +212,7 @@ async function registerAPILandingContent(req, orgId, partialObject) {
   //fetch markdown content for API if exists
   const markdownResponse = await apiFileDao.get(constants.FILE_NAME.API_MD_CONTENT_FILE_NAME, constants.DOC_TYPES.API_LANDING, orgId, apiId);
   const markdownContent = markdownResponse !== null ? markdownResponse.file_content.toString("utf8") : "";
-  const markdownHtml = markdownContent ? markdown.parse(markdownContent) : "";
+  const markdownHtml = renderPublisherMarkdown(markdownContent);
 
   let metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
   if (metaData !== "") {
@@ -248,7 +248,7 @@ async function registerDocsPageContent(req, orgId, partialObject) {
   const docContentResponse = await apiFileDao.getDocByName(constants.DOC_TYPES.DOC_ID + docType, docName + ".md", orgId, apiId);
   if (docContentResponse !== null) {
     const markdownContent = docContentResponse.file_content.toString("utf8");
-    markdownHtml = markdownContent ? markdown.parse(markdownContent) : "";
+    markdownHtml = renderPublisherMarkdown(markdownContent);
     partialObject[constants.FILE_NAME.API_DOC_PARTIAL_NAME] = templateOf(hbs.handlebars.partials[constants.FILE_NAME.API_DOC_PARTIAL_NAME]);
   }
   const apiMetadata = await apiDao.get(orgId, apiId);

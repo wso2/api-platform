@@ -58,6 +58,7 @@ import ErrorAlert from '../../../../../Components/common/ErrorAlert';
 import PartialLoadWarning from '../../../../../Components/common/PartialLoadWarning';
 import { autoAttachesCostPolicy } from '../../../../../utils/providerTemplateDisplay';
 import type { PolicyHubPolicy } from '../../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../../utils/policyCompatibility';
 import { logger } from '../../../../../utils/logger';
 
 const GUARDRAILS_PAGE_SIZE = 40;
@@ -413,7 +414,7 @@ export default function GuardrailsSection({
                     <DraggableGuardrailPill
                       key={guardrail.id}
                       id={guardrail.id}
-                      label={`${guardrail.name} (${guardrail.version})`}
+                      label={`${guardrail.name} (${toMajorVersionLabel(guardrail.version)})`}
                       reorderable
                       isDragging={draggedGuardrailId === guardrail.id}
                       isDragOver={
@@ -650,7 +651,7 @@ export default function GuardrailsSection({
                                           />
                                         )}
                                         <Chip
-                                          label={guardrail.version || 'v0'}
+                                          label={toMajorVersionLabel(guardrail.version)}
                                           size="small"
                                           variant="outlined"
                                         />

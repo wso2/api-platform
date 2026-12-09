@@ -84,31 +84,107 @@ test: ## Run tests with coverage report
 	@echo "Running tests..."
 	@go test -v ./... -cover -coverprofile=unit-test-coverage.txt
 
-build: ## Build Docker image
+# `build` builds the image for BUILD_PLATFORM: DOCKER_DEFAULT_PLATFORM if set, else
+# the Docker server's own platform. Its zip holds only that platform, so it works on
+# any builder; override with BINARY_PLATFORMS=linux/amd64,linux/arm64 to package both.
+BUILD_PLATFORM ?= $(or $(DOCKER_DEFAULT_PLATFORM),linux/$(shell docker version -f '{{.Server.Arch}}'))
+build: BINARY_PLATFORMS = $(BUILD_PLATFORM)
+build: binary ## Build Docker image for this machine's platform (from a binary zip of that platform only)
 	@echo "Building Docker image ($(IMAGE_NAME):$(VERSION))..."
+	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
+	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
 	docker buildx build -f Dockerfile \
-		--build-context common=../common \
-		--build-context httpkit=../httpkit \
-		--build-arg VERSION=$(VERSION) \
+		--pull \
+		--platform $(BUILD_PLATFORM) \
 		--build-arg PORT=$(PORT) \
 		-t $(IMAGE_NAME):$(VERSION) \
 		-t $(IMAGE_NAME):latest \
 		--load \
+		target/.binary-ctx
+	@rm -rf target/.binary-ctx
+
+# Binary zip: the Platform API binaries for linux/amd64 and linux/arm64, the files
+# they read at runtime and the LICENSE, for customers building their own image, for
+# example on a different base image. It holds no Dockerfile; the Dockerfile is handed over
+# separately. The images built by `build` and `build-and-push-multiarch` come from
+# this zip itself, with this directory's Dockerfile (the zip is unzipped into
+# target/.binary-ctx, giving target/.binary-ctx/platform-api/, the layout the
+# Dockerfile reads, since Docker can't build from a .zip), so a published image and
+# the zip of the same version hold the same binaries.
+#
+# The binaries are compiled by Dockerfile.build and exported with its `binary` stage
+# (at linux-<arch>/platform-api; <arch> is TARGETARCH, so a platform variant such
+# as linux/amd64/v3 still exports at linux-amd64). With several platforms, the local
+# exporter puts each one in a folder named after the platform with `/` turned into
+# `_`: it keeps a variant (linux_amd64_v3) except arm64/v8, the default arm64,
+# which it drops (linux_arm64). Its builder stage runs on the build machine's own
+# platform and cross-compiles, so no emulation is needed.
+#
+# Building both platforms in one go needs a builder that supports multi-platform
+# builds: a `docker-container` builder, or the default `docker` builder with the
+# containerd image store turned on. `binary` checks this first, so it and
+# `build-and-push-multiarch` fail with the fix instead of a Docker error. `build`
+# compiles for the Docker server's platform only (see above), so it needs no such
+# builder; its zip holds only that platform's binary and is for local use, never
+# for a release.
+BINARY_NAME      := platform-api-$(VERSION)
+BINARY_PLATFORMS := linux/amd64,linux/arm64
+
+.PHONY: binary
+binary: ## Build target/$(BINARY_NAME).zip (needs a multi-platform builder, unless BINARY_PLATFORMS is one platform)
+	@if echo "$(BINARY_PLATFORMS)" | grep -q ',' && \
+	    [ "$$(docker buildx inspect | awk '/^Driver:/ {print $$2; exit}')" = "docker" ] && \
+	    ! docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter'; then \
+		echo "Error: the binary zip is built for $(BINARY_PLATFORMS) in one build, which the" >&2; \
+		echo "current 'docker' builder can't do without the containerd image store." >&2; \
+		echo "Either turn on the containerd image store, or create and use a docker-container builder:" >&2; \
+		echo "  docker buildx create --name multiarch --driver docker-container --use" >&2; \
+		echo "Or build a zip for one platform only: make binary BINARY_PLATFORMS=linux/<amd64|arm64>" >&2; \
+		exit 1; \
+	fi
+	@rm -rf target/.binary-out target/.binary-stage target/$(BINARY_NAME).zip target/platform-api-[0-9]*.zip
+	docker buildx build -f Dockerfile.build \
+		--pull \
+		--platform $(BINARY_PLATFORMS) \
+		--target binary \
+		--build-context common=../common \
+		--build-context httpkit=../httpkit \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
+		--output type=local,dest=target/.binary-out,platform-split=true \
 		.
+	@mkdir -p target/.binary-stage/platform-api/bin target/.binary-stage/platform-api/internal/database target/.binary-stage/platform-api/resources
+	@for p in $$(echo "$(BINARY_PLATFORMS)" | tr ',' ' '); do \
+		os_arch="$$(echo $$p | cut -d/ -f1-2 | tr '/' '-')"; \
+		src="target/.binary-out/$$(echo $$p | tr '/' '_')/$$os_arch/platform-api"; \
+		if [ ! -f "$$src" ]; then \
+			src="target/.binary-out/$$(echo $$os_arch | tr '-' '_')/$$os_arch/platform-api"; \
+		fi; \
+		if [ ! -f "$$src" ] && ! echo "$(BINARY_PLATFORMS)" | grep -q ','; then \
+			src="target/.binary-out/$$os_arch/platform-api"; \
+		fi; \
+		dst="target/.binary-stage/platform-api/bin/$$os_arch"; \
+		test -f "$$src" || { echo "Error: no binary exported for $$p ($$src)" >&2; exit 1; }; \
+		mkdir -p "$$dst" && cp "$$src" "$$dst/platform-api"; \
+	done
+	@cp internal/database/schema.sql internal/database/schema.postgres.sql \
+		internal/database/schema.sqlserver.sql internal/database/schema.sqlite.sql \
+		target/.binary-stage/platform-api/internal/database/
+	@cp -R resources/default-llm-provider-templates resources/openapi.yaml target/.binary-stage/platform-api/resources/
+	@cp ../LICENSE target/.binary-stage/platform-api/LICENSE
+	@cd target/.binary-stage && zip -rq ../$(BINARY_NAME).zip platform-api
+	@rm -rf target/.binary-out target/.binary-stage
+	@echo "✓ Built target/$(BINARY_NAME).zip"
 
 cloud-build: VERSION := $(CLOUD_IMAGE_TAG)
 cloud-build: ## Build cloud Docker image with the event-gateway plugin (EXPERIMENTAL=true), tagged <branch>-<commit> (override with VERSION=x)
 	@echo "Building cloud Docker image ($(CLOUD_IMAGE_NAME):$(VERSION)) with event-gateway plugin..."
-	docker buildx build -f Dockerfile \
-		--build-context common=../common \
-		--build-context httpkit=../httpkit \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg PORT=$(PORT) \
-		--build-arg EXPERIMENTAL=true \
-		-t $(CLOUD_IMAGE_NAME):$(VERSION) \
-		-t $(CLOUD_IMAGE_NAME):latest \
+	VERSION=$(VERSION) GIT_COMMIT=$(GIT_COMMIT) PORT=$(PORT) EXPERIMENTAL=true \
+	docker buildx bake -f docker-bake.hcl --allow=fs.read=.. \
+		--set image.tags=$(CLOUD_IMAGE_NAME):$(VERSION) \
+		--set image.tags=$(CLOUD_IMAGE_NAME):latest \
 		--load \
-		.
+		image
 
 generate: ## Generate API server code from OpenAPI spec
 	@echo "Generating API models from the Platform API OpenAPI spec..."
@@ -132,33 +208,29 @@ push: ## Push Docker image to registry
 	docker push $(IMAGE_NAME):$(VERSION)
 	docker push $(IMAGE_NAME):latest
 
-build-and-push-multiarch: ## Build and push multi-architecture Docker image (linux/amd64, linux/arm64)
+build-and-push-multiarch: binary ## Build and push multi-architecture Docker image (linux/amd64, linux/arm64) from the binary zip
 	@echo "Building and pushing multi-arch Docker image: $(IMAGE_NAME):$(VERSION)"
+	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
+	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
 	docker buildx build -f Dockerfile \
-		--platform linux/amd64,linux/arm64 \
-		--build-context common=../common \
-		--build-context httpkit=../httpkit \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
+		--pull \
+		--platform $(BINARY_PLATFORMS) \
 		--build-arg PORT=$(PORT) \
 		-t $(IMAGE_NAME):$(VERSION) \
 		--push \
-		.
+		target/.binary-ctx
+	@rm -rf target/.binary-ctx
 
 cloud-build-and-push-multiarch: VERSION := $(CLOUD_IMAGE_TAG)
 cloud-build-and-push-multiarch: ## Build and push multi-arch cloud image with the event-gateway plugin (linux/amd64, linux/arm64), tagged <branch>-<commit> (override with VERSION=x)
 	@echo "Building and pushing multi-arch cloud image: $(CLOUD_IMAGE_NAME):$(VERSION) with event-gateway plugin"
-	docker buildx build -f Dockerfile \
-		--platform linux/amd64,linux/arm64 \
-		--build-context common=../common \
-		--build-context httpkit=../httpkit \
-		--build-arg VERSION=$(VERSION) \
-		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
-		--build-arg PORT=$(PORT) \
-		--build-arg EXPERIMENTAL=true \
-		-t $(CLOUD_IMAGE_NAME):$(VERSION) \
+	VERSION=$(VERSION) GIT_COMMIT=$(GIT_COMMIT) PORT=$(PORT) EXPERIMENTAL=true \
+	docker buildx bake -f docker-bake.hcl --allow=fs.read=.. \
+		--set compile.platform=linux/amd64,linux/arm64 \
+		--set image.platform=linux/amd64,linux/arm64 \
+		--set image.tags=$(CLOUD_IMAGE_NAME):$(VERSION) \
 		--push \
-		.
+		image
 
 # Version Management Targets
 version-set: ## Set platform-api version and update artifacts
