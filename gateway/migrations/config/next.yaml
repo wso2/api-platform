@@ -68,8 +68,10 @@ spec:
             OpenAI-format API for Models and authenticates with API keys issued on it,
             so a gateway with nothing at /openai/v1 gains a route there. While
             provisioning is on, "openai" cannot be created or deleted through the
-            management API, and its context always comes from
-            controller.models.endpoint.context.
+            management API, and its context comes from
+            controller.models.endpoint.context. When that context changes but another
+            artifact already serves the new one, "openai" stays at the context it had
+            until the clash is resolved.
 
         - keys:
             - key: policy_engine.llm_errors.enable_openai_format

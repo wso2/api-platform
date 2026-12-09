@@ -114,13 +114,13 @@ func (c *ModelGatewayCompiler) modelsConfig() config.ModelsConfig {
 	return c.systemConfig.Controller.Models
 }
 
-// endpointContext is the context an endpoint is served at. The provisioned
-// endpoint's comes from configuration, which also fills it when the stored spec
-// predates a change to controller.models.endpoint.context.
+// endpointContext is the context an endpoint is served at: the one it is stored
+// with. The provisioned endpoint's stored context is configuration, which startup
+// writes when controller.models.endpoint.context changes. When another artifact
+// already serves the configured context, startup leaves the endpoint where it is,
+// and so must this: serving it at the configured context would take that context
+// over. Configuration fills the context only when none is stored.
 func endpointContext(handle string, spec api.ModelEndpointConfigData, mcfg config.ModelsConfig) string {
-	if handle == models.DefaultModelEndpointHandle && mcfg.ProvisionsDefaultEndpoint() {
-		return mcfg.EffectiveContext()
-	}
 	if spec.Context != nil && strings.TrimSpace(*spec.Context) != "" {
 		return strings.TrimSpace(*spec.Context)
 	}

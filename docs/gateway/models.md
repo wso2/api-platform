@@ -38,7 +38,7 @@ Other kinds do not check model endpoints, so an API created later at an endpoint
 
 While provisioning is on, `openai` belongs to the gateway:
 - It cannot be created or deleted through the API.
-- Its context always comes from `controller.models.endpoint.context`.
+- Its context comes from `controller.models.endpoint.context`, except while another artifact serves the configured context, as above.
 
 An admin may still change its policies, transformers, display name and resilience settings. The transformers are written once, when the endpoint is first created, and an upgrade never rewrites them. With `provision = false`, `openai` is an ordinary endpoint you create yourself.
 
