@@ -61,6 +61,7 @@ import {
   clearLegacyGraphqlConsoleStorage,
   createMemoryStorage,
   graphqlConsoleNamespace,
+  persistUntilSignOut,
 } from './consoleStorage';
 import { GraphiqlThemeStyles } from './GraphiqlThemeStyles';
 import { withValidOperationName } from './withValidOperationName';
@@ -269,7 +270,9 @@ function GraphqlTestConsolePageContent() {
       projectHandler,
       apiHandler: graphqlApiHandler,
     });
-    return namespace ? createLocalStorage({ namespace }) : createMemoryStorage();
+    return namespace
+      ? persistUntilSignOut(createLocalStorage({ namespace }))
+      : createMemoryStorage();
   }, [account, orgHandle, projectHandler, graphqlApiHandler]);
   // Entries from the earlier layout were keyed on the API alone; drop them.
   useEffect(() => clearLegacyGraphqlConsoleStorage(), []);

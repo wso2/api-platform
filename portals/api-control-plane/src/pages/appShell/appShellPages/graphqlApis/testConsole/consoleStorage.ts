@@ -16,6 +16,8 @@
  * under the License.
  */
 
+import type { Storage as GraphiQLStorage } from '@graphiql/toolkit';
+
 /**
  * Where the GraphQL Test console keeps GraphiQL's tab state (query, variables,
  * operation name) between visits, in `localStorage`.
@@ -26,7 +28,8 @@
  * the API (see graphqlConsoleNamespace), so the tabs one person saved are not
  * restored for anyone else who opens the same API's console in this browser
  * profile, however the earlier session ended. Sign-out also removes every entry
- * under the prefix, so the queries do not stay in the browser after it. Headers
+ * under the prefix, and stops the console persisting anything further, so the
+ * queries do not stay in the browser after it (clearGraphqlConsoleStorage). Headers
  * are never persisted (GraphiQL's `shouldPersistHeaders` stays off), so the API
  * key is not among what is kept or cleared here.
  */
@@ -85,6 +88,37 @@ export function createMemoryStorage(): Storage {
 }
 
 /**
+ * Whether console storages still persist what GraphiQL writes. False from the
+ * moment sign-out begins: GraphiQL stores its tabs on a 500 ms debounce
+ * (`@graphiql/react`'s editor store), so a write pending when the stored
+ * entries are removed would otherwise land after the removal, while the
+ * sign-out request is still in flight, and put the queries back. Sign-out ends
+ * in a navigation that reloads the document, so persistence never has to be
+ * turned on again.
+ */
+let persisting = true;
+
+/**
+ * The storage a console with a known account keeps its tabs in: `inner` (the
+ * toolkit's `localStorage` adapter for the console's namespace), except that
+ * it stops persisting once sign-out has begun (see `persisting`). Reads and
+ * removals still work.
+ */
+export function persistUntilSignOut(inner: GraphiQLStorage): GraphiQLStorage {
+  return {
+    get length() {
+      return inner.length;
+    },
+    clear: () => inner.clear(),
+    getItem: (key: string) => inner.getItem(key),
+    removeItem: (key: string) => inner.removeItem(key),
+    setItem: (key: string, value: string) => {
+      if (persisting) inner.setItem(key, value);
+    },
+  };
+}
+
+/**
  * Removes the `localStorage` entries whose key matches. Does nothing where
  * storage is unavailable (storage access disabled, no window): nothing was
  * persisted there either.
@@ -105,8 +139,13 @@ function removeEntries(matches: (key: string) => boolean): void {
   for (const key of keys) storage.removeItem(key);
 }
 
-/** Removes every GraphQL Test console entry from `localStorage`. */
+/**
+ * Ends persistence for every console storage, then removes every GraphQL Test
+ * console entry from `localStorage` — in that order, so a write GraphiQL has
+ * pending cannot recreate an entry after it is removed.
+ */
 export function clearGraphqlConsoleStorage(): void {
+  persisting = false;
   removeEntries((key) => key.startsWith(GRAPHQL_CONSOLE_STORAGE_PREFIX));
 }
 

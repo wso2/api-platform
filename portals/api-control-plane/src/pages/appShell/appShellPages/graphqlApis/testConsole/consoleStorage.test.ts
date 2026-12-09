@@ -16,7 +16,8 @@
  * under the License.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { createLocalStorage } from '@graphiql/toolkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearGraphqlConsoleStorage,
@@ -34,7 +35,10 @@ describe('clearGraphqlConsoleStorage', () => {
   it('removes every console entry and nothing else', () => {
     // Keys as @graphiql/toolkit's createLocalStorage writes them: `<namespace>:<key>`.
     window.localStorage.setItem(`${GRAPHQL_CONSOLE_STORAGE_PREFIX}v3:pets:tabState`, '{"tabs":[]}');
-    window.localStorage.setItem(`${GRAPHQL_CONSOLE_STORAGE_PREFIX}v3:orders:tabState`, '{"tabs":[]}');
+    window.localStorage.setItem(
+      `${GRAPHQL_CONSOLE_STORAGE_PREFIX}v3:orders:tabState`,
+      '{"tabs":[]}',
+    );
     window.localStorage.setItem(`${GRAPHQL_CONSOLE_STORAGE_PREFIX}v2:pets:tabState`, '{"tabs":[]}');
     window.localStorage.setItem('apicp.test.callMode', 'direct');
     window.localStorage.setItem('other', '1');
@@ -52,8 +56,47 @@ describe('clearGraphqlConsoleStorage', () => {
   });
 });
 
+describe('persistUntilSignOut', () => {
+  // The module remembers that sign-out began, so each case gets a fresh copy.
+  let fresh: typeof import('./consoleStorage');
+  beforeEach(async () => {
+    vi.resetModules();
+    fresh = await import('./consoleStorage');
+  });
+
+  const namespace = `${GRAPHQL_CONSOLE_STORAGE_PREFIX}v4:alice:acme:retail:pets`;
+  const consoleKeys = () =>
+    Object.keys(window.localStorage).filter((key) =>
+      key.startsWith(GRAPHQL_CONSOLE_STORAGE_PREFIX),
+    );
+
+  it('persists under the namespace while signed in', () => {
+    const storage = fresh.persistUntilSignOut(createLocalStorage({ namespace }));
+    storage.setItem('tabState', '{"tabs":[]}');
+    expect(window.localStorage.getItem(`${namespace}:tabState`)).toBe('{"tabs":[]}');
+    expect(storage.getItem('tabState')).toBe('{"tabs":[]}');
+    storage.removeItem('tabState');
+    expect(consoleKeys()).toEqual([]);
+  });
+
+  it('does not persist a write pending at sign-out', () => {
+    const storage = fresh.persistUntilSignOut(createLocalStorage({ namespace }));
+    storage.setItem('tabState', '{"tabs":[{"query":"{ pets }"}]}');
+    fresh.clearGraphqlConsoleStorage();
+    // GraphiQL's debounced write, landing after the entries were removed.
+    storage.setItem('tabState', '{"tabs":[{"query":"{ pets }"}]}');
+    expect(consoleKeys()).toEqual([]);
+    expect(storage.getItem('tabState')).toBeNull();
+  });
+});
+
 describe('graphqlConsoleNamespace', () => {
-  const scope = { account: 'alice@example.com', orgHandle: 'acme', projectHandler: 'retail', apiHandler: 'pets' };
+  const scope = {
+    account: 'alice@example.com',
+    orgHandle: 'acme',
+    projectHandler: 'retail',
+    apiHandler: 'pets',
+  };
 
   it('names the account, organization, project and API', () => {
     expect(graphqlConsoleNamespace(scope)).toBe(
