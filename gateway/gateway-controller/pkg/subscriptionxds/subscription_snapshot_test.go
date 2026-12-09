@@ -19,6 +19,7 @@
 package subscriptionxds
 
 import (
+	"time"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -60,6 +61,10 @@ func (m *MockStorage) GetGatewayOriginArtifactsForSync() ([]*models.StoredConfig
 // UpdateCPSyncStatus implements [storage.Storage].
 func (m *MockStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
 	return nil
+}
+
+func (m *MockStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
 }
 
 // GetConfigByCPArtifactID implements [storage.Storage].

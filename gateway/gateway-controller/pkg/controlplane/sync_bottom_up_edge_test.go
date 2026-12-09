@@ -45,6 +45,9 @@ type faultyDB struct {
 	writeErr   error
 	// pendingWriteErr fails only the writes that store a pending status.
 	pendingWriteErr error
+	// beforeStatusWrite runs just before a conditional status write reaches the database, so a
+	// test can land an edit inside the window the compare-and-set has to protect.
+	beforeStatusWrite func(uuid string, status models.CPSyncStatus)
 }
 
 func (d *faultyDB) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
@@ -62,6 +65,19 @@ func (d *faultyDB) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.C
 		return d.pendingWriteErr
 	}
 	return d.Storage.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}
+
+func (d *faultyDB) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	if d.writeErr != nil {
+		return time.Time{}, false, d.writeErr
+	}
+	if d.pendingWriteErr != nil && status == models.CPSyncStatusPending {
+		return time.Time{}, false, d.pendingWriteErr
+	}
+	if d.beforeStatusWrite != nil {
+		d.beforeStatusWrite(uuid, status)
+	}
+	return d.Storage.UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID, status, reason, expectedUpdatedAt)
 }
 
 func TestSync_NoDatabaseIsAnError(t *testing.T) {

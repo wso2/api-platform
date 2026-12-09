@@ -20,6 +20,7 @@ package storage
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
@@ -139,6 +140,12 @@ type Storage interface {
 	// returned by a successful import; pass an empty string when no CP UUID is known.
 	// Returns ErrNotFound if the UUID does not exist.
 	UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error
+
+	// UpdateCPSyncStatusIfUnchanged is UpdateCPSyncStatus that only writes when the row's
+	// updated_at still equals expectedUpdatedAt, i.e. nobody edited the API since the caller
+	// read it. It returns the updated_at it wrote and whether the write was applied; a row that
+	// was edited (or no longer exists) is left untouched and applied is false.
+	UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (updatedAt time.Time, applied bool, err error)
 
 	// GetConfigByCPArtifactID looks up a config by the APIM/Control Plane UUID
 	// assigned during bottom-up sync. Returns ErrNotFound if no match.

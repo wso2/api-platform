@@ -1244,13 +1244,7 @@ func (c *Client) editedSince(api *models.StoredConfig) bool {
 func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncInfoData) {
 	info.Error, info.Permanent = "", false
 	info.Attempts, info.NextRetryAt = 0, 0
-	status := models.CPSyncStatusSuccess
-	if c.editedSince(api) {
-		// The API was edited while this run was importing the older content. Keep the APIM id
-		// but leave it pending, or the edit would be marked synced without ever being sent.
-		status = models.CPSyncStatusPending
-	}
-	c.writeSyncStatus(api, info.ID, status, info)
+	c.writeSyncStatus(api, info.ID, models.CPSyncStatusSuccess, info)
 }
 
 func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncInfoData) error {
@@ -1259,14 +1253,24 @@ func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncI
 	return c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info)
 }
 
+// writeSyncStatus stores the outcome only if the API has not been edited since the run read it
+// (compare-and-set on updated_at). The write's own updated_at becomes the new baseline, so the
+// run's checkpoints are not mistaken for edits and an edit that lands between two of them is
+// still seen. When an edit did land, the APIM id and revision are kept but the row is left
+// pending with no retry state, so the next run sends the edit instead of marking it synced.
 func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, status models.CPSyncStatus, info models.CPSyncInfoData) error {
-	dbErr := c.db.UpdateCPSyncStatus(api.UUID, artifactID, status, info.Encode())
-	if dbErr == nil {
-		// The write moves updated_at. Take it as the new baseline so editedSince only reports
-		// an edit made by someone else, not this run's own checkpoint.
-		if current, err := c.db.GetConfig(api.UUID); err == nil {
-			api.UpdatedAt = current.UpdatedAt
-		}
+	updatedAt, applied, dbErr := c.db.UpdateCPSyncStatusIfUnchanged(api.UUID, artifactID, status, info.Encode(), api.UpdatedAt)
+	if dbErr == nil && applied {
+		api.UpdatedAt = updatedAt
+	}
+	if dbErr == nil && !applied {
+		c.logger.Info("Bottom-up sync: API was edited during the run, leaving it pending",
+			slog.String("uuid", api.UUID),
+			slog.String("display_name", api.DisplayName),
+		)
+		info.Permanent = false
+		info.Attempts, info.NextRetryAt = 0, 0
+		dbErr = c.db.UpdateCPSyncStatus(api.UUID, artifactID, models.CPSyncStatusPending, info.Encode())
 	}
 	if dbErr != nil {
 		c.logger.Error("Bottom-up sync: failed to record sync status",

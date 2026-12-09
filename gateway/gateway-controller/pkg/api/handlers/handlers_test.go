@@ -865,6 +865,10 @@ func (m *MockStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status model
 	return storage.ErrNotFound
 }
 
+func (m *MockStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}
+
 func (m *MockStorage) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {
 	for _, config := range m.configs {
 		if config.CPArtifactID == cpArtifactID {

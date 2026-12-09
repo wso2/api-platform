@@ -234,3 +234,57 @@ func TestRetryNotDue_IgnoresARetryTimeBeyondTheLongestBackoff(t *testing.T) {
 	assert.False(t, retryNotDue(mk(now.Add(maxCrossRunBackoff+time.Hour)), now), "implausibly far: due")
 	assert.False(t, retryNotDue(mk(now.Add(-time.Second)), now), "in the past: due")
 }
+
+// The window the compare-and-set closes: the edit commits after the run last looked at the row
+// and before its status write. The run must not overwrite the edit's pending status.
+func TestSync_EditJustBeforeTheSuccessWriteLeavesTheAPIPending(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
+	edited := shopV("v2")
+	edited.Context = "/testshop-new"
+	var once sync.Once
+	c.db = &faultyDB{Storage: c.db, beforeStatusWrite: func(id string, status models.CPSyncStatus) {
+		if status == models.CPSyncStatusSuccess {
+			once.Do(func() { editGatewayAPI(t, db, id, edited, models.StateDeployed) })
+		}
+	}}
+
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusPending, row.Status, "the edit has not been sent yet")
+	assert.Equal(t, "apim-1", row.Info.ID, "the APIM id from this import is kept")
+
+	runSync(t, c, f)
+	row = readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Equal(t, 1, f.apiCount(), "the edit updates the same APIM API")
+	assert.Equal(t, "/testshop-new", f.lastImport().Context)
+}
+
+// An edit that lands while the old version is being undeployed comes after the run's own
+// checkpoint write. Taking a fresh baseline from a read after that write would swallow it.
+func TestSync_EditDuringThePreviousVersionUndeployLeavesTheAPIPending(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	edited := shopV("v3")
+	edited.Context = "/testshop-v3-new"
+	var once sync.Once
+	f.onUndeploy = func() {
+		once.Do(func() { editGatewayAPI(t, db, uuid, edited, models.StateDeployed) })
+	}
+
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusPending, row.Status, "the edit made during the undeploy is not marked synced")
+	assert.Equal(t, "apim-2", row.Info.ID, "the new version's APIM id is kept")
+
+	runSync(t, c, f)
+	assert.Equal(t, models.CPSyncStatusSuccess, readSyncRow(t, db, uuid).Status)
+	assert.Equal(t, "/testshop-v3-new", f.lastImport().Context, "the next run sends the edit")
+}

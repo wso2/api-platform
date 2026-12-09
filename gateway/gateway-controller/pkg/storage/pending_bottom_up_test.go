@@ -166,3 +166,58 @@ func TestUpsertConfig_UpdateStoresGivenSyncInfo(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "apim-9", models.ParseCPSyncInfo(got.CPSyncInfo).ID)
 }
+
+func TestUpdateCPSyncStatusIfUnchanged_WritesWhenNobodyEdited(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+	loaded, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+
+	at, applied, err := s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, "apim-1", models.CPSyncStatusSuccess,
+		models.CPSyncInfoData{ID: "apim-1"}.Encode(), loaded.UpdatedAt)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	after, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CPSyncStatusSuccess, after.CPSyncStatus)
+	assert.Equal(t, "apim-1", after.CPArtifactID)
+	assert.True(t, after.UpdatedAt.Equal(at), "the returned updated_at is exactly what was stored")
+
+	// The returned value works as the expected value of the next conditional write.
+	_, applied, err = s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, "apim-1", models.CPSyncStatusSuccess,
+		models.CPSyncInfoData{ID: "apim-1"}.Encode(), at)
+	require.NoError(t, err)
+	assert.True(t, applied, "a chain of own writes is not mistaken for an edit")
+}
+
+func TestUpdateCPSyncStatusIfUnchanged_LeavesAnEditedRowUntouched(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	cfg := saveGatewayAPI(t, s, models.CPSyncStatusPending)
+	loaded, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+
+	// A gateway edit lands after the caller read the row.
+	time.Sleep(2 * time.Millisecond)
+	edited, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	edited.CPSyncStatus = models.CPSyncStatusPending
+	require.NoError(t, s.UpdateConfig(edited))
+
+	_, applied, err := s.UpdateCPSyncStatusIfUnchanged(cfg.UUID, "apim-1", models.CPSyncStatusSuccess,
+		models.CPSyncInfoData{ID: "apim-1"}.Encode(), loaded.UpdatedAt)
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	after, err := s.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.CPSyncStatusPending, after.CPSyncStatus, "the edit's pending status survives")
+	assert.Empty(t, after.CPArtifactID)
+}
+
+func TestUpdateCPSyncStatusIfUnchanged_UnknownRowIsNotApplied(t *testing.T) {
+	s := newBottomUpTestStore(t)
+	_, applied, err := s.UpdateCPSyncStatusIfUnchanged("no-such-uuid", "x", models.CPSyncStatusSuccess, "", time.Now())
+	require.NoError(t, err)
+	assert.False(t, applied)
+}

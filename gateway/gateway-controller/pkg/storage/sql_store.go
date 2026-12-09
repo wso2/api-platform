@@ -1360,6 +1360,39 @@ func scanArtifactMetadataRows(rows *sql.Rows) ([]*models.StoredConfig, error) {
 	return configs, nil
 }
 
+// UpdateCPSyncStatusIfUnchanged is the compare-and-set form of UpdateCPSyncStatus: the row is
+// written only if updated_at still equals expectedUpdatedAt. The new updated_at is truncated to
+// microseconds, which every supported database stores exactly, so the caller can use it as the
+// expected value of its next conditional write without reading the row back.
+func (s *sqlStore) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	query := `
+		UPDATE artifacts
+		SET cp_sync_status = ?, cp_sync_info = ?, cp_artifact_id = ?, updated_at = ?
+		WHERE uuid = ? AND gateway_id = ? AND updated_at = ?
+	`
+	var reasonVal interface{}
+	if reason != "" {
+		reasonVal = reason
+	}
+	var cpArtifactIDVal interface{}
+	if cpArtifactID != "" {
+		cpArtifactIDVal = cpArtifactID
+	}
+	now := time.Now().Truncate(time.Microsecond)
+	result, err := s.exec(query, string(status), reasonVal, cpArtifactIDVal, now, uuid, s.gatewayId, expectedUpdatedAt)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to update cp_sync_status: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return time.Time{}, false, nil
+	}
+	return now, true, nil
+}
+
 // UpdateCPSyncStatus updates the cp_sync_status, cp_sync_info, cp_artifact_id, and updated_at
 // fields for an artifact. Used by the bottom-up sync engine to record sync outcomes without
 // reloading the full config. Pass an empty cpArtifactID when no CP UUID is known (e.g. on

@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"time"
 	"database/sql"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -245,6 +246,10 @@ func (m *testMockDB) UpdateCPSyncStatus(uuid, cpArtifactID string, status models
 		return nil
 	}
 	return storage.ErrNotFound
+}
+
+func (m *testMockDB) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
 }
 
 func (m *testMockDB) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {

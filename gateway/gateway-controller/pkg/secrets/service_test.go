@@ -19,6 +19,7 @@
 package secrets
 
 import (
+	"time"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -275,6 +276,10 @@ func (m *minimalStorage) GetGatewayOriginArtifactsForSync() ([]*models.StoredCon
 }
 func (m *minimalStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
 	return nil
+}
+
+func (m *minimalStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
 }
 func (m *minimalStorage) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {
 	return nil, storage.ErrNotFound

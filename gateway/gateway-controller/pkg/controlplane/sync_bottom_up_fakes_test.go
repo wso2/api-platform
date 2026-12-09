@@ -77,6 +77,8 @@ type fakeAPIM struct {
 
 	// onImport, if set, runs at the start of every import call (outside the lock).
 	onImport func()
+	// onUndeploy, if set, runs at the start of every undeploy-revision call.
+	onUndeploy func()
 
 	// emptyImportID makes import answer 200 with no API id (a malformed APIM response).
 	emptyImportID bool
@@ -246,6 +248,9 @@ func (f *fakeAPIM) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = io.WriteString(w, a.Swagger)
 		case len(parts) == 2 && parts[1] == "undeploy-revision" && r.Method == http.MethodPost:
+			if f.onUndeploy != nil {
+				f.onUndeploy()
+			}
 			f.ops = append(f.ops, "undeploy:"+id)
 			status := f.injected("undeploy:" + id)
 			a := f.apis[id]
