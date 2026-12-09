@@ -115,3 +115,86 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_deploy.feature
           scenario: "Deploying to a gateway that belongs to another environment is refused and leaves the API undeployed"
+  - id: ID_APIP_DEPLOY_012
+    title: "Deploying a build serves that build and not a later edit, and the edit is served once it is built and deployed."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Deploying a build serves that build and not a later edit, and the edit is served once it is built and deployed"
+  - id: ID_APIP_DEPLOY_013
+    title: "Deploying an earlier build again serves it again."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Deploying an earlier build again serves it again"
+  - id: ID_APIP_DEPLOY_014
+    title: "A build a gateway is serving cannot be deleted, and once it is undeployed it can be."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "A build a gateway is serving cannot be deleted, and once it is undeployed it can be"
+  - id: ID_APIP_DEPLOY_015
+    title: "Preparing builds past the limit removes the oldest free build, keeps the one a gateway serves, and never reuses an identifier."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Preparing builds past the limit removes the oldest free build, keeps the one a gateway serves, and never reuses an identifier"
+  - id: ID_APIP_DEPLOY_016
+    title: "Undeploying from an environment the deployment is not in, or a second time, is refused and changes nothing."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Undeploying from an environment the deployment is not in, or a second time, is refused and changes nothing"
+  - id: ID_APIP_DEPLOY_017
+    title: "A build is deleted only through its own API and kind, and through another it is not found and stays listed."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "A build is deleted only through its own API and kind, and through another it is not found and stays listed"
+  - id: ID_APIP_DEPLOY_018
+    title: "A build or deployment request that is not JSON, or a deployment that names no environment, is refused and creates nothing."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "A build or deployment request that is not JSON, or a deployment that names no environment, is refused and creates nothing"
+  - id: ID_APIP_DEPLOY_019
+    title: "Deploying with a production endpoint at the cloud metadata address is refused, while a permitted endpoint deploys."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises NETAC-PA-014.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Deploying with a production endpoint at the cloud metadata address is refused, while a permitted endpoint deploys"
+  - id: ID_APIP_DEPLOY_020
+    title: "Deploying with an invalid virtual host (an underscore, a leading hyphen, a 64-character label) is refused naming vhostMain and deploys nothing, while the gateway-default placeholder deploys and is reported on the gateway's public host."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises SVR-020.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "Deploying with an invalid virtual host is refused and deploys nothing, while the gateway-default placeholder deploys"
+  - id: ID_APIP_DEPLOY_021
+    title: "A deployment that names no virtual host is reported on its gateway's public host with no sandbox host and is served there, and a deployment that names its own main and sandbox hosts reports them."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises SVR-018.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_deploy.feature
+          scenario: "A deployment that names no virtual host is reported and served on its gateway's public host, and one that names its own hosts reports them"

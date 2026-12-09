@@ -1,0 +1,81 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# --------------------------------------------------------------------
+
+# Scenario list: APIP Cloud Self-Hosted Gateway Lifecycle (SELF-HOSTED-GATEWAY).
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. The single layer (cloud) records how the suite covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but the product does not meet it yet, `issue` says why
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: SELF-HOSTED-GATEWAY
+title: APIP Cloud Self-Hosted Gateway Lifecycle
+scenarios:
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_001
+    title: "A self-hosted gateway is registered inactive with only the pending endpoint, is issued exactly one active registration token, and is gone once it is deleted."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway.feature
+          scenario: "A self-hosted gateway is registered awaiting connection, issued a token, and deleted"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_002
+    title: "Reconfiguring a self-hosted gateway's registration token revokes every active token and leaves exactly one new active token."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway.feature
+          scenario: "Reconfiguring a self-hosted gateway's registration token revokes the previous one"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_003
+    title: "A gateway started with a self-hosted gateway's registration token and the cloud console's /api-management/connect host connects and is reported active, serves an API deployed to it and stops serving it once undeployed, and is reported inactive once it stops."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A local gateway connects with its registration token and serves the API deployed to it"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_004
+    title: "A self-hosted gateway registered with endpoints and properties reads back inactive with those endpoints and properties and its environment, and is listed."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "A registered gateway round-trips its endpoints and
+      # properties and starts inactive".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway.feature
+          scenario: "A self-hosted gateway keeps the endpoints and properties it is registered with, starts inactive, and is listed"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_005
+    title: "A self-hosted gateway's registration tokens are issued and revoked independently: revoking one, twice, leaves the other active."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "Gateway tokens are rotated and revoked independently".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway.feature
+          scenario: "A self-hosted gateway's registration tokens are revoked one at a time"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_006
+    title: "A self-hosted gateway names the console user who registered it as its creator."
+    priority: P2
+    cloud:
+      # The creator half of on-premises "A registered gateway round-trips its endpoints and properties and starts inactive".
+      status: known-issue
+      issue: "apim-saas: the creator of a self-hosted gateway reads back as deleted_user. platform-api's gateway read already resolves created_by from the user id to the display name (gatewayModelToAPI), and the cloud plugin's showUsers (internal/gateways/service.go) resolves that name again as if it were a user id, which no user has. Seen with apim-saas 6416f234 (platform-api 20261123-r1), the build development runs. https://github.com/wso2-enterprise/apim-saas/issues/3568"
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway.feature
+          scenario: "A self-hosted gateway names the console user as its creator"

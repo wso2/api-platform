@@ -20,7 +20,7 @@ const path = require('path');
 const fs = require('fs');
 const exphbs = require('express-handlebars');
 const { config } = require('../config/configLoader');
-const markdown = require('marked');
+const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
 const apiFileDao = require('../dao/apiFileDao');
@@ -28,6 +28,7 @@ const constants = require('../utils/constants');
 const orgContext = require('../utils/orgContext');
 const apiMetadataService = require('../services/apiMetadataService');
 const util = require('../utils/util');
+const { renderedPartial, templateOf } = require('../utils/handlebarsUtils');
 const { validationResult } = require('express-validator');
 const logger = require('../config/logger');
 const hbs = exphbs.create({});
@@ -211,7 +212,7 @@ async function registerAPILandingContent(req, orgId, partialObject) {
   //fetch markdown content for API if exists
   const markdownResponse = await apiFileDao.get(constants.FILE_NAME.API_MD_CONTENT_FILE_NAME, constants.DOC_TYPES.API_LANDING, orgId, apiId);
   const markdownContent = markdownResponse !== null ? markdownResponse.file_content.toString("utf8") : "";
-  const markdownHtml = markdownContent ? markdown.parse(markdownContent) : "";
+  const markdownHtml = renderPublisherMarkdown(markdownContent);
 
   let metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
   if (metaData !== "") {
@@ -228,11 +229,13 @@ async function registerAPILandingContent(req, orgId, partialObject) {
   if (additionalAPIContentResponse !== null) {
     let additionalAPIContent = additionalAPIContentResponse.file_content.toString("utf8");
     partialObject[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = additionalAPIContent ? additionalAPIContent : "";
-    hbs.handlebars.partials[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = hbs.handlebars.compile(
-      partialObject[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME])({
+    // Register the rendered HTML as the partial.
+    const contentTemplate = partialObject[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME];
+    hbs.handlebars.partials[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = renderedPartial(
+      hbs.handlebars.compile(contentTemplate)({
         apiContent: markdownHtml,
         apiMetadata: metaData
-      });
+      }), contentTemplate);
   }
 
 }
@@ -245,8 +248,8 @@ async function registerDocsPageContent(req, orgId, partialObject) {
   const docContentResponse = await apiFileDao.getDocByName(constants.DOC_TYPES.DOC_ID + docType, docName + ".md", orgId, apiId);
   if (docContentResponse !== null) {
     const markdownContent = docContentResponse.file_content.toString("utf8");
-    markdownHtml = markdownContent ? markdown.parse(markdownContent) : "";
-    partialObject[constants.FILE_NAME.API_DOC_PARTIAL_NAME] = hbs.handlebars.partials[constants.FILE_NAME.API_DOC_PARTIAL_NAME];
+    markdownHtml = renderPublisherMarkdown(markdownContent);
+    partialObject[constants.FILE_NAME.API_DOC_PARTIAL_NAME] = templateOf(hbs.handlebars.partials[constants.FILE_NAME.API_DOC_PARTIAL_NAME]);
   }
   const apiMetadata = await apiDao.get(orgId, apiId);
   let apiType = apiMetadata[0].type;
@@ -258,11 +261,17 @@ async function registerDocsPageContent(req, orgId, partialObject) {
     baseUrl = constants.ROUTE.BASE_PATH + '/' + orgName + '/views/' + viewName + "/api/" + apiHandle;
   }
 
-  hbs.handlebars.partials[constants.FILE_NAME.API_DOC_PARTIAL_NAME] = hbs.handlebars.compile(
-    partialObject[constants.FILE_NAME.API_DOC_PARTIAL_NAME])({
+  // No document of that name: leave the api-doc partial as it was registered from file.
+  const docTemplate = partialObject[constants.FILE_NAME.API_DOC_PARTIAL_NAME];
+  if (typeof docTemplate !== 'string') {
+    return;
+  }
+  // Register the rendered HTML as the partial.
+  hbs.handlebars.partials[constants.FILE_NAME.API_DOC_PARTIAL_NAME] = renderedPartial(
+    hbs.handlebars.compile(docTemplate)({
       baseUrl: baseUrl,
       apiMD: markdownHtml
-    });
+    }), docTemplate);
 }
 
 async function registerPartialsFromFile(baseURL, dir, req) {

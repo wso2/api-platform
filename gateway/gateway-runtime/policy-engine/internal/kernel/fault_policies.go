@@ -62,23 +62,47 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	// The producing policy's own body is the first chance to author one — unless it also
 	// DESCRIBED the failure, in which case the body is a fallback for a gateway that cannot
 	// render one and this gateway renders instead. See faultformat.ShouldFormat.
-	if immResp.Body != nil && immResp.Fault == nil {
+	//
+	// On a route that names an error format, a body not already in that format is rendered
+	// over (see producerBodyStands). On an LLM route in the OpenAI format the body is reshaped
+	// instead (see faultformat.OpenAIPolicyBodyFault). As on the response path, that happens
+	// only when formatting, after the fault entries, and fills only the gaps in any
+	// re-description.
+	//
+	// An encoded body is kept as written, described or not: replacing it would leave its
+	// Content-Encoding describing bytes that are gone.
+	var lifted *policy.FaultDetails
+	switch {
+	case immResp.Body != nil && encodedBody(immResp.Headers):
 		ec.faultBodyAuthored = true
+	case immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body):
+		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok {
+			lifted = &fault
+		} else {
+			ec.faultBodyAuthored = true
+		}
 	}
 	// A rejection is the gateway's own error by construction, so provenance is settled.
 	ec.faultSource = sourceGateway
+
+	format := func(resp policy.ImmediateResponse) policy.ImmediateResponse {
+		if lifted != nil && !ec.faultBodyAuthored {
+			resp.Fault = withFallbackDetails(resp.Fault, *lifted)
+		}
+		return ec.formatFaultResponse(ctx, resp)
+	}
 
 	if !ec.faultPoliciesAvailable() {
 		// No chain to run — but formatting is a default, not a chain step, so it still
 		// applies. This is the case an MCP or SOAP API hits when the operator declared no
 		// fault policies at all, which is most of them.
-		return ec.formatFaultResponse(ctx, immResp)
+		return format(immResp)
 	}
 
 	faultCtx := ec.synthesizeFaultContexts(immResp)
 	out, ok := ec.executeFaultPolicies(ctx, faultCtx, originGateway, true)
 	if !ok {
-		return ec.formatFaultResponse(ctx, immResp)
+		return format(immResp)
 	}
 
 	// Header mutations were applied to the shared header set as the chain ran, appends
@@ -109,7 +133,7 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	// Telemetry is read out of the results rather than the shared views, because unlike the
 	// status and body it is not something a later entry observes — it accumulates.
 	ec.foldFaultTelemetry(out.results, &immResp)
-	return ec.formatFaultResponse(ctx, immResp)
+	return format(immResp)
 }
 
 // runFaultPoliciesOnResponse applies the fault policies to a response already on its way to
@@ -268,12 +292,93 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	if ec.faultBodyAuthored {
 		return
 	}
-	for _, r := range results {
-		if faultformat.BodyAuthored(r.Action) && !faultformat.DescribedError(r.Action) {
-			ec.faultBodyAuthored = true
-			return
+	// The last body written is the one the client receives, so it alone is judged. A body an
+	// earlier action wrote was overwritten and lends the failure nothing.
+	var last *executor.ResponsePolicyResult
+	for i := range results {
+		r := &results[i]
+		if r.Skipped || r.Error != nil {
+			continue // the translator applies neither
+		}
+		if faultformat.AuthoredBody(r.Action) != nil {
+			last = r
 		}
 	}
+	if last == nil {
+		return
+	}
+	authored := last.Action
+	// An encoded body is kept as written, described or not: replacing it would leave its
+	// Content-Encoding describing bytes that are gone.
+	if actionEncoded(authored) {
+		ec.faultBodyAuthored = true
+		return
+	}
+	// A body whose action described the failure is a fallback, not authored: what is rendered
+	// is the phase's attributed description, the same one the fault entries and analytics saw.
+	// No earlier body is consulted, since none of them reaches the client.
+	if faultformat.DescribedError(authored) || !ec.producerBodyStands(actionBody(authored)) {
+		return
+	}
+	// On an OpenAI route the body is reshaped instead. The fault entries have already run, so it
+	// only fills gaps in any re-description of theirs.
+	fault, ok := ec.openAIPolicyBodyFault(actionBody(authored))
+	if !ok {
+		ec.faultBodyAuthored = true
+		return
+	}
+	// A body lends details only to its own policy's failure. When the phase credits the failure
+	// to a different policy that described it, that description is rendered on its own, so the
+	// envelope and the attribution the fault entries and analytics saw stay one account.
+	if ec.faultDeclared != nil && last.PolicyName != ec.faultPolicyName {
+		return
+	}
+	// On a router failure nothing is declared yet, and the body carries no code or type. The
+	// router's own description fills those, or the envelope would lose them.
+	if router := routerErrorFor(ec.resolvedFaultSource(), ec.responseCodeDetails); router != nil {
+		fault = *withFallbackDetails(&fault, *router)
+		if fault.Code == "" { // withFallbackDetails leaves Code alone
+			fault.Code = router.Code
+		}
+	}
+	ec.faultDeclared = withFallbackDetails(ec.faultDeclared, fault)
+}
+
+// withFallbackDetails returns a copy of declared with its empty fields filled from fallback (the
+// guardrail block only as a whole), or fallback when declared is nil. declared is not modified.
+func withFallbackDetails(declared *policy.FaultDetails, fallback policy.FaultDetails) *policy.FaultDetails {
+	if declared == nil {
+		return &fallback
+	}
+	out := *declared
+	if out.Message == "" {
+		out.Message = fallback.Message
+	}
+	if out.Type == "" {
+		out.Type = fallback.Type
+	}
+	if out.Direction == "" {
+		out.Direction = fallback.Direction
+	}
+	if out.Guardrail == nil {
+		out.Guardrail = fallback.Guardrail
+	}
+	return &out
+}
+
+// producerBodyStands reports whether a body the producing policy wrote, describing no
+// failure, is the client's response.
+//
+// It is — unless the route names an error format and the body is not already in it. Such a
+// route promises every gateway error in its format: the model endpoint answers OpenAI SDKs,
+// which cannot read an authentication policy's own `{"error":"Unauthorized",...}`. So a body
+// in another shape is rendered over, keeping its status, while a body already in the format
+// stands: the model endpoint's own dispatch errors keep the param and code they wrote.
+func (ec *PolicyExecutionContext) producerBodyStands(body []byte) bool {
+	if !faultformat.IsRouteFormat(ec.errorFormat) {
+		return true
+	}
+	return faultformat.InRouteFormat(ec.errorFormat, body)
 }
 
 // noteUpstreamAuthoredBody records that the BACKEND decided the client's body.
@@ -286,12 +391,22 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 //
 // A backend cannot mark its body as a fallback the way a policy can, so bytes from upstream
 // are a decision and no bytes are no decision. A backend 502 with an empty body is still
-// rendered on a formatted kind.
+// rendered on a formatted kind — except on an OpenAI route, where the provider's error is kept
+// as sent, bodyless or not, and so is one whose provenance Envoy did not report.
 func (ec *PolicyExecutionContext) noteUpstreamAuthoredBody() {
-	if ec.faultBodyAuthored || ec.faultSource != sourceBackend {
+	if ec.faultBodyAuthored {
+		return
+	}
+	if ec.faultSource == sourceUnknown && ec.llmOpenAIErrors() {
+		ec.faultBodyAuthored = true
+		return
+	}
+	if ec.faultSource != sourceBackend {
 		return
 	}
 	if body := ec.responseBodyCtx; body != nil && body.ResponseBody != nil && len(body.ResponseBody.Content) > 0 {
+		ec.faultBodyAuthored = true
+	} else if ec.llmOpenAIErrors() {
 		ec.faultBodyAuthored = true
 	}
 }

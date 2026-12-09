@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -48,6 +48,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/workerpool"
@@ -286,6 +287,9 @@ func NewClient(
 		policyVersionResolver,
 		policyValidator,
 	)
+	if systemConfig != nil {
+		client.llmDeploymentService.SetModelsConfig(systemConfig.Controller.Models)
+	}
 	client.mcpDeploymentService = utils.NewMCPDeploymentService(
 		store,
 		db,
@@ -529,7 +533,9 @@ func (c *Client) Connect() error {
 			// Sync secrets before deployments so {{ secret "..." }} placeholders
 			// in API configs resolve correctly during the first render pass.
 			c.syncSecrets()
-			if c.config.DeploymentSyncEnabled && !c.IsOnPrem() {
+			// Pull deployments for every control plane, on-prem APIM included, so a controller
+			// that starts with an empty database gets back the APIs deployed to it.
+			if c.config.DeploymentSyncEnabled {
 				c.syncDeployments(gwID)
 			}
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
@@ -1673,7 +1679,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -1946,7 +1952,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -2471,7 +2477,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -2584,7 +2590,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -3119,7 +3125,7 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -3322,7 +3328,21 @@ const (
 	ackCodeAgentValidationFailed    = "AGENT_VALIDATION_FAILED"
 	ackCodeAgentRenderFailed        = "AGENT_CONFIG_RENDER_FAILED"
 	ackCodeAgentConflict            = "AGENT_CONFLICT"
+	// ackCodeUpstreamURLNotAllowed reports an artifact whose upstream or policy URL
+	// controller.server.network_security.access_control refuses — a definition the
+	// gateway rejects by configuration, not a gateway fault.
+	ackCodeUpstreamURLNotAllowed = "UPSTREAM_URL_NOT_ALLOWED"
 )
+
+// deployFailureCode classifies a deploy failure for the deployment ack: a URL
+// network access control refuses is UPSTREAM_URL_NOT_ALLOWED, anything else
+// GATEWAY_PROCESSING_ERROR.
+func deployFailureCode(err error) string {
+	if upstreamguard.IsRefused(err) {
+		return ackCodeUpstreamURLNotAllowed
+	}
+	return ackCodeGatewayProcessingError
+}
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
 // deployment ack reports, so a definition the gateway rejects is distinguishable
@@ -3338,6 +3358,8 @@ func agentAckFailureCode(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case upstreamguard.IsRefused(err):
+		return ackCodeUpstreamURLNotAllowed
 	case errors.As(err, &validationErr), errors.As(err, &parseErr),
 		errors.As(err, &kindErr), errors.As(err, &handleErr):
 		return ackCodeAgentValidationFailed

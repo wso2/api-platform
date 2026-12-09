@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -44,15 +46,18 @@ const (
 )
 
 // testbenchURL reads the https base URL of a testbench service from the environment, falling
-// back to the given default, without a trailing slash.
+// back to the given default, without a trailing slash. With CLOUD_IT_LOCAL_DATA_PLANE on, the
+// testbench of a cloud on the developer's machine is accepted as well: http on a .localhost host.
 func testbenchURL(env, fallback string) (string, error) {
 	value := strings.TrimSpace(os.Getenv(env))
 	if value == "" {
 		value = fallback
 	}
 	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return "", fmt.Errorf("%s must be an https URL with a host", env)
+	if err != nil || parsed.Host == "" ||
+		(parsed.Scheme != "https" && !(localDataPlaneEnabled() && approvedLocalDataPlaneTarget(parsed))) {
+		return "", fmt.Errorf("%s must be an https URL with a host, or http on a .localhost host with %s on",
+			env, cloudLocalDataPlaneEnv)
 	}
 	return strings.TrimRight(value, "/"), nil
 }
@@ -79,13 +84,20 @@ var deploymentRequestKeys = map[string]bool{
 	"buildId": true, "fromEnvironment": true, "parameters": true,
 }
 
-// apiScopePath is the project-and-API prefix of the cloud-extension build and deployment routes.
+// apiScopePath is the project-and-API prefix of the cloud-extension build and deployment routes
+// for the synthetic REST API.
 func apiScopePath(ctx context.Context) (string, error) {
+	return refScopePath(ctx, primaryAPI)
+}
+
+// refScopePath is the project-and-API prefix of the build and deployment routes for the API a ref
+// points at. A route under it still needs the ref's kind.
+func refScopePath(ctx context.Context, ref apiRef) (string, error) {
 	projectID, err := requiredValue(ctx, keyProjectID)
 	if err != nil {
 		return "", err
 	}
-	apiID, err := requiredValue(ctx, keyAPIID)
+	apiID, err := requiredValue(ctx, ref.id)
 	if err != nil {
 		return "", err
 	}
@@ -101,23 +113,73 @@ func optionalValue(ctx context.Context, key string) string {
 	return strings.TrimSpace(value)
 }
 
-// ownBuildState drops the builds a previous scenario recorded. Scenario state lives as long as the
-// runner and a build id is a day and an index that is only unique within one API, so builds
-// recorded for another API must not be mistaken for this API's.
+// ownBuildState drops the builds a previous scenario recorded for the synthetic REST API.
 func ownBuildState(ctx context.Context) error {
-	apiID, err := requiredValue(ctx, keyAPIID)
+	return ownBuildsOf(ctx, primaryAPI, keyBuildID, keyBuildMetadata, keyBuildMetadataOf)
+}
+
+// ownBuildsOf drops the builds, and the related keys, that the scenario state holds for an API
+// other than the one a ref points at now. Scenario state lives as long as the runner and a build
+// id is a day and an index that is only unique within one API, so builds recorded for another API
+// must not be mistaken for this API's.
+func ownBuildsOf(ctx context.Context, ref apiRef, related ...string) error {
+	apiID, err := requiredValue(ctx, ref.id)
 	if err != nil {
 		return err
 	}
-	if optionalValue(ctx, keyBuildsOwner) == apiID {
+	if optionalValue(ctx, ref.buildsOwner) == apiID {
 		return nil
 	}
-	for _, key := range []string{keyBuildIDs, keyBuildID, keyBuildMetadata} {
+	for _, key := range append([]string{ref.builds}, related...) {
 		if err := tcontext.Set(ctx, key, ""); err != nil {
 			return err
 		}
 	}
-	return tcontext.Set(ctx, keyBuildsOwner, apiID)
+	return tcontext.Set(ctx, ref.buildsOwner, apiID)
+}
+
+// ownRefBuilds drops the builds the scenario state holds for an API other than the one a ref
+// points at, with the related keys of the synthetic REST API's builds.
+func ownRefBuilds(ctx context.Context, ref apiRef) error {
+	if ref.builds == primaryAPI.builds {
+		return ownBuildState(ctx)
+	}
+	return ownBuildsOf(ctx, ref)
+}
+
+// appendBuild adds a build to the builds the scenario saw for the API a ref points at.
+func appendBuild(ctx context.Context, ref apiRef, buildID string) error {
+	if err := ownRefBuilds(ctx, ref); err != nil {
+		return err
+	}
+	if seen := optionalValue(ctx, ref.builds); seen != "" {
+		buildID = seen + "," + buildID
+	}
+	return tcontext.Set(ctx, ref.builds, buildID)
+}
+
+// seenBuilds lists the builds the scenario saw for the API a ref points at, oldest first.
+func seenBuilds(ctx context.Context, ref apiRef) ([]string, error) {
+	if err := ownRefBuilds(ctx, ref); err != nil {
+		return nil, err
+	}
+	seen := optionalValue(ctx, ref.builds)
+	if seen == "" {
+		return nil, nil
+	}
+	return strings.Split(seen, ","), nil
+}
+
+// seenBuild is the nth build, counted from 1, that the scenario saw for the API a ref points at.
+func seenBuild(ctx context.Context, ref apiRef, n int) (string, error) {
+	builds, err := seenBuilds(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if n < 1 || n > len(builds) {
+		return "", fmt.Errorf("build %d was not seen; the scenario has seen %d builds", n, len(builds))
+	}
+	return builds[n-1], nil
 }
 
 // prepareBuild prepares a build of the synthetic REST API, optionally recording metadata with it.
@@ -167,6 +229,9 @@ func (s *Steps) prepareBuild(ctx context.Context, table *godog.Table) error {
 	if err := tcontext.Set(ctx, keyBuildMetadata, encoded); err != nil {
 		return err
 	}
+	if err := tcontext.Set(ctx, keyBuildMetadataOf, buildID); err != nil {
+		return err
+	}
 	if err := tcontext.Set(ctx, keyBuildID, buildID); err != nil {
 		return err
 	}
@@ -176,8 +241,11 @@ func (s *Steps) prepareBuild(ctx context.Context, table *godog.Table) error {
 	return tcontext.Set(ctx, keyBuildIDs, buildID)
 }
 
-// latestPreparedBuild is the most recently prepared build of the scenario.
+// latestPreparedBuild is the most recently prepared build of the scenario's API.
 func latestPreparedBuild(ctx context.Context) (string, error) {
+	if err := ownBuildState(ctx); err != nil {
+		return "", err
+	}
 	prepared, err := requiredValue(ctx, keyBuildIDs)
 	if err != nil {
 		return "", fmt.Errorf("no build has been prepared: %w", err)
@@ -245,18 +313,26 @@ func (s *Steps) awaitBuilds(ctx context.Context, ids []string) ([]map[string]any
 	return listed, err
 }
 
-// assertBuildListed checks that the latest prepared build is listed with the metadata it was
-// prepared with.
+// assertBuildListed checks that the build the scenario last prepared is listed, with the metadata
+// it was prepared with. That is the build a prepare recorded, which a later deployment's build does
+// not replace; without a prepare it is the latest build the scenario saw.
 func (s *Steps) assertBuildListed(ctx context.Context) error {
-	id, err := latestPreparedBuild(ctx)
-	if err != nil {
+	if err := ownBuildState(ctx); err != nil {
 		return err
 	}
+	id := optionalValue(ctx, keyBuildMetadataOf)
+	if id == "" {
+		latest, err := latestPreparedBuild(ctx)
+		if err != nil {
+			return err
+		}
+		id = latest
+	}
+	encoded := optionalValue(ctx, keyBuildMetadata)
 	listed, err := s.awaitBuilds(ctx, []string{id})
 	if err != nil {
 		return err
 	}
-	encoded := optionalValue(ctx, keyBuildMetadata)
 	if encoded == "" {
 		return nil
 	}
@@ -581,6 +657,56 @@ func (s *Steps) assertDeploymentReportsEchoEndpoint(ctx context.Context) error {
 	return nil
 }
 
+// assertDeploymentOnGatewayHost checks that a deployment made with no main host of its own is
+// reported on the public host its gateway lists, and with no sandbox host.
+func (s *Steps) assertDeploymentOnGatewayHost(ctx context.Context) error {
+	host, err := requiredValue(ctx, keyGatewayHost)
+	if err != nil {
+		return fmt.Errorf("the active gateway lists no public host: %w", err)
+	}
+	return s.assertDeploymentHosts(ctx, host, "")
+}
+
+// assertDeploymentHosts checks the main and sandbox hosts the deployment response reports for the
+// active gateway. An empty sandbox host means the response must report none.
+func (s *Steps) assertDeploymentHosts(ctx context.Context, mainHost, sandboxHost string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	gatewayID, err := requiredValue(ctx, keyGatewayID)
+	if err != nil {
+		return err
+	}
+	entry, err := deploymentEntry(response, gatewayID)
+	if err != nil {
+		return err
+	}
+	wantMain, err := expandCloudValue(ctx, mainHost)
+	if err != nil {
+		return err
+	}
+	wantSandbox, err := expandCloudValue(ctx, sandboxHost)
+	if err != nil {
+		return err
+	}
+	gotMain, _ := entry["vhostMain"].(string)
+	gotSandbox, hasSandbox := entry["vhostSandbox"]
+	if gotMain != wantMain {
+		return fmt.Errorf("the deployment reports main host %q, want %q (%s)", gotMain, wantMain, response.Describe())
+	}
+	if wantSandbox == "" {
+		if hasSandbox {
+			return fmt.Errorf("the deployment reports sandbox host %v, want none (%s)", gotSandbox, response.Describe())
+		}
+		return nil
+	}
+	if gotSandbox != wantSandbox {
+		return fmt.Errorf("the deployment reports sandbox host %v, want %q (%s)", gotSandbox, wantSandbox, response.Describe())
+	}
+	return nil
+}
+
 // useEchoBackend records the backend deployment overrides are pointed at.
 func (s *Steps) useEchoBackend(ctx context.Context) error {
 	backend, err := testbenchURL(echoBackendEnv, defaultEchoBackend)
@@ -626,29 +752,34 @@ func (s *Steps) stages(ctx context.Context) ([]map[string]any, error) {
 	return listItems(resp)
 }
 
-// pipelineEnvironments reads the environments of the deployment pipeline a project is bound to.
-func (s *Steps) pipelineEnvironments(ctx context.Context) (map[string]bool, error) {
+// pipelinePaths reads the promotion paths of the deployment pipeline the scenario's project is
+// bound to.
+func (s *Steps) pipelinePaths(ctx context.Context) ([]promotionPath, error) {
 	projectID, err := requiredValue(ctx, keyProjectID)
 	if err != nil {
 		return nil, err
 	}
-	return pipelineEnvironmentsOf(ctx, projectID, func(ctx context.Context, path string) (*httpx.Response, error) {
+	return s.projectPipelinePaths(ctx, projectID)
+}
+
+// projectPipelinePaths reads the promotion paths of the deployment pipeline a project is bound to.
+func (s *Steps) projectPipelinePaths(ctx context.Context, projectID string) ([]promotionPath, error) {
+	return pipelinePathsOf(ctx, projectID, func(ctx context.Context, path string) (*httpx.Response, error) {
 		return s.doAuthenticatedRaw(ctx, http.MethodGet, path, nil)
 	})
 }
 
-// pipelineGetter reads a path of the platform's API.
-type pipelineGetter func(ctx context.Context, path string) (*httpx.Response, error)
-
-// pipelineEnvironmentsOf reads the environments of the deployment pipeline a project is bound to
-// through get.
-func pipelineEnvironmentsOf(ctx context.Context, projectID string, get pipelineGetter) (map[string]bool, error) {
-	paths, err := pipelinePathsOf(ctx, projectID, get)
+// pipelineEnvironments reads the environments of the deployment pipeline a project is bound to.
+func (s *Steps) pipelineEnvironments(ctx context.Context) (map[string]bool, error) {
+	paths, err := s.pipelinePaths(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return environmentsOf(paths), nil
 }
+
+// pipelineGetter reads a path of the platform's API.
+type pipelineGetter func(ctx context.Context, path string) (*httpx.Response, error)
 
 // environmentsOf collects the environments a pipeline's promotion paths reach.
 func environmentsOf(paths []promotionPath) map[string]bool {
@@ -662,6 +793,25 @@ func environmentsOf(paths []promotionPath) map[string]bool {
 	return environments
 }
 
+// entryEnvironmentsOf collects the entry environments of a pipeline: the sources no promotion path
+// targets. They are the only environments the platform accepts a deployment to without a
+// promotion.
+func entryEnvironmentsOf(paths []promotionPath) map[string]bool {
+	targets := map[string]bool{}
+	for _, path := range paths {
+		for _, target := range path.TargetEnvironments {
+			targets[target] = true
+		}
+	}
+	entries := map[string]bool{}
+	for _, path := range paths {
+		if path.SourceEnvironment != "" && !targets[path.SourceEnvironment] {
+			entries[path.SourceEnvironment] = true
+		}
+	}
+	return entries
+}
+
 // promotionPath is one step of a deployment pipeline: where a build is promoted from and to.
 type promotionPath struct {
 	SourceEnvironment  string   `json:"sourceEnvironment"`
@@ -670,39 +820,65 @@ type promotionPath struct {
 
 // pipelinePathsOf reads the promotion paths of the deployment pipeline a project is bound to.
 func pipelinePathsOf(ctx context.Context, projectID string, get pipelineGetter) ([]promotionPath, error) {
+	_, paths, err := boundPipelineOf(ctx, projectID, get)
+	return paths, err
+}
+
+// boundPipelineOf reads which deployment pipeline a project is bound to and that pipeline's
+// promotion paths.
+func boundPipelineOf(ctx context.Context, projectID string, get pipelineGetter) (string, []promotionPath, error) {
 	bound, err := get(ctx, "/projects/"+url.PathEscape(projectID)+"/deployment-pipeline")
 	if err != nil {
-		return nil, err
+		return "", nil, err
+	}
+	if bound.StatusCode == http.StatusNotFound {
+		return "", nil, &pipelineBindingMissingError{cause: responseError(bound)}
 	}
 	if bound.StatusCode != http.StatusOK {
-		return nil, responseError(bound)
+		return "", nil, responseError(bound)
 	}
 	name, err := stringField(bound, "pipeline")
 	if err != nil {
-		return nil, fmt.Errorf("reading the project's deployment pipeline: %w", err)
+		return "", nil, fmt.Errorf("reading the project's deployment pipeline: %w", err)
 	}
 	listed, err := get(ctx, "/pipelines")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if listed.StatusCode != http.StatusOK {
-		return nil, responseError(listed)
+		return "", nil, responseError(listed)
 	}
+	listedName, paths, err := findListedPipeline(listed, name)
+	return listedName, paths, err
+}
+
+// listedPipelinePaths finds a pipeline in a /pipelines listing and returns its promotion paths.
+func listedPipelinePaths(listed *httpx.Response, pipeline string) ([]promotionPath, error) {
+	_, paths, err := findListedPipeline(listed, pipeline)
+	return paths, err
+}
+
+func findListedPipeline(listed *httpx.Response, pipeline string) (string, []promotionPath, error) {
 	var document struct {
 		List []struct {
+			ID             string          `json:"id"`
 			Name           string          `json:"name"`
 			PromotionPaths []promotionPath `json:"promotionPaths"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(listed.Body, &document); err != nil {
-		return nil, fmt.Errorf("decoding deployment pipelines: %w", err)
+		return "", nil, fmt.Errorf("decoding deployment pipelines: %w", err)
 	}
-	for _, pipeline := range document.List {
-		if pipeline.Name == name {
-			return pipeline.PromotionPaths, nil
+	for _, candidate := range document.List {
+		if candidate.ID == pipeline || candidate.Name == pipeline {
+			name := candidate.Name
+			if strings.TrimSpace(name) == "" {
+				name = candidate.ID
+			}
+			return name, candidate.PromotionPaths, nil
 		}
 	}
-	return nil, fmt.Errorf("deployment pipeline %q is not listed", name)
+	return "", nil, &pipelineNotListedError{pipeline: pipeline}
 }
 
 // assertStagesMatchPipeline checks that the deployment listing has exactly one stage for each

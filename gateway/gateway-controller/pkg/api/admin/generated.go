@@ -33,6 +33,23 @@ const (
 	Undeployed ConfigDumpAPIMetadataStatus = "undeployed"
 )
 
+// Defines values for HealthCheckStatus.
+const (
+	Down HealthCheckStatus = "down"
+	Up   HealthCheckStatus = "up"
+)
+
+// Defines values for HealthForbiddenResponseStatus.
+const (
+	Forbidden HealthForbiddenResponseStatus = "forbidden"
+)
+
+// Defines values for HealthResponseStatus.
+const (
+	Healthy   HealthResponseStatus = "healthy"
+	Unhealthy HealthResponseStatus = "unhealthy"
+)
+
 // CertificateResponse defines model for CertificateResponse.
 type CertificateResponse struct {
 	Count    *int       `json:"count,omitempty" yaml:"count,omitempty"`
@@ -101,14 +118,46 @@ type ForbiddenResponse struct {
 	Message string `json:"message" yaml:"message"`
 }
 
+// HealthCheck defines model for HealthCheck.
+type HealthCheck struct {
+	// Error Generic reason the check is down; present only when down
+	Error *string `json:"error,omitempty" yaml:"error,omitempty"`
+
+	// Since When the check started failing; present only when down
+	Since *time.Time `json:"since,omitempty" yaml:"since,omitempty"`
+
+	// Status Whether the dependency is usable
+	Status HealthCheckStatus `json:"status" yaml:"status"`
+
+	// Warning Generic note on a check that is up but under strain, such as an exhausted connection pool; present only while it applies, and never makes the check down
+	Warning *string `json:"warning,omitempty" yaml:"warning,omitempty"`
+}
+
+// HealthCheckStatus Whether the dependency is usable
+type HealthCheckStatus string
+
+// HealthForbiddenResponse Answer to a client outside the allowed set; it carries no check detail
+type HealthForbiddenResponse struct {
+	Status HealthForbiddenResponseStatus `json:"status" yaml:"status"`
+}
+
+// HealthForbiddenResponseStatus defines model for HealthForbiddenResponse.Status.
+type HealthForbiddenResponseStatus string
+
 // HealthResponse defines model for HealthResponse.
 type HealthResponse struct {
-	// Status Health status ("healthy")
-	Status *string `json:"status,omitempty" yaml:"status,omitempty"`
+	// Checks Result of each dependency check, keyed by check name (for example `database`)
+	Checks *map[string]HealthCheck `json:"checks,omitempty" yaml:"checks,omitempty"`
+
+	// Status Health status ("healthy" when every check is up, otherwise "unhealthy")
+	Status HealthResponseStatus `json:"status" yaml:"status"`
 
 	// Timestamp Timestamp of the health check
-	Timestamp *time.Time `json:"timestamp,omitempty" yaml:"timestamp,omitempty"`
+	Timestamp time.Time `json:"timestamp" yaml:"timestamp"`
 }
+
+// HealthResponseStatus Health status ("healthy" when every check is up, otherwise "unhealthy")
+type HealthResponseStatus string
 
 // UnauthorizedResponse defines model for UnauthorizedResponse.
 type UnauthorizedResponse struct {
@@ -131,9 +180,12 @@ type ServerInterface interface {
 	// Dump current configuration state
 	// (GET /config_dump)
 	GetConfigDump(w http.ResponseWriter, r *http.Request)
-	// Health check
+	// Liveness check
 	// (GET /health)
 	GetHealth(w http.ResponseWriter, r *http.Request)
+	// Readiness check
+	// (GET /ready)
+	GetReady(w http.ResponseWriter, r *http.Request)
 	// Get xDS policy sync status
 	// (GET /xds_sync_status)
 	GetXDSSyncStatus(w http.ResponseWriter, r *http.Request)
@@ -173,6 +225,20 @@ func (siw *ServerInterfaceWrapper) GetHealth(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetHealth(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetReady operation middleware
+func (siw *ServerInterfaceWrapper) GetReady(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetReady(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -324,6 +390,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc("GET "+options.BaseURL+"/config_dump", wrapper.GetConfigDump)
 	m.HandleFunc("GET "+options.BaseURL+"/health", wrapper.GetHealth)
+	m.HandleFunc("GET "+options.BaseURL+"/ready", wrapper.GetReady)
 	m.HandleFunc("GET "+options.BaseURL+"/xds_sync_status", wrapper.GetXDSSyncStatus)
 
 	return m
@@ -332,34 +399,45 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 // Base64 encoded, gzipped, json marshaled Swagger object
 var swaggerSpec = []string{
 
-	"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",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file
