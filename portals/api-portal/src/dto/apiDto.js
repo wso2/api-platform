@@ -26,7 +26,12 @@ class APIDTO {
         this.id = api.handle;
         this.refId = api.ref_id;
         this.dataSource = api.DATA_SOURCE;
-        Object.assign(this, new APIInfo(api));
+        const info = new APIInfo(api);
+        Object.assign(this, info);
+        if (info.agentCardSkills) {
+            // Object.assign skips the non-enumerable field, so carry it over the same way.
+            Object.defineProperty(this, 'agentCardSkills', { value: info.agentCardSkills, enumerable: false });
+        }
         this.endPoints = new Endpoints(api);
 
         if (api.subscription_plans) {
@@ -76,7 +81,13 @@ class APIInfo {
             this.labels = apiInfo.labels.map(label => label.handle);
         }
         if (apiInfo.type === constants.API_TYPE.AGENT) {
-            this.agent = publicAgentView(parseJsonColumn(apiInfo.metadata_search)?.agent);
+            const agent = parseJsonColumn(apiInfo.metadata_search)?.agent;
+            this.agent = publicAgentView(agent);
+            // For the agent listing's skill search only: not enumerable, so never in a REST response.
+            Object.defineProperty(this, 'agentCardSkills', {
+                value: Array.isArray(agent?.cardSkills) ? agent.cardSkills : [],
+                enumerable: false,
+            });
         }
     }
 }

@@ -312,14 +312,27 @@ function parseDefinition(problems, interfaceType, upload, field, maxDefinitionBy
             return null;
         }
     }
-    assertDocumentSize(parsed);
+    try {
+        // The same nesting limit as the agent document: the pages read definitions recursively.
+        assertDocumentSize(parsed, LIMITS.documentNodes, LIMITS.documentDepth);
+    } catch (error) {
+        if (!(error instanceof ValidationError)) {
+            throw error;
+        }
+        problems.add(`Field '${field}' is nested too deeply (at most ${LIMITS.documentDepth} levels).`);
+        return null;
+    }
     return { buffer, parsed };
 }
 
-function parseLocalDefinition(problems, upload, field, maxDefinitionBytes) {
+function parseLocalDefinition(problems, upload, field, maxDefinitionBytes, maxMarkdownBytes = Infinity) {
     const buffer = toBuffer(upload);
     if (buffer.length > maxDefinitionBytes) {
         throw new CustomError(413, 'Payload Too Large', 'The agent definition is too large.');
+    }
+    if (buffer.length > maxMarkdownBytes) {
+        const name = String(upload?.fileName || field).split(/[\\/]/).pop();
+        throw new CustomError(413, 'Payload Too Large', `The Markdown file '${shownName(name)}' is too large.`);
     }
     const text = toText(buffer);
     if (text.includes('\u0000') || text.includes('\ufffd') || !text.trim()) {
@@ -506,10 +519,11 @@ function validateInterface(problems, entry, at) {
 
 /**
  * @param {Object<string, {fileName?: string, buffer: Buffer|string}>} uploads definition files by upload field
- * @param {{maxDefinitionBytes: number, existing?: {definitions?: object}}} options existing: stored files by content type
+ * @param {{maxDefinitionBytes: number, maxMarkdownBytes?: number, existing?: {definitions?: object}}} options
+ *     existing: stored files by content type
  * @returns `definitions` to store, `keep` content types whose stored file stays, `card` the Agent Card in force.
  */
-function validateAgentArtifact(metadataIn, specIn, uploads, { maxDefinitionBytes, existing } = {}) {
+function validateAgentArtifact(metadataIn, specIn, uploads, { maxDefinitionBytes, maxMarkdownBytes = Infinity, existing } = {}) {
     if (!isPlainObject(specIn)) {
         throw new ValidationError("Field 'spec' is invalid.");
     }
@@ -591,7 +605,7 @@ function validateAgentArtifact(metadataIn, specIn, uploads, { maxDefinitionBytes
                 continue;
             }
             const parsed = kind === LOCAL
-                ? parseLocalDefinition(problems, upload, field, maxDefinitionBytes)
+                ? parseLocalDefinition(problems, upload, field, maxDefinitionBytes, maxMarkdownBytes)
                 : parseDefinition(problems, kind, upload, field, maxDefinitionBytes);
             if (parsed) {
                 definitions.push({ docType, fileName: String(upload.fileName || ''), buffer: parsed.buffer,

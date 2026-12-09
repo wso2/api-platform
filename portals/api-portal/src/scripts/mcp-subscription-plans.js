@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 
     (function () {
       var _plansRoot = document.getElementById('subscriptionPlans');
+      var _kindLabel = (_plansRoot && _plansRoot.dataset.kindLabel) || 'MCP server';
       window.__subscriptionOrgId = window.__subscriptionOrgId || (_plansRoot && _plansRoot.dataset.orgId) || "";
 
       var raw = document.getElementById('mcp-existing-subs-data').textContent || '[]';
@@ -263,7 +264,7 @@
 
       var UNSUB_DEFAULTS = {
         title: function (planName) { return { before: 'Unsubscribe from ', name: planName, after: ' plan?', id: 'mcpUnsubPlanName' }; },
-        desc: 'Your applications will lose access to this MCP server, and any tokens using this subscription will stop working. You can re-subscribe at any time.',
+        desc: 'Your applications will lose access to this ' + _kindLabel + ', and any tokens using this subscription will stop working. You can re-subscribe at any time.',
         confirm: 'Unsubscribe',
       };
 
@@ -302,7 +303,7 @@
           desc = 'Your subscription will remain active until '
             + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
         } else if (_sub.paid) {
-          desc = 'Your applications will lose access to this MCP server, and any tokens using this subscription will stop '
+          desc = 'Your applications will lose access to this ' + _kindLabel + ', and any tokens using this subscription will stop '
             + 'working. Usage up to now is billed on a final invoice. You can re-subscribe at any time.';
         }
         showUnsubDialog(
@@ -319,7 +320,7 @@
         showUnsubDialog(
           'End your subscription now?',
           'Your subscription ends immediately instead of on ' + formatBillingDate(_sub.endsAt)
-            + ', and your applications lose access to this MCP server. The rest of the paid period is not refunded.',
+            + ', and your applications lose access to this ' + _kindLabel + '. The rest of the paid period is not refunded.',
           'End now'
         );
       }

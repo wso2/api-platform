@@ -206,6 +206,9 @@ data:
     {{- if $cfg.uploads.maxAgentDefinitionBytes }}
     max_agent_definition_bytes = {{ $cfg.uploads.maxAgentDefinitionBytes | int }}
     {{- end }}
+    {{- if $cfg.uploads.maxAgentMarkdownBytes }}
+    max_agent_markdown_bytes = {{ $cfg.uploads.maxAgentMarkdownBytes | int }}
+    {{- end }}
     max_zip_entries = {{ $cfg.uploads.maxZipEntries | int }}
     max_depth = {{ $cfg.uploads.maxDepth | int }}
 

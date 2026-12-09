@@ -990,6 +990,8 @@ func TestContentZipVariants(t *testing.T) {
 		{"skips", []string{"bundle/web/api-content.hbs", "bundle/web/api-icon.png", "bundle/web/nested/deep.md", "bundle/web/run.sh"}},
 		{"no-content-dirs", []string{"bundle/readme.txt"}},
 		{"replace-and-add", []string{"bundle/docs/HowTo/extra.md", "bundle/web/api-icon.png"}},
+		{"agent-landing", []string{"bundle/web/api-content.md"}},
+		{"large-markdown", []string{"bundle/docs/Large.md"}},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			archive, err := contentZip(tc.variant)

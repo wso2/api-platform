@@ -144,6 +144,7 @@ blocks:
       - name: agents
         features:
           - features/apiportal/ai/agents.feature
+          - features/apiportal/ai/agent_pages.feature
 
   # Webhook subscribers are organization-wide. Keep their intentionally failing
   # delivery targets isolated from every other API Portal runner.

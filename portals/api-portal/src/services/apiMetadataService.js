@@ -162,6 +162,7 @@ const createAPIMetadata = async (req, res) => {
         if (isAgent) {
             agentPrepared = agentIntake.prepareAgentArtifact(
                 apiMetadata, agentIntake.collectAgentUploads(req.files, fullApiBundle), null);
+            agentIntake.assertAgentMarkdownSize([...artifactApiContent, ...(req.files?.docs || [])]);
         } else {
             const hasGraphQLSchema = isGraphQL && (definitionUpload || fullApiBundle?.apiDefinitionFile);
             const hasMcpSchema = isMcp &&
@@ -625,6 +626,7 @@ const updateAPIMetadata = async (req, res) => {
             existingAgent = existingAgent || await agentIntake.loadExistingAgentState(orgId, apiId);
             agentPrepared = agentIntake.prepareAgentArtifact(
                 apiMetadata, agentIntake.collectAgentUploads(req.files, fullApiBundle), existingAgent);
+            agentIntake.assertAgentMarkdownSize([...artifactApiContent, ...(req.files?.docs || [])]);
         } else if (!apiMetadata.name || !apiMetadata.endPoints) {
             // Validate input — spec file is optional on update (already stored from create)
             throw new ValidationError(
@@ -954,6 +956,10 @@ const createAPIContent = async (req, res) => {
         if (apiContent.length === 0) {
             throw new ValidationError('The upload has no content to add');
         }
+        // Agents are reached only through /agents, which sets the forced type.
+        if (req.__forceApiType === constants.API_TYPE.AGENT) {
+            agentIntake.assertAgentMarkdownSize(apiContent);
+        }
         await db.withTransaction(async (t) => {
             const apiMetadata = await apiDao.get(orgId, apiId, t);
             if (!apiMetadata) {
@@ -995,6 +1001,9 @@ const updateAPIContent = async (req, res) => {
         }
         const userId = util.resolveActor(req);
         const apiContent = await readContentUpload(req, uploadedFile, orgId, apiId);
+        if (req.__forceApiType === constants.API_TYPE.AGENT) {
+            agentIntake.assertAgentMarkdownSize(apiContent);
+        }
         let removed = 0;
         await db.withTransaction(async (t) => {
             const apiMetadata = await apiDao.get(orgId, apiId, t);

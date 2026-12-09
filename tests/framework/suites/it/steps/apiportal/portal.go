@@ -2159,6 +2159,8 @@ func portalDefinition(kind string) ([]byte, string, string, error) {
 const (
 	uploadNearLimitBytes = 10<<20 - 256<<10
 	uploadOversizedBytes = 10<<20 + 256<<10
+	// Past the default 100 KiB limit on an agent's Markdown files.
+	agentMarkdownOverLimitBytes = 100<<10 + 1
 )
 
 // paddedRESTDefinition returns the REST fixture definition padded with a long description to
@@ -2577,8 +2579,12 @@ func contentZip(variant string) ([]byte, error) {
 			{name: "bundle/web/api-icon.png", content: alternate},
 			{name: "bundle/docs/HowTo/extra.md", content: []byte(contentExtraDoc)},
 		}
+	case "agent-landing":
+		entries = []zipEntry{{name: "bundle/web/api-content.md", content: []byte("# Our own landing page\n\n" + agentScript + "\n")}}
 	case "guide":
 		entries = []zipEntry{{name: "bundle/docs/Guide.md", content: []byte("# Guide\n")}}
+	case "large-markdown":
+		entries = []zipEntry{{name: "bundle/docs/Large.md", content: []byte("# Large\n" + strings.Repeat("a", agentMarkdownOverLimitBytes))}}
 	case "near-limit":
 		entries = append(base, zipEntry{name: "bundle/web/large.png", content: make([]byte, uploadNearLimitBytes), stored: true})
 	case "oversized":

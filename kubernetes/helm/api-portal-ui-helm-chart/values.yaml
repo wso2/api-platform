@@ -256,6 +256,8 @@ config:
     maxTotalBytes: 52428800     # 50 MiB — total extracted per archive
     # Largest accepted agent definition file (Agent Card, OpenAPI or AsyncAPI), in bytes.
     maxAgentDefinitionBytes: 1048576  # 1 MiB
+    # Largest accepted agent Markdown file (landing page, .md document or run-it-yourself file), in bytes.
+    maxAgentMarkdownBytes: 102400  # 100 KiB
     maxZipEntries: 500
     maxDepth: 10
 

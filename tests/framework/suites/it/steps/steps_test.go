@@ -46,6 +46,7 @@ import (
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
+	stepscommon "github.com/wso2/api-platform/tests/framework/suites/it/steps/common"
 )
 
 func TestPadToLength(t *testing.T) {
@@ -209,6 +210,43 @@ func TestJSONFieldContainsBefore(t *testing.T) {
 			err := (&Base{}).jsonFieldContainsBefore(ctx, "prompt", tt.first, tt.second)
 			if tt.wantErr {
 				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestResponseMatchesPattern(t *testing.T) {
+	tests := []struct {
+		name    string
+		mode    string
+		pattern string
+		wantErr string
+	}{
+		{name: "match found", mode: "match", pattern: `id=.agentCard-${CTX:agentId}.`},
+		{name: "match missing", mode: "match", pattern: `id=.other.`, wantErr: "expected the body to match"},
+		{name: "not match absent", mode: "not match", pattern: `id=.other.`},
+		{name: "not match present", mode: "not match", pattern: `id=.agentCard-${CTX:agentId}.`, wantErr: "expected the body NOT to match"},
+		{name: "invalid pattern", mode: "match", pattern: `[`, wantErr: "not a valid regular expression"},
+		// "not match" would pass on the unexpanded text, so only an expansion error fails it.
+		{name: "unknown context value", mode: "not match", pattern: `${CTX:missing}`, wantErr: "missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := tcontext.WithLocal(
+				tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+				tcontext.NewLocal("runner"),
+			)
+			require.NoError(t, stepscommon.GenerateAndStore(ctx, "agent", "agentId"))
+			id, err := stepscommon.StoredValue(ctx, "agentId")
+			require.NoError(t, err)
+			require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey,
+				&httpx.Response{Body: []byte(`<div id="agentCard-` + id + `"></div>`)}))
+
+			err = (&Base{}).responseMatchesPattern(ctx, tt.mode, tt.pattern)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)

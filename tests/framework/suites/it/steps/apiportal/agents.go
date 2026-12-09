@@ -111,7 +111,8 @@ var agentFiles = map[string]string{
 	"openapi responses": "openapi: 3.1.0\ninfo:\n  title: Responses\n  version: \"1\"\npaths:\n  /v1/responses:\n    post:\n      summary: Create a response\ncomponents:\n  securitySchemes:\n    bearer:\n      type: http\n      scheme: bearer\nsecurity:\n  - bearer: []\n",
 	"asyncapi": "asyncapi: 3.0.0\ninfo:\n  title: Invoices\n  version: \"1\"\nchannels:\n  invoices:\n    address: invoices.received\n" +
 		"  audit:\n    address: invoices.audit\noperations:\n  takeInvoice:\n    action: receive\n    channel:\n      $ref: \"#/channels/invoices\"\n",
-	"run locally": "# Run it yourself\n\n```bash\nnpx @acme/tool run\n```\n",
+	"run locally":             "# Run it yourself\n\n```bash\nnpx @acme/tool run\n```\n",
+	"run locally with script": "# Run it yourself\n\n```bash\nnpx @acme/tool run\n```\n\n" + agentScript + "\n[x](javascript:alert(1))\n",
 }
 
 // agentFileNames are the names definition files carry, in a multipart upload and at the root of
