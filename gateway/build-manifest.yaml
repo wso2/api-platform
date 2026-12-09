@@ -93,6 +93,9 @@ policies:
     - name: mcp-spec-validation
       version: v0.10.0
       gomodule: github.com/wso2/gateway-controllers/policies/mcp-spec-validation@v0
+    - name: model-access-control
+      version: v0.8.0
+      gomodule: github.com/wso2/gateway-controllers/policies/model-access-control@v0
     - name: model-round-robin
       version: v1.2.0
       gomodule: github.com/wso2/gateway-controllers/policies/model-round-robin@v1
