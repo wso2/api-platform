@@ -216,6 +216,7 @@ Feature: APIP cloud managed gateway configuration
     Then the cloud API response status code should be 200
     And the gateway configuration should no longer report "gateway.config.policy_engine.logging.level"
 
+  # OpenChoreo answers a conflicting write with 500 instead of 409 (apim-saas#3769; see the scenario list entry).
   @TC_APIP_GWCFG_019 @ID_APIP_GATEWAY_CONFIG_022 @known-issue
   Scenario: Simultaneous writes to a gateway's configuration are not silently overwritten
     Given I obtain an APIP cloud console token

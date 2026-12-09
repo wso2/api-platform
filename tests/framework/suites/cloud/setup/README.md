@@ -37,7 +37,7 @@ named with the prefix `apip-test-`:
 
 | Project | Runners |
 |---|---|
-| `apip-test-project-1` | `apip-basic` (with the GraphQL and subscription plan features), `apip-deploy` (with the managed gateway runtime and route features), `apip-gateway`, `apip-gateway-config`, `apip-secrets`, `apip-self-hosted-gateway-runtime` |
+| `apip-test-project-1` | `apip-basic` (with the GraphQL and subscription plan features), `apip-deploy` (with the managed gateway runtime, route and policy features), `apip-gateway`, `apip-gateway-config`, `apip-secrets`, `apip-self-hosted-gateway-runtime` |
 | `apip-test-project-2` | every other runner: `apip-auth`, `apip-self-hosted-gateway`, `apip-promotion`, `apip-portal` (and `apip-project`) |
 
 A scenario works in the project of its feature file (one feature file is one runner). The default
@@ -72,7 +72,7 @@ run.
 | `second-environment` | the platform lists a non-production environment the suite may select, besides the default gateway's, that no suite run created | not built: skipped, and the run **fails** | `ID_APIP_GATEWAY_006` and `_007` |
 | `pipeline-project@<project>` | the project is bound to a deployment pipeline named with the prefix `apip-test-` that the platform lists, with at least one promotion path | not built: skipped, and the run **fails** | the scenarios that start with `I find the pipeline-bound APIP project` |
 | `pipeline-chain-2@<project>`, `pipeline-chain-3@<project>` | that pipeline holds a promotion chain of 2 (3) environments the suite may select, each with an active regular gateway | not built: skipped, and the run **fails** | the promotion scenarios of `apip-test-project-2` (the chain of 3 is `ID_APIP_PROMOTION_006`), `ID_APIP_DEPLOY_011` of `apip-test-project-1`, `ID_APIP_PROJECT_009` |
-| `api-portal` | the organisation holds an active managed API Portal that no scenario created | not built while `starterCreatesPortal` is `false` (the cloud intermittently fails to build one): skipped and the run **fails**, so provide an active portal for these scenarios. Built and waited for until it is `active` once the constant is `true` | the scenarios that start with `I find an active managed API Portal` (the portal feature) |
+| `api-portal` | the suite's managed API Portal is active: the one `CLOUD_API_PORTAL_ID` names, or else the organisation's only portal that no scenario created and that is not being deleted. A pending suite portal is waited for until it is active. With several such portals and no pin, or with the suite's portal failed or in a state the suite does not know, it is not met: the suite never falls back to another portal, such as one kept for monitors | not built while `starterCreatesPortal` is `false` (the cloud intermittently fails to build one): skipped and the run **fails**, so provide an active portal for these scenarios. Built and waited for until it is `active` once the constant is `true` | the scenarios that start with `I find an active managed API Portal` (the portal feature) |
 
 The starter never creates an environment or a deployment pipeline, and never changes a project's
 pipeline: the WSO2 Cloud console manages them. A scenario never creates them either. The starter
@@ -133,6 +133,7 @@ Read those lines before trusting a green run: a skip is not a pass.
 | `CLOUD_CONSOLE_ACCESS_TOKEN` | the console token that decides the organisation (required unless the file below is set, never printed) |
 | `CLOUD_CONSOLE_ACCESS_TOKEN_FILE` | a file holding the console token, read on every request and so free to be replaced during a run; wins over `CLOUD_CONSOLE_ACCESS_TOKEN` |
 | `CLOUD_GATEWAY_ID` | pins the gateway the scenarios deploy to, which must be in a first stage of the project's pipeline; the starter never builds a pinned one |
+| `CLOUD_API_PORTAL_ID` | pins the managed API Portal the portal scenarios use; required when the organisation has more than one portal that no scenario created and that is not being deleted, since the suite never guesses between them. The starter never builds or replaces a pinned portal |
 | `CLOUD_IAM_ACCESS_TOKEN` | a token of the organisation's administrator for the Identity Platform API, for the portal administrator (optional, never printed) |
 | `CLOUD_IAM_ACCESS_TOKEN_FILE` | a file holding that token, replaced during a run like the console token's; wins over `CLOUD_IAM_ACCESS_TOKEN` |
 | `CLOUD_IAM_API_URL` | the Identity Platform API's base URL, `https://api-<env>.gateway.<domain>/iam/v1` |

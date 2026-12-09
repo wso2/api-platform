@@ -195,7 +195,7 @@ scenarios:
     priority: P1
     cloud:
       status: known-issue
-      issue: "apim-saas: a new gateway in development can be ACTIVE with no release binding, and its configuration then answers 404 until it is deleted (2 of 4 runs on 2026-12-08). The written-setting scenario requests the gateway the clearing and simultaneous-writes scenarios use, so the three are excluded together. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3756."
+      issue: "Two known issues. apim-saas: a new gateway in development can be ACTIVE with no release binding, and its configuration then answers 404 until it is deleted (2 of 4 runs on 2026-12-08); the written-setting scenario requests the gateway the clearing and simultaneous-writes scenarios use, so the three are excluded together. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3756. And a write that conflicts with a simultaneous one gets past platform-api's conflict check, and the gateway binding write through OpenChoreo answers 500 instead of 409, so the client gets a server error rather than a conflict. Tracked in https://github.com/wso2-enterprise/apim-saas/issues/3769."
       refs:
         - feature: suites/cloud/features/apip_gateway_config.feature
           scenario: "Simultaneous writes to a gateway's configuration are not silently overwritten"
