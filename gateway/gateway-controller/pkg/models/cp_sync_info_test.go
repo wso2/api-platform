@@ -96,3 +96,18 @@ func TestGetContextTemplate(t *testing.T) {
 	_, err = (&StoredConfig{SourceConfiguration: "nope"}).GetContextTemplate()
 	assert.Error(t, err)
 }
+
+func TestCPSyncInfo_RetryStateRoundTrips(t *testing.T) {
+	in := CPSyncInfoData{ID: "a1", Error: "boom", Attempts: 3, NextRetryAt: 1760000000}
+	out := ParseCPSyncInfo(in.Encode())
+	assert.Equal(t, in, out)
+}
+
+func TestCPSyncInfo_RetryStateOmittedWhenZero(t *testing.T) {
+	assert.Equal(t, `{"id":"a1"}`, CPSyncInfoData{ID: "a1"}.Encode())
+}
+
+func TestParseCPSyncInfo_IgnoresMalformedRetryState(t *testing.T) {
+	out := ParseCPSyncInfo(`{"id":"a1","attempts":"x","nextRetryAt":"-5"}`)
+	assert.Equal(t, CPSyncInfoData{ID: "a1"}, out)
+}

@@ -103,6 +103,8 @@ type ControlPlaneClient interface {
 	IsConnected() bool
 	PushArtifact(apiID string, apiConfig *models.StoredConfig, deploymentID string) error
 	SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error
+	// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state.
+	SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error
 	IsOnPrem() bool
 	GetAPIMConfig() *utils.APIMConfig
 	SubmitAPIMSync(task func())

@@ -493,7 +493,7 @@ func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, 
 		return
 	}
 
-	// Mark the record as pending undeploy. SyncArtifactsToOnPremAPIM will handle the undeployment.
+	// Mark the record as pending undeploy. SyncAPIToOnPremAPIM will handle the undeployment.
 	cfg.DesiredState = models.StateUndeployed
 	if err := s.db.UpdateConfig(cfg); err != nil {
 		log.Warn("Failed to set desired_state=undeployed before APIM undeploy",
@@ -507,9 +507,10 @@ func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, 
 		return
 	}
 
-	// Run on the APIM-sync pool but block until done: this serializes the undeploy with other pooled APIM syncs
+	// Run on the APIM-sync pool but block until done: this serializes the undeploy with other pooled APIM syncs.
+	// Only this API is synced, so the delete does not wait for other pending APIs and their retries.
 	s.controlPlaneClient.SubmitAPIMSyncAndWait(func() {
-		if err := s.controlPlaneClient.SyncArtifactsToOnPremAPIM(apimCfg); err != nil {
+		if err := s.controlPlaneClient.SyncAPIToOnPremAPIM(apimCfg, cfg.UUID); err != nil {
 			log.Error("Failed to undeploy API from on-prem APIM before deletion",
 				slog.String("uuid", cfg.UUID),
 				slog.String("handle", cfg.Handle),

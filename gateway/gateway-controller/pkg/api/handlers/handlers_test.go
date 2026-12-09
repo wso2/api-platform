@@ -1110,6 +1110,11 @@ func (m *MockControlPlaneClient) SyncArtifactsToOnPremAPIM(apimConfig *utils.API
 	return nil
 }
 
+func (m *MockControlPlaneClient) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error {
+	// Mock implementation - does nothing for testing
+	return nil
+}
+
 // SubmitAPIMSync runs the task in a goroutine, mirroring the previous per-op
 // goroutine behavior so existing eventual-consistency test assertions still hold.
 func (m *MockControlPlaneClient) SubmitAPIMSync(task func()) {

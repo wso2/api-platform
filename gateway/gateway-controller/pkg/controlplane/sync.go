@@ -850,6 +850,18 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		return fmt.Errorf("failed to query pending bottom-up APIs: %w", err)
 	}
 
+	now := time.Now()
+	due := apis[:0]
+	for _, api := range apis {
+		if retryNotDue(api, now) {
+			c.logger.Debug("Bottom-up sync: API is waiting for its next retry",
+				slog.String("uuid", api.UUID), slog.String("display_name", api.DisplayName))
+			continue
+		}
+		due = append(due, api)
+	}
+	apis = due
+
 	if len(apis) == 0 {
 		c.logger.Info("Bottom-up sync: no pending APIs to process")
 		return nil
@@ -865,8 +877,56 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 	return nil
 }
 
+// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state. It is
+// used where one API must be brought up to date without waiting for a failing neighbour, such
+// as the undeploy before a delete.
+func (c *Client) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error {
+	if !c.isOnPrem() {
+		return fmt.Errorf("bottom-up API sync skipped: on-prem control plane mode is not enabled")
+	}
+	if c.db == nil {
+		return fmt.Errorf("cannot run bottom-up sync: database is not available")
+	}
+	if apimConfig == nil {
+		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
+	}
+
+	api, err := c.db.GetConfig(uuid)
+	if err != nil {
+		return fmt.Errorf("failed to load API %s for the bottom-up sync: %w", uuid, err)
+	}
+	if api.Origin != models.OriginGatewayAPI {
+		return fmt.Errorf("API %s was not created on the gateway", uuid)
+	}
+	c.syncBottomUpAPI(apimConfig, api)
+	return nil
+}
+
+// retryNotDue reports whether the API failed transiently and its next retry time has not come.
+// Only a failed API waits: a pending one (a new create or edit) is always tried.
+func retryNotDue(api *models.StoredConfig, now time.Time) bool {
+	if api.CPSyncStatus != models.CPSyncStatusFailed {
+		return false
+	}
+	info := models.ParseCPSyncInfo(api.CPSyncInfo)
+	return !info.Permanent && info.NextRetryAt > now.Unix()
+}
+
 // maxBottomUpSyncAttempts is how many times one APIM call is tried before the sync of an API fails.
 var maxBottomUpSyncAttempts = 3
+
+// crossRunBackoff is how long an API that failed transiently waits before a later run tries it
+// again: 30s after the first failed run, doubling up to 10 minutes.
+var crossRunBackoff = func(failedRuns int) time.Duration {
+	d := 30 * time.Second
+	for i := 1; i < failedRuns && d < 10*time.Minute; i++ {
+		d *= 2
+	}
+	if d > 10*time.Minute {
+		d = 10 * time.Minute
+	}
+	return d
+}
 
 // syncRetryBackoff is the wait before attempt+1 after a failed attempt.
 var syncRetryBackoff = func(attempt int) time.Duration {
@@ -1099,8 +1159,14 @@ func (c *Client) undeployPreviousVersion(api *models.StoredConfig, apimConfig *u
 // APIM responses with one of finalStatuses (a status the caller handles itself), are returned
 // without retrying.
 func (c *Client) callWithRetry(api *models.StoredConfig, operation string, finalStatuses []int, fn func() error) error {
+	// An API that already failed in an earlier run is tried once per run: it is waiting on its
+	// stored next-retry time, and sleeping here would delay every run (and a delete) behind it.
+	maxAttempts := maxBottomUpSyncAttempts
+	if api.CPSyncStatus == models.CPSyncStatusFailed && models.ParseCPSyncInfo(api.CPSyncInfo).Attempts > 0 {
+		maxAttempts = 1
+	}
 	var err error
-	for attempt := 1; attempt <= maxBottomUpSyncAttempts; attempt++ {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		err = fn()
 		if err == nil || utils.IsPermanentAPIMError(err) {
 			return err
@@ -1116,7 +1182,7 @@ func (c *Client) callWithRetry(api *models.StoredConfig, operation string, final
 			slog.Int("attempt", attempt),
 			slog.Any("error", err),
 		)
-		if attempt < maxBottomUpSyncAttempts {
+		if attempt < maxAttempts {
 			time.Sleep(syncRetryBackoff(attempt))
 		}
 	}
@@ -1128,10 +1194,20 @@ func (c *Client) callWithRetry(api *models.StoredConfig, operation string, final
 func (c *Client) recordSyncFailure(api *models.StoredConfig, info models.CPSyncInfoData, err error) {
 	info.Error = err.Error()
 	info.Permanent = utils.IsPermanentAPIMError(err)
-	if info.Permanent && c.editedSince(api) {
+	edited := c.editedSince(api)
+	if info.Permanent && edited {
 		// The attempt used the older content. The edit made since then may well succeed, so it
 		// must not be skipped as permanently failed: it stays eligible for the next sync.
 		info.Permanent = false
+	}
+	switch {
+	case info.Permanent || edited:
+		// Nothing to wait for: a permanent failure waits for an update, and an edited API is
+		// tried again by the next run.
+		info.Attempts, info.NextRetryAt = 0, 0
+	default:
+		info.Attempts++
+		info.NextRetryAt = time.Now().Add(crossRunBackoff(info.Attempts)).Unix()
 	}
 	c.logger.Error("Bottom-up sync: API sync failed",
 		slog.String("uuid", api.UUID),
@@ -1150,11 +1226,13 @@ func (c *Client) editedSince(api *models.StoredConfig) bool {
 
 func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncInfoData) {
 	info.Error, info.Permanent = "", false
+	info.Attempts, info.NextRetryAt = 0, 0
 	c.writeSyncStatus(api, info.ID, models.CPSyncStatusSuccess, info)
 }
 
 func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncInfoData) error {
 	info.Error, info.Permanent = "", false
+	info.Attempts, info.NextRetryAt = 0, 0
 	return c.writeSyncStatus(api, info.ID, models.CPSyncStatusPending, info)
 }
 

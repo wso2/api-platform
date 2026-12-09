@@ -376,6 +376,11 @@ func fastBackoff(t *testing.T) {
 	old := syncRetryBackoff
 	syncRetryBackoff = func(int) time.Duration { return time.Millisecond }
 	t.Cleanup(func() { syncRetryBackoff = old })
+	// A failed API is due again at once, so tests that run the sync twice need no wait. Tests of
+	// the wait itself set crossRunBackoff to a real duration.
+	oldRun := crossRunBackoff
+	crossRunBackoff = func(int) time.Duration { return -time.Second }
+	t.Cleanup(func() { crossRunBackoff = oldRun })
 }
 
 func newSyncTestClient(t *testing.T) (*Client, storage.Storage) {

@@ -20,6 +20,7 @@ package models
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -33,6 +34,8 @@ const (
 	cpSyncKeyPreviousRevision = "previousRevision"
 	cpSyncKeyError            = "error"
 	cpSyncKeyPermanent        = "permanent"
+	cpSyncKeyAttempts         = "attempts"
+	cpSyncKeyNextRetryAt      = "nextRetryAt"
 )
 
 // CPSyncInfoData is the structured content of the cp_sync_info column for a
@@ -49,6 +52,11 @@ type CPSyncInfoData struct {
 	Error string
 	// Permanent marks Error as a failure that will not clear by retrying until the API is updated.
 	Permanent bool
+	// Attempts counts the consecutive transient failures since the last success, and NextRetryAt
+	// (Unix seconds) is the earliest time the next sync run tries the API again. Both are cleared
+	// by a success, by a permanent failure, and when the API is updated.
+	Attempts    int
+	NextRetryAt int64
 }
 
 // ParseCPSyncInfo reads a cp_sync_info value. It tolerates an empty value, the
@@ -70,6 +78,12 @@ func ParseCPSyncInfo(raw string) CPSyncInfoData {
 	data.PreviousRevision = fields[cpSyncKeyPreviousRevision]
 	data.Error = fields[cpSyncKeyError]
 	data.Permanent = fields[cpSyncKeyPermanent] == "true"
+	if n, err := strconv.Atoi(fields[cpSyncKeyAttempts]); err == nil && n > 0 {
+		data.Attempts = n
+	}
+	if t, err := strconv.ParseInt(fields[cpSyncKeyNextRetryAt], 10, 64); err == nil && t > 0 {
+		data.NextRetryAt = t
+	}
 	return data
 }
 
@@ -89,6 +103,12 @@ func (d CPSyncInfoData) Encode() string {
 	set(cpSyncKeyError, d.Error)
 	if d.Permanent {
 		fields[cpSyncKeyPermanent] = "true"
+	}
+	if d.Attempts > 0 {
+		fields[cpSyncKeyAttempts] = strconv.Itoa(d.Attempts)
+	}
+	if d.NextRetryAt > 0 {
+		fields[cpSyncKeyNextRetryAt] = strconv.FormatInt(d.NextRetryAt, 10)
 	}
 	// A map of strings always marshals, so the error cannot happen.
 	out, _ := json.Marshal(fields)
