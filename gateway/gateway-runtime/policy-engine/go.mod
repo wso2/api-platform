@@ -19,7 +19,7 @@ require (
 	github.com/wso2/api-platform/common v0.0.0-20260326194347-3d85c50eae71
 	github.com/wso2/api-platform/gateway/common v0.0.0
 	github.com/wso2/api-platform/httpkit v0.0.0-local
-	github.com/wso2/api-platform/sdk/core v0.5.0
+	github.com/wso2/api-platform/sdk/core v0.5.6-alpha
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
@@ -73,7 +73,3 @@ replace github.com/wso2/api-platform/common => ../../../common
 replace github.com/wso2/api-platform/gateway/common => ../../common
 
 replace github.com/wso2/api-platform/httpkit => ../../../httpkit
-
-// TEMPORARY: the shared counter service (sdk/core/counters) is not in a released
-// sdk/core yet. Remove once sdk/core is released with it and the require is bumped.
-replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core
