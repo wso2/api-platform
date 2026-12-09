@@ -62,7 +62,9 @@ tags:
     description: >-
       Portal Access Keys: keys an organization admin creates for the control planes that publish into
       the organization. In this API a Portal Access Key is a key group (`/control-plane-key-groups`):
-      it holds one key, or two while the key is being rotated.
+      it holds one key, or two while the key is being rotated. The /control-plane-key-groups operations answer 404 when Portal Access Keys are
+      turned off ([api_portal.portal_access_keys] enabled = false) or the database lacks their tables;
+      /control-plane/connection is always available.
 paths:
   /organizations:
     post:
@@ -3466,6 +3468,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "500":
@@ -3488,6 +3492,8 @@ paths:
           $ref: "#/components/responses/ControlPlaneKeyGroupListResponse"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
       security:

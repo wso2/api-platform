@@ -24,6 +24,7 @@ const { compose } = require('./compose');
 const { requireCsrfForMutatingApi } = require('../../../middlewares/csrfProtection');
 const { SHARED_KEY_AUTH_MODE } = require('../../../middlewares/sharedKeyAuth');
 const util = require('../../../utils/util');
+const portalAccessKeys = require('../../../utils/portalAccessKeys');
 
 /*
  * Keys are never managed with a shared key: a SharedKey caller (the instance key or a
@@ -66,21 +67,34 @@ function requireSharedKeyCaller(req, res, next) {
     return next();
 }
 
+/*
+ * The key-group routes exist only while Portal Access Keys are available (switch on and
+ * tables present, src/utils/portalAccessKeys.js); otherwise 404, as for an artifact type
+ * the portal doesn't serve. The connection check is not gated: the instance key uses it too.
+ */
+async function requirePortalAccessKeys(req, res, next) {
+    if (!(await portalAccessKeys.isAvailable())) {
+        return util.sendError(res, 404, 'Not Found');
+    }
+    return next();
+}
+
 module.exports = {
     checkControlPlaneConnection: compose(requireSharedKeyCaller, controlPlaneKeyService.checkControlPlaneConnection),
-    createControlPlaneKeyGroup: compose(refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+    createControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
         controlPlaneKeyService.createControlPlaneKeyGroup),
-    getControlPlaneKeyGroups: compose(refuseSharedKeyCaller, requireAdminSession,
+    getControlPlaneKeyGroups: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
         controlPlaneKeyService.getControlPlaneKeyGroups),
-    getControlPlaneKeyGroup: compose(refuseSharedKeyCaller, requireAdminSession,
+    getControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
         controlPlaneKeyService.getControlPlaneKeyGroup),
-    deleteControlPlaneKeyGroup: compose(refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+    deleteControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
         controlPlaneKeyService.deleteControlPlaneKeyGroup),
-    addControlPlaneKey: compose(refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+    addControlPlaneKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
         controlPlaneKeyService.addControlPlaneKey),
-    deleteControlPlaneKey: compose(refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+    deleteControlPlaneKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
         controlPlaneKeyService.deleteControlPlaneKey),
     refuseSharedKeyCaller,
     requireAdminSession,
     requireSharedKeyCaller,
+    requirePortalAccessKeys,
 };

@@ -35,6 +35,7 @@ const webhookDeliveryWorker = require('./services/webhooks/deliveryWorker');
 const db = require('./db/driver');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
+const portalAccessKeys = require('./utils/portalAccessKeys');
 const orgDao = require('./dao/organizationDao');
 const constants = require('./utils/constants');
 const app = require('./app');
@@ -204,6 +205,9 @@ async function startServer() {
     if (!config.designMode?.enabled) {
         await seedDefaultOrg();
         await logMultiOrganizationMode();
+        // Looks for the Portal Access Keys tables now (only when they are switched on), so a
+        // database that lacks them is reported at startup rather than on the first key.
+        await portalAccessKeys.checkAtStartup();
     }
 
     if (!useHttps) {

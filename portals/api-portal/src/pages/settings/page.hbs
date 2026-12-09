@@ -40,7 +40,9 @@
 <script src='{{basePath}}/technical-scripts/settings-revenue.js' defer></script>
 {{/if}}
 <script src='{{basePath}}/technical-scripts/settings-webhooks.js' defer></script>
+{{#if showPortalAccessKeys}}
 <script src='{{basePath}}/technical-scripts/settings-cpkeys.js' defer></script>
+{{/if}}
 <script src='{{basePath}}/technical-scripts/settings-keymanagers.js' defer></script>
 {{/pageScripts}}
 
@@ -49,7 +51,9 @@
 <script type="application/json" id="cfg-org-apis-data">{{{ json orgAllAPIs }}}</script>
 <script type="application/json" id="cfg-plans-data">{{{ json orgPlans }}}</script>
 <script type="application/json" id="cfg-webhooks-data">{{{ json webhookSubscribers }}}</script>
+{{#if showPortalAccessKeys}}
 <script type="application/json" id="cfg-cpkeys-data">{{{ json controlPlaneKeys }}}</script>
+{{/if}}
 <script type="application/json" id="cfg-keymanagers-data">{{{ json keyManagers }}}</script>
 <script type="application/json" id="cfg-views-data">{{{ json views }}}</script>
 <script type="application/json" id="cfg-orglabels-data">{{{ json orgLabels }}}</script>
@@ -105,7 +109,9 @@
 
       {{> cfg-webhooks-panel}}
 
+      {{#if showPortalAccessKeys}}
       {{> cfg-cpkeys-panel}}
+      {{/if}}
 
       {{> cfg-keymanagers-panel}}
 
@@ -121,4 +127,6 @@
 
 {{> cfg-modals}}
 
+{{#if showPortalAccessKeys}}
 {{> cfg-cpkeys-modals}}
+{{/if}}

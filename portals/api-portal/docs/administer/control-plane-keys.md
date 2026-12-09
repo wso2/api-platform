@@ -75,6 +75,36 @@ With `[api_portal.multi_organization]` off, only keys of this instance's own org
 (`organization.handle`) are accepted; keys made in other organizations while it was on are refused
 (401) until it is turned back on.
 
+## Turn Portal Access Keys off
+
+Portal Access Keys are on by default. To turn them off, set in `config.toml`:
+
+```toml
+[api_portal.portal_access_keys]
+enabled = false
+```
+
+(or `APIP_AP_PORTAL_ACCESS_KEYS_ENABLED=false` with the shipped `config.toml`) and restart the portal.
+Then:
+
+- only the instance key is accepted; a Portal Access Key is refused (`401`);
+- **Settings** has no **Portal Access Keys** panel, and the `/control-plane-key-groups` routes answer `404`;
+- `GET /control-plane/connection` still answers the instance key;
+- keys already made are kept, and work again once the setting is `true`. Deleting an organization still
+  deletes its keys.
+
+## Upgrading an existing database
+
+The keys live in two tables, `control_plane_key_groups` and `control_plane_keys`. A SQLite portal
+creates them at startup. A PostgreSQL or SQL Server database gets them only when you run its schema file
+(`database/schema.postgres.sql` or `database/schema.sqlserver.sql`; every statement in it is guarded, so
+running it again on an existing database adds only what is missing).
+
+Until the tables are there, the portal runs as if Portal Access Keys were turned off (see above), and
+logs one warning at startup naming the schema file to run. After running it, restart the portal: the
+tables are looked for once, at startup. With `enabled = false` the portal doesn't look for them and
+logs nothing.
+
 ## Storage
 
 Groups are stored in `control_plane_key_groups` (name, organization, who created it and when) and
