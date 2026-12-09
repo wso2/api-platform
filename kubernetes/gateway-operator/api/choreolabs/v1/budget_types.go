@@ -18,6 +18,8 @@ package v1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 )
 
 // The types below mirror the gateway-controller management-API schemas
@@ -33,10 +35,10 @@ import (
 
 // BudgetSplit gives each value of a type its own limit.
 type BudgetSplit struct {
-	// Type is what gets its own limit: each LLM provider, project, agent or API key, or
-	// each value of an attribute expression.
+	// Type is what gets its own limit: each LLM provider, project, agent, environment or
+	// API key, or each value of an attribute expression.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=llmProvider;project;agent;apiKey;attribute
+	// +kubebuilder:validation:Enum=llmProvider;project;agent;apiKey;environment;attribute
 	Type string `json:"type"`
 
 	// Expression is a CEL expression over the request returning a string or a list of
@@ -84,11 +86,12 @@ type BudgetLimit struct {
 type BudgetFilter struct {
 	// Type is what the filter matches.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=llmProvider;project;agent;apiKey;attribute
+	// +kubebuilder:validation:Enum=llmProvider;project;agent;apiKey;environment;attribute
 	Type string `json:"type"`
 
-	// Id is the LLM provider, project, agent or API key name. Required for llmProvider;
-	// omitted for project, agent or apiKey means any one. Not for an attribute.
+	// Id is the LLM provider, project, agent, API key or environment name. Required for
+	// llmProvider and environment; omitted for project, agent or apiKey means any one. Not
+	// for an attribute.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -108,14 +111,14 @@ type BudgetFilter struct {
 }
 
 // BudgetExemption is traffic left out of the budget: an attribute condition, a project,
-// an agent, an LLM provider or an API key.
+// an agent, an LLM provider, an API key or an environment.
 type BudgetExemption struct {
 	// Type is what the exemption matches.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=attribute;project;agent;llmProvider;apiKey
+	// +kubebuilder:validation:Enum=attribute;project;agent;llmProvider;apiKey;environment
 	Type string `json:"type"`
 
-	// Id is the project, agent, LLM provider or API key name.
+	// Id is the project, agent, LLM provider, API key or environment name.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	Id *string `json:"id,omitempty"`
@@ -193,8 +196,8 @@ type Budget struct {
 
 	// Spec is the Budget configuration.
 	// +kubebuilder:validation:Required
-	Spec   BudgetConfigData `json:"spec"`
-	Status ResourceStatus   `json:"status,omitempty"`
+	Spec   BudgetConfigData     `json:"spec"`
+	Status apiv1.ResourceStatus `json:"status,omitempty"`
 }
 
 //+kubebuilder:object:root=true

@@ -73,7 +73,6 @@ rules:
   - agents
   - apigateways
   - apikeys
-  - budgets
   - certificates
   - llmproviders
   - llmprovidertemplates
@@ -97,7 +96,6 @@ rules:
   - agents/finalizers
   - apigateways/finalizers
   - apikeys/finalizers
-  - budgets/finalizers
   - certificates/finalizers
   - llmproviders/finalizers
   - llmprovidertemplates/finalizers
@@ -116,7 +114,6 @@ rules:
   - apigateways/status
   - apikeys/status
   - apipolicies/status
-  - budgets/status
   - certificates/status
   - llmproviders/status
   - llmprovidertemplates/status
@@ -138,6 +135,32 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - gateway.networking.k8s.io
   resources:

@@ -29,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	choreolabsv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/choreolabs/v1"
+
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
 )
@@ -111,8 +113,8 @@ func newObjectListSameType(template client.ObjectList) client.ObjectList {
 		return &apiv1.SubscriptionPlanList{}
 	case *apiv1.SubscriptionList:
 		return &apiv1.SubscriptionList{}
-	case *apiv1.BudgetList:
-		return &apiv1.BudgetList{}
+	case *choreolabsv1.BudgetList:
+		return &choreolabsv1.BudgetList{}
 	default:
 		return nil
 	}
@@ -185,7 +187,7 @@ func extractItems(list client.ObjectList) []client.Object {
 			out = append(out, &v.Items[i])
 		}
 		return out
-	case *apiv1.BudgetList:
+	case *choreolabsv1.BudgetList:
 		out := make([]client.Object, 0, len(v.Items))
 		for i := range v.Items {
 			out = append(out, &v.Items[i])

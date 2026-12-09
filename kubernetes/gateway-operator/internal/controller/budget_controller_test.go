@@ -28,6 +28,8 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	choreolabsv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/choreolabs/v1"
+
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 )
 
@@ -36,9 +38,9 @@ import (
 // silent no-op: a Budget made before its gateway would never be reconciled once the gateway
 // appears.
 func TestBudgetListHelpersWired(t *testing.T) {
-	require.IsType(t, &apiv1.BudgetList{}, newObjectListSameType(&apiv1.BudgetList{}))
+	require.IsType(t, &choreolabsv1.BudgetList{}, newObjectListSameType(&choreolabsv1.BudgetList{}))
 
-	list := &apiv1.BudgetList{Items: []apiv1.Budget{
+	list := &choreolabsv1.BudgetList{Items: []choreolabsv1.Budget{
 		{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns"}},
 	}}
@@ -53,12 +55,13 @@ func TestBudgetListHelpersWired(t *testing.T) {
 func TestGatewayEventEnqueuesEveryBudget(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(apiv1.AddToScheme(scheme))
+	utilruntime.Must(choreolabsv1.AddToScheme(scheme))
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&apiv1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}},
-		&apiv1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns"}},
+		&choreolabsv1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}},
+		&choreolabsv1.Budget{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns"}},
 	).Build()
 
-	requests := enqueueAllOfKind(k8sClient, &apiv1.BudgetList{})(context.Background(),
+	requests := enqueueAllOfKind(k8sClient, &choreolabsv1.BudgetList{})(context.Background(),
 		&apiv1.APIGateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "ns"}})
 
 	require.Len(t, requests, 2)

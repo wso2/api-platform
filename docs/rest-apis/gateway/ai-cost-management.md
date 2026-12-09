@@ -76,28 +76,47 @@ Required roles: `admin`
   "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
-    "name": "research-team-monthly"
+    "name": "research-team-monthly",
+    "labels": [
+      "string"
+    ],
+    "annotations": {
+      "property1": "string",
+      "property2": "string"
+    }
   },
   "spec": {
+    "budgetKey": "research-team-2027",
+    "status": "active",
     "limit": {
-      "amount": "500.00",
-      "period": "month",
+      "amount": "100.00",
+      "period": "day",
       "action": "block",
-      "blockAt": 95
+      "blockAt": 100,
+      "splitBy": {
+        "type": "llmProvider",
+        "expression": "string"
+      }
     },
     "filters": [
       {
         "type": "llmProvider",
-        "id": "openai"
-      },
+        "id": "string",
+        "project": "string",
+        "expression": "string"
+      }
+    ],
+    "exemptions": [
       {
         "type": "attribute",
-        "expression": "'research' in request.Auth.Claims[\"groups\"]"
+        "expression": "string",
+        "id": "string",
+        "project": "string"
       }
     ]
   },
   "status": {
-    "id": "research-team-monthly",
+    "id": "team-daily",
     "createdAt": "2026-04-24T07:21:13Z",
     "updatedAt": "2026-04-24T07:21:13Z",
     "currentPeriod": {
@@ -115,7 +134,6 @@ Required roles: `admin`
 |---|---|---|---|
 |201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|Budget created successfully|[Budget](schemas.md#schemabudget)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Invalid configuration|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budgets are not enabled on this gateway (ai_cost.budgets.enabled)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - a budget with the same name already exists|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
@@ -159,28 +177,47 @@ Required roles: `admin`
       "apiVersion": "gateway.choreolabs.com/v1",
       "kind": "Budget",
       "metadata": {
-        "name": "research-team-monthly"
+        "name": "research-team-monthly",
+        "labels": [
+          "string"
+        ],
+        "annotations": {
+          "property1": "string",
+          "property2": "string"
+        }
       },
       "spec": {
+        "budgetKey": "research-team-2027",
+        "status": "active",
         "limit": {
-          "amount": "500.00",
-          "period": "month",
+          "amount": "100.00",
+          "period": "day",
           "action": "block",
-          "blockAt": 95
+          "blockAt": 100,
+          "splitBy": {
+            "type": "llmProvider",
+            "expression": "string"
+          }
         },
         "filters": [
           {
             "type": "llmProvider",
-            "id": "openai"
-          },
+            "id": "string",
+            "project": "string",
+            "expression": "string"
+          }
+        ],
+        "exemptions": [
           {
             "type": "attribute",
-            "expression": "'research' in request.Auth.Claims[\"groups\"]"
+            "expression": "string",
+            "id": "string",
+            "project": "string"
           }
         ]
       },
       "status": {
-        "id": "research-team-monthly",
+        "id": "team-daily",
         "createdAt": "2026-04-24T07:21:13Z",
         "updatedAt": "2026-04-24T07:21:13Z",
         "currentPeriod": {
@@ -199,7 +236,6 @@ Required roles: `admin`
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|List of budgets|Inline|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budgets are not enabled on this gateway (ai_cost.budgets.enabled)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="list-budgets-responseschema">Response Schema</h3>
@@ -226,18 +262,18 @@ Status Code **200**
 |»»»» period|string|true|none|UTC calendar day, ISO week starting Monday, or calendar month.|
 |»»»» action|string|true|none|block refuses requests at the block point; allow only counts.|
 |»»»» blockAt|integer|false|none|Percentage of the amount at which a block budget refuses requests.|
-|»»»» splitBy|[BudgetSplit](schemas.md#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage.|
+|»»»» splitBy|[BudgetSplit](schemas.md#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent, environment or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage. Usage with no value of the type (an environment for a request not sent through an agent's LLM proxy, say) is not counted by the budget.|
 |»»»»» type|string|true|none|none|
 |»»»»» expression|string|false|none|attribute only. CEL over the request returning a string or a list of strings.|
 |»»» filters|[[BudgetFilter](schemas.md#schemabudgetfilter)]|false|none|Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.|
 |»»»» type|string|true|none|none|
-|»»»» id|string|false|none|The LLM provider, project, agent or API key name. Required for llmProvider; omitted for project, agent or apiKey means any one. Not for an attribute.|
+|»»»» id|string|false|none|The LLM provider, project, agent, API key or environment name. Required for llmProvider and environment; omitted for project, agent or apiKey means any one. Not for an attribute.|
 |»»»» project|string|false|none|agent only, with id: the agent's project; agent names are unique only per project. Omit both for any agent.|
 |»»»» expression|string|false|none|attribute only. CEL condition over the request, returning bool.|
 |»»» exemptions|[[BudgetExemption](schemas.md#schemabudgetexemption)]|false|none|Matching traffic is left out of this budget.|
 |»»»» type|string|true|none|none|
 |»»»» expression|string|false|none|attribute only. CEL condition over the request.|
-|»»»» id|string|false|none|The project or agent name.|
+|»»»» id|string|false|none|The project, agent, LLM provider, API key or environment name.|
 |»»»» project|string|false|none|agent only. The agent's project.|
 |»» status|[BudgetStatus](schemas.md#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
 |»»» id|string|false|none|Unique identifier assigned by the server (equal to metadata.name)|
@@ -264,16 +300,21 @@ Status Code **200**
 |type|llmProvider|
 |type|project|
 |type|agent|
+|type|environment|
 |type|apiKey|
 |type|attribute|
 |type|llmProvider|
 |type|project|
 |type|agent|
 |type|apiKey|
+|type|environment|
 |type|attribute|
 |type|attribute|
 |type|project|
 |type|agent|
+|type|llmProvider|
+|type|apiKey|
+|type|environment|
 
 ## Get a budget
 
@@ -317,28 +358,47 @@ Required roles: `admin`
   "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
-    "name": "research-team-monthly"
+    "name": "research-team-monthly",
+    "labels": [
+      "string"
+    ],
+    "annotations": {
+      "property1": "string",
+      "property2": "string"
+    }
   },
   "spec": {
+    "budgetKey": "research-team-2027",
+    "status": "active",
     "limit": {
-      "amount": "500.00",
-      "period": "month",
+      "amount": "100.00",
+      "period": "day",
       "action": "block",
-      "blockAt": 95
+      "blockAt": 100,
+      "splitBy": {
+        "type": "llmProvider",
+        "expression": "string"
+      }
     },
     "filters": [
       {
         "type": "llmProvider",
-        "id": "openai"
-      },
+        "id": "string",
+        "project": "string",
+        "expression": "string"
+      }
+    ],
+    "exemptions": [
       {
         "type": "attribute",
-        "expression": "'research' in request.Auth.Claims[\"groups\"]"
+        "expression": "string",
+        "id": "string",
+        "project": "string"
       }
     ]
   },
   "status": {
-    "id": "research-team-monthly",
+    "id": "team-daily",
     "createdAt": "2026-04-24T07:21:13Z",
     "updatedAt": "2026-04-24T07:21:13Z",
     "currentPeriod": {
@@ -355,7 +415,7 @@ Required roles: `admin`
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Budget details|[Budget](schemas.md#schemabudget)|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found, or budgets are not enabled on this gateway|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ## Update a budget
@@ -433,28 +493,47 @@ Required roles: `admin`
   "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
-    "name": "research-team-monthly"
+    "name": "research-team-monthly",
+    "labels": [
+      "string"
+    ],
+    "annotations": {
+      "property1": "string",
+      "property2": "string"
+    }
   },
   "spec": {
+    "budgetKey": "research-team-2027",
+    "status": "active",
     "limit": {
-      "amount": "500.00",
-      "period": "month",
+      "amount": "100.00",
+      "period": "day",
       "action": "block",
-      "blockAt": 95
+      "blockAt": 100,
+      "splitBy": {
+        "type": "llmProvider",
+        "expression": "string"
+      }
     },
     "filters": [
       {
         "type": "llmProvider",
-        "id": "openai"
-      },
+        "id": "string",
+        "project": "string",
+        "expression": "string"
+      }
+    ],
+    "exemptions": [
       {
         "type": "attribute",
-        "expression": "'research' in request.Auth.Claims[\"groups\"]"
+        "expression": "string",
+        "id": "string",
+        "project": "string"
       }
     ]
   },
   "status": {
-    "id": "research-team-monthly",
+    "id": "team-daily",
     "createdAt": "2026-04-24T07:21:13Z",
     "updatedAt": "2026-04-24T07:21:13Z",
     "currentPeriod": {
@@ -472,7 +551,7 @@ Required roles: `admin`
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Budget updated successfully|[Budget](schemas.md#schemabudget)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Invalid configuration, or a field that cannot change|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found, or budgets are not enabled on this gateway|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - the budget comes from the control plane and is read-only here|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
@@ -526,7 +605,7 @@ Required roles: `admin`
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Budget deleted successfully|Inline|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found, or budgets are not enabled on this gateway|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - the budget comes from the control plane and is read-only here|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
@@ -604,5 +683,5 @@ Required roles: `admin`
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The budget's usage this period|[BudgetUsageListResponse](schemas.md#schemabudgetusagelistresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Invalid limit or offset|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found, or budgets are not enabled on this gateway|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Budget not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|

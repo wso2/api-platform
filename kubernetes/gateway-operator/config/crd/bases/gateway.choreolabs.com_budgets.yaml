@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-  name: budgets.gateway.api-platform.wso2.com
+  name: budgets.gateway.choreolabs.com
 spec:
-  group: gateway.api-platform.wso2.com
+  group: gateway.choreolabs.com
   names:
     kind: Budget
     listKind: BudgetList
@@ -54,7 +54,7 @@ spec:
                 items:
                   description: |-
                     BudgetExemption is traffic left out of the budget: an attribute condition, a project,
-                    an agent, an LLM provider or an API key.
+                    an agent, an LLM provider, an API key or an environment.
                   properties:
                     expression:
                       description: Expression is a CEL condition over the request.
@@ -63,8 +63,8 @@ spec:
                       minLength: 1
                       type: string
                     id:
-                      description: Id is the project, agent, LLM provider or API key
-                        name.
+                      description: Id is the project, agent, LLM provider, API key
+                        or environment name.
                       minLength: 1
                       type: string
                     project:
@@ -79,6 +79,7 @@ spec:
                       - agent
                       - llmProvider
                       - apiKey
+                      - environment
                       type: string
                   required:
                   - type
@@ -104,8 +105,9 @@ spec:
                       type: string
                     id:
                       description: |-
-                        Id is the LLM provider, project, agent or API key name. Required for llmProvider;
-                        omitted for project, agent or apiKey means any one. Not for an attribute.
+                        Id is the LLM provider, project, agent, API key or environment name. Required for
+                        llmProvider and environment; omitted for project, agent or apiKey means any one. Not
+                        for an attribute.
                       maxLength: 253
                       minLength: 1
                       type: string
@@ -122,6 +124,7 @@ spec:
                       - project
                       - agent
                       - apiKey
+                      - environment
                       - attribute
                       type: string
                   required:
@@ -189,13 +192,14 @@ spec:
                         type: string
                       type:
                         description: |-
-                          Type is what gets its own limit: each LLM provider, project, agent or API key, or
-                          each value of an attribute expression.
+                          Type is what gets its own limit: each LLM provider, project, agent, environment or
+                          API key, or each value of an attribute expression.
                         enum:
                         - llmProvider
                         - project
                         - agent
                         - apiKey
+                        - environment
                         - attribute
                         type: string
                     required:

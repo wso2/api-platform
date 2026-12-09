@@ -143,6 +143,32 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - list
   - watch
 - apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - gateway.api-platform.wso2.com
   resources:
   - restapis
@@ -151,7 +177,6 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies
   - mcps
   - agents
-  - budgets
   - managedsecrets
   - certificates
   - apikeys
@@ -174,7 +199,6 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/finalizers
   - mcps/finalizers
   - agents/finalizers
-  - budgets/finalizers
   - managedsecrets/finalizers
   - certificates/finalizers
   - apikeys/finalizers
@@ -191,7 +215,6 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/status
   - mcps/status
   - agents/status
-  - budgets/status
   - managedsecrets/status
   - certificates/status
   - apikeys/status

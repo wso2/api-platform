@@ -14,7 +14,7 @@
 # spec.labels become the budget's labels on the gateway (a list of words). The CR's
 # own metadata.labels only select which gateway it goes to, as on the other kinds.
 # Amounts are in USD.
-apiVersion: gateway.api-platform.wso2.com/v1
+apiVersion: gateway.choreolabs.com/v1
 kind: Budget
 metadata:
   name: online-shop-agent-daily

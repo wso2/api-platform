@@ -27,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
+	choreolabsv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/choreolabs/v1"
+
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
@@ -51,9 +53,9 @@ func NewBudgetReconciler(c client.Client, cfg *config.OperatorConfig, logger *sl
 	return r
 }
 
-//+kubebuilder:rbac:groups=gateway.api-platform.wso2.com,resources=budgets,verbs=get;list;watch;create;update;patch;delete
-//+kubebuilder:rbac:groups=gateway.api-platform.wso2.com,resources=budgets/status,verbs=get;update;patch
-//+kubebuilder:rbac:groups=gateway.api-platform.wso2.com,resources=budgets/finalizers,verbs=update
+//+kubebuilder:rbac:groups=gateway.choreolabs.com,resources=budgets,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=gateway.choreolabs.com,resources=budgets/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=gateway.choreolabs.com,resources=budgets/finalizers,verbs=update
 
 // SetupWithManager registers the controller with mgr.
 func (r *BudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -61,9 +63,9 @@ func (r *BudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("budget").
 		WithOptions(opts).
-		For(&apiv1.Budget{}).
+		For(&choreolabsv1.Budget{}).
 		Watches(&apiv1.APIGateway{},
-			handler.EnqueueRequestsFromMapFunc(enqueueAllOfKind(r.Client, &apiv1.BudgetList{})),
+			handler.EnqueueRequestsFromMapFunc(enqueueAllOfKind(r.Client, &choreolabsv1.BudgetList{})),
 			builder.WithPredicates(gatewayWatchPredicate())).
 		Complete(r)
 }
@@ -73,7 +75,7 @@ type budgetAdapter struct{}
 
 func (a *budgetAdapter) Kind() string             { return "Budget" }
 func (a *budgetAdapter) FinalizerName() string    { return budgetFinalizer }
-func (a *budgetAdapter) NewObject() client.Object { return &apiv1.Budget{} }
+func (a *budgetAdapter) NewObject() client.Object { return &choreolabsv1.Budget{} }
 func (a *budgetAdapter) IsUUIDKeyed() bool        { return false }
 
 func (a *budgetAdapter) Handle(obj client.Object) string {
@@ -81,22 +83,22 @@ func (a *budgetAdapter) Handle(obj client.Object) string {
 }
 
 func (a *budgetAdapter) GetStatus(obj client.Object) *apiv1.ResourceStatus {
-	return &obj.(*apiv1.Budget).Status
+	return &obj.(*choreolabsv1.Budget).Status
 }
 
 func (a *budgetAdapter) SetStatusId(obj client.Object, id string) {
-	obj.(*apiv1.Budget).Status.Id = id
+	obj.(*choreolabsv1.Budget).Status.Id = id
 }
 
 func (a *budgetAdapter) GatewaySelectionKey(obj client.Object) (string, map[string]string) {
-	cr := obj.(*apiv1.Budget)
+	cr := obj.(*choreolabsv1.Budget)
 	return cr.Namespace, cr.Labels
 }
 
 // buildBudgetPayload builds the Budget kind sent to the gateway: the CR's spec, and
 // spec.labels as the kind's metadata.labels (a list; the CR's own metadata.labels are a
 // map and only select the gateway).
-func buildBudgetPayload(cr *apiv1.Budget) ([]byte, error) {
+func buildBudgetPayload(cr *choreolabsv1.Budget) ([]byte, error) {
 	spec, err := specToJSONMap(cr.Spec)
 	if err != nil {
 		return nil, err
@@ -111,7 +113,7 @@ func buildBudgetPayload(cr *apiv1.Budget) ([]byte, error) {
 }
 
 func (a *budgetAdapter) Deploy(ctx context.Context, _ client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
-	cr := obj.(*apiv1.Budget)
+	cr := obj.(*choreolabsv1.Budget)
 	body, err := buildBudgetPayload(cr)
 	if err != nil {
 		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("build payload: %w", err)}
@@ -123,6 +125,6 @@ func (a *budgetAdapter) Deploy(ctx context.Context, _ client.Client, gatewayEndp
 }
 
 func (a *budgetAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {
-	cr := obj.(*apiv1.Budget)
+	cr := obj.(*choreolabsv1.Budget)
 	return gatewayclient.DeleteResource(ctx, gatewayEndpoint, gatewayclient.BudgetsPath(), cr.Name, authFn)
 }

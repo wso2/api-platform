@@ -3234,28 +3234,47 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
   "apiVersion": "gateway.choreolabs.com/v1",
   "kind": "Budget",
   "metadata": {
-    "name": "research-team-monthly"
+    "name": "research-team-monthly",
+    "labels": [
+      "string"
+    ],
+    "annotations": {
+      "property1": "string",
+      "property2": "string"
+    }
   },
   "spec": {
+    "budgetKey": "research-team-2027",
+    "status": "active",
     "limit": {
-      "amount": "500.00",
-      "period": "month",
+      "amount": "100.00",
+      "period": "day",
       "action": "block",
-      "blockAt": 95
+      "blockAt": 100,
+      "splitBy": {
+        "type": "llmProvider",
+        "expression": "string"
+      }
     },
     "filters": [
       {
         "type": "llmProvider",
-        "id": "openai"
-      },
+        "id": "string",
+        "project": "string",
+        "expression": "string"
+      }
+    ],
+    "exemptions": [
       {
         "type": "attribute",
-        "expression": "'research' in request.Auth.Claims[\"groups\"]"
+        "expression": "string",
+        "id": "string",
+        "project": "string"
       }
     ]
   },
   "status": {
-    "id": "research-team-monthly",
+    "id": "team-daily",
     "createdAt": "2026-04-24T07:21:13Z",
     "updatedAt": "2026-04-24T07:21:13Z",
     "currentPeriod": {
@@ -3529,7 +3548,7 @@ One usage's spend this period
 |period|string|true|none|UTC calendar day, ISO week starting Monday, or calendar month.|
 |action|string|true|none|block refuses requests at the block point; allow only counts.|
 |blockAt|integer|false|none|Percentage of the amount at which a block budget refuses requests.|
-|splitBy|[BudgetSplit](#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage.|
+|splitBy|[BudgetSplit](#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent, environment or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage. Usage with no value of the type (an environment for a request not sent through an agent's LLM proxy, say) is not counted by the budget.|
 
 ##### Enumerated Values
 
@@ -3556,7 +3575,7 @@ One usage's spend this period
 
 ```
 
-Gives each value of the type its own limit: each LLM provider, project, agent or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage.
+Gives each value of the type its own limit: each LLM provider, project, agent, environment or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage. Usage with no value of the type (an environment for a request not sent through an agent's LLM proxy, say) is not counted by the budget.
 
 #### Properties
 
@@ -3572,6 +3591,7 @@ Gives each value of the type its own limit: each LLM provider, project, agent or
 |type|llmProvider|
 |type|project|
 |type|agent|
+|type|environment|
 |type|apiKey|
 |type|attribute|
 
@@ -3592,14 +3612,14 @@ Gives each value of the type its own limit: each LLM provider, project, agent or
 
 ```
 
-One condition on the LLM usage the budget counts. Filters of different types combine with AND; several filters of the same type (not attribute) are alternatives, combined with OR: two project filters count the usage of either project. List a type either once without an id (any value), or once per value it is limited to, never both and never the same value twice; a type with named values cannot be the split. Each attribute filter is its own condition, and all of them must hold (write OR inside the expression). llmProvider is the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy (its project-id and agent-id annotations); apiKey is the name of the API key the request authenticated with; attribute is a CEL condition over the request (token claims). A project, agent or apiKey filter without an id matches any one: requests that carry that value at all (an agent filter without an id leaves out requests sent straight to a provider).
+One condition on the LLM usage the budget counts. Filters of different types combine with AND; several filters of the same type (not attribute) are alternatives, combined with OR: two project filters count the usage of either project. List a type either once without an id (any value), or once per value it is limited to, never both and never the same value twice; a type with named values cannot be the split. Each attribute filter is its own condition, and all of them must hold (write OR inside the expression). llmProvider is the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy (its project-id and agent-id annotations); environment is the environment of an agent's LLM proxy (its environment-id annotation), named by its id (required for a filter); apiKey is the name of the API key the request authenticated with; attribute is a CEL condition over the request (token claims). A project, agent or apiKey filter without an id matches any one: requests that carry that value at all (an agent filter without an id leaves out requests sent straight to a provider).
 
 #### Properties
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |type|string|true|none|none|
-|id|string|false|none|The LLM provider, project, agent or API key name. Required for llmProvider; omitted for project, agent or apiKey means any one. Not for an attribute.|
+|id|string|false|none|The LLM provider, project, agent, API key or environment name. Required for llmProvider and environment; omitted for project, agent or apiKey means any one. Not for an attribute.|
 |project|string|false|none|agent only, with id: the agent's project; agent names are unique only per project. Omit both for any agent.|
 |expression|string|false|none|attribute only. CEL condition over the request, returning bool.|
 
@@ -3611,6 +3631,7 @@ One condition on the LLM usage the budget counts. Filters of different types com
 |type|project|
 |type|agent|
 |type|apiKey|
+|type|environment|
 |type|attribute|
 
 ## BudgetExemption
@@ -3630,7 +3651,7 @@ One condition on the LLM usage the budget counts. Filters of different types com
 
 ```
 
-Traffic left out of the budget: an attribute condition (expression), a project (id), or an agent (id and its project).
+Traffic left out of the budget: an attribute condition (expression), a project (id), an LLM provider, an API key or an environment (id), or an agent (id and its project).
 
 #### Properties
 
@@ -3638,7 +3659,7 @@ Traffic left out of the budget: an attribute condition (expression), a project (
 |---|---|---|---|---|
 |type|string|true|none|none|
 |expression|string|false|none|attribute only. CEL condition over the request.|
-|id|string|false|none|The project or agent name.|
+|id|string|false|none|The project, agent, LLM provider, API key or environment name.|
 |project|string|false|none|agent only. The agent's project.|
 
 ##### Enumerated Values
@@ -3648,6 +3669,9 @@ Traffic left out of the budget: an attribute condition (expression), a project (
 |type|attribute|
 |type|project|
 |type|agent|
+|type|llmProvider|
+|type|apiKey|
+|type|environment|
 
 ## LLMProviderTemplateRequest
 
