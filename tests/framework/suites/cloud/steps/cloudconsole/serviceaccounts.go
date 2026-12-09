@@ -113,22 +113,19 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 			name, resp.Method, resp.URL, resp.StatusCode, http.StatusCreated)
 	}
 	// The answer is ServiceAccountCredentials: the account, with its id, next to the credentials.
-	var answer struct {
+	// The id is read on its own, so malformed credentials cannot keep it from being registered.
+	var account struct {
 		ServiceAccount struct {
 			ID string `json:"id"`
 		} `json:"serviceAccount"`
-		ClientID     string `json:"clientId"`
-		ClientSecret string `json:"clientSecret"`
 	}
-	if err := json.Unmarshal(resp.Body, &answer); err != nil || answer.ServiceAccount.ID == "" {
+	if err := json.Unmarshal(resp.Body, &account); err != nil || account.ServiceAccount.ID == "" {
 		// The platform may have suffixed the id the name was registered under, so the account is
 		// found by its display name and registered before the step fails.
 		failure := fmt.Errorf("the service account %q was created, but its answer names no id", name)
 		return errors.Join(failure, s.registerServiceAccountNamed(ctx, name))
 	}
-	created := struct{ ID, ClientID, ClientSecret string }{
-		answer.ServiceAccount.ID, answer.ClientID, answer.ClientSecret,
-	}
+	created := struct{ ID, ClientID, ClientSecret string }{ID: account.ServiceAccount.ID}
 	if created.ID != name {
 		// Register the id the platform answered with before dropping the guess, and before the
 		// credentials are checked, so the account is never left without a registration. If that
@@ -138,6 +135,14 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 		}
 		deregister(ctx, kindServiceAccount, name)
 	}
+	var credentials struct {
+		ClientID     string `json:"clientId"`
+		ClientSecret string `json:"clientSecret"`
+	}
+	if json.Unmarshal(resp.Body, &credentials) != nil {
+		return fmt.Errorf("the service account %q was created, but its answer's client credentials are malformed", name)
+	}
+	created.ClientID, created.ClientSecret = credentials.ClientID, credentials.ClientSecret
 	if created.ClientID == "" || created.ClientSecret == "" {
 		return fmt.Errorf("the service account %q was created, but its answer names no client ID and secret", name)
 	}
@@ -433,8 +438,8 @@ func redactAccessToken(resp *httpx.Response) *httpx.Response {
 		copied.Body = []byte(redactedValue)
 		return &copied
 	}
-	// Keys are matched as encoding/json matches them, so an escaped (acc\u0065ss_token) or
-	// differently cased spelling is redacted too.
+	// The decoded key, so an escaped spelling of it (acc\u0065ss_token) is found too, and in any
+	// case, as encoding/json matches a field: ACCESS_TOKEN is the token as much as access_token.
 	found := false
 	for key := range answer {
 		if strings.EqualFold(key, accessTokenField) {

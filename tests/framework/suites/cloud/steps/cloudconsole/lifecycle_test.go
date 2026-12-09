@@ -19,12 +19,20 @@
 package cloudconsole
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +43,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -3197,6 +3206,72 @@ func TestSendUntilEchoesRotatedWaitsForTheNewValue(t *testing.T) {
 	require.GreaterOrEqual(t, calls, 2, "the first answer still carried the old value")
 }
 
+func TestRequestFromPortalWithMethodSendsTheNamedMethodAndDefaultsToGET(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.Method == http.MethodPost {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	local.Set(keyAPIPortalURL, server.URL)
+
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, "", "/ready"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK))
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, http.MethodHead, "/api-portal/ready"))
+	require.NoError(t, steps.assertEmptyBody(ctx))
+	require.NoError(t, steps.requestFromPortalWithMethod(ctx, http.MethodPost, "/ready"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusMethodNotAllowed))
+	require.NoError(t, steps.assertResponseHeader(ctx, "Allow", "be", "GET, HEAD"))
+	require.ErrorContains(t, steps.requestFromPortalWithMethod(ctx, http.MethodGet, "https://elsewhere.example.test/ready"), "would leave the portal")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"GET /ready", "HEAD /api-portal/ready", "POST /ready"}, seen)
+}
+
+func TestConsumerRequestsFromPortalSendsTheSessionAndStaysOnThePortal(t *testing.T) {
+	var cookie string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie = r.Header.Get("Cookie")
+		if r.URL.Path == "/api-portal/org/views/no-such-view/apis" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("Page not found"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	require.ErrorContains(t, steps.consumerRequestsFromPortal(ctx, "/api-portal"), "opened no managed API Portal")
+
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	browser.jar.SetCookies(portal, []*http.Cookie{{Name: "session", Value: "consumer"}})
+	local.Set(keyPortalBrowser, browser)
+	local.Set("org", "org")
+
+	require.NoError(t, steps.consumerRequestsFromPortal(ctx, "/api-portal/${CTX:org}/views/no-such-view/apis"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNotFound))
+	require.NoError(t, steps.assertPortalAnswerText(ctx, "contain", "Page not found"))
+	require.Equal(t, "session=consumer", cookie, "the consumer's session goes with the request")
+	require.ErrorContains(t, steps.consumerRequestsFromPortal(ctx, "https://elsewhere.example.test/x"), "would leave the portal")
+}
+
 func TestCreateAPIInPipelineProjectRefusesAnyOtherProject(t *testing.T) {
 	steps, ctx, local, _ := cloudSteps(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("no request may be sent")
@@ -3548,7 +3623,8 @@ func TestTestbenchURLAcceptsALocalTestbenchOnlyWhenTheLocalDataPlaneIsOn(t *test
 	require.NoError(t, err)
 	require.Equal(t, "https://testbench.example.com/mocks/backend", got, "the default, without a trailing slash")
 
-	for _, value := range []string{local, "http://testbench.example.com/backend", "ftp://x.localhost/b", "https://", " "} {
+	for _, value := range []string{local, "http://testbench.example.com/backend", "ftp://x.localhost/b", "https://", " ",
+		"https://testbench.example.com/backend?x=1", "https://testbench.example.com/backend#top", "https://testbench.example.com/backend?"} {
 		t.Setenv(env, value)
 		if strings.TrimSpace(value) == "" {
 			got, err := testbenchURL(env, "https://testbench.example.com/backend")
@@ -5466,6 +5542,61 @@ func TestOpenSignInRefusesAPortalWithoutAnHTTPSURL(t *testing.T) {
 	require.ErrorContains(t, steps.openSignInAsVisitor(ctx), "https")
 }
 
+func TestRunnerConsumerSignInSignsAConsumerUpOnlyWhenTheRunnerHasNone(t *testing.T) {
+	site := newFakePortalSite(t)
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, steps.signInRunnerConsumer(ctx), "a scenario selected alone gets the runner's consumer")
+	username, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.Contains(t, site.users, username)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.Contains(t, pendingOf(registry, kindConsumerLeftovers), username, "the consumer's portal items are the runner's to clean up")
+	users := len(site.users)
+	require.NoError(t, steps.signInRunnerConsumer(ctx))
+	again, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, username, again, "a later scenario signs the same consumer in")
+	require.Len(t, site.users, users, "and signs no one else up")
+}
+
+func TestRunnerConsumerSignInRecoversFromASignUpThatDidNotFinish(t *testing.T) {
+	// The account was created, but the flow did not finish: its credentials work.
+	site := newFakePortalSite(t)
+	site.accountCreatedActions = []string{}
+	steps, ctx := signInSteps(t, site)
+	require.Error(t, steps.signUpConsumer(ctx))
+	username, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	site.accountCreatedActions = nil
+	users := len(site.users)
+	require.NoError(t, steps.signInRunnerConsumer(ctx), "the account the unfinished sign-up created is signed in")
+	again, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, username, again)
+	require.Len(t, site.users, users, "no second consumer is signed up")
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.Contains(t, pendingOf(registry, kindConsumerLeftovers), username, "its portal items are swept with the runner")
+
+	// The identity provider refused the sign-up, so no account holds its credentials.
+	site = newFakePortalSite(t)
+	site.accountCreatedActions = []string{}
+	steps, ctx = signInSteps(t, site)
+	require.Error(t, steps.signUpConsumer(ctx))
+	refused, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	delete(site.users, refused)
+	site.accountCreatedActions = nil
+	require.NoError(t, steps.signInRunnerConsumer(ctx), "a refused sign-in signs a new consumer up")
+	fresh, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, refused, fresh)
+	require.Contains(t, site.users, fresh)
+	require.NoError(t, steps.signInRunnerConsumer(ctx))
+	require.Len(t, site.users, 1, "once confirmed, the consumer is only signed in")
+}
+
 func TestSignUpThenSignInKeepsTheConsumersSession(t *testing.T) {
 	site := newFakePortalSite(t)
 	steps, ctx := signInSteps(t, site)
@@ -5626,6 +5757,9 @@ var stepsWithoutFeature = map[string]bool{
 	`^the synthetic secret should be described by a hash$`:          true,
 	`^a "([^"]*)" request to "([^"]*)" should echo the header "([^"]*)" with the rotated secret value$`: true,
 	`^I create synthetic APIP projects until the organisation refuses one$`:                             true,
+	// The application and self-hosted gateway scenarios of the next milestones run it.
+	`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`: true,
+	`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`:              true,
 }
 
 func TestEveryFeatureStepMatchesExactlyOneDefinition(t *testing.T) {
@@ -5736,8 +5870,11 @@ func TestDraftBody(t *testing.T) {
 	require.ErrorContains(t, err, "JSON array")
 	_, err = draftBody("api-1", "plan-1", map[string]string{"docIds": `[1]`})
 	require.ErrorContains(t, err, "JSON array")
-	_, err = draftBody("api-1", "plan-1", map[string]string{"labels": "[]"})
+	_, err = draftBody("api-1", "plan-1", map[string]string{"visibleRoles": "[]"})
 	require.ErrorContains(t, err, "unsupported draft field")
+	labelled, err := draftBody("api-1", "plan-1", map[string]string{"labels": `["partner"]`})
+	require.NoError(t, err)
+	require.Equal(t, []string{"partner"}, labelled["labels"], "a publication carries the portal labels it is listed under")
 }
 
 func TestActiveAPIPortalID(t *testing.T) {
@@ -6555,6 +6692,8 @@ func TestNeedsOfStepsNamesWhatEachStepAsksOfTheOrganisation(t *testing.T) {
 			[]precondition{projectOneNeed, gatewayOne}},
 		"portal": {[]string{"I find an active managed API Portal"}, projectTwo,
 			[]precondition{preAPIPortal}},
+		"the portal administrator": {[]string{"I sign in to the managed API Portal as the portal administrator"}, projectOne,
+			[]precondition{preAPIPortal, prePortalAdmin}},
 		"environment to host a managed gateway": {[]string{"I select an existing APIP environment for a managed gateway"}, projectOne,
 			[]precondition{preEnvironment}},
 		"environment to register a self-hosted gateway": {[]string{"I select an existing APIP environment for a self-hosted gateway"}, projectTwo,
@@ -6636,7 +6775,7 @@ func TestPreconditionsNamedFindsEveryPrecondition(t *testing.T) {
 		require.Equal(t, []precondition{need}, got)
 	}
 	require.Equal(t, []string{"project", "default-gateway", "environment", "second-environment",
-		"pipeline-project", "pipeline-chain-2", "pipeline-chain-3", "api-portal"}, Preconditions())
+		"pipeline-project", "pipeline-chain-2", "pipeline-chain-3", "api-portal", "portal-admin"}, Preconditions())
 	got, err := preconditionsNamed("pipeline-chain-2")
 	require.NoError(t, err)
 	require.Equal(t, []precondition{scoped(prePipelineChain2, projectOne), chainOfTwo}, got, "a project-scoped name stands for every project")
@@ -7534,6 +7673,16 @@ func TestRemoveUnregisteredSelfHostedGatewayDeletesItAndReportsWhenItMayRemain(t
 
 // fakeConsumerAPI is the consumer's part of a portal's REST API; it checks the session and CSRF token.
 type fakeConsumerAPI struct {
+	// resources holds what the portal administrator created in the generic collections (views,
+	// labels), keyed "<collection>/<id>".
+	resources map[string]map[string]any
+	// deliveries lists each webhook subscriber's deliveries.
+	deliveries map[string][]any
+	// events holds each webhook event the portal administrator can read, by its id; reads count
+	// how often each one was asked for.
+	events     map[string]map[string]any
+	eventReads map[string]int
+
 	// offered names the plans each API offers, and planNames each plan's display name.
 	offered   map[string][]string
 	planNames map[string]string
@@ -7560,6 +7709,47 @@ type fakeConsumerAPI struct {
 	oauth2 map[string]map[string]any
 	seq    int
 	calls  []string
+
+	// portalAPIs holds the metadata of each API the portal administrator created, by its id, and
+	// definitionSizes the size of the definition each create sent.
+	portalAPIs      map[string]map[string]any
+	definitionSizes []int
+	// onPortalAPICreate, when set, runs as an API create arrives, before it is answered.
+	onPortalAPICreate func()
+}
+
+// servePortalAPICreate answers an API create as the portal does: a multipart metadata field and
+// definition file, refused with 413 past the 10 MiB limit, without naming the limit.
+func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if a.onPortalAPICreate != nil {
+		a.onPortalAPICreate()
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		t.Errorf("the API create is not multipart: %v", err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Bad Request"})
+		return
+	}
+	var metadata map[string]any
+	assert.NoError(t, json.Unmarshal([]byte(r.FormValue("metadata")), &metadata))
+	file, header, err := r.FormFile("definition")
+	if !assert.NoError(t, err) {
+		return
+	}
+	defer file.Close()
+	definition, err := io.ReadAll(file)
+	assert.NoError(t, err)
+	assert.Equal(t, "application/json", header.Header.Get("Content-Type"))
+	a.definitionSizes = append(a.definitionSizes, len(definition))
+	if len(definition) > 10<<20 {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": 413, "message": "Request entity too large"})
+		return
+	}
+	if a.portalAPIs == nil {
+		a.portalAPIs = map[string]map[string]any{}
+	}
+	id, _ := metadata["id"].(string)
+	a.portalAPIs[id] = metadata
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
 // commitThenDrop is a failOnce status that applies the call and then drops the connection, so
@@ -7631,6 +7821,10 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadGateway, map[string]any{"message": "Bad Gateway"})
 		return
 	}
+	if call == "POST /apis" {
+		api.servePortalAPICreate(f.t, w, r)
+		return
+	}
 	var body map[string]any
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -7667,6 +7861,25 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "API not found"})
 	case parts[0] == "apis" && len(parts) >= 3 && parts[2] == "api-keys":
 		api.serveAPIKeys(w, r.Method, parts[1], parts[3:], body)
+	case parts[0] == "webhook-subscribers" && len(parts) == 3 && parts[2] == "deliveries" && r.Method == http.MethodGet:
+		list := api.deliveries[parts[1]]
+		if list == nil {
+			list = []any{}
+		}
+		writeJSON(w, http.StatusOK, fakePage(r, list))
+	case parts[0] == "webhook-events" && len(parts) == 2 && r.Method == http.MethodGet:
+		if api.eventReads == nil {
+			api.eventReads = map[string]int{}
+		}
+		api.eventReads[parts[1]]++
+		event, ok := api.events[parts[1]]
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "event not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, event)
+	case parts[0] == "views" || parts[0] == "labels":
+		api.serveResources(w, r.Method, parts, body, r.URL.Query())
 	default:
 		f.t.Errorf("unexpected portal API request %s %s", r.Method, path)
 		w.WriteHeader(http.StatusNotFound)
@@ -7717,6 +7930,57 @@ func (a *fakeConsumerAPI) serveApplications(w http.ResponseWriter, method string
 		}
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+	}
+}
+
+// serveResources is a generic collection: a create keeps the body under its id, a list or a read
+// returns it and a delete removes it. A body with "refuse" set is refused.
+func (a *fakeConsumerAPI) serveResources(w http.ResponseWriter, method string, parts []string, body map[string]any, query url.Values) {
+	if a.resources == nil {
+		a.resources = map[string]map[string]any{}
+	}
+	switch {
+	case len(parts) == 1 && method == http.MethodPost:
+		if body["refuse"] == true {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "refused"})
+			return
+		}
+		id, _ := body["id"].(string)
+		a.resources[parts[0]+"/"+id] = body
+		writeJSON(w, http.StatusCreated, body)
+	case len(parts) == 1 && method == http.MethodGet:
+		var keys []string
+		for key := range a.resources {
+			if strings.HasPrefix(key, parts[0]+"/") {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		offset, _ := strconv.Atoi(query.Get("offset"))
+		limit, err := strconv.Atoi(query.Get("limit"))
+		if err != nil || limit <= 0 {
+			limit = 20
+		}
+		list := []map[string]any{}
+		for _, key := range keys[min(offset, len(keys)):min(offset+limit, len(keys))] {
+			list = append(list, a.resources[key])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"list": list})
+	case len(parts) == 2 && method == http.MethodGet:
+		if stored, ok := a.resources[parts[0]+"/"+parts[1]]; ok {
+			writeJSON(w, http.StatusOK, stored)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
+	case len(parts) == 2 && method == http.MethodDelete:
+		if _, ok := a.resources[parts[0]+"/"+parts[1]]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
+			return
+		}
+		delete(a.resources, parts[0]+"/"+parts[1])
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeMethodNotAllowed(w)
 	}
 }
 
@@ -7784,6 +8048,10 @@ func (a *fakeConsumerAPI) serveSubscriptions(w http.ResponseWriter, method strin
 	case len(rest) == 1 && method == http.MethodGet:
 		writeJSON(w, http.StatusOK, sub)
 	case len(rest) == 1 && method == http.MethodPut:
+		if status := body["status"]; status != "ACTIVE" && status != "INACTIVE" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Invalid subscription status"})
+			return
+		}
 		sub["status"] = body["status"]
 		writeJSON(w, http.StatusOK, sub)
 	case len(rest) == 1 && method == http.MethodDelete:
@@ -8036,7 +8304,21 @@ func TestConsumerSubscriptionChangesPlanStatusAndToken(t *testing.T) {
 	require.NoError(t, steps.setConsumerSubscriptionStatus(ctx, "ACTIVE"))
 	require.Equal(t, "ACTIVE", site.consumer.subs[id]["status"])
 
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.changeConsumerPlan(ctx, "a missing"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, "Synthetic plan-2", site.consumer.subs[id]["subscriptionPlanName"], "a refused move leaves the plan")
+	for _, status := range []string{"PAUSED", "EXPIRED"} {
+		require.NoError(t, steps.setConsumerSubscriptionStatus(ctx, status))
+		require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx), status)
+		require.Equal(t, "ACTIVE", site.consumer.subs[id]["status"], status)
+	}
+	require.NoError(t, steps.readConsumerSubscription(ctx, "a missing"))
+	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx), "a subscription no one holds is not found")
+	missing, err := consumerSubscriptionOr(ctx, "a missing")
+	require.NoError(t, err)
+	require.NotEqual(t, id, missing)
+
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"))
 	require.ErrorContains(t, steps.assertConsumerSubscriptionToken(ctx, "replaced"), "kept its token")
 	require.NoError(t, steps.regenerateConsumerSubscriptionToken(ctx))
@@ -8044,14 +8326,14 @@ func TestConsumerSubscriptionChangesPlanStatusAndToken(t *testing.T) {
 	require.ErrorContains(t, err, "token changed")
 	require.NotContains(t, err.Error(), "token-", "an error never repeats a token")
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "replaced"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"), "the replaced token is the one the subscription keeps")
 
 	require.NoError(t, steps.unsubscribeConsumer(ctx))
 	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
 	require.Equal(t, []string{"portal-subscriptions:api-1"}, scenarioPending(registry),
 		"the scenario may subscribe again, so the API's subscriptions stay registered")
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx))
 	require.NoError(t, steps.assertConsumerListing(ctx, "subscriptions", "not include", "synthetic subscription", ""))
 	require.NoError(t, registry.Sweep(ctx), "an API with no subscription left is already clean")
@@ -8414,7 +8696,7 @@ func TestPublishedSubscriptionAnswersCarryNoToken(t *testing.T) {
 	published, err = httpx.Published(ctx)
 	require.NoError(t, err)
 	require.NotContains(t, string(published.Body), token, "a list's tokens are redacted too")
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"), "the token assertion still sees the token")
 }
 
@@ -8491,10 +8773,10 @@ func TestConsumerCleanupSignsInAgainOnAStaleCSRFToken(t *testing.T) {
 func TestASubscriptionOfAnotherAPIIsNotTheScenarios(t *testing.T) {
 	_, steps, ctx, _ := consumerSteps(t)
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 
 	require.NoError(t, tcontext.Set(ctx, keyAPIID, "api-2"))
-	require.ErrorContains(t, steps.readConsumerSubscription(ctx), "no subscription to the synthetic REST API api-2")
+	require.ErrorContains(t, steps.readConsumerSubscription(ctx, "the synthetic"), "no subscription to the synthetic REST API api-2")
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"), "a refusal is left to the status assertion")
 	_, err := requiredValue(ctx, keyConsumerSubscriptionToken)
 	require.Error(t, err, "a refused subscribe drops the token of another API's subscription")
@@ -8584,7 +8866,7 @@ func TestCreateConsumerOAuth2KeysReadsEveryPageOfKeyManagers(t *testing.T) {
 func TestTheSubscriptionTokenAssertionReadsOnlyTheLastAnswer(t *testing.T) {
 	_, steps, ctx, _ := consumerSteps(t)
 	require.NoError(t, steps.subscribeConsumer(ctx, "the"))
-	require.NoError(t, steps.readConsumerSubscription(ctx))
+	require.NoError(t, steps.readConsumerSubscription(ctx, "the synthetic"))
 	require.NoError(t, steps.assertConsumerSubscriptionToken(ctx, "unchanged"))
 
 	require.NoError(t, steps.publishPortalAnswer(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: []byte(`{"status":"UP"}`)}))
@@ -10584,10 +10866,13 @@ type fakePortalAdminAPI struct {
 	t      *testing.T
 	server *httptest.Server
 
-	mu       sync.Mutex
-	plans    []string
-	listings []string
-	inUse    map[string]bool
+	mu          sync.Mutex
+	plans       []string
+	listings    []string
+	subscribers []string
+	// names are the display names of subscribers, by id.
+	names map[string]string
+	inUse map[string]bool
 	// created is when a plan was made; a plan not named here is two hours old.
 	created map[string]time.Time
 	// sessionEnded makes every request answer as a portal that no longer takes the session, and
@@ -10599,7 +10884,7 @@ type fakePortalAdminAPI struct {
 
 func newFakePortalAdminAPI(t *testing.T, plans, listings []string) *fakePortalAdminAPI {
 	t.Helper()
-	f := &fakePortalAdminAPI{t: t, plans: plans, listings: listings, inUse: map[string]bool{}, created: map[string]time.Time{}}
+	f := &fakePortalAdminAPI{t: t, plans: plans, listings: listings, inUse: map[string]bool{}, created: map[string]time.Time{}, names: map[string]string{}}
 	f.server = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
@@ -10625,7 +10910,8 @@ func (f *fakePortalAdminAPI) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	collection := map[string]*[]string{portalAPIBasePath + "/subscription-plans": &f.plans, portalAPIBasePath + "/apis": &f.listings}
+	collection := map[string]*[]string{portalAPIBasePath + "/subscription-plans": &f.plans, portalAPIBasePath + "/apis": &f.listings,
+		portalAPIBasePath + "/webhook-subscribers": &f.subscribers}
 	switch {
 	case r.Method == http.MethodGet && collection[r.URL.Path] != nil:
 		f.lists++
@@ -10640,7 +10926,7 @@ func (f *fakePortalAdminAPI) serve(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				created = time.Now().Add(-2 * time.Hour)
 			}
-			page = append(page, map[string]any{"id": id, "createdAt": created.UTC().Format(time.RFC3339Nano)})
+			page = append(page, map[string]any{"id": id, "displayName": f.names[id], "createdAt": created.UTC().Format(time.RFC3339Nano)})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"list": page, "count": len(page),
 			"pagination": map[string]any{"total": len(items), "limit": limit, "offset": offset}})
@@ -10683,6 +10969,11 @@ func TestSweepPortalRemovesTheLeftoversOfEveryRunAndNothingElse(t *testing.T) {
 	plans = append(plans, "syn-plan-qqqqq333-0", "syn-plan-ownrun12-0")
 	listings := []string{"weather-api", "syn-api-abcde234-1", "syn-api-zzzzz222-2", "syn-graphql-zzzzz222-3"}
 	fake := newFakePortalAdminAPI(t, plans, listings)
+	fake.subscribers = []string{"partner-hook", "syn-webhook-subscribers-abcde234-1", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2",
+		"syn-webhook-subscribers-partner", "syn-webhook-subscribers-abcde234-1-copy", "syn-webhook-subscribers-ABCDE234-1"}
+	fake.names["a1b2-uuid"] = "syn-handle-abcde234-3"
+	fake.names["c3d4-uuid"] = "Partner hook"
+	fake.created["syn-webhook-subscribers-qqqqq333-2"] = time.Now().Add(-5 * time.Minute)
 	fake.inUse["syn-plan-zzzzz222-7"] = true
 	fake.created["syn-plan-qqqqq333-0"] = time.Now().Add(-5 * time.Minute)
 	fake.created["syn-plan-ownrun12-0"] = time.Now().Add(-time.Minute)
@@ -10698,13 +10989,17 @@ func TestSweepPortalRemovesTheLeftoversOfEveryRunAndNothingElse(t *testing.T) {
 		"every run's old synthetic plans and this run's go, across pages; the portal's own plans, one in use and another run's recent one stay")
 	require.Equal(t, []string{"weather-api", "syn-api-abcde234-1"}, fake.listings,
 		"only synthetic listings the platform no longer holds go")
-	require.Len(t, sweep.removed, 60+1+2)
+	require.Equal(t, []string{"partner-hook", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2",
+		"syn-webhook-subscribers-partner", "syn-webhook-subscribers-abcde234-1-copy", "syn-webhook-subscribers-ABCDE234-1"}, fake.subscribers,
+		"old subscribers the suite created go, by the whole id it generated; one that only has a synthetic-looking name or an id that only starts like one, the portal's own and another run's recent one stay")
+	require.Len(t, sweep.removed, 60+1+2+1)
 	require.Contains(t, sweep.removed, "api/syn-graphql-zzzzz222-3")
 	require.Contains(t, sweep.removed, "subscription-plan/syn-plan-ownrun12-0", "this run's plan goes however recent")
 	require.Equal(t, []string{"subscription-plan/syn-plan-zzzzz222-7"}, sweep.inUse)
-	require.Equal(t, []string{"subscription-plan/syn-plan-qqqqq333-0"}, sweep.recent, "another run may still publish with it")
+	require.Equal(t, []string{"subscription-plan/syn-plan-qqqqq333-0", "webhook-subscriber/syn-webhook-subscribers-qqqqq333-2"}, sweep.recent,
+		"another run may still use them")
 	require.Empty(t, sweep.failed)
-	require.Equal(t, "removed 63, kept 1 in use and 1 recent, 0 failed", sweep.String())
+	require.Equal(t, "removed 64, kept 1 in use and 2 recent, 0 failed", sweep.String())
 }
 
 func TestSweepPortalRecordsWhatThePlatformCannotTellAndCarriesOn(t *testing.T) {
@@ -10766,19 +11061,235 @@ func TestSignInAsSignsAPortalUserInAndReportsARefusal(t *testing.T) {
 	require.ErrorContains(t, err, "refused the sign-in of "+portalAdminUsername)
 }
 
+func TestCheckPortalAdminSkipsWithoutATokenAndFailsWithOne(t *testing.T) {
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	require.ErrorContains(t, starter.checkPortalAdmin(), "was not prepared")
+
+	t.Setenv(cloudIAMAccessTokenEnv, "")
+	t.Setenv(cloudIAMAccessTokenFileEnv, "")
+	starter.admin.unavailable = errors.New("environment variable CLOUD_IAM_ACCESS_TOKEN is required")
+	require.ErrorIs(t, starter.checkPortalAdmin(), errUnavailable, "without a token the scenarios are skipped")
+
+	t.Setenv(cloudIAMAccessTokenFileEnv, "/tmp/iam-token")
+	err = starter.checkPortalAdmin()
+	require.ErrorContains(t, err, "making the portal administrator")
+	require.NotErrorIs(t, err, errUnavailable, "with a token, a failure fails the run")
+
+	starter.admin = portalAdminState{browser: &portalBrowser{}, admin: portalAdmin{username: portalAdminUsername, password: "Pw9!"}}
+	require.NoError(t, starter.checkPortalAdmin())
+}
+
+func TestHandPortalAdminGivesTheScenarioTheAdministrator(t *testing.T) {
+	starter, err := NewStarter()
+	require.NoError(t, err)
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	require.ErrorContains(t, starter.handPortalAdmin(ctx), "no administrator was kept")
+	starter.admin.admin = portalAdmin{username: portalAdminUsername, password: "Pw9!"}
+	require.NoError(t, starter.handPortalAdmin(ctx))
+	username, password, err := portalAdminCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, portalAdminUsername, username)
+	require.Equal(t, "Pw9!", password)
+}
+
+func TestPortalAdminSignsInSendsAndCreatesWhatCleanupRemoves(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+
+	require.ErrorContains(t, steps.signInPortalAdmin(ctx), "no portal administrator")
+	require.ErrorContains(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/x"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/missing"))
+	require.Equal(t, http.StatusNotFound, publishedStatusOf(t, ctx), "any answer is published")
+
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t,
+		[]string{"displayName", "View ${CTX:viewId}"}, []string{"labels", `["a"]`})))
+	id := optionalValue(ctx, "viewId")
+	require.True(t, strings.HasPrefix(id, "syn-views"), id)
+	require.Equal(t, map[string]any{"id": id, "displayName": "View " + id, "labels": []any{"a"}}, site.consumer.resources["views/"+id])
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodGet, "/views/${CTX:viewId}"))
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+	site.consumer.resources["views/deleted-here"] = map[string]any{"id": "deleted-here"}
+	require.NoError(t, steps.registerPortalResource(ctx, "/views/deleted-here"))
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodDelete, "/views/missing"))
+	require.Contains(t, pendingOf(registry, kindPortalAdminResource), "/views/deleted-here", "a failed delete leaves the rest registered")
+	require.NoError(t, steps.portalActorSends(ctx, "portal administrator", http.MethodDelete, "/views/deleted-here"))
+	require.NotContains(t, pendingOf(registry, kindPortalAdminResource), "/views/deleted-here", "what the scenario deleted is not deleted again")
+
+	require.ErrorContains(t, steps.portalAdminCreates(ctx, "/labels", "labelId", valuesTable(t, []string{"refuse", "true"})), "refused")
+	refused := optionalValue(ctx, "labelId")
+	pending := pendingOf(registry, kindPortalAdminResource)
+	require.Equal(t, []string{"/views/" + id}, pending, "a refused create leaves nothing registered")
+	require.NotContains(t, pending, "/labels/"+refused)
+	for _, bad := range []string{"", "/", "/views/x"} {
+		require.ErrorContains(t, steps.portalAdminCreates(ctx, bad, "k", valuesTable(t, []string{"a", "b"})), "a resource is created in a collection", bad)
+	}
+
+	require.NoError(t, steps.generatePortalHandle(ctx, "renamed"))
+	renamed := optionalValue(ctx, "renamed")
+	require.True(t, strings.HasPrefix(renamed, "syn-handle"), renamed)
+	site.consumer.resources["views/"+renamed] = map[string]any{"id": renamed}
+	require.NoError(t, steps.registerPortalResource(ctx, "/views/${CTX:renamed}"))
+	require.NoError(t, steps.registerPortalResource(ctx, "/views/${CTX:renamed}"), "registering twice is harmless")
+	for _, bad := range []string{"/views", "views/", "/views/a/b"} {
+		require.ErrorContains(t, steps.registerPortalResource(ctx, bad), "is named", bad)
+	}
+	require.ErrorContains(t, steps.portalActorSends(ctx, "consumer", http.MethodGet, "/views"), "opened no managed API Portal")
+	require.NoError(t, steps.signUpConsumer(ctx))
+	require.NoError(t, steps.portalActorSendsWith(ctx, "consumer", http.MethodPost, "/views", valuesTable(t, []string{"id", "by-consumer"})))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx), "the consumer sends with its own session")
+	delete(site.consumer.resources, "views/by-consumer")
+	require.NoError(t, registry.Sweep(ctx))
+	require.Empty(t, site.consumer.resources, "cleanup deletes what the administrator created")
+	require.NoError(t, registry.Register(cleanup.Resource{Kind: kindPortalAdminResource, ID: "/views/gone", Actor: portalAdminActor}))
+	require.NoError(t, registry.Sweep(ctx), "a resource already gone is deleted")
+}
+
+func TestPortalAdminCleanupSignsTheAdministratorInAgainWhenTheSessionEnded(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter(steps.portalAdminSignIn)))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t, []string{"displayName", "By id"})))
+	site.consumer.resources["labels/named-1"] = map[string]any{"id": "named-1", "displayName": "Named label"}
+	require.NoError(t, steps.registerNamedPortalResources(ctx, "/labels", "Named label"))
+	for session := range site.sessions {
+		delete(site.sessions, session)
+	}
+
+	require.NoError(t, registry.Sweep(ctx), "an ended session is replaced, not a cleanup failure")
+	require.Empty(t, site.consumer.resources, "both the resource by id and the one by name are deleted")
+}
+
+func TestPortalAdminCleanupSignsTheAdministratorInAgainAfterASignOut(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, registry.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter(steps.portalAdminSignIn)))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.portalAdminCreates(ctx, "/views", "viewId", valuesTable(t, []string{"displayName", "By id"})))
+	browser, err := portalAdminBrowser(ctx)
+	require.NoError(t, err)
+	browser.jar, err = cookiejar.New(nil)
+	require.NoError(t, err)
+	_, err = browser.apiRequest(ctx, http.MethodDelete, "/views/x", nil)
+	require.ErrorIs(t, err, errNoConsumerSession, "a browser without a CSRF token refuses to send a write")
+
+	require.NoError(t, registry.Sweep(ctx), "a signed-out browser is replaced, not a cleanup failure")
+	require.Empty(t, site.consumer.resources)
+}
+
+func TestPortalIdentityProviderURLIsTheOneTheAdministratorSignedInThrough(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.ErrorContains(t, steps.keepPortalIdentityProviderURL(ctx, "idp"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, steps.keepPortalIdentityProviderURL(ctx, "idp"))
+	require.Equal(t, site.idp.URL+fakeIdentityPrefix, optionalValue(ctx, "idp"))
+}
+
+func TestPortalListingItemIsCheckedForASecretOnItsOwnPage(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	site.consumer.resources = map[string]map[string]any{}
+	for i := range listPageSize {
+		id := fmt.Sprintf("label-%03d", i)
+		site.consumer.resources["labels/"+id] = map[string]any{"id": id}
+	}
+	// The item falls on the second page, past what a first-page read sees.
+	last := fmt.Sprintf("label-%03d", listPageSize)
+	site.consumer.resources["labels/"+last] = map[string]any{"id": last, "hasSecret": true}
+	require.NoError(t, steps.assertPortalListingItemHides(ctx, "portal administrator", "/labels", last, "secret", "s3cret-value"))
+
+	site.consumer.resources["labels/"+last] = map[string]any{"id": last, "secret": "x"}
+	require.ErrorContains(t, steps.assertPortalListingItemHides(ctx, "portal administrator", "/labels", last, "secret", "s3cret-value"), "reports secret")
+	site.consumer.resources["labels/"+last] = map[string]any{"id": last, "note": "holds s3cret-value"}
+	err := steps.assertPortalListingItemHides(ctx, "portal administrator", "/labels", last, "secret", "s3cret-value")
+	require.ErrorContains(t, err, "holds the hidden value")
+	require.NotContains(t, err.Error(), "s3cret-value", "a failure never quotes the value")
+	require.ErrorContains(t, steps.assertPortalListingItemHides(ctx, "portal administrator", "/labels", "label-missing", "secret", "s3cret-value"),
+		"has no item with id")
+
+	// The item's fields are checked on the page it falls on too.
+	site.consumer.resources["labels/"+last] = map[string]any{"id": last, "type": "provision", "enabled": true}
+	require.NoError(t, steps.assertPortalListingItemReports(ctx, "portal administrator", "/labels", last,
+		valuesTable(t, []string{"type", "provision"}, []string{"enabled", "true"})))
+	require.ErrorContains(t, steps.assertPortalListingItemReports(ctx, "portal administrator", "/labels", last,
+		valuesTable(t, []string{"type", "discover"})), "type is provision, want discover")
+	require.ErrorContains(t, steps.assertPortalListingItemReports(ctx, "portal administrator", "/labels", "label-missing",
+		valuesTable(t, []string{"type", "provision"})), "has no item with id")
+}
+
+func TestPortalListingIsCheckedOnEveryPage(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	site.consumer.resources = map[string]map[string]any{}
+	for i := range listPageSize + 1 {
+		id := fmt.Sprintf("label-%03d", i)
+		site.consumer.resources["labels/"+id] = map[string]any{"id": id}
+	}
+	last := fmt.Sprintf("label-%03d", listPageSize)
+	require.NoError(t, tcontext.Set(ctx, "labelId", last))
+	require.NoError(t, steps.assertPortalListing(ctx, "portal administrator", "/labels", "contain", "", "${CTX:labelId}"))
+	require.NoError(t, steps.assertPortalListing(ctx, "portal administrator", "labels/", "not contain", "", "label-missing"))
+	require.ErrorContains(t, steps.assertPortalListing(ctx, "portal administrator", "/labels", "contain", "", "label-missing"), "should contain")
+	require.ErrorContains(t, steps.assertPortalListing(ctx, "portal administrator", "/labels", "not contain", "", last), "should not contain")
+	require.ErrorContains(t, steps.assertPortalListing(ctx, "portal administrator", "/labels?limit=1", "contain", "", "x"), "a listing is a path")
+	site.consumer.resources["labels/zzz"] = map[string]any{"id": "zzz", "displayName": "Named Label"}
+	require.NoError(t, steps.assertPortalListing(ctx, "portal administrator", "/labels", "contain", "an item named ", "Named Label"))
+	require.NoError(t, steps.assertPortalListing(ctx, "portal administrator", "/labels", "not contain", "an item named ", "zzz"),
+		"a name is matched against display names only")
+}
+
 func TestStarterRunsWithoutAPortalAdministratorAndSaysWhy(t *testing.T) {
-	for name, setup := range map[string]func(t *testing.T){
-		"no Identity Platform token": func(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(t *testing.T)
+		// prepareFails says whether asking for the administrator alone fails: a run with no
+		// Identity Platform token skips it, while one that has a token and cannot make it fails.
+		prepareFails bool
+	}{
+		"no Identity Platform token": {setup: func(t *testing.T) {
 			t.Setenv(cloudIAMAccessTokenEnv, "")
-		},
-		"the portal reports no URL": func(t *testing.T) {
+			t.Setenv(cloudIAMAccessTokenFileEnv, "")
+		}},
+		"the portal reports no URL": {setup: func(t *testing.T) {
+			t.Setenv(cloudIAMAccessTokenFileEnv, "")
 			fake := newFakeIdentityPlatform(t)
 			t.Setenv(cloudIAMAccessTokenEnv, fakeIdentityToken)
 			t.Setenv(cloudIAMAPIURLEnv, fake.server.URL)
-		},
+		}, prepareFails: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setup(t)
+			c.setup(t)
 			platform := &starterPlatform{}
 			starter := starterAgainst(t, platform)
 
@@ -10786,6 +11297,19 @@ func TestStarterRunsWithoutAPortalAdministratorAndSaysWhy(t *testing.T) {
 				"the scenario runs")
 			require.NoError(t, starter.Failures(), "the run does not fail for it")
 			require.Contains(t, strings.Join(starter.Report(), "\n"), "the portal administrator was not made")
+
+			named := starterAgainst(t, &starterPlatform{})
+			// Asked for alone, the administrator first prepares the portal it is made on, so the
+			// outcome is the administrator's own, never that the portal was not prepared.
+			err := named.Prepare(context.Background(), []string{string(prePortalAdmin)})
+			if c.prepareFails {
+				require.ErrorContains(t, err, "making the portal administrator")
+				require.NotContains(t, err.Error(), "was not prepared")
+			} else {
+				require.NoError(t, err, "with no token the administrator is skipped, not failed")
+			}
+			require.NotContains(t, strings.Join(named.Report(), "\n"), "was not prepared")
+			require.Contains(t, strings.Join(named.Report(), "\n"), "the portal administrator was not made")
 
 			swept, err := starter.SweepPortal(context.Background(), nil)
 			require.NoError(t, err)
@@ -11008,6 +11532,11 @@ func TestCreateServiceAccountKeepsTheCredentialsAndRegistersTheAccount(t *testin
 	require.NotContains(t, pendingOf(registry, kindServiceAccount), "flat-id")
 	require.Len(t, pendingOf(registry, kindServiceAccount), 3)
 
+	// Malformed credentials fail the step, but the account the platform named is registered first.
+	platform.createBody = `{"serviceAccount":{"id":"server-id"},"clientId":"sa_client","clientSecret":42}`
+	require.ErrorContains(t, steps.createServiceAccount(ctx, "ap_service_account"), "client credentials are malformed")
+	require.Contains(t, pendingOf(registry, kindServiceAccount), "server-id")
+
 	// An answer with another id but no credentials still has that id registered before the step
 	// fails, so the account it created is cleaned up.
 	platform.createBody = `{"serviceAccount":{"id":"no-secret-id"},"clientId":"sa_client"}`
@@ -11149,9 +11678,11 @@ func TestRedactAccessToken(t *testing.T) {
 	require.Equal(t, redactedValue, string(redactAccessToken(&httpx.Response{Body: []byte(`upstream unavailable`)}).Body))
 	escaped := redactAccessToken(&httpx.Response{Body: []byte(`{"acc\u0065ss_token":"secret-token","expires_in":900}`)})
 	require.NotContains(t, string(escaped.Body), "secret-token", "an escaped spelling of the key is the same key")
-	upper := redactAccessToken(&httpx.Response{Body: []byte(`{"ACCESS_TOKEN":"secret-token","expires_in":900}`)})
-	require.NotContains(t, string(upper.Body), "secret-token", "a differently cased key is the same key to the decoder")
 	require.JSONEq(t, `{"access_token":"[redacted]","expires_in":900}`, string(escaped.Body))
+	upper := redactAccessToken(&httpx.Response{Body: []byte(`{"ACCESS_TOKEN":"secret-token","Access_Token":"other-token","expires_in":900}`)})
+	require.NotContains(t, string(upper.Body), "secret-token", "encoding/json reads any case of the key as the token")
+	require.NotContains(t, string(upper.Body), "other-token")
+	require.JSONEq(t, `{"ACCESS_TOKEN":"[redacted]","Access_Token":"[redacted]","expires_in":900}`, string(upper.Body))
 }
 
 func TestServiceAccountCleanupDeletesTheAccount(t *testing.T) {
@@ -11437,16 +11968,20 @@ func TestBodyAssertions(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	publishedResponse(t, steps, ctx, 304, "")
 	require.NoError(t, steps.assertEmptyBody(ctx))
-	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object")
+	require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "not JSON")
 	for _, body := range []string{"null", "[]", `"healthy"`, "1"} {
 		publishedResponse(t, steps, ctx, 200, body)
-		require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object", body)
+		require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "not a JSON object", body)
 	}
 
 	publishedResponse(t, steps, ctx, 200, `{"status":"healthy","checks":{}}`)
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
-	require.NoError(t, steps.assertResponseOmits(ctx, "checks.policy_engine"))
-	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "want it absent")
+	require.NoError(t, steps.assertResponseField(ctx, "not report", "checks.policy_engine"))
+	require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "want it absent")
+	require.NoError(t, steps.assertResponseField(ctx, "report", "checks"))
+	require.NoError(t, steps.assertResponseField(ctx, "report", "status"))
+	require.ErrorContains(t, steps.assertResponseField(ctx, "report", "checks.policy_engine"), "does not report checks.policy_engine")
+	require.ErrorContains(t, steps.assertResponseField(ctx, "include", "status"), "unsupported field relation")
 
 	publishedResponse(t, steps, ctx, 200, `{"headers":{"x-request-id":"client-request-id-123"}}`)
 	require.NoError(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "client-request-id-123"))
@@ -11702,6 +12237,587 @@ func TestUseSyntheticGatewayMakesItTheActiveGateway(t *testing.T) {
 	require.ErrorContains(t, steps.useSyntheticGateway(ctx, 2), "does not exist")
 }
 
+func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.T) {
+	var mu sync.Mutex
+	var deliveries []webhookDelivery
+	sign := func(secret, body string) string {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write([]byte("1700000000." + body))
+		return "t=1700000000,v1=" + hex.EncodeToString(mac.Sum(nil))
+	}
+	resets := 0
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/test/reset") {
+			resets++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		require.Equal(t, http.MethodGet, r.Method)
+		require.True(t, strings.HasSuffix(r.URL.Path, "/test/deliveries"), r.URL.Path)
+		mu.Lock()
+		defer mu.Unlock()
+		writeJSON(w, http.StatusOK, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	steps, ctx, _, registry := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+
+	require.ErrorContains(t, steps.awaitWebhookEvent(ctx, "apikey.generated", "key-1"), "no webhook receiver of its own")
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	partition := optionalValue(ctx, keyWebhookPartition)
+	require.True(t, strings.HasPrefix(partition, "syn-hook"), partition)
+	require.Equal(t, mock.URL+"/"+partition+"/webhook", optionalValue(ctx, keyWebhookURL))
+
+	other := `{"event_type":"apikey.generated","data":{"handle":"key-of-another-scenario"}}`
+	mine := `{"event_type":"apikey.generated","data":{"handle":"key-1"}}`
+	mu.Lock()
+	deliveries = []webhookDelivery{
+		{Headers: map[string][]string{"X-Api-Portal-Signature": {sign("s3cret", other)}}, Body: json.RawMessage(other)},
+		{Headers: map[string][]string{"x-api-portal-signature": {sign("s3cret", mine)}}, Body: json.RawMessage(mine)},
+	}
+	mu.Unlock()
+	require.NoError(t, steps.awaitWebhookEvent(ctx, "apikey.generated", "key-1"))
+	require.NoError(t, steps.assertResponseReports(ctx, valuesTable(t, []string{"data.handle", "key-1"})), "the matching event is published")
+	require.NoError(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", "s3cret"))
+	require.ErrorContains(t, steps.assertNoWebhookEvent(ctx, "apikey.generated", "key-1"), "was delivered", "a delivered event fails at once")
+	require.ErrorContains(t, steps.assertNoWebhookEvent(ctx, "apikey.*", "key-1"), "was delivered", "a family matches every type in it")
+	require.NoError(t, steps.clearWebhookReceiver(ctx))
+	require.Equal(t, 1, resets)
+	require.Equal(t, []string{partition}, pendingOf(registry, kindWebhookPartition), "the partition is reset when the scenario ends")
+	require.NoError(t, webhookPartitionDeleter(steps.client)(ctx, cleanup.Resource{Kind: kindWebhookPartition, ID: partition}))
+	require.Equal(t, 2, resets, "cleanup empties the partition")
+	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
+}
+
+func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	headers := http.Header{}
+	headers.Set("ETag", `"abc"`)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: 200, Headers: headers}))
+	require.NoError(t, steps.storeResponseValue(ctx, "header", "ETag", "etagAgain"))
+	require.Equal(t, `"abc"`, optionalValue(ctx, "etagAgain"))
+
+	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"sub-1","timeoutMs":5000,"nested":{"name":"n"},"enabled":true,"empty":""}`)
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "id", "subscriberId"))
+	require.Equal(t, "sub-1", optionalValue(ctx, "subscriberId"))
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "timeoutMs", "timeout"))
+	require.Equal(t, "5000", optionalValue(ctx, "timeout"))
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "nested.name", "nested"))
+	require.Equal(t, "n", optionalValue(ctx, "nested"))
+	for _, path := range []string{"missing", "enabled", "empty", "nested"} {
+		require.ErrorContains(t, steps.storeResponseValue(ctx, "field", path, "k"), "no text or number", path)
+	}
+	publishedResponse(t, steps, ctx, http.StatusOK, `not json`)
+	require.ErrorContains(t, steps.storeResponseValue(ctx, "field", "id", "k"), "not JSON")
+}
+
+func TestValidWebhookSignature(t *testing.T) {
+	body := []byte(`{"a":1}`)
+	mac := hmac.New(sha256.New, []byte("k"))
+	_, _ = mac.Write([]byte("42." + string(body)))
+	good := hex.EncodeToString(mac.Sum(nil))
+	require.True(t, validWebhookSignature("k", body, "t=42,v1="+good))
+	require.True(t, validWebhookSignature("k", body, " t=42 , v1="+good+" "))
+	for _, header := range []string{"", "t=42", "t=42,v1=" + good + ",v2=x", "t=x,v1=" + good, "t=42,v1=abc", "t=43,v1=" + good, "t=42,v0=" + good} {
+		require.False(t, validWebhookSignature("k", body, header), header)
+	}
+	require.False(t, validWebhookSignature("other", body, "t=42,v1="+good))
+}
+
+func TestAwaitPortalDeliveryWaitsForTheScenariosOwnDelivery(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	var received []webhookDelivery
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "application.created", r.URL.Query().Get("eventType"))
+		writeJSON(w, http.StatusOK, received)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	steps.client = httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", ""), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", ""), "no webhook receiver")
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	require.ErrorContains(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "", "DELIVERED", ""), "by a marker")
+
+	delivery := func(id, body string) webhookDelivery {
+		return webhookDelivery{Headers: map[string][]string{"X-Api-Portal-Delivery-Id": {id}}, Body: json.RawMessage(body)}
+	}
+	received = []webhookDelivery{delivery("del-other", `{"data":{"handle":"app-of-another"}}`), delivery("del-mine", `{"data":{"handle":"app-1"}}`)}
+	site.consumer.deliveries = map[string][]any{"sub-1": {
+		map[string]any{"deliveryId": "del-other", "eventType": "application.created", "status": "DELIVERED"},
+		map[string]any{"deliveryId": "del-mine", "eventType": "application.created", "status": "PENDING"},
+		map[string]any{"deliveryId": "del-mine", "eventType": "application.created", "status": "DELIVERED", "lastHttpStatus": 200},
+	}}
+	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-1", "DELIVERED", "200"))
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
+
+	site.consumer.deliveries = map[string][]any{"sub-1": {
+		map[string]any{"deliveryId": "del-other", "eventType": "application.created", "status": "DELIVERED"},
+	}}
+	require.NoError(t, steps.awaitPortalDelivery(ctx, "sub-1", "application.created", "app-of-another", "DELIVERED", ""),
+		"the other scenario's own marker finds its delivery")
+}
+
+func TestNoPortalDeliveryIsWatchedForItsWholeWindow(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	site.consumer.deliveries = map[string][]any{"sub-1": {map[string]any{"deliveryId": "d-1", "eventType": "apikey.generated"}}}
+	require.NoError(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.*", 1), "a delivery of another family is no failure")
+
+	// A misrouted delivery recorded after the watch starts still fails it.
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		site.mu.Lock()
+		site.consumer.deliveries["sub-1"] = append(site.consumer.deliveries["sub-1"],
+			map[string]any{"deliveryId": "d-2", "eventType": "application.created"})
+		site.mu.Unlock()
+	}()
+	require.ErrorContains(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.*", 2), `"application.created" delivery (d-2)`)
+	require.ErrorContains(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.created", 1), "did not ask for")
+	require.NoError(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.updated", 1), "an exact type matches only itself")
+	require.ErrorContains(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.*", 0), "at least a second")
+}
+
+func TestHasDeliveryNeedsTheDeliveryTheEventAndTheStatus(t *testing.T) {
+	answer := func(status int, body string) *httpx.Response {
+		return &httpx.Response{StatusCode: status, Body: []byte(body)}
+	}
+	mine := map[string]bool{"del-1": true, "del-2": true}
+	list := `{"list":[{"deliveryId":"del-1","eventType":"application.created","status":"PENDING"},{"deliveryId":"del-2","eventType":"apikey.generated","status":"DELIVERED"},{"deliveryId":"del-9","eventType":"application.created","status":"DELIVERED"}]}`
+	require.False(t, hasDelivery(answer(200, list), mine, "application.created", "DELIVERED", ""), "pending is not delivered, and another scenario's delivery does not count")
+	require.False(t, hasDelivery(answer(200, list), mine, "application.deleted", "DELIVERED", ""), "another event")
+	require.True(t, hasDelivery(answer(200, list), mine, "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(200, list), nil, "apikey.generated", "DELIVERED", ""), "no delivery of the scenario's received yet")
+	require.False(t, hasDelivery(answer(200, `{"list":[]}`), mine, "apikey.generated", "DELIVERED", ""))
+	require.False(t, hasDelivery(answer(404, list), mine, "apikey.generated", "DELIVERED", ""), "an error answer lists nothing")
+	require.False(t, hasDelivery(answer(200, `not json`), mine, "apikey.generated", "DELIVERED", ""))
+	failed := `{"list":[{"deliveryId":"del-1","eventType":"application.created","status":"FAILED","lastHttpStatus":500}]}`
+	require.True(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", "500"))
+	require.True(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", ""), "no status asked for")
+	require.False(t, hasDelivery(answer(200, failed), mine, "application.created", "FAILED", "502"), "another status")
+}
+
+func TestWebhookSecretHashIsTheLabelledSHA3OfTheSecret(t *testing.T) {
+	sum := sha3.Sum256([]byte("api-portal-webhook-secret-hash-v1:s3cret"))
+	require.Equal(t, hex.EncodeToString(sum[:]), webhookSecretHash("s3cret"))
+	require.NotEqual(t, webhookSecretHash("s3cret"), webhookSecretHash("other"))
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	require.NoError(t, tcontext.Set(ctx, "secret", "s3cret"))
+	require.NoError(t, steps.storeWebhookSecretHash(ctx, "${CTX:secret}", "expectedHash"))
+	require.Equal(t, webhookSecretHash("s3cret"), optionalValue(ctx, "expectedHash"))
+	require.ErrorContains(t, steps.storeWebhookSecretHash(ctx, "", "k"), "from a secret")
+}
+
+// sealWebhookField seals a value the way the API Portal does, for the tests to open.
+func sealWebhookField(t *testing.T, secret, plain string, iv []byte) map[string]any {
+	t.Helper()
+	key, err := hkdf.Key(sha3.New256, []byte(secret), nil, webhookFieldKeyInfo, 32)
+	require.NoError(t, err)
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	gcm, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+	sealed := gcm.Seal(nil, iv, []byte(plain), nil)
+	cut := len(sealed) - gcm.Overhead()
+	return map[string]any{
+		"iv":         base64.StdEncoding.EncodeToString(iv),
+		"ciphertext": base64.StdEncoding.EncodeToString(sealed[:cut]),
+		"tag":        base64.StdEncoding.EncodeToString(sealed[cut:]),
+	}
+}
+
+func TestEncryptedWebhookFieldOpensOnlyWithItsSecret(t *testing.T) {
+	iv := []byte("twelve-bytes")
+	sealed := sealWebhookField(t, "s3cret", "the-key", iv)
+	plain, err := openWebhookField("s3cret", sealed)
+	require.NoError(t, err)
+	require.Equal(t, "the-key", plain)
+	_, err = openWebhookField("other", sealed)
+	require.ErrorContains(t, err, "does not open")
+	for _, part := range []string{"iv", "tag", "ciphertext"} {
+		broken := maps.Clone(sealed)
+		delete(broken, part)
+		_, err = openWebhookField("s3cret", broken)
+		require.ErrorContains(t, err, "has no "+part)
+	}
+	short := maps.Clone(sealed)
+	short["iv"] = base64.StdEncoding.EncodeToString([]byte("short"))
+	_, err = openWebhookField("s3cret", short)
+	require.ErrorContains(t, err, "wrong length")
+
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	body, err := json.Marshal(map[string]any{"encrypted_fields": []string{"key"}, "data": map[string]any{"key": sealed}})
+	require.NoError(t, err)
+	publishedResponse(t, steps, ctx, http.StatusOK, string(body))
+	require.NoError(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "the-key", "s3cret"))
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "another-key", "s3cret"), "does not open to the expected value")
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.token", "the-key", "s3cret"), `has no "data.token"`)
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "encrypted_fields", "the-key", "s3cret"), "not an encrypted envelope")
+	require.ErrorContains(t, steps.assertWebhookFieldDecrypts(ctx, "data.key", "the-key", ""), "with a secret")
+}
+
+func envelopeDelivery(eventType, eventID, deliveryID string) webhookDelivery {
+	body := fmt.Sprintf(`{"event_id":%q,"event_type":%q,"occurred_at":"2026-12-01T10:00:00Z","org":{"ref_id":"org-1"},"encrypted_fields":[],"data":{"handle":"app-1"}}`,
+		eventID, eventType)
+	return webhookDelivery{Headers: map[string][]string{
+		"Content-Type":             {"application/json"},
+		"X-Api-Portal-Event":       {eventType},
+		"X-Api-Portal-Event-Id":    {eventID},
+		"X-Api-Portal-Delivery-Id": {deliveryID},
+	}, Body: json.RawMessage(body)}
+}
+
+func TestWebhookEnvelopesNeedTheirEventInHeadersAndBody(t *testing.T) {
+	good := []webhookDelivery{envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d2")}
+	require.NoError(t, checkWebhookEnvelopes(good))
+	broken := func(change func(*webhookDelivery)) []webhookDelivery {
+		d := envelopeDelivery("application.created", "e1", "d1")
+		d.Headers = maps.Clone(d.Headers)
+		change(&d)
+		return []webhookDelivery{d}
+	}
+	cases := map[string]func(*webhookDelivery){
+		"Content-Type":             func(d *webhookDelivery) { d.Headers["Content-Type"] = []string{"text/plain"} },
+		"X-Api-Portal-Event is":    func(d *webhookDelivery) { d.Headers["X-Api-Portal-Event"] = []string{"application.updated"} },
+		"X-Api-Portal-Event-Id is": func(d *webhookDelivery) { d.Headers["X-Api-Portal-Event-Id"] = []string{"e9"} },
+		"Delivery-Id is missing":   func(d *webhookDelivery) { delete(d.Headers, "X-Api-Portal-Delivery-Id") },
+		"not RFC 3339": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), "2026-12-01T10:00:00Z", "yesterday", 1))
+		},
+		"org.ref_id is missing": func(d *webhookDelivery) { d.Body = []byte(strings.Replace(string(d.Body), `"org-1"`, `""`, 1)) },
+		"encrypted_fields is not": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), `"encrypted_fields":[]`, `"encrypted_fields":null`, 1))
+		},
+		"data is not an object": func(d *webhookDelivery) {
+			d.Body = []byte(strings.Replace(string(d.Body), `{"handle":"app-1"}`, `[]`, 1))
+		},
+		"no event_id":           func(d *webhookDelivery) { d.Body = []byte(strings.Replace(string(d.Body), `"e1"`, `""`, 1)) },
+		"not an event envelope": func(d *webhookDelivery) { d.Body = []byte(`[]`) },
+	}
+	for want, change := range cases {
+		require.ErrorContains(t, checkWebhookEnvelopes(broken(change)), want)
+	}
+	repeated := []webhookDelivery{envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d1")}
+	require.ErrorContains(t, checkWebhookEnvelopes(repeated), "repeats another delivery's")
+	typed := func(eventTypes ...string) []webhookDelivery {
+		var out []webhookDelivery
+		for _, eventType := range eventTypes {
+			out = append(out, webhookDelivery{Body: json.RawMessage(`{"event_type":"` + eventType + `"}`)})
+		}
+		return out
+	}
+	require.NoError(t, checkWebhookEventTypes(typed("b.deleted", "b.created", "b.updated"), []string{"b.created", " b.updated", "b.deleted "}))
+	require.ErrorContains(t, checkWebhookEventTypes(typed("b.created", "b.created", "b.deleted"), []string{"b.created", "b.updated", "b.deleted"}),
+		"want [b.created b.deleted b.updated]")
+}
+
+func TestWebhookEnvelopeStepCountsTheScenariosDeliveriesOfAMarker(t *testing.T) {
+	var deliveries []webhookDelivery
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Empty(t, r.URL.Query().Get("eventType"), "every event type is read")
+		writeJSON(w, http.StatusOK, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.client = httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+
+	other := envelopeDelivery("application.created", "e0", "d0")
+	other.Body = json.RawMessage(strings.Replace(string(other.Body), "app-1", "app-of-another", 1))
+	deliveries = []webhookDelivery{other, envelopeDelivery("application.created", "e1", "d1"), envelopeDelivery("application.deleted", "e2", "d2")}
+	require.NoError(t, steps.assertWebhookEnvelopes(ctx, "app-1", 2, ""))
+	require.ErrorContains(t, steps.assertWebhookEnvelopes(ctx, "app-1", 1, ""), "2 deliveries contain")
+	require.ErrorContains(t, steps.assertWebhookEnvelopes(ctx, "app-1", 0, ""), "positive count")
+}
+
+func TestPortalEventStatusWaitsAndAnEventListsItsDeliveries(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	webhookPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { webhookPollInterval = 2 * time.Second })
+	require.ErrorContains(t, steps.awaitPortalEventStatus(ctx, "ev-1", "FAILED"), "has not signed in")
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	site.consumer.events = map[string]map[string]any{
+		"ev-1": {"eventType": "application.created", "status": "ALL_DELIVERED", "deliveries": []any{
+			map[string]any{"targetUrl": "https://mock/p/webhook", "status": "DELIVERED"},
+		}},
+		"ev-2": {"eventType": "application.created", "status": "FAILED"},
+	}
+	require.NoError(t, steps.awaitPortalEventStatus(ctx, "ev-1", "ALL_DELIVERED"))
+	require.NoError(t, steps.assertResponseReports(ctx, valuesTable(t, []string{"eventType", "application.created"})), "the event is published")
+	require.NoError(t, steps.assertEventDelivery(ctx, "https://mock/p/webhook", "DELIVERED"))
+	require.ErrorContains(t, steps.assertEventDelivery(ctx, "https://mock/p/webhook", "FAILED"), "no delivery to")
+	require.ErrorContains(t, steps.assertEventDelivery(ctx, "https://mock/other/webhook", "DELIVERED"), "no delivery to")
+
+	reads := site.consumer.eventReads["ev-2"]
+	require.ErrorContains(t, steps.awaitPortalEventStatus(ctx, "ev-2", "ALL_DELIVERED"), "settled on FAILED")
+	require.Equal(t, reads+1, site.consumer.eventReads["ev-2"], "a settled event is not asked again")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused wait leaves no answer published")
+}
+
+func TestOAuth2MockGivesTheScenarioAPartitionOfItsOwn(t *testing.T) {
+	t.Setenv(oauth2MockEnv, "https://mock.example.test/oauth2/")
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	require.NoError(t, steps.useOAuth2Mock(ctx))
+	partition := optionalValue(ctx, keyOAuth2Partition)
+	require.True(t, strings.HasPrefix(partition, "syn-oauth"), partition)
+	require.Equal(t, "https://mock.example.test/oauth2/"+partition, optionalValue(ctx, keyOAuth2MockURL))
+	t.Setenv(oauth2MockEnv, "http://mock.example.test/oauth2")
+	require.ErrorContains(t, steps.useOAuth2Mock(ctx), "must be an https URL")
+}
+
+func TestImportConsumerOAuth2KeysRegistersTheKeysAndKeepsTheirID(t *testing.T) {
+	_, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, steps.importConsumerOAuth2Keys(ctx, "test-client", "thunder", "switchKeyId"))
+	id := optionalValue(ctx, "switchKeyId")
+	require.NotEmpty(t, id)
+	require.Contains(t, pendingOf(registry, kindConsumerOAuth2Key), id)
+	require.Len(t, pendingOf(registry, kindConsumerOAuth2KeysNamed), 1, "the client is registered by name before the create")
+	require.Error(t, steps.importConsumerOAuth2Keys(ctx, "test-client", "unknown-km", "other"), "a refused import fails the step")
+	require.ErrorContains(t, steps.importConsumerOAuth2Keys(ctx, "", "thunder", "other"), "for a client from a key manager")
+}
+
+func TestKeyMappingIsRegisteredUnderItsApplication(t *testing.T) {
+	steps, ctx, _, registry := cloudSteps(t, nil)
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "map-1"), keyConsumerApplicationID)
+	require.NoError(t, tcontext.Set(ctx, keyConsumerApplicationID, "app-1"))
+	require.NoError(t, steps.registerConsumerKeyMapping(ctx, "map-1"))
+	require.Equal(t, []string{"app-1/map-1"}, pendingOf(registry, kindConsumerKeyMapping))
+	require.ErrorContains(t, steps.registerConsumerKeyMapping(ctx, "a/b"), "named by its id")
+	path, err := keyMappingPath("app-1/map 1")
+	require.NoError(t, err)
+	require.Equal(t, "/applications/app-1/oauth-keys/map%201", path)
+	_, err = keyMappingPath("app-1")
+	require.ErrorContains(t, err, "names no application and mapping")
+}
+
+func TestListItemStepsFindTheItemByAField(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"km-1","type":"provision","n":3,"tags":["x"],"version":"1.0"},{"id":"km-2"}]}`)
+	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-1"))
+	require.NoError(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-3"))
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should", "id", "km-3"), "holds no item")
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-1"), "holds an item")
+	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "provision"}, []string{"n", "3"})))
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"type", "import"})), "type is provision, want import")
+	require.NoError(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"tags", `["x"]`}, []string{"version", "1.0"})),
+		"an array cell is compared as JSON, as the response table does, and a text field by its text")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-1", valuesTable(t, []string{"tags", `["y"]`})), "tags is [x]")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-2", valuesTable(t, []string{"type", "provision"})), "type is <nil>")
+	require.ErrorContains(t, steps.assertListItemReports(ctx, "list", "id", "km-9", valuesTable(t, []string{"type", "provision"})), "holds no item")
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "items", "should", "id", "km-1"), `has no list "items"`)
+	publishedResponse(t, steps, ctx, http.StatusOK, `not json`)
+	require.ErrorContains(t, steps.assertListHoldsItem(ctx, "list", "should not", "id", "km-1"), "not JSON")
+}
+
+func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1}`)
+	uuid := "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+	require.NoError(t, steps.assertFieldMatches(ctx, "id", uuid))
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "has no text n")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text missing")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
+}
+
+func TestUpstreamURLOverrideKeepsTheUpstreamsOtherSettings(t *testing.T) {
+	_, ctx, _, _ := cloudSteps(t, nil)
+	definition := map[string]any{"upstream": map[string]any{
+		"main":    map[string]any{"url": "https://old.example.test", "auth": map[string]any{"type": "api-key", "header": "X-Key"}},
+		"sandbox": map[string]any{"url": "https://sandbox.example.test"},
+	}}
+	require.NoError(t, applyAPIOverrides(ctx, definition, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{
+		"main":    map[string]any{"url": "https://new.example.test", "auth": map[string]any{"type": "api-key", "header": "X-Key"}},
+		"sandbox": map[string]any{"url": "https://sandbox.example.test"},
+	}, definition["upstream"])
+
+	created := map[string]any{"upstream": map[string]any{"main": map[string]string{"url": "https://backend.example.test"}}}
+	require.NoError(t, applyAPIOverrides(ctx, created, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{"main": map[string]any{"url": "https://new.example.test"}}, created["upstream"])
+
+	bare := map[string]any{}
+	require.NoError(t, applyAPIOverrides(ctx, bare, map[string]string{"upstreamUrl": "https://new.example.test"}))
+	require.Equal(t, map[string]any{"main": map[string]any{"url": "https://new.example.test"}}, bare["upstream"])
+}
+
+func TestNamedPortalResourcesAreRegisteredByCollectionAndName(t *testing.T) {
+	steps, ctx, local, registry := cloudSteps(t, nil)
+	local.Set("name", "syn-handle-1")
+	require.NoError(t, steps.registerNamedPortalResources(ctx, "/webhook-subscribers/", "${CTX:name}"))
+	require.Equal(t, []string{"/webhook-subscribers?syn-handle-1"}, pendingOf(registry, kindPortalAdminNamed))
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/", "x"), "a collection such as /views")
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/a/b", "x"), "a collection such as /views")
+	require.ErrorContains(t, steps.registerNamedPortalResources(ctx, "/views", " "), "a display name")
+}
+
+func TestContentZipBuildsEachVariantInOneWrapperFolder(t *testing.T) {
+	names := func(variant string) []string {
+		archive, err := contentZip(variant)
+		require.NoError(t, err, variant)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, variant)
+		out := []string{}
+		for _, file := range reader.File {
+			out = append(out, file.Name)
+		}
+		return out
+	}
+	require.Equal(t, []string{"bundle/web/api-content.hbs", "bundle/web/api-icon.png"}, names("default"))
+	require.Equal(t, []string{"bundle/web/api-content.hbs", "bundle/web/api-icon.png", "bundle/docs/HowTo/setup.md", "bundle/docs/overview.md"}, names("with-docs"))
+	require.Equal(t, []string{"bundle/readme.txt"}, names("no-content-dirs"))
+	require.Equal(t, []string{"bundle/web/api-icon.png", "bundle/docs/HowTo/extra.md"}, names("replace-and-add"))
+	require.Contains(t, names("skips"), "bundle/web/run.sh")
+	require.Len(t, names("alternate"), 2)
+	for variant, size := range map[string]int{"near-limit": uploadNearLimitBytes, "oversized": uploadOversizedBytes} {
+		archive, err := contentZip(variant)
+		require.NoError(t, err, variant)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, variant)
+		require.Equal(t, "bundle/web/large.png", reader.File[2].Name, variant)
+		require.Equal(t, uint64(size), reader.File[2].UncompressedSize64, variant)
+		require.Equal(t, zip.Store, reader.File[2].Method, "stored, so the upload is as large as the file")
+	}
+	require.Greater(t, uploadOversizedBytes, 10<<20)
+	require.Less(t, uploadNearLimitBytes, 10<<20)
+	_, err := contentZip("no-such-variant")
+	require.ErrorContains(t, err, "unknown API content variant")
+}
+
+func TestBodyComparisonStepsCompareExactBytes(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	icon, err := hex.DecodeString(contentIconPNG)
+	require.NoError(t, err)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: icon}))
+	require.NoError(t, steps.assertBodyHex(ctx, contentIconPNG))
+	require.ErrorContains(t, steps.assertBodyHex(ctx, contentAlternateIconPNG), "differ")
+	require.NoError(t, steps.storeResponseBody(ctx, "originalImage"))
+	require.NoError(t, steps.assertBodyStored(ctx, "originalImage"))
+	alternate, err := hex.DecodeString(contentAlternateIconPNG)
+	require.NoError(t, err)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Body: alternate}))
+	require.ErrorContains(t, steps.assertBodyStored(ctx, "originalImage"), "differ")
+	require.ErrorContains(t, steps.assertBodyStored(ctx, "missing"), "missing")
+}
+
+func TestArchiveEntryIsFoundAtItsPathBelowTheWrapper(t *testing.T) {
+	files := map[string][]byte{"view-1/layout/main.hbs": nil, "view-1/images/logo.png": nil, "top.txt": nil}
+	require.NoError(t, checkArchiveEntry(files, true, "layout/main.hbs"))
+	require.NoError(t, checkArchiveEntry(files, true, "top.txt"))
+	require.NoError(t, checkArchiveEntry(files, false, "images/brand-mark.png"))
+	require.NoError(t, checkArchiveEntry(files, false, "main.hbs"), "a path names the folders below the wrapper")
+	require.ErrorContains(t, checkArchiveEntry(files, false, "layout/main.hbs"), "want \"layout/main.hbs\" held false")
+	require.ErrorContains(t, checkArchiveEntry(files, true, "styles/main.css"), "held true")
+}
+
+func TestImageFixturesAreValidAndDistinct(t *testing.T) {
+	decoded := map[string][]byte{}
+	for name, fixture := range map[string]string{"icon": contentIconPNG, "alternate": contentAlternateIconPNG, "theme": themeImagePNG} {
+		image, err := hex.DecodeString(fixture)
+		require.NoError(t, err, name)
+		_, err = png.Decode(bytes.NewReader(image))
+		require.NoError(t, err, name)
+		decoded[name] = image
+	}
+	require.NotEqual(t, decoded["icon"], decoded["alternate"], "a replaced icon can be told apart")
+	icon, err := hex.DecodeString(themeIconICO)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0, 0, 1, 0, 1, 0}, icon[:6], "an icon directory with one image")
+	size, offset := binary.LittleEndian.Uint32(icon[14:18]), binary.LittleEndian.Uint32(icon[18:22])
+	require.Equal(t, len(icon), int(offset+size), "the directory names exactly the image that follows it")
+	_, err = png.Decode(bytes.NewReader(icon[offset:]))
+	require.NoError(t, err)
+}
+
+func TestExportedThemeMustHoldEveryUploadedFileBelowItsWrapper(t *testing.T) {
+	uploaded, err := themeZip("default")
+	require.NoError(t, err)
+	exported := func(files map[string]string) []byte {
+		var out bytes.Buffer
+		archive := zip.NewWriter(&out)
+		for name, content := range files {
+			file, err := archive.Create(name)
+			require.NoError(t, err)
+			_, err = file.Write([]byte(content))
+			require.NoError(t, err)
+		}
+		require.NoError(t, archive.Close())
+		return out.Bytes()
+	}
+	image, err := hex.DecodeString(themeImagePNG)
+	require.NoError(t, err)
+	good := exported(map[string]string{"view-1/styles/main.css": themeCSS, "view-1/images/brand-mark.png": string(image), "extra.txt": "x"})
+	require.NoError(t, checkExportedTheme(good, uploaded))
+	require.NoError(t, checkExportedTheme(exported(map[string]string{"styles/main.css": themeCSS, "images/brand-mark.png": string(image)}), uploaded),
+		"a theme at the export's root is the same theme")
+	require.ErrorContains(t, checkExportedTheme(exported(map[string]string{"view/extra/styles/main.css": themeCSS, "view/extra/images/brand-mark.png": string(image)}), uploaded),
+		"has no file", "a theme two directories down is not where the view reads it")
+	require.ErrorContains(t, checkExportedTheme(exported(map[string]string{"styles/main.css": themeCSS}), uploaded), "has no file")
+	require.ErrorContains(t, checkExportedTheme(exported(map[string]string{"styles/main.css": "body{}", "images/brand-mark.png": string(image)}), uploaded), "differs")
+	require.ErrorContains(t, checkExportedTheme([]byte("not a zip"), uploaded), "not a usable archive")
+	slip, err := themeZip("zip-slip")
+	require.NoError(t, err)
+	_, err = readThemeArchive(slip)
+	require.ErrorContains(t, err, "outside the archive root")
+	var twice bytes.Buffer
+	archive := zip.NewWriter(&twice)
+	for _, content := range []string{"body{}", themeCSS} {
+		file, err := archive.Create("view-1/styles/main.css")
+		require.NoError(t, err)
+		_, err = file.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, archive.Close())
+	require.ErrorContains(t, checkExportedTheme(twice.Bytes(), uploaded), "twice", "a later copy cannot hide an earlier one")
+	var large bytes.Buffer
+	archive = zip.NewWriter(&large)
+	for i := range maxThemeArchiveBytes/maxThemeEntryBytes + 1 {
+		file, err := archive.Create(fmt.Sprintf("images/%d.png", i))
+		require.NoError(t, err)
+		_, err = file.Write(make([]byte, maxThemeEntryBytes))
+		require.NoError(t, err)
+	}
+	require.NoError(t, archive.Close())
+	_, err = readThemeArchive(large.Bytes())
+	require.ErrorContains(t, err, "in all", "each entry is within its limit, but not all of them together")
+	for _, variant := range []string{"favicon", "new", "old", "unsupported", "scripts-only", "with-script", "script-in-template"} {
+		_, err := themeZip(variant)
+		require.NoError(t, err, variant)
+	}
+	oversized, err := themeZip("oversized")
+	require.NoError(t, err)
+	require.Greater(t, len(oversized), themeOversizedBytes, "the oversized theme is past the limit on the wire")
+	_, err = themeZip("no-such-variant")
+	require.ErrorContains(t, err, "unknown theme variant")
+}
+
 func TestServiceAccountWhoseAnswerNamesNoIdIsFoundByItsName(t *testing.T) {
 	steps, ctx, registry, platform := serviceAccountSteps(t)
 	platform.createBody, platform.listSuffix = `{"clientSecret":"apsa_leak"}`, "-x7k2"
@@ -11761,6 +12877,98 @@ func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
 	require.Equal(t, 3800*time.Millisecond, ceiling)
 }
 
+func TestPortalAdministratorCreatesAPortalAPIRegisteredBeforeTheCall(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+	// What is registered for cleanup as each create arrives: an API the portal commits is tracked
+	// even when its answer is lost.
+	var registeredAtCall [][]string
+	site.consumer.onPortalAPICreate = func() {
+		registeredAtCall = append(registeredAtCall, pendingOf(registry, kindPortalAdminResource))
+	}
+
+	// A definition past the limit is refused, and nothing stays registered.
+	require.NoError(t, steps.createPortalAPI(ctx, "${CTX:apiId}", "rest oversized", "", portalAPIPublicEndpoint))
+	require.Equal(t, http.StatusRequestEntityTooLarge, publishedStatusOf(t, ctx), "the refusal is published for the scenario to assert")
+	require.Empty(t, pendingOf(registry, kindPortalAdminResource))
+	require.Equal(t, []int{uploadOversizedBytes}, site.consumer.definitionSizes, "the definition is exactly the fixture's size")
+
+	// One just under it is created with the scenario's id, endpoints and sandbox, and registered.
+	require.NoError(t, steps.createPortalAPI(ctx, "${CTX:apiId}", "rest near-limit", "http://169.254.169.254/latest", portalAPIPublicEndpoint))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
+	require.Equal(t, [][]string{{"/apis/syn-handle-1"}, {"/apis/syn-handle-1"}}, registeredAtCall[:2],
+		"each create is registered before the portal sees it")
+	require.Equal(t, uploadNearLimitBytes, site.consumer.definitionSizes[1])
+	created := site.consumer.portalAPIs["syn-handle-1"]
+	require.Equal(t, "REST", created["type"])
+	require.Equal(t, map[string]any{"productionURL": portalAPIPublicEndpoint, "sandboxURL": "http://169.254.169.254/latest"}, created["endPoints"])
+
+	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest", "", portalAPIPublicEndpoint))
+	require.Equal(t, portalAPISandboxDefault, site.consumer.portalAPIs["syn-handle-2"]["endPoints"].(map[string]any)["sandboxURL"])
+	require.ErrorContains(t, steps.createPortalAPI(ctx, "a/b", "rest", "", portalAPIPublicEndpoint), "without a slash")
+	require.ErrorContains(t, steps.createPortalAPI(ctx, "x", "graphql", "", portalAPIPublicEndpoint), "unknown portal API definition")
+
+	t.Setenv(backendEnv, "https://testbench.example.com/backend/")
+	require.NoError(t, steps.createPortalAPIOnTestbench(ctx, "syn-handle-3", "rest", "http://127.0.0.1:9243/x"))
+	require.Equal(t, map[string]any{"productionURL": "https://testbench.example.com/backend", "sandboxURL": "http://127.0.0.1:9243/x"},
+		site.consumer.portalAPIs["syn-handle-3"]["endPoints"])
+	require.Equal(t, "https://testbench.example.com/backend", optionalValue(ctx, keyPortalAPIProductionURL))
+}
+
+func TestConsumerRequestsAPortalPageWithAHeader(t *testing.T) {
+	var seen http.Header
+	var path string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen, path = r.Header.Clone(), r.URL.Path
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid_request"})
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	portal, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	browser, err := newPortalBrowser(steps.client, portal)
+	require.NoError(t, err)
+	browser.jar.SetCookies(portal, []*http.Cookie{{Name: "session", Value: "consumer"}})
+	local.Set(keyPortalBrowser, browser)
+
+	target := "/api-portal/acme/views/default/api/a/tryout-proxy/http://169.254.169.254/latest/meta-data/"
+	require.NoError(t, steps.consumerRequestsFromPortalWithHeader(ctx, target, "Sec-Fetch-Site", "same-origin"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusUnprocessableEntity), "the answer is published")
+	require.Equal(t, "same-origin", seen.Get("Sec-Fetch-Site"))
+	require.Equal(t, target, path, "the target URL in the path reaches the portal unchanged")
+	require.Equal(t, "session=consumer", seen.Get("Cookie"), "the consumer's session goes with it")
+	require.NoError(t, steps.consumerRequestsFromPortal(ctx, target))
+	require.Empty(t, seen.Get("Sec-Fetch-Site"), "without the header step, none is sent")
+	require.ErrorContains(t, steps.consumerRequestsFromPortalWithHeader(ctx, "/x", " ", "v"), "needs a name")
+}
+
+func TestPaddedDefinitionsStraddleTheUploadLimit(t *testing.T) {
+	near, _, _, err := portalDefinition("rest near-limit")
+	require.NoError(t, err)
+	over, name, contentType, err := portalDefinition("rest oversized")
+	require.NoError(t, err)
+	require.Len(t, near, uploadNearLimitBytes)
+	require.Len(t, over, uploadOversizedBytes)
+	require.Equal(t, "definition.json", name)
+	require.Equal(t, "application/json", contentType)
+	require.True(t, json.Valid(over), "a padded definition is still a JSON document")
+	archive, err := themeZip("near-limit")
+	require.NoError(t, err)
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	require.NoError(t, err)
+	require.Equal(t, uint64(uploadNearLimitBytes), reader.File[2].UncompressedSize64)
+}
+
 func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {
 	steps, ctx, registry, platform := serviceAccountSteps(t)
 	platform.createBody, platform.listSuffix, platform.failSecondPage = `{}`, "-x7k2", true
@@ -11811,4 +13019,111 @@ func TestStepListingsAreSentThroughTheFunnel(t *testing.T) {
 	published, err := httpx.Published(ctx)
 	require.NoError(t, err, "the funnel published the page")
 	require.Equal(t, http.StatusOK, published.StatusCode)
+}
+
+func TestDoThroughEdgeLimitWaitsOutOnlyTheEdgesOwnRateLimit(t *testing.T) {
+	wait, first := edgeLimitWait, edgeLimitFirstPause
+	t.Cleanup(func() { edgeLimitWait, edgeLimitFirstPause = wait, first })
+	edgeLimitWait, edgeLimitFirstPause = time.Second, time.Millisecond
+	answers := func(responses ...*httpx.Response) (func() (*httpx.Response, error), *int) {
+		calls := 0
+		return func() (*httpx.Response, error) {
+			resp := responses[calls]
+			calls++
+			return resp, nil
+		}, &calls
+	}
+	edge := &httpx.Response{StatusCode: http.StatusTooManyRequests, Body: []byte("local_rate_limited"), Headers: http.Header{}}
+	ok := &httpx.Response{StatusCode: http.StatusOK, Headers: http.Header{}}
+
+	do, calls := answers(edge, edge, ok)
+	resp, err := doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the edge's refusals are waited out")
+	require.Equal(t, 3, *calls)
+
+	application := &httpx.Response{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"code":"rate_limited"}`), Headers: http.Header{}}
+	do, calls = answers(application, ok)
+	resp, err = doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "an application's own 429 is its caller's to judge")
+	require.Equal(t, 1, *calls)
+
+	edgeLimitWait = 0
+	do, calls = answers(edge, ok)
+	resp, err = doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the wait is bounded")
+	require.Equal(t, 1, *calls)
+}
+
+// newTagOf builds an element of a godog tag list without naming the messages type.
+func newTagOf[T any](_ []*T) *T { return new(T) }
+
+func TestMarkFreshSignInReadsTheScenarioTag(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	scenario := &godog.Scenario{}
+	require.NoError(t, markFreshSignIn(ctx, scenario))
+	require.Empty(t, optionalValue(ctx, keyFreshSignIn))
+	tag := newTagOf(scenario.Tags)
+	tag.Name = freshSignInTag
+	scenario.Tags = append(scenario.Tags, tag)
+	require.NoError(t, markFreshSignIn(ctx, scenario))
+	require.Equal(t, "true", optionalValue(ctx, keyFreshSignIn))
+}
+
+func TestPortalSessionsAreReusedOnlyWhileThePortalTakesThem(t *testing.T) {
+	signedIn := true
+	var probes []string
+	portal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes = append(probes, r.URL.Path)
+		if !signedIn {
+			if strings.Contains(r.URL.Path, "/views/") {
+				http.Redirect(w, r, "/signin", http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"list": []any{}})
+	}))
+	defer portal.Close()
+	base, err := url.Parse(portal.URL)
+	require.NoError(t, err)
+	client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	browser, err := newPortalBrowser(client, base)
+	require.NoError(t, err)
+	browser.org, browser.view = "acme", "default"
+	steps := &Steps{client: client}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+
+	reused, err := steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a runner with no session signs in")
+	require.Nil(t, reusableAdminSession(ctx))
+
+	require.NoError(t, keepRunnerSession(ctx, keyRunnerConsumerSession, browser))
+	require.NoError(t, keepRunnerSession(ctx, keyRunnerAdminSession, browser))
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.True(t, reused, "a session the portal takes is reused")
+	got, err := scenarioBrowser(ctx)
+	require.NoError(t, err)
+	require.Same(t, browser, got)
+	require.Same(t, browser, reusableAdminSession(ctx))
+
+	signedIn = false
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a session the portal no longer takes is signed in again")
+	require.Nil(t, reusableAdminSession(ctx))
+
+	signedIn, probes = true, nil
+	local, _ := tcontext.LocalOf(ctx)
+	local.Set(keyFreshSignIn, "true")
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a scenario that tests its sign-in signs in afresh")
+	require.Nil(t, reusableAdminSession(ctx))
+	require.Empty(t, probes, "and the portal is not even asked")
 }
