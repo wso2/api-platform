@@ -29,6 +29,9 @@ blocks:
         tags: "~@known-issue"
         features:
           - features/apip_deploy.feature
+          - features/apip_gateway_runtime.feature
+          - features/apip_routes.feature
+          - features/apip_policies.feature
       - name: apip-gateway
         features:
           - features/apip_gateway.feature
@@ -37,12 +40,14 @@ blocks:
         features:
           - features/apip_gateway_config.feature
       - name: apip-self-hosted-gateway
+        tags: "~@known-issue"
         features:
           - features/apip_self_hosted_gateway.feature
       - name: apip-promotion
         features:
           - features/apip_promotion.feature
       - name: apip-secrets
+        tags: "~@known-issue"
         features:
           - features/apip_secrets.feature
       - name: apip-portal

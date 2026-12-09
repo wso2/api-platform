@@ -192,7 +192,8 @@ scenarios:
     title: "Simultaneous writes to a gateway's configuration are not silently overwritten."
     priority: P1
     cloud:
-      status: automated
+      status: known-issue
+      issue: "OpenChoreo: a write to the gateway's binding that conflicts with a simultaneous one is answered with 500 instead of 409, so the conflict reaches the client as a server error rather than a conflict. Skipped until OpenChoreo returns 409. No tracker link yet."
       refs:
         - feature: suites/cloud/features/apip_gateway_config.feature
           scenario: "Simultaneous writes to a gateway's configuration are not silently overwritten"
