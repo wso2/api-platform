@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -573,8 +575,9 @@ const gatewayNameReleaseTimeout = 5 * time.Minute
 var gatewayNameReleaseInterval = 30 * time.Second
 
 // requestManagedGatewayOnceItsNameIsFree requests the gateway until the platform registers it
-// under the id its name gives it. A try answered with a suffixed id found the name still held, so
-// that gateway is deleted at once and the request is made again.
+// under the id its name gives it. While the deleted gateway is still being removed the platform
+// refuses the name with 409, so the request is made again. A try answered with a suffixed id also
+// found the name still held, so that gateway is deleted at once and the request is made again.
 func (s *Steps) requestManagedGatewayOnceItsNameIsFree(ctx context.Context, table *godog.Table) error {
 	values, err := tableValues(table)
 	if err != nil {
@@ -588,6 +591,9 @@ func (s *Steps) requestManagedGatewayOnceItsNameIsFreeWith(ctx context.Context, 
 		func(ctx context.Context) (string, error) {
 			if err := s.requestManagedGatewayWith(ctx, values); err != nil {
 				return "", err
+			}
+			if resp, err := httpx.Published(ctx); err == nil && resp.StatusCode == http.StatusConflict {
+				return "the name is still held: the request was answered 409", nil
 			}
 			if err := s.assertGatewayRequestAccepted(ctx); err != nil {
 				return "", err

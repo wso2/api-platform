@@ -41,6 +41,53 @@ spec:
             Enforcement is the same shape as policy_engine.env_access: a deployment
             that breaks it is refused with UPSTREAM_URL_NOT_ALLOWED, and a stored
             artifact that breaks it after a config change is undeployed on restart.
+        - keys:
+            - key: controller.models.endpoint.provision
+              type: boolean
+              default: true
+            - key: controller.models.endpoint.context
+              type: string
+              default: '"/openai/v1"'
+          action: |
+            set - provision = false keeps the previous behaviour. Left on, the gateway
+            serves the model endpoint "openai" at /openai/v1, and does not start while
+            an API, LLM provider or LLM proxy serves that context on the same vhost.
+            Move that artifact, set another context, or turn provisioning off:
+
+              [controller.models.endpoint]
+              provision = false
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            New in this release and on by default. The endpoint "openai" is the
+            OpenAI-format API for Models and authenticates with API keys issued on it,
+            so a gateway with nothing at /openai/v1 only gains a route there. A
+            gateway with an artifact at that context refuses to start until the clash
+            is resolved. While provisioning is on, "openai" cannot be created or
+            deleted through the management API, and its context always comes from
+            controller.models.endpoint.context.
+
+        - keys:
+            - key: policy_engine.llm_errors.enable_openai_format
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour. Left on, an error the gateway
+            produces on an LlmProvider or LlmProxy route is returned in the OpenAI error
+            envelope instead of the body the policy or router wrote.
+
+              [policy_engine.llm_errors]
+              enable_openai_format = false
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            New in this release and on by default. A client that parses a guardrail's
+            or another policy's own error body on an LLM route, or Envoy's plain-text
+            reply when the upstream is unreachable, receives
+            {"error":{"message","type","param","code"}} with the same status instead.
+            The provider's own error responses, successful responses and other API
+            kinds are unchanged, and so is a model endpoint that names its own
+            error_format.
 
       # A gateway that does nothing behaves exactly as before.
       compatible:
@@ -102,6 +149,13 @@ spec:
           action: |
             none - both false, as before: upstream certificates are verified. Turning
             either on disables that for every outbound call the policy engine makes.
+        - keys:
+            - key: controller.models.endpoint.max_request_body_bytes
+              type: int
+              default: 0
+          action: >
+            none - it limits model endpoints only, which are new; 0 takes
+            router.http_listener.per_connection_buffer_limit_bytes.
 
     # Keys that moved to a new name.
     renamed:

@@ -43,7 +43,7 @@ const STUBBED = {
 for (const [p, exports] of Object.entries(STUBBED)) {
     require.cache[p] = { id: p, filename: p, loaded: true, exports };
 }
-const { selectAllowedTarget, relayableResponseHeaders } = require('./tryoutProxyService');
+const { selectAllowedTarget, resolveAllowedEndpoints, proxyTryout, relayableResponseHeaders } = require('./tryoutProxyService');
 
 function setup(t, tryout, accessControl) {
     portalConfig.tryout = tryout;
@@ -118,4 +118,56 @@ test('upstream responses do not replace the portal\'s own response headers', () 
         'X-Request-Id': 'abc',
     });
     assert.deepEqual(relayed, { 'Content-Type': 'application/json', 'X-Request-Id': 'abc' });
+});
+
+/*
+ * The allowlist is resolved within the view named by the URL, like the spec page: an
+ * API the view does not include (or that is not published) has no endpoints, so the
+ * proxy refuses it on the existing 422 path before any outbound call.
+ */
+function catalogue(t) {
+    const orgDao = STUBBED[r('../dao/organizationDao.js')];
+    const apiDao = STUBBED[r('../dao/apiDao.js')];
+    const apiMetadataService = STUBBED[r('./apiMetadataService.js')];
+    const metadataLookups = [];
+    orgDao.getId = async () => 'org-1';
+    // The org-wide lookup ignores the view; only the view-aware one may be used.
+    apiDao.getId = async (_orgId, handle) => (handle === 'pizza' ? 'uuid-pizza' : undefined);
+    apiDao.getIdInView = async (_orgId, handle, viewName) =>
+        (handle === 'pizza' && viewName === 'default' ? 'uuid-pizza' : undefined);
+    apiMetadataService.getMetadataFromDB = async (_orgId, apiId) => {
+        metadataLookups.push(apiId);
+        return { endPoints: { productionURL: 'https://gw.example.com/pizza', sandboxURL: '' } };
+    };
+    t.after(() => {
+        for (const stubbed of [orgDao, apiDao, apiMetadataService]) {
+            for (const key of Object.keys(stubbed)) delete stubbed[key];
+        }
+    });
+    return metadataLookups;
+}
+
+test('the endpoints of an API in the view are allowed', async (t) => {
+    const metadataLookups = catalogue(t);
+    assert.deepEqual(await resolveAllowedEndpoints('acme', 'pizza', 'default'), ['https://gw.example.com/pizza']);
+    assert.deepEqual(metadataLookups, ['uuid-pizza']);
+});
+
+test('an API the view does not include has no allowed endpoints', async (t) => {
+    const metadataLookups = catalogue(t);
+    assert.deepEqual(await resolveAllowedEndpoints('acme', 'pizza', 'partner'), []);
+    assert.deepEqual(metadataLookups, []);
+});
+
+test('a try-it call through a view that does not include the API is refused with 422', async (t) => {
+    const metadataLookups = catalogue(t);
+    setup(t, {}, { enabled: false });
+    await assert.rejects(
+        proxyTryout({
+            orgName: 'acme', viewName: 'partner', apiHandle: 'pizza',
+            rawTarget: 'https://gw.example.com/pizza/menu', method: 'GET', headers: {},
+        }),
+        (err) => err.statusCode === 422,
+    );
+    assert.deepEqual(metadataLookups, []);
 });
