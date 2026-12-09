@@ -13020,3 +13020,39 @@ func TestStepListingsAreSentThroughTheFunnel(t *testing.T) {
 	require.NoError(t, err, "the funnel published the page")
 	require.Equal(t, http.StatusOK, published.StatusCode)
 }
+
+func TestDoThroughEdgeLimitWaitsOutOnlyTheEdgesOwnRateLimit(t *testing.T) {
+	wait, first := edgeLimitWait, edgeLimitFirstPause
+	t.Cleanup(func() { edgeLimitWait, edgeLimitFirstPause = wait, first })
+	edgeLimitWait, edgeLimitFirstPause = time.Second, time.Millisecond
+	answers := func(responses ...*httpx.Response) (func() (*httpx.Response, error), *int) {
+		calls := 0
+		return func() (*httpx.Response, error) {
+			resp := responses[calls]
+			calls++
+			return resp, nil
+		}, &calls
+	}
+	edge := &httpx.Response{StatusCode: http.StatusTooManyRequests, Body: []byte("local_rate_limited"), Headers: http.Header{}}
+	ok := &httpx.Response{StatusCode: http.StatusOK, Headers: http.Header{}}
+
+	do, calls := answers(edge, edge, ok)
+	resp, err := doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the edge's refusals are waited out")
+	require.Equal(t, 3, *calls)
+
+	application := &httpx.Response{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"code":"rate_limited"}`), Headers: http.Header{}}
+	do, calls = answers(application, ok)
+	resp, err = doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "an application's own 429 is its caller's to judge")
+	require.Equal(t, 1, *calls)
+
+	edgeLimitWait = 0
+	do, calls = answers(edge, ok)
+	resp, err = doThroughEdgeLimit(context.Background(), do)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the wait is bounded")
+	require.Equal(t, 1, *calls)
+}
