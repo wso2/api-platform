@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -77,6 +78,11 @@ const (
 	// gatewayApplyInProgress is the Identity Platform's answer to a deploy while another one runs.
 	gatewayApplyInProgress = "GTW-1018"
 )
+
+// suiteSubscriberID matches the whole id the suite generates for a scenario's webhook subscriber:
+// the prefix, a runner suffix and the runner's counter (unique.Unique). Only such an id is proof
+// that the suite created the subscriber; a lookalike that merely starts with the prefix is not.
+var suiteSubscriberID = regexp.MustCompile("^" + regexp.QuoteMeta(syntheticSubscriberPrefix) + `[a-z2-7]{8}-[0-9]+$`)
 
 var (
 	// errDeployInProgress marks a deploy refused because another deploy to the gateway runs.
@@ -580,14 +586,14 @@ func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scop
 	}
 	// A subscriber a scenario left behind still receives the portal's events, and one that fails
 	// them would mark another run's events as failed. A scenario's subscriber is known by the id the
-	// suite generates and sends, which the portal keeps; a display name proves nothing, since
-	// anyone can choose one.
+	// suite generates and sends, which the portal keeps, in its whole generated shape; a display
+	// name or an id that only starts like one proves nothing, since anyone can choose them.
 	subscribers, err := browser.listItems(ctx, "/webhook-subscribers")
 	if err != nil {
 		return sweep, err
 	}
 	for _, subscriber := range subscribers {
-		if !strings.HasPrefix(subscriber.ID, syntheticSubscriberPrefix) {
+		if !suiteSubscriberID.MatchString(subscriber.ID) {
 			continue
 		}
 		if !scope.removable(subscriber) {
