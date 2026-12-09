@@ -4105,6 +4105,65 @@ func TestStaleSuiteGatewayIsOnlyAnOldGatewayAScenarioRequested(t *testing.T) {
 	}
 }
 
+func TestStaleSuiteAPIIsOnlyAnOldAPIAScenarioCreated(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	api := func(extra map[string]any) map[string]any {
+		item := map[string]any{"id": "syn-api-abcde234-4", "createdAt": old}
+		for key, value := range extra {
+			item[key] = value
+		}
+		return item
+	}
+	require.True(t, staleSuiteAPI(api(nil), now))
+	require.True(t, staleSuiteAPI(api(map[string]any{"id": "syn-graphql-abcde234-102"}), now))
+	for name, extra := range map[string]map[string]any{
+		"an API the organisation owns": {"id": "ops-api"},
+		"a name with no counter":       {"id": "syn-api-abcde234"},
+		"a suffix of another shape":    {"id": "syn-api-abcde-4"},
+		"another resource's base":      {"id": "syn-portal-abcde234-4"},
+		"younger than the limit":       {"createdAt": now.Add(-30 * time.Minute).Format(time.RFC3339Nano)},
+		"no creation time":             {"createdAt": nil},
+		"an unreadable creation time":  {"createdAt": "yesterday"},
+	} {
+		require.False(t, staleSuiteAPI(api(extra), now), name)
+	}
+}
+
+func TestSweepStaleAPIsRemovesWhatEarlierRunsLeftInTheSuiteProjects(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	now := time.Now()
+	old, recent := now.Add(-3*time.Hour).Format(time.RFC3339Nano), now.Add(-10*time.Minute).Format(time.RFC3339Nano)
+	stub := newLeftoverStub()
+	stub.lists["/projects"] = []map[string]any{{"id": projectOne}, {"id": "syn-project-zzzzz222-2"}, {"id": projectTwo}}
+	stub.lists["/rest-apis?projectId="+projectOne] = []map[string]any{
+		{"id": "syn-api-zzzzz222-1", "createdAt": old},
+		{"id": "syn-api-yyyyy333-4", "createdAt": recent},
+		{"id": "ops-api", "createdAt": old},
+	}
+	stub.lists["/rest-apis?projectId=syn-project-zzzzz222-2"] = []map[string]any{{"id": "syn-api-zzzzz222-7", "createdAt": old}}
+	stub.lists["/rest-apis?projectId="+projectTwo] = []map[string]any{{"id": "syn-api-xxxxx444-9", "createdAt": old}}
+	stub.lists["/graphql-apis?projectId="+projectOne] = []map[string]any{{"id": "syn-graphql-zzzzz222-3", "createdAt": old}}
+	stub.lists["/graphql-apis?projectId="+projectTwo] = nil
+	topo := cloudAPIStub(t, stub.handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	finalizer := NewFinalizer()
+	removed, err := finalizer.SweepStaleAPIs(context.Background(), now)
+	require.NoError(t, err)
+	require.Empty(t, removed, "a finalizer that saw no runner talks to no platform")
+
+	finalizer.Watch(base, "abcde234")
+	removed, err = finalizer.SweepStaleAPIs(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/rest-apis/syn-api-zzzzz222-1",
+		"/rest-apis/syn-api-xxxxx444-9",
+		"/graphql-apis/syn-graphql-zzzzz222-3",
+	}, removed, "only old APIs a scenario created in the suite's projects go; a running run's, the organisation's and those in a run's own project stay")
+}
+
 func TestSweepStaleGatewaysRemovesWhatEarlierRunsLeft(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	now := time.Now()

@@ -185,6 +185,18 @@ with a suffix of **this run**:
 
 Whatever the finalizer removes is a leak the per-scenario cleanup missed and is logged as one.
 
+A run that is killed never reaches its finalizer, and no later run carries its suffix. So after
+the finalizer, each run also removes what **earlier** runs left, once it is older than 2 hours and
+so no running run's:
+
+| Collection | What the stale sweep removes |
+|---|---|
+| managed gateways | a gateway a scenario requested (`sg-`, with the suite's description), never an environment's default |
+| REST APIs and GraphQL APIs | an API a scenario created (`syn-api-`, `syn-graphql-`), in `apip-test-project-1` and `apip-test-project-2` |
+
+Each sweep has a budget of its own. What it cannot remove is reported and does not fail the run; a
+later run tries again.
+
 The finalizer **never** deletes:
 
 - anything the organisation already had, or another run created, including environments,

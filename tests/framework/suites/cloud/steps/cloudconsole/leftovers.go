@@ -180,12 +180,7 @@ var suiteGatewayName = regexp.MustCompile(`(^|[-_])sg[-_][a-z2-7]{8}[-_][0-9]+$`
 // is older than staleGatewayAge, it is not being deleted already and it is not an environment's
 // default. It returns the gateways removed and an error for those it could not remove.
 func (f *Finalizer) SweepStaleGateways(ctx context.Context, now time.Time) ([]string, error) {
-	f.mu.Lock()
-	bases := make([]string, 0, len(f.bases))
-	for base := range f.bases {
-		bases = append(bases, base)
-	}
-	f.mu.Unlock()
+	bases := f.watchedBases()
 	if len(bases) == 0 {
 		return nil, nil
 	}
@@ -238,6 +233,77 @@ func staleSuiteGateway(item map[string]any, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// watchedBases returns the platforms the run talked to.
+func (f *Finalizer) watchedBases() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	bases := make([]string, 0, len(f.bases))
+	for base := range f.bases {
+		bases = append(bases, base)
+	}
+	return bases
+}
+
+// staleAPIAge is how old an API a scenario created must be before any later run removes it. A run
+// takes well under an hour, so an API this old is no running run's.
+const staleAPIAge = 2 * time.Hour
+
+// suiteAPIName matches the id of a REST or GraphQL API a scenario created: the "syn-api" or
+// "syn-graphql" base, a runner suffix and a counter, as the unique generator shapes it.
+var suiteAPIName = regexp.MustCompile(`^syn-(api|graphql)-[a-z2-7]{8}-[0-9]+$`)
+
+// SweepStaleAPIs removes the REST and GraphQL APIs earlier runs of the suite created in the suite's
+// projects and never removed: a run that was interrupted never reaches its finalizer, and the
+// finalizer of a later run removes only what carries its own runners' suffixes. An API is removed
+// only when its id is one a scenario generates and it is older than staleAPIAge. It returns the APIs
+// removed and an error for those it could not list or remove.
+func (f *Finalizer) SweepStaleAPIs(ctx context.Context, now time.Time) ([]string, error) {
+	bases := f.watchedBases()
+	if len(bases) == 0 {
+		return nil, nil
+	}
+	token, err := consoleToken()
+	if err != nil {
+		return nil, fmt.Errorf("cloud run API sweep: %w", err)
+	}
+	// Only the suite's own projects are read: a project a run created is removed with its APIs by
+	// that run's finalizer, or by the platform when the project goes.
+	ownsNone := func([]string) bool { return false }
+	var removed []string
+	var errs []error
+	for _, base := range bases {
+		for _, collection := range projectScopedCollections {
+			items, err := projectScopedItems(ctx, f.client, base, token, ownsNone, collection)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			for _, item := range items {
+				id := firstString(item, []string{"id"})
+				if !staleSuiteAPI(item, now) {
+					continue
+				}
+				f.log.Warn("removing an API an earlier run left behind", "collection", collection, "id", id)
+				if err := deleteLeftover(ctx, f.client, base, token, collection, id); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				removed = append(removed, collection+"/"+id)
+			}
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+// staleSuiteAPI reports whether a listed API is one a scenario of an earlier run created and left
+// behind. An API with no creation time the suite can read is kept.
+func staleSuiteAPI(item map[string]any, now time.Time) bool {
+	if !suiteAPIName.MatchString(firstString(item, []string{"id"})) {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, firstString(item, []string{"createdAt"}))
+	return err == nil && now.Sub(created) >= staleAPIAge
 }
 
 // cloudSweeps describes the organisation's collections to the framework's finalizer. owns reports
