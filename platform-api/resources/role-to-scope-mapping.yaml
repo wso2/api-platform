@@ -120,6 +120,7 @@ roles:
       - dp:view:manage
       - dp:label:manage
       - dp:webhook_subscriber:manage
+      - dp:control_plane_key:manage
       - dp:event:read
 
   # Platform operator / CI-CD service account — runs gateways, deployments,

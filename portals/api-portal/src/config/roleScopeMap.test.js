@@ -205,6 +205,8 @@ test('the shipped platform-api-system role grants exactly the seven publish + se
     // avoids introducing a second service credential. dp:meter:manage is here because, when it
     // publishes an API, the Platform API creates here the meters its plans' prices use (made in
     // the Management Portal), and removes them again if the publish fails.
+    // dp:control_plane:read lets it check its connection (GET /control-plane/connection), which
+    // reads nothing.
     const map = roleScopeMap.loadRoleScopeMap(SHIPPED_MAPPING_PATH, SPEC_PATH);
     assert.deepEqual(map.get('platform-api-system'), [
         'dp:api:manage',
@@ -214,6 +216,7 @@ test('the shipped platform-api-system role grants exactly the seven publish + se
         'dp:subscription_plan:manage',
         'dp:webhook_subscriber:manage',
         'dp:meter:manage',
+        'dp:control_plane:read',
     ]);
 });
 
@@ -418,5 +421,7 @@ test('the shipped platform-api-system role reaches exactly the pinned publish-op
         'getMeter',
         'listMeters',
         'updateMeter',
+        // Checking its connection (dp:control_plane:read).
+        'checkControlPlaneConnection',
     ].sort());
 });

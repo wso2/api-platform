@@ -1402,6 +1402,141 @@ Minimal developer-facing key manager view.
 |enabled|boolean|false|none|none|
 |timeoutMs|integer|false|none|none|
 
+## ControlPlaneKeyGroupRequest
+
+<a id="schemacontrolplanekeygrouprequest"></a>
+<a id="schema_ControlPlaneKeyGroupRequest"></a>
+<a id="tocScontrolplanekeygrouprequest"></a>
+<a id="tocscontrolplanekeygrouprequest"></a>
+
+```json
+{
+  "displayName": "AI Control Plane (production)"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|true|none|A name that says which control plane uses the key.|
+
+## ControlPlaneKeyResponse
+
+<a id="schemacontrolplanekeyresponse"></a>
+<a id="schema_ControlPlaneKeyResponse"></a>
+<a id="tocScontrolplanekeyresponse"></a>
+<a id="tocscontrolplanekeyresponse"></a>
+
+```json
+{
+  "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+  "keyHint": "9f3a",
+  "lastUsedAt": "2019-08-24T14:15:22Z",
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+One key of a Portal Access Key. The raw key is never included.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|keyHint|string|false|none|The key's last four characters, to tell keys apart.|
+|lastUsedAt|string(date-time)¦null|false|none|When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.|
+|createdBy|string|false|none|Display name of the user who created this key (with the Portal Access Key, or in a rotation).|
+|createdAt|string(date-time)|false|none|none|
+
+## ControlPlaneKeyGroupResponse
+
+<a id="schemacontrolplanekeygroupresponse"></a>
+<a id="schema_ControlPlaneKeyGroupResponse"></a>
+<a id="tocScontrolplanekeygroupresponse"></a>
+<a id="tocscontrolplanekeygroupresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+A Portal Access Key (a key group): the named credential given to one control plane, with its keys (one, or two during a rotation, newest first).
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|orgId|string|false|none|none|
+|displayName|string|false|none|none|
+|keys|[[ControlPlaneKeyResponse](#schemacontrolplanekeyresponse)]|false|none|[One key of a Portal Access Key. The raw key is never included.]|
+|createdBy|string|false|none|Who created the Portal Access Key, or `deleted_user` if that user no longer exists.|
+|createdAt|string(date-time)|false|none|none|
+
+## ControlPlaneKeyCreatedResponse
+
+<a id="schemacontrolplanekeycreatedresponse"></a>
+<a id="schema_ControlPlaneKeyCreatedResponse"></a>
+<a id="tocScontrolplanekeycreatedresponse"></a>
+<a id="tocscontrolplanekeycreatedresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z",
+  "key": "ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a",
+  "keyId": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33"
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[ControlPlaneKeyGroupResponse](#schemacontrolplanekeygroupresponse)|false|none|A Portal Access Key (a key group): the named credential given to one control plane, with its keys (one, or two during a rotation, newest first).|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» key|string|true|none|The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.|
+|» keyId|string|true|none|The `id` of the new key in `keys`.|
+
 ## WebhookSubscriberResponseSchema
 
 <a id="schemawebhooksubscriberresponseschema"></a>

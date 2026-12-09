@@ -22,6 +22,9 @@ const util = require('../utils/util');
 const constants = require('../utils/constants');
 const { SENSITIVE_FIELDS, redactObject, redactQuery, redactUrl, sessionRef } = require('../utils/logRedaction');
 
+// performed_by / userId of an audit entry made with a portal access key: this prefix + its key group's id.
+const CONTROL_PLANE_KEY_ACTOR_PREFIX = 'control-plane-key:';
+
 /**
  * Middleware for audit logging user interactions
  * @param {Object} options - Configuration options for audit logging
@@ -56,7 +59,8 @@ function auditMiddleware(options = {}) {
 
             // Create and log audit log entry
             const auditEntry = {
-                userId: req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous',
+                userId: auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous'),
+                ...controlPlaneKeyFields(req),
                 sessionId: sessionRef(req.sessionID),
                 ip: getClientIP(req),
                 requestBody: Object.keys(sanitizedBody).length > 0 ? sanitizedBody : "",
@@ -85,6 +89,23 @@ function getClientIP(req) {
 }
 
 /**
+ * Who a request acts as, for the audit trail. A call made with a portal access key
+ * (a control plane key) is named after its key group, so changes made by different
+ * control planes can be told apart; the row's created_by stays the system actor.
+ */
+function auditActor(req, fallback) {
+    const groupId = req?.auth?.controlPlaneKeyGroupId;
+    return groupId ? `${CONTROL_PLANE_KEY_ACTOR_PREFIX}${groupId}` : fallback;
+}
+
+/** The key's ids, added to audit entries of calls made with a portal access key. */
+function controlPlaneKeyFields(req) {
+    const auth = req?.auth;
+    if (!auth?.controlPlaneKeyGroupId) return {};
+    return { controlPlaneKeyGroupId: auth.controlPlaneKeyGroupId, controlPlaneKeyId: auth.controlPlaneKeyId };
+}
+
+/**
  * Enhanced audit logging for specific actions
  * @param {string} action - Action being performed
  * @param {Object} req - Express request object
@@ -96,10 +117,11 @@ function getClientIP(req) {
  *   resource-scoped mutations.
  */
 function logUserAction(action, req, additionalData = {}) {
-    const userId = req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous';
+    const userId = auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous');
     const auditEntry = {
         action: action,
         userId: userId,
+        ...controlPlaneKeyFields(req),
         sessionId: sessionRef(req.sessionID),
         timestamp: new Date().toISOString(),
         ...additionalData
@@ -111,12 +133,14 @@ function logUserAction(action, req, additionalData = {}) {
     const { resourceUuid, resourceType, orgUuid } = additionalData;
     const auditOrgUuid = orgUuid || req.orgId;
     if (resourceUuid && auditOrgUuid) {
-        auditDao.record(action, resourceUuid, resourceType, auditOrgUuid, util.resolveActor(req))
+        auditDao.record(action, resourceUuid, resourceType, auditOrgUuid, auditActor(req, util.resolveActor(req)))
             .catch((err) => logger.warn('Failed to persist audit record', { error: err.message, action }));
     }
 }
 
 module.exports = {
     auditMiddleware,
-    logUserAction
+    logUserAction,
+    auditActor,
+    CONTROL_PLANE_KEY_ACTOR_PREFIX,
 };
