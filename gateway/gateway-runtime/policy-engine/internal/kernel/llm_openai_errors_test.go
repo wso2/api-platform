@@ -1305,18 +1305,83 @@ func TestLLMOpenAIErrors_SuccessStatusFollowsTheFaultEntries(t *testing.T) {
 		assert.Equal(t, sse, execResult.Results[0].Action.(policy.DownstreamResponseModifications).Body)
 	})
 
-	t.Run("an entry that sets an error status gets an envelope", func(t *testing.T) {
+	t.Run("an entry that sets an error status gets an envelope for that status", func(t *testing.T) {
 		var order []string
-		ec := llmCtx(t, []policy.Policy{&faultStatusSettingPolicy{name: "to-502", order: &order, status: 502}}, specs(1))
+		ec := llmCtx(t, []policy.Policy{&faultStatusSettingPolicy{name: "to-429", order: &order, status: 429}}, specs(1))
 		withRejectedBody(ec, 200)
 		execResult := described()
 		require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
 
 		formatted := formattedResult(execResult)
-		require.NotNil(t, formatted, "a 502 must not carry the SSE stream")
-		assert.Equal(t, []string{"to-502"}, order)
-		assert.Equal(t, "server_error", openAIErrorOf(t, formatted)["type"])
+		require.NotNil(t, formatted, "a 429 must not carry the SSE stream")
+		assert.Equal(t, []string{"to-429"}, order)
+		assert.Equal(t, "rate_limit_error", openAIErrorOf(t, formatted)["type"],
+			"the type follows the status the client receives, not the 200 it replaced")
 	})
+
+	t.Run("a route format renders for the entry's status too", func(t *testing.T) {
+		var order []string
+		ec := llmCtx(t, []policy.Policy{&faultStatusSettingPolicy{name: "to-429", order: &order, status: 429}}, specs(1))
+		ec.errorFormat = "anthropic"
+		withRejectedBody(ec, 200)
+		execResult := described()
+		require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+
+		formatted := formattedResult(execResult)
+		require.NotNil(t, formatted)
+		assert.Contains(t, string(formatted), `"type":"rate_limit_error"`)
+	})
+}
+
+// A router failure that a fault entry answers with a success status has no body a policy wrote,
+// only the proxy's own text. That text must not reach the client: the envelope still replaces it.
+func TestLLMOpenAIErrors_RouterFailureTurnedSuccessIsStillRendered(t *testing.T) {
+	var order []string
+	ec := faultExecCtxWithOptions(t, []policy.Policy{&faultStatusSettingPolicy{name: "to-200", order: &order, status: 200}}, specs(1),
+		WithLLMOpenAIErrors(true), WithHandleUpstreamFaults(true))
+	ec.sharedCtx.APIKind = policy.APIKindLlmProxy
+	withRejectedBody(ec, 503)
+	ec.responseBodyCtx.ResponseBody = &policy.Body{
+		Content: []byte("upstream connect error or disconnect/reset before headers. reset reason: connection failure"),
+		Present: true, EndOfStream: true,
+	}
+	ec.responseCodeDetails = codeDetailsNoHealthyUpstream
+	execResult := &executor.ResponseExecutionResult{}
+	ec.runFaultPoliciesOnResponse(context.Background(), execResult, originUpstream)
+
+	formatted := formattedResult(execResult)
+	require.NotNil(t, formatted, "the proxy's text is replaced")
+	assert.NotContains(t, string(formatted), "upstream connect error")
+	assert.Equal(t, []string{"to-200"}, order)
+}
+
+// On the rejection path the decision also follows the status a fault entry leaves: a 200
+// rejection an entry turns into an error is rendered, and an error an entry turns into a 200
+// keeps the policy's body.
+func TestLLMOpenAIErrors_RejectionFollowsTheFaultEntryStatus(t *testing.T) {
+	body := []byte(`{"id":"cached","object":"chat.completion"}`)
+	reject := func(status, entryStatus int) policy.ImmediateResponse {
+		var order []string
+		ec := llmCtx(t, []policy.Policy{&faultStatusSettingPolicy{name: "entry", order: &order, status: entryStatus}}, specs(1))
+		out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+			StatusCode: status,
+			Headers:    map[string]string{contentTypeHeader: "application/json"},
+			Body:       body,
+			IsFault:    true,
+			Fault:      &policy.FaultDetails{Code: "900900", Type: policy.FaultTypeMediation, Message: "served from cache"},
+		})
+		require.Equal(t, []string{"entry"}, order)
+		return out
+	}
+
+	toError := reject(200, 429)
+	assert.Equal(t, 429, toError.StatusCode)
+	assert.NotEqual(t, body, toError.Body)
+	assert.Contains(t, string(toError.Body), `"type":"rate_limit_error"`)
+
+	toSuccess := reject(429, 200)
+	assert.Equal(t, 200, toSuccess.StatusCode)
+	assert.Equal(t, body, toSuccess.Body)
 }
 
 // A route with its own error format answers the same way: the fault the translator declares
