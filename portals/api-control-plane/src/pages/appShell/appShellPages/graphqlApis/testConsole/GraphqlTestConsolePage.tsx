@@ -22,11 +22,12 @@ import { createGraphiQLFetcher, createLocalStorage, type Fetcher } from '@graphi
 import { GraphiQL } from 'graphiql';
 import 'graphiql/setup-workers/vite';
 import 'graphiql/style.css';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { AppPage } from '@/components/AppPage';
+import { useAuth } from '@/contexts/auth/AuthProvider';
 import { useGraphQLApi, useGraphQLApiSdl } from '@/api/resources/graphqlApis';
 import { useGraphQLApiGateways } from '@/api/resources/graphqlApis/apiGateways';
 import { useInvokeApiOnGateway } from '@/api/resources/gatewayRelay';
@@ -56,6 +57,11 @@ import {
   testKeyRemainingMs,
 } from '../../test/utils/testApiKey';
 import { useGraphQLTestApiKey } from '../../test/utils/useTestApiKey';
+import {
+  clearLegacyGraphqlConsoleStorage,
+  createMemoryStorage,
+  graphqlConsoleNamespace,
+} from './consoleStorage';
 import { GraphiqlThemeStyles } from './GraphiqlThemeStyles';
 import { withValidOperationName } from './withValidOperationName';
 
@@ -248,21 +254,25 @@ function GraphqlTestConsolePageContent() {
     return 'schema' in parsed ? parsed.schema : undefined;
   }, [sdlQuery.data]);
 
-  const storage = useMemo(
-    // The version suffix isn't a real schema version — it's a cache-buster.
-    // GraphiQL restores a previously-persisted tab verbatim once one exists
-    // under a namespace (`getDefaultTabState` in `@graphiql/react`'s tabs.ts
-    // only ever falls back to `defaultQuery` when storage has nothing stored
-    // yet), so a browser that already opened this console under an older
-    // namespace would keep showing that stale tab forever regardless of what
-    // `defaultQuery` is set to now — this is why the suffix was bumped from
-    // v1 to v2 (to stop showing GraphiQL's own default "<untitled>" tab) and
-    // now to v3 (to pick up DEFAULT_QUERY's added welcome/example comment).
-    // Bump it again any time DEFAULT_QUERY's content changes, or affected
-    // browsers keep seeing whatever they had cached before this exact fix.
-    () => createLocalStorage({ namespace: `wso2-graphql-console:v3:${graphqlApiHandler}` }),
-    [graphqlApiHandler],
-  );
+  // Tabs are stored per account, organization, project and API, so nobody else
+  // signing in on this browser is shown them (see consoleStorage.ts). The
+  // namespace version also acts as a cache-buster: GraphiQL restores a stored
+  // tab verbatim and only falls back to `defaultQuery` when storage has
+  // nothing (`getDefaultTabState` in `@graphiql/react`'s tabs.ts), so it is
+  // bumped whenever DEFAULT_QUERY's content changes.
+  const { user } = useAuth();
+  const account = user ? user.id || user.email || user.name : undefined;
+  const storage = useMemo(() => {
+    const namespace = graphqlConsoleNamespace({
+      account,
+      orgHandle,
+      projectHandler,
+      apiHandler: graphqlApiHandler,
+    });
+    return namespace ? createLocalStorage({ namespace }) : createMemoryStorage();
+  }, [account, orgHandle, projectHandler, graphqlApiHandler]);
+  // Entries from the earlier layout were keyed on the API alone; drop them.
+  useEffect(() => clearLegacyGraphqlConsoleStorage(), []);
 
   const api = apiQuery.data;
   // The gateway's invoke URL — shown and copyable, and what GraphiQL calls.

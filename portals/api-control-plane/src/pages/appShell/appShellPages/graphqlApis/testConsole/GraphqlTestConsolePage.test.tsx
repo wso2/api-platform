@@ -68,7 +68,13 @@ const gateway = aGateway({
 // wiring correctly (fetcher target, parsed schema), the same way
 // `DefineApiPanel.test.tsx` stubs the wizard's own Monaco-backed editor.
 let lastGraphiQLProps:
-  | { defaultQuery?: string; fetcher?: unknown; schema?: unknown; shouldPersistHeaders?: boolean }
+  | {
+      defaultQuery?: string;
+      fetcher?: unknown;
+      schema?: unknown;
+      shouldPersistHeaders?: boolean;
+      storage?: Storage;
+    }
   | undefined;
 vi.mock('graphiql', () => ({
   GraphiQL: (props: {
@@ -76,6 +82,7 @@ vi.mock('graphiql', () => ({
     fetcher?: unknown;
     schema?: unknown;
     shouldPersistHeaders?: boolean;
+    storage?: Storage;
   }) => {
     lastGraphiQLProps = props;
     return <div>{props.schema ? 'GraphiQL ready with schema' : 'GraphiQL ready, no schema'}</div>;
@@ -99,7 +106,9 @@ vi.mock('@graphiql/toolkit', async () => {
   };
 });
 
-function renderPage(options: { scopes?: string[] } = {}) {
+function renderPage(
+  options: { scopes?: string[]; authState?: ReturnType<typeof makeAuthState> } = {},
+) {
   return renderWithProviders(
     <ApiScopeProvider orgId={ORG}>
       <Routes>
@@ -118,6 +127,7 @@ function renderPage(options: { scopes?: string[] } = {}) {
         }),
         permissionMode: 'enforce' as const,
       }),
+      ...(options.authState && { authState: options.authState }),
     },
   );
 }
@@ -242,6 +252,62 @@ describe('GraphqlTestConsolePage — once deployed', () => {
 
     await screen.findByText('GraphiQL ready with schema');
     expect(lastGraphiQLProps?.shouldPersistHeaders).toBeFalsy();
+  });
+
+  // Stored tabs are keyed on who is signed in, so they are never restored for
+  // another account, whether or not the earlier session signed out.
+  it('stores tabs under the signed-in account, organization, project and API', async () => {
+    serveApi([deployment]);
+
+    renderPage();
+
+    await screen.findByText('GraphiQL ready with schema');
+    lastGraphiQLProps?.storage?.setItem('tabState', '{"tabs":[]}');
+    expect(
+      window.localStorage.getItem(
+        `wso2-graphql-console:v4:test.user%40example.com:${ORG}:${PROJECT}:${API}:tabState`,
+      ),
+    ).toBe('{"tabs":[]}');
+  });
+
+  it('does not show one account the tabs another account stored', async () => {
+    serveApi([deployment]);
+    const alice = makeAuthState({
+      user: { id: 'sub-alice', name: 'Alice', email: 'alice@example.com' },
+    });
+    const bob = makeAuthState({ user: { id: 'sub-bob', name: 'Bob', email: 'bob@example.com' } });
+
+    const first = renderPage({ authState: alice });
+    await screen.findByText('GraphiQL ready with schema');
+    lastGraphiQLProps?.storage?.setItem('tabState', 'alice query');
+    first.unmount();
+
+    renderPage({ authState: bob });
+    await screen.findByText('GraphiQL ready with schema');
+    expect(lastGraphiQLProps?.storage?.getItem('tabState')).toBeNull();
+  });
+
+  it('keeps tabs in memory only when the account is not known', async () => {
+    serveApi([deployment]);
+
+    renderPage({ authState: makeAuthState({ user: { name: '', email: '' } }) });
+
+    await screen.findByText('GraphiQL ready with schema');
+    lastGraphiQLProps?.storage?.setItem('tabState', 'x');
+    expect(lastGraphiQLProps?.storage?.getItem('tabState')).toBe('x');
+    expect(
+      Object.keys(window.localStorage).filter((key) => key.startsWith('wso2-graphql-console:')),
+    ).toEqual([]);
+  });
+
+  it('removes tabs stored under the earlier, API-only key', async () => {
+    serveApi([deployment]);
+    window.localStorage.setItem(`wso2-graphql-console:v3:${API}:tabState`, '{"tabs":[]}');
+
+    renderPage();
+
+    await screen.findByText('GraphiQL ready with schema');
+    expect(window.localStorage.getItem(`wso2-graphql-console:v3:${API}:tabState`)).toBeNull();
   });
 
   // Regression test: a network-level fetch failure (a CORS rejection, an
