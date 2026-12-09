@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -28,6 +30,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -126,7 +129,7 @@ func (s *Steps) findActiveAPIPortal(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("decoding managed API Portals: %w", err)
 	}
-	id, err := activeAPIPortalID(items)
+	id, err := activeAPIPortalID(items, strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv)))
 	if err != nil {
 		return err
 	}
@@ -148,25 +151,68 @@ func (s *Steps) findActiveAPIPortal(ctx context.Context) error {
 // publication scenarios publish to.
 const syntheticPortalPrefix = "syn-portal-"
 
-// activeAPIPortalID returns the first active portal that no scenario created: the portal the
-// starter prepared or one the organisation already had.
-func activeAPIPortalID(items []map[string]any) (string, error) {
-	statuses := make([]string, 0, len(items))
+// suitePortal picks the managed API Portal the suite uses from the organisation's portals. With pin
+// (CLOUD_API_PORTAL_ID) it is that portal and no other. Without one it is the organisation's only
+// portal that no scenario created: with several, the suite cannot tell its own from another
+// team's, such as the synthetic monitors', so it refuses rather than guess. A portal that is not
+// active still counts, so a broken suite portal is never passed over for another one. found is
+// false when the organisation has no portal the suite could use.
+func suitePortal(items []map[string]any, pin string) (item map[string]any, found bool, err error) {
+	var candidates []map[string]any
 	for _, item := range items {
 		id, _ := item["id"].(string)
 		status, _ := item["status"].(string)
-		if strings.HasPrefix(id, syntheticPortalPrefix) {
+		if strings.TrimSpace(id) == "" || strings.HasPrefix(id, syntheticPortalPrefix) || status == portalStatusDeleting {
 			continue
 		}
-		if strings.TrimSpace(id) != "" && status == "active" {
-			return id, nil
-		}
-		statuses = append(statuses, fmt.Sprintf("%s: %s", id, status))
+		candidates = append(candidates, item)
 	}
-	if len(statuses) == 0 {
+	if pin != "" {
+		for _, item := range candidates {
+			if item["id"] == pin {
+				return item, true, nil
+			}
+		}
+		for _, item := range items {
+			if item["id"] != pin {
+				continue
+			}
+			if strings.HasPrefix(pin, syntheticPortalPrefix) {
+				return nil, false, fmt.Errorf("%s names managed API Portal %q, which a scenario created", cloudAPIPortalPinEnv, pin)
+			}
+			return nil, false, fmt.Errorf("%s names managed API Portal %q, which is being deleted", cloudAPIPortalPinEnv, pin)
+		}
+		return nil, false, fmt.Errorf("%s names managed API Portal %q, which the organisation does not have", cloudAPIPortalPinEnv, pin)
+	}
+	switch len(candidates) {
+	case 0:
+		return nil, false, nil
+	case 1:
+		return candidates[0], true, nil
+	}
+	described := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		described = append(described, fmt.Sprintf("%s (%s)", item["id"], item["status"]))
+	}
+	return nil, false, fmt.Errorf("the organisation has %d managed API Portals: %s; set %s to the one the tests may use",
+		len(candidates), strings.Join(described, ", "), cloudAPIPortalPinEnv)
+}
+
+// activeAPIPortalID returns the id of the suite's portal (see suitePortal) when it is active. Any
+// other state fails the step: the scenarios never fall back to another portal.
+func activeAPIPortalID(items []map[string]any, pin string) (string, error) {
+	item, found, err := suitePortal(items, pin)
+	if err != nil {
+		return "", err
+	}
+	if !found {
 		return "", fmt.Errorf("the organization has no managed API Portal that a scenario did not create")
 	}
-	return "", fmt.Errorf("no active managed API Portal among %d listed: %s", len(statuses), strings.Join(statuses, "; "))
+	id, _ := item["id"].(string)
+	if status, _ := item["status"].(string); status != portalStatusActive {
+		return "", fmt.Errorf("managed API Portal %q is %s, not active, and the suite uses no other portal", id, status)
+	}
+	return id, nil
 }
 
 func (s *Steps) createPlan(ctx context.Context) error {

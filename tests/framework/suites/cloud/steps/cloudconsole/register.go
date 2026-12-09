@@ -107,6 +107,10 @@ const (
 
 	cloudGatewayPinEnv = "CLOUD_GATEWAY_ID"
 
+	// cloudAPIPortalPinEnv names the managed API Portal the suite may use, for an organisation that
+	// has more than one, such as a portal kept for monitors beside the tests' own.
+	cloudAPIPortalPinEnv = "CLOUD_API_PORTAL_ID"
+
 	resourceActor = "apip-console"
 )
 
@@ -406,7 +410,40 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
 		return err
 	}
-	return reg.RegisterDeleter(cleanup.KindGateway, cloudDeleter(topo, client, managedGatewaysCollection))
+	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
+}
+
+// gatewayDeleteWait bounds how long a scenario's cleanup waits for the platform to accept a
+// managed gateway's delete, and gatewayDeleteInterval is how often it asks.
+var gatewayDeleteWait, gatewayDeleteInterval = 3 * time.Minute, 10 * time.Second
+
+// managedGatewayDeleter deletes a managed gateway, waiting while the platform refuses with 409: it
+// does so while the gateway is still being built, which a scenario's own gateway often is when the
+// scenario ends. Any other refusal fails at once.
+func managedGatewayDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return waitOutConflicts(cloudDeleter(topo, client, managedGatewaysCollection))
+}
+
+// waitOutConflicts repeats deleteOnce while it is refused with 409, within gatewayDeleteWait.
+func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		deadline := time.Now().Add(gatewayDeleteWait)
+		for {
+			err := deleteOnce(ctx, resource)
+			var refused *statusError
+			if !errors.As(err, &refused) || refused.status != http.StatusConflict {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+			case <-time.After(gatewayDeleteInterval):
+			}
+		}
+	}
 }
 
 // cloudRequestDeleter sends the request toRequest builds from a resource id, and accepts the

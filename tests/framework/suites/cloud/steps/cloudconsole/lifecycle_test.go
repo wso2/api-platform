@@ -4152,6 +4152,89 @@ func TestFinalizerRemovesTheStartersGatewayAfterTheRunnersGateways(t *testing.T)
 	}, gateways, "the starter's gateway goes last, and another run's default gateway stays")
 }
 
+func TestStaleSuiteGatewayIsOnlyAnOldGatewayAScenarioRequested(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	gateway := func(extra map[string]any) map[string]any {
+		item := map[string]any{"id": "development-sg-abcde234-2", "displayName": "sg-abcde234-2",
+			"description": scenarioGatewayDescription, "createdAt": old, "status": "ACTIVE"}
+		for key, value := range extra {
+			item[key] = value
+		}
+		return item
+	}
+	require.True(t, staleSuiteGateway(gateway(nil), now))
+	require.True(t, staleSuiteGateway(gateway(map[string]any{"id": "development-sg-abcde2", "displayName": "sg-abcde234-12"}), now),
+		"a handle cut to its limit is matched by the display name it was cut from")
+	for name, extra := range map[string]map[string]any{
+		"another description":      {"description": "Production edge gateway"},
+		"no description":           {"description": nil},
+		"younger than the limit":   {"createdAt": now.Add(-30 * time.Minute).Format(time.RFC3339Nano)},
+		"no creation time":         {"createdAt": nil},
+		"being deleted":            {"status": "DELETING"},
+		"an environment's default": {"isDefault": true},
+		"a monitor's gateway":      {"id": "development-syn-gw-ogq5fh", "displayName": "syn-gw-ogq5fh"},
+		"the starter's gateway":    {"id": "development-" + defaultGatewayDisplayName + "-abcde234", "displayName": defaultGatewayDisplayName + "-abcde234"},
+		"a name that only ends sg": {"id": "development-edge-sg", "displayName": "edge-sg"},
+	} {
+		require.False(t, staleSuiteGateway(gateway(extra), now), name)
+	}
+}
+
+func TestSweepStaleGatewaysRemovesWhatEarlierRunsLeft(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	now := time.Now()
+	old, recent := now.Add(-3*time.Hour).Format(time.RFC3339Nano), now.Add(-10*time.Minute).Format(time.RFC3339Nano)
+	stub := newLeftoverStub()
+	stub.lists["/managed-gateways"] = []map[string]any{
+		{"id": "development-sg-zzzzz222-1", "description": scenarioGatewayDescription, "createdAt": old, "status": "ACTIVE"},
+		{"id": "development-sg-yyyyy333-4", "description": scenarioGatewayDescription, "createdAt": recent, "status": "ACTIVE"},
+		{"id": "development-default", "description": "default", "createdAt": old, "isDefault": true},
+	}
+	topo := cloudAPIStub(t, stub.handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	finalizer := NewFinalizer()
+	removed, err := finalizer.SweepStaleGateways(context.Background(), now)
+	require.NoError(t, err)
+	require.Empty(t, removed, "a finalizer that saw no runner talks to no platform")
+
+	finalizer.Watch(base, "abcde234")
+	removed, err = finalizer.SweepStaleGateways(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/managed-gateways/development-sg-zzzzz222-1"}, removed,
+		"only the old gateway a scenario requested goes; a running run's and the default stay")
+}
+
+func TestManagedGatewayCleanupWaitsOutAConflict(t *testing.T) {
+	gatewayDeleteWait, gatewayDeleteInterval = 2*time.Second, time.Millisecond
+	t.Cleanup(func() { gatewayDeleteWait, gatewayDeleteInterval = 3*time.Minute, 10*time.Second })
+	answers := []error{&statusError{status: http.StatusConflict}, &statusError{status: http.StatusConflict}, nil}
+	calls := 0
+	deleter := waitOutConflicts(func(context.Context, cleanup.Resource) error {
+		err := answers[calls]
+		calls++
+		return err
+	})
+	require.NoError(t, deleter(context.Background(), cleanup.Resource{ID: "development-sg-abcde234-2"}))
+	require.Equal(t, 3, calls, "a gateway still being built is deleted once it can be")
+
+	calls = 0
+	answers = []error{&statusError{status: http.StatusForbidden, message: "refused"}}
+	require.ErrorContains(t, deleter(context.Background(), cleanup.Resource{ID: "x"}), "refused")
+	require.Equal(t, 1, calls, "any other refusal fails at once")
+
+	conflicts := 0
+	stuck := waitOutConflicts(func(context.Context, cleanup.Resource) error {
+		conflicts++
+		return &statusError{status: http.StatusConflict}
+	})
+	gatewayDeleteWait = 50 * time.Millisecond
+	require.ErrorContains(t, stuck(context.Background(), cleanup.Resource{ID: "stuck"}), "still refused its delete", "the wait is bounded")
+	require.Greater(t, conflicts, 1)
+}
+
 func TestStarterChecksNothingUntilAScenarioNeedsIt(t *testing.T) {
 	platform := &starterPlatform{paths: developmentPipeline(), gateways: activeGatewayList(), noPortals: true}
 	starter := starterAgainst(t, platform)
@@ -5796,20 +5879,42 @@ func TestDraftBody(t *testing.T) {
 
 func TestActiveAPIPortalID(t *testing.T) {
 	id, err := activeAPIPortalID([]map[string]any{
-		{"id": "pending-portal", "status": "pending"},
 		{"id": "", "status": "active"},
 		{"id": "syn-portal-abc-1", "status": "active"},
+		{"id": "going", "status": portalStatusDeleting},
 		{"id": "live-portal", "status": "active"},
-	})
+	}, "")
 	require.NoError(t, err)
-	require.Equal(t, "live-portal", id, "a portal a scenario created is never the one to publish to")
+	require.Equal(t, "live-portal", id, "a portal a scenario created, or one being deleted, is never the one to publish to")
 
-	_, err = activeAPIPortalID(nil)
+	_, err = activeAPIPortalID(nil, "")
 	require.ErrorContains(t, err, "no managed API Portal")
-	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}})
+	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}}, "")
 	require.ErrorContains(t, err, "no managed API Portal that a scenario did not create")
-	_, err = activeAPIPortalID([]map[string]any{{"id": "failed-portal", "status": "failed"}})
-	require.ErrorContains(t, err, "failed-portal: failed")
+	_, err = activeAPIPortalID([]map[string]any{{"id": "failed-portal", "status": "failed"}}, "")
+	require.ErrorContains(t, err, `"failed-portal" is failed`)
+
+	// The suite's portal failed while another team's stays active: no portal is used, with or
+	// without the pin, so a scenario can never reach the other team's portal.
+	twoPortals := []map[string]any{
+		{"id": "apip-test-portal", "status": "failed"},
+		{"id": "apip-monitors-portal", "status": "active"},
+	}
+	_, err = activeAPIPortalID(twoPortals, "")
+	require.ErrorContains(t, err, "has 2 managed API Portals")
+	require.ErrorContains(t, err, cloudAPIPortalPinEnv)
+	_, err = activeAPIPortalID(twoPortals, "apip-test-portal")
+	require.ErrorContains(t, err, `"apip-test-portal" is failed`)
+	_, err = activeAPIPortalID(twoPortals, "no-such-portal")
+	require.ErrorContains(t, err, `"no-such-portal", which the organisation does not have`)
+	_, err = activeAPIPortalID([]map[string]any{{"id": "apip-test-portal", "status": portalStatusDeleting}}, "apip-test-portal")
+	require.ErrorContains(t, err, `"apip-test-portal", which is being deleted`, "a pin on a deleting portal says why it is not used")
+	_, err = activeAPIPortalID([]map[string]any{{"id": "syn-portal-abc-1", "status": "active"}}, "syn-portal-abc-1")
+	require.ErrorContains(t, err, `"syn-portal-abc-1", which a scenario created`)
+	twoPortals[0]["status"] = "active"
+	id, err = activeAPIPortalID(twoPortals, "apip-test-portal")
+	require.NoError(t, err)
+	require.Equal(t, "apip-test-portal", id, "the pin picks the suite's portal among several")
 }
 
 func TestPublicationTargetPathAndID(t *testing.T) {
@@ -6017,18 +6122,36 @@ func TestStarterSkipsThePortalScenariosAndFailsTheRunInsteadOfCreatingAPortalWhi
 }
 
 func ensurePortalForTest(t *testing.T, platform *starterPlatform) (portalOutcome, error) {
-	return ensureDefaultPortal(context.Background(), platform.api(t), defaultPortalName+"-abcde234", slog.Default())
+	return ensurePinnedPortalForTest(t, platform, "")
+}
+
+func ensurePinnedPortalForTest(t *testing.T, platform *starterPlatform, pin string) (portalOutcome, error) {
+	return ensureDefaultPortal(context.Background(), platform.api(t), defaultPortalName+"-abcde234", pin, slog.Default())
 }
 
 func TestEnsureDefaultPortalLeavesAnActivePortalAlone(t *testing.T) {
-	platform := &starterPlatform{portals: []map[string]any{
-		{"id": "broken", "status": "failed"},
-		{"id": "acme-portal", "status": "active"},
-	}}
+	platform := &starterPlatform{portals: []map[string]any{{"id": "acme-portal", "status": "active"}}}
 	got, err := ensurePortalForTest(t, platform)
 	require.NoError(t, err)
 	require.Equal(t, portalOutcome{ID: "acme-portal"}, got)
 	require.Empty(t, platform.createdPortals, "an organisation with a portal gets no second one")
+}
+
+func TestEnsureDefaultPortalNeverPassesOverTheSuitesPortalForAnother(t *testing.T) {
+	portals := []map[string]any{
+		{"id": "broken", "status": "failed"},
+		{"id": "monitors-portal", "status": "active"},
+	}
+	_, err := ensurePortalForTest(t, &starterPlatform{portals: portals})
+	require.ErrorContains(t, err, "has 2 managed API Portals", "two portals and no pin: the suite cannot tell its own")
+	require.ErrorContains(t, err, cloudAPIPortalPinEnv)
+
+	_, err = ensurePinnedPortalForTest(t, &starterPlatform{portals: portals}, "broken")
+	require.ErrorContains(t, err, `"broken" is failed`, "the pinned portal is failed, and no other is used")
+
+	got, err := ensurePinnedPortalForTest(t, &starterPlatform{portals: portals}, "monitors-portal")
+	require.NoError(t, err)
+	require.Equal(t, portalOutcome{ID: "monitors-portal"}, got, "the pin is taken as named")
 }
 
 func TestEnsureDefaultPortalWaitsForAPortalThatIsBeingBuilt(t *testing.T) {
@@ -6054,16 +6177,14 @@ func TestEnsureDefaultPortalCreatesOneWhenTheOrganisationHasNone(t *testing.T) {
 	require.GreaterOrEqual(t, platform.portalPolls, 2, "the portal is waited for until it is active")
 }
 
-func TestEnsureDefaultPortalIgnoresPortalsThatCannotServe(t *testing.T) {
-	skipWhilePortalCreationIsOff(t)
+func TestEnsureDefaultPortalFailsOnABrokenPortalInsteadOfReplacingIt(t *testing.T) {
 	platform := &starterPlatform{noPortals: true, portalActiveAt: 1, portals: []map[string]any{
 		{"id": "broken", "status": "failed"},
 		{"id": "going", "status": "deleting"},
 	}}
-	got, err := ensurePortalForTest(t, platform)
-	require.NoError(t, err)
-	require.True(t, got.Created, "a failed or deleting portal is no portal to publish to")
-	require.Len(t, platform.createdPortals, 1)
+	_, err := ensurePortalForTest(t, platform)
+	require.ErrorContains(t, err, `"broken" is failed`, "a portal being deleted does not count, a failed one does")
+	require.Empty(t, platform.createdPortals, "a broken portal is reported, never bypassed with a new one")
 }
 
 func TestEnsureDefaultPortalStopsAtOnceWhenThePortalFails(t *testing.T) {
@@ -6512,6 +6633,7 @@ func starterAgainst(t *testing.T, platform *starterPlatform) *Starter {
 	t.Helper()
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	t.Setenv(cloudGatewayPinEnv, "")
+	t.Setenv(cloudAPIPortalPinEnv, "")
 	starter, err := NewStarter()
 	require.NoError(t, err)
 	starter.pollInterval = retry.BaseInterval
