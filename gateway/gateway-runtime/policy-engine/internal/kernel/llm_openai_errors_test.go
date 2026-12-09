@@ -1207,3 +1207,171 @@ func TestLLMOpenAIErrors_SkippedOrFailedActionsDoNotCountAsTheLastBody(t *testin
 		assert.Equal(t, "word count violation", inner["message"], "%s: the applied body is the one lifted", name)
 	}
 }
+
+// A translator that ends a buffered provider stream with an exception keeps the 200 the
+// client already reads as a stream, writes the provider's error into the stream as an SSE
+// event, and declares a fault for the fault entries and analytics. The status cannot become an
+// error here, so an envelope would only replace a stream the SDK can read with one it cannot.
+func TestLLMOpenAIErrors_SuccessStatusKeepsTheDescribedBody(t *testing.T) {
+	sse := []byte("data: {\"error\":{\"type\":\"server_error\",\"message\":\"Rate exceeded\"}}\n\ndata: [DONE]\n\n")
+	fault := &policy.FaultDetails{
+		Code: "960002", Type: policy.FaultTypeMediation, Direction: policy.DirectionResponse,
+		Message: "The upstream stream ended with an error.",
+	}
+	for _, status := range []int{200, 206} {
+		ec := llmCtx(t, nil, nil)
+		withRejectedBody(ec, status)
+		ec.responseHeaderCtx.ResponseStatus = status
+		ec.responseBodyCtx.ResponseStatus = status
+		ec.responseCodeDetails = codeDetailsViaUpstream
+
+		execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+			PolicyName: "openai-to-bedrock-transformer", PolicyVersion: "v1",
+			Action: policy.DownstreamResponseModifications{
+				Body: sse, HeadersToSet: map[string]string{"content-type": "text/event-stream"},
+				IsFault: true, Fault: fault,
+			},
+		}}}
+		ec.handleFault(context.Background(), faultFromResponseBody(execResult, responseRejectedByPolicy(execResult.Results)))
+
+		assert.Nil(t, formattedResult(execResult), "status %d: no envelope over a success", status)
+		assert.Equal(t, sse, execResult.Results[0].Action.(policy.DownstreamResponseModifications).Body,
+			"status %d: the stream is sent as the translator wrote it", status)
+	}
+}
+
+// The same holds for a rejection a policy answers with a success status.
+func TestLLMOpenAIErrors_SuccessStatusRejectionIsNotFormatted(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	body := []byte(`{"id":"cached","object":"chat.completion"}`)
+
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 200,
+		Headers:    map[string]string{contentTypeHeader: "application/json"},
+		Body:       body,
+		IsFault:    true,
+		Fault:      &policy.FaultDetails{Code: "900900", Type: policy.FaultTypeMediation, Message: "served from cache"},
+	})
+
+	assert.Equal(t, body, out.Body)
+	assert.Equal(t, 200, out.StatusCode)
+}
+
+// An error status with the same described action is still rendered: only a success is kept.
+func TestLLMOpenAIErrors_ErrorStatusStillRendersTheDescribedBody(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+	withRejectedBody(ec, 502)
+	s := 502
+	execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+		PolicyName: "response-policy", PolicyVersion: "v1",
+		Action: policy.DownstreamResponseModifications{
+			StatusCode: &s, Body: []byte("not an envelope"), IsFault: true,
+			Fault: &policy.FaultDetails{Code: "960002", Type: policy.FaultTypeMediation, Message: "The upstream stream ended with an error."},
+		},
+	}}}
+	ec.handleFault(context.Background(), faultFromResponseBody(execResult, responseRejectedByPolicy(execResult.Results)))
+
+	formatted := formattedResult(execResult)
+	require.NotNil(t, formatted)
+	assert.Equal(t, "The upstream stream ended with an error.", openAIErrorOf(t, formatted)["message"])
+}
+
+// With fault entries configured, the entries still run for a described failure at a success
+// status, and the decision follows the status the client receives: an entry that turns the
+// response into an error gets it rendered.
+func TestLLMOpenAIErrors_SuccessStatusFollowsTheFaultEntries(t *testing.T) {
+	sse := []byte("data: {\"error\":{\"type\":\"server_error\",\"message\":\"Rate exceeded\"}}\n\n")
+	described := func() *executor.ResponseExecutionResult {
+		return &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+			PolicyName: "openai-to-bedrock-transformer", PolicyVersion: "v1",
+			Action: policy.DownstreamResponseModifications{
+				Body: sse, HeadersToSet: map[string]string{"content-type": "text/event-stream"},
+				IsFault: true, Fault: &policy.FaultDetails{
+					Code: "960002", Type: policy.FaultTypeMediation, Message: "The upstream stream ended with an error.",
+				},
+			},
+		}}}
+	}
+
+	t.Run("an entry that leaves the status keeps the stream", func(t *testing.T) {
+		var order []string
+		ec := llmCtx(t, []policy.Policy{&faultRecorderPolicy{name: "recorder", order: &order}}, specs(1))
+		withRejectedBody(ec, 200)
+		execResult := described()
+		require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+
+		assert.Equal(t, []string{"recorder"}, order, "the fault entries still see the failure")
+		assert.Nil(t, formattedResult(execResult))
+		assert.Equal(t, sse, execResult.Results[0].Action.(policy.DownstreamResponseModifications).Body)
+	})
+
+	t.Run("an entry that sets an error status gets an envelope", func(t *testing.T) {
+		var order []string
+		ec := llmCtx(t, []policy.Policy{&faultStatusSettingPolicy{name: "to-502", order: &order, status: 502}}, specs(1))
+		withRejectedBody(ec, 200)
+		execResult := described()
+		require.True(t, ec.runFaultPoliciesOnResponse(context.Background(), execResult, originGateway))
+
+		formatted := formattedResult(execResult)
+		require.NotNil(t, formatted, "a 502 must not carry the SSE stream")
+		assert.Equal(t, []string{"to-502"}, order)
+		assert.Equal(t, "server_error", openAIErrorOf(t, formatted)["type"])
+	})
+}
+
+// A route with its own error format answers the same way: the fault the translator declares
+// on a 200 stream is not rendered over the stream, whatever format the route names, and
+// whether or not the OpenAI default is on.
+func TestLLMOpenAIErrors_SuccessStatusKeepsTheBodyOnARouteFormat(t *testing.T) {
+	sse := []byte("data: {\"error\":{\"type\":\"server_error\",\"message\":\"Rate exceeded\"}}\n\ndata: [DONE]\n\n")
+	for _, format := range []string{"openai", "anthropic"} {
+		for _, openAIDefault := range []bool{true, false} {
+			ec := llmCtx(t, nil, nil)
+			ec.errorFormat = format
+			ec.server.llmOpenAIErrors = openAIDefault
+			withRejectedBody(ec, 200)
+			ec.responseCodeDetails = codeDetailsViaUpstream
+
+			execResult := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{{
+				PolicyName: "openai-to-bedrock-transformer", PolicyVersion: "v1",
+				Action: policy.DownstreamResponseModifications{
+					Body: sse, HeadersToSet: map[string]string{"content-type": "text/event-stream"},
+					IsFault: true, Fault: &policy.FaultDetails{
+						Code: "960002", Type: policy.FaultTypeMediation, Direction: policy.DirectionResponse,
+						Message: "The upstream stream ended with an error.",
+					},
+				},
+			}}}
+			ec.handleFault(context.Background(), faultFromResponseBody(execResult, responseRejectedByPolicy(execResult.Results)))
+
+			name := fmt.Sprintf("format %s, OpenAI default %v", format, openAIDefault)
+			assert.Nil(t, formattedResult(execResult), "%s: no error body over a success", name)
+			assert.Equal(t, sse, execResult.Results[0].Action.(policy.DownstreamResponseModifications).Body, name)
+		}
+	}
+}
+
+// A route-format rejection answered with a success status is not formatted either, while the
+// same rejection with an error status is.
+func TestLLMOpenAIErrors_RouteFormatRendersOnlyErrorStatuses(t *testing.T) {
+	body := []byte(`{"id":"cached","object":"chat.completion"}`)
+	reject := func(status int) policy.ImmediateResponse {
+		ec := llmCtx(t, nil, nil)
+		ec.errorFormat = "anthropic"
+		return ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+			StatusCode: status,
+			Headers:    map[string]string{contentTypeHeader: "application/json"},
+			Body:       body,
+			IsFault:    true,
+			Fault:      &policy.FaultDetails{Code: "900900", Type: policy.FaultTypeMediation, Message: "served from cache"},
+		})
+	}
+
+	kept := reject(200)
+	assert.Equal(t, body, kept.Body)
+	assert.Equal(t, 200, kept.StatusCode)
+
+	rendered := reject(503)
+	assert.NotEqual(t, body, rendered.Body, "an error status is still rendered in the route's format")
+	assert.Contains(t, string(rendered.Body), `"type":"error"`)
+}

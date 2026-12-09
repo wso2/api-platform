@@ -191,13 +191,13 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnResponse(
 	// This is the path a SOAP or MCP API takes, and the reason formatting had to leave the
 	// policy chain.
 	if !chainAllowed || !ec.faultPoliciesAvailable() {
-		return ec.appendFormattedFaultBody(ctx, execResult, status)
+		return ec.appendFormattedFaultBody(ctx, execResult, status, status)
 	}
 
 	faultCtx := ec.faultContextsFromResponse(status)
 	out, ok := ec.executeFaultPolicies(ctx, faultCtx, origin, false)
 	if !ok {
-		return ec.appendFormattedFaultBody(ctx, execResult, status)
+		return ec.appendFormattedFaultBody(ctx, execResult, status, status)
 	}
 
 	// Fault entries return FaultResponse; the translator that reaches the wire reads
@@ -224,7 +224,13 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnResponse(
 	// formatting off below. No entry ends the chain, so this sets no ShortCircuited flag.
 	ec.noteAuthoredBody(out.results)
 
-	ec.appendFormattedFaultBody(ctx, execResult, status)
+	// An entry may have changed the status the client receives, which decides whether this
+	// is still an error to render.
+	sent := status
+	if faultCtx.ResponseStatus > 0 {
+		sent = faultCtx.ResponseStatus
+	}
+	ec.appendFormattedFaultBody(ctx, execResult, status, sent)
 	return true
 }
 
@@ -234,10 +240,14 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnResponse(
 // It appends rather than mutating responseBodyCtx because the translator derives the
 // outgoing ext_proc mutation from execResult.Results — a context-only change would be
 // visible to later policies but never reach the client.
+//
+// status is the one the failure is rendered for. sentStatus is the one the client receives,
+// which a fault entry may have changed; it decides whether llmSuccessKept applies.
 func (ec *PolicyExecutionContext) appendFormattedFaultBody(
 	ctx context.Context,
 	execResult *executor.ResponseExecutionResult,
 	status int,
+	sentStatus int,
 ) bool {
 	// A short-circuit already replaced the whole response; formatting it here would fight
 	// with FinalAction, and the rejection path handles that action's own formatting.
@@ -254,6 +264,11 @@ func (ec *PolicyExecutionContext) appendFormattedFaultBody(
 	ec.noteProducerAuthoredBody(execResult.Results)
 	ec.noteUpstreamAuthoredBody()
 
+	if ec.llmSuccessKept(sentStatus) {
+		slog.DebugContext(ctx, "Error formatting skipped",
+			"request_id", ec.requestID, "route_key", ec.routeKey, "reason", "success status on an LLM route")
+		return false
+	}
 	decision := faultformat.ShouldFormat(errorFormatRegistry,
 		ec.faultFormatInput(ec.errorResponseForFormatting(), status,
 			ec.faultDeclared != nil && !ec.isEngineFailure()))
