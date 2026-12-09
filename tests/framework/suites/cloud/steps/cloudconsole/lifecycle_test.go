@@ -10626,7 +10626,10 @@ func TestTryUpdateAPILeavesTheRefusalAndKeepsTheStoredDefinition(t *testing.T) {
 	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/rest-apis/api-1":
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			if putStatus != http.StatusOK {
 				writeJSON(w, putStatus, map[string]any{"code": "DESTINATION_NOT_ALLOWED", "errors": []map[string]string{{"field": "upstream.main.url"}}})
 				return
@@ -11256,6 +11259,11 @@ func TestBodyAssertions(t *testing.T) {
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
 	require.NoError(t, steps.assertResponseOmits(ctx, "checks.policy_engine"))
 	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "want it absent")
+
+	publishedResponse(t, steps, ctx, 200, `{"headers":{"x-request-id":"client-request-id-123"}}`)
+	require.NoError(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "client-request-id-123"))
+	require.ErrorContains(t, steps.assertEchoedHeader(ctx, "X-Request-Id", "other"), `want "other"`)
+	require.ErrorContains(t, steps.assertEchoedHeader(ctx, "X-Other", "x"), `no "X-Other" header`)
 }
 
 func TestSendUntilTimedOutNeedsTheStatusAfterTheTimeout(t *testing.T) {
@@ -11343,6 +11351,25 @@ func TestSendUntilHeaderReadsTwoValuesAsTheAssertionDoes(t *testing.T) {
 	defer cancel()
 	require.NoError(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Route", "blue, canary"))
 	require.NoError(t, steps.assertResponseHeader(ctx, "X-Route", "be", "blue, canary"))
+}
+
+func TestSendUntilHeaderRemovalWaitsForASuccessfulAnswer(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) <= 2 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	short, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	require.NoError(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Policy-Applied", ""))
+	require.GreaterOrEqual(t, calls.Load(), int32(3), "a 404 without the header does not end the wait")
+	require.Equal(t, http.StatusOK, publishedStatusOf(t, ctx))
 }
 
 func TestServiceAccountWhoseAnswerNamesNoIdIsFoundByItsName(t *testing.T) {

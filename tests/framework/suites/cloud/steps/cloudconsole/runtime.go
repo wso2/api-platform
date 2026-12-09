@@ -50,6 +50,7 @@ func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
 	sc.Step(`^the response body should be empty$`, s.assertEmptyBody)
 	sc.Step(`^the cloud API response should not report "([^"]*)"$`, s.assertResponseOmits)
+	sc.Step(`^the echoed request header "([^"]*)" should be "([^"]*)"$`, s.assertEchoedHeader)
 }
 
 // sendOnce sends one data-plane request and publishes the answer, whatever its status.
@@ -81,7 +82,9 @@ func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string,
 }
 
 // sendUntilHeader sends a data-plane request until the answer carries a header with the value, so a
-// scenario can wait for a route that only its own operation serves.
+// scenario can wait for a route that only its own operation serves. An empty value waits for the
+// header to be gone from a successful answer: a transient error answer carries no header either,
+// so it does not end the wait.
 func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value string) error {
 	want, err := expandCloudValue(ctx, value)
 	if err != nil {
@@ -89,7 +92,7 @@ func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value
 	}
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
 		got, _ := headerValue(response.Headers, name)
-		return got == want
+		return got == want && (want != "" || response.Succeeded())
 	}, fmt.Sprintf("to answer with %s: %s", name, want))
 }
 
@@ -231,6 +234,25 @@ func (s *Steps) assertResponseOmits(ctx context.Context, path string) error {
 	}
 	if got, present := documentPath(document, path); present {
 		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
+	}
+	return nil
+}
+
+func (s *Steps) assertEchoedHeader(ctx context.Context, name, expected string) error {
+	want, err := expandCloudValue(ctx, expected)
+	if err != nil {
+		return err
+	}
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	got, present := echoedHeader(response.Body, name)
+	if !present {
+		return fmt.Errorf("the echoed request has no %q header: %s", name, response.Describe())
+	}
+	if got != want {
+		return fmt.Errorf("the echoed request's %q header is %q, want %q", name, got, want)
 	}
 	return nil
 }
