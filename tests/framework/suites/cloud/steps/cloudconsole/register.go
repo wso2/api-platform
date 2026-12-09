@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -47,6 +49,7 @@ const (
 	keyGatewayID        = "cloudGatewayID"
 	keyGatewayEndpoint  = "cloudGatewayEndpoint"
 	keyGatewayEnv       = "cloudGatewayEnvironment"
+	keyGatewayHost      = "cloudGatewayHost"
 	keyAPIID            = "cloudAPIID"
 	keyDeploymentID     = "cloudDeploymentID"
 	keyEnvironmentName  = "cloudEnvironmentName"
@@ -56,6 +59,13 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
+	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
+	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
+	// and properties a self-hosted gateway was created with.
+	keySelfHostedGatewayEndpoints  = "cloudSelfHostedGatewayEndpoints"
+	keySelfHostedGatewayProperties = "cloudSelfHostedGatewayProperties"
 
 	keyAPIDefinition        = "cloudAPIDefinition"
 	keyAPIKey               = "cloudAPIKey"
@@ -89,10 +99,17 @@ const (
 	keyDeployedTargets      = "cloudDeployedTargets"
 
 	cloudConsoleAccessTokenEnv = "CLOUD_CONSOLE_ACCESS_TOKEN"
+	// cloudConsoleAccessTokenFileEnv names a file holding the console token. Whoever runs the suite
+	// replaces the file before the token in it expires, so a run can outlive any one token.
+	cloudConsoleAccessTokenFileEnv = "CLOUD_CONSOLE_ACCESS_TOKEN_FILE"
 
 	cloudConsoleExpiredTokenEnv = "CLOUD_CONSOLE_EXPIRED_ACCESS_TOKEN"
 
 	cloudGatewayPinEnv = "CLOUD_GATEWAY_ID"
+
+	// cloudAPIPortalPinEnv names the managed API Portal the suite may use, for an organisation that
+	// has more than one, such as a portal kept for monitors beside the tests' own.
+	cloudAPIPortalPinEnv = "CLOUD_API_PORTAL_ID"
 
 	resourceActor = "apip-console"
 )
@@ -144,6 +161,7 @@ func (r *stepRecorder) Step(expr, stepFunc any) {
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel *httpx.Funnel) {
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+		forgetScenarioPlans(ctx)
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -160,12 +178,15 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^I obtain an APIP cloud console token$`, s.obtainToken)
 	sc.Step(`^I find the APIP test project$`, s.findTestProject)
 	sc.Step(`^I find an active APIP gateway$`, s.findActiveGateway)
+	sc.Step(`^I find an active APIP gateway that lists a public host$`, s.findActiveGatewayWithHost)
 	sc.Step(`^I create a synthetic REST API in the APIP test project$`, s.createDefaultAPI)
 	sc.Step(`^I create a synthetic REST API in the APIP test project with:$`, s.createAPIWithValues)
 	sc.Step(`^I create a new version "([^"]*)" of the synthetic REST API with:$`, s.createNewAPIVersion)
 	sc.Step(`^I submit a synthetic REST API creation request with:$`, s.submitAPICreation)
 	sc.Step(`^the cloud API response status code should be (\d+)$`, s.assertCloudResponseStatus)
 	sc.Step(`^I update the synthetic REST API with:$`, s.updateAPI)
+	sc.Step(`^I try to update the synthetic REST API with:$`, s.tryUpdateAPI)
+	sc.Step(`^the synthetic REST API's main upstream should be the (testbench backend|echo backend)$`, s.assertUpstreamIsTheBackend)
 	sc.Step(`^I deploy the (synthetic REST API|new API version|synthetic GraphQL API) to the active gateway$`, s.deployAPI)
 	sc.Step(`^I redeploy the synthetic REST API to the active gateway$`, s.redeployAPI)
 	sc.Step(`^I undeploy the (synthetic REST API|synthetic GraphQL API)$`, s.undeployAPI)
@@ -185,6 +206,8 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
+	s.registerServiceAccountSteps(sc)
+	s.registerPlanSteps(sc)
 	s.registerGatewaySteps(sc)
 	s.registerGatewayConfigSteps(sc)
 	s.registerPromotionSteps(sc)
@@ -194,6 +217,8 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
+	s.registerRuntimeSteps(sc)
+	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
@@ -220,6 +245,8 @@ func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the cloud API response status code should be a client error$`, s.assertCloudResponseClientError)
 	sc.Step(`^the cloud API response body should (contain|not contain) "([^"]*)"$`, s.assertCloudResponseContains)
 	sc.Step(`^the cloud API error code should be "([^"]*)"$`, s.assertCloudErrorCode)
+	sc.Step(`^the cloud API error should name the field "([^"]*)"$`, s.assertCloudErrorField)
+	sc.Step(`^the cloud API error message should be "([^"]*)"$`, s.assertCloudErrorMessage)
 }
 
 // registerDeploymentSteps binds the build and deployment steps.
@@ -237,6 +264,10 @@ func (s *Steps) registerDeploymentSteps(sc stepRegistrar) {
 	sc.Step(`^the synthetic REST API deployment should report a status reason code$`, s.assertDeploymentStatusReason)
 	sc.Step(`^an echo backend is available for deployment overrides$`, s.useEchoBackend)
 	sc.Step(`^the deployment response should report the echo backend as the production endpoint$`, s.assertDeploymentReportsEchoEndpoint)
+	sc.Step(`^the deployment response should report the active gateway's public host as the main host, and no sandbox host$`,
+		s.assertDeploymentOnGatewayHost)
+	sc.Step(`^the deployment response should report the main host "([^"]*)" and the sandbox host "([^"]*)"$`,
+		s.assertDeploymentHosts)
 	sc.Step(`^the echo backend should have received a request for "([^"]*)"$`, s.assertEchoBackendReceived)
 }
 
@@ -324,6 +355,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindServiceAccount, serviceAccountDeleter(topo, client)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindDefaultRestore, restoreDefaultDeleter(topo, client)); err != nil {
 		return err
 	}
@@ -358,7 +392,40 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
 		return err
 	}
-	return reg.RegisterDeleter(cleanup.KindGateway, cloudDeleter(topo, client, managedGatewaysCollection))
+	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
+}
+
+// gatewayDeleteWait bounds how long a scenario's cleanup waits for the platform to accept a
+// managed gateway's delete, and gatewayDeleteInterval is how often it asks.
+var gatewayDeleteWait, gatewayDeleteInterval = 3 * time.Minute, 10 * time.Second
+
+// managedGatewayDeleter deletes a managed gateway, waiting while the platform refuses with 409: it
+// does so while the gateway is still being built, which a scenario's own gateway often is when the
+// scenario ends. Any other refusal fails at once.
+func managedGatewayDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return waitOutConflicts(cloudDeleter(topo, client, managedGatewaysCollection))
+}
+
+// waitOutConflicts repeats deleteOnce while it is refused with 409, within gatewayDeleteWait.
+func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		deadline := time.Now().Add(gatewayDeleteWait)
+		for {
+			err := deleteOnce(ctx, resource)
+			var refused *statusError
+			if !errors.As(err, &refused) || refused.status != http.StatusConflict {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+			case <-time.After(gatewayDeleteInterval):
+			}
+		}
+	}
 }
 
 // cloudRequestDeleter sends the request toRequest builds from a resource id, and accepts the
@@ -415,7 +482,7 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 		Method: http.MethodDelete,
 		URL:    cloudResourceURL(base, collection, id),
 		Headers: map[string]string{
-			"Authorization": "Bearer " + bearer,
+			"Authorization": "Bearer " + liveConsoleToken(bearer),
 		},
 	}, 0, 0)
 	if err != nil {
@@ -427,7 +494,13 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 	return responseError(resp)
 }
 
+// bearerToken returns the console token a request sends. A token file is read on every call,
+// because the file is replaced as its token nears expiry; a token from the environment is read
+// once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
+		return consoleToken()
+	}
 	if token, err := tcontext.ResolveString(ctx, keyToken); err == nil && strings.TrimSpace(token) != "" {
 		return token, nil
 	}
@@ -439,6 +512,53 @@ func bearerToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+// consoleToken returns the console token to send now, for a caller that holds no scenario context.
+func consoleToken() (string, error) {
+	return currentToken(cloudConsoleAccessTokenEnv, cloudConsoleAccessTokenFileEnv)
+}
+
+// currentToken returns the token to send now. When fileEnv names a file, the file is read on every
+// call and its token wins; otherwise tokenEnv's value is returned. Errors name the variables and
+// never include a token.
+func currentToken(tokenEnv, fileEnv string) (string, error) {
+	if path := strings.TrimSpace(os.Getenv(fileEnv)); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading the token file %s names: %w", fileEnv, err)
+		}
+		token := strings.TrimSpace(string(raw))
+		if token == "" {
+			return "", fmt.Errorf("the token file %s names is empty", fileEnv)
+		}
+		return token, nil
+	}
+	token := strings.TrimSpace(os.Getenv(tokenEnv))
+	if token == "" {
+		return "", fmt.Errorf("environment variable %s is required", tokenEnv)
+	}
+	return token, nil
+}
+
+// liveConsoleToken returns the console token a request sends now; see liveToken. The request
+// helpers that take a token only ever carry the console token, so they pass it through here.
+func liveConsoleToken(held string) string {
+	return liveToken(held, cloudConsoleAccessTokenFileEnv)
+}
+
+// liveToken returns the token a request sends now: the one the file fileEnv names holds, or held
+// when no file is set or it cannot be read. It is called as each request is built, so a poll or a
+// sweep that outlives one token sends the token the file holds at that moment.
+func liveToken(held, fileEnv string) string {
+	if strings.TrimSpace(os.Getenv(fileEnv)) == "" {
+		return held
+	}
+	token, err := currentToken("", fileEnv)
+	if err != nil {
+		return held
+	}
+	return token
 }
 
 func responseError(resp *httpx.Response) error {

@@ -29,6 +29,9 @@
 #
 # The integration suite runs only the blocks the change can affect (cmd/affectedblocks), and
 # the released Gateway legs run only the blocks with a Gateway.
+#
+# A change to a gateway-controller schema file, a migration step or config-template.toml also
+# runs the three gateway migration jobs, which guard what an operator has to do to upgrade.
 
 name: Platform Tests
 
@@ -57,6 +60,7 @@ jobs:
       ui: ${{ steps.filter.outputs.ui }}
       ui_unit: ${{ steps.filter.outputs.ui_unit }}
       cloud: ${{ steps.filter.outputs.cloud }}
+      gateway_migrations: ${{ steps.filter.outputs.gateway_migrations }}
     steps:
       # Depth 2: a pull_request checkout is the merge commit, and its first parent is the base
       # it was merged onto, so HEAD^1..HEAD is exactly what this pull request changes.
@@ -80,6 +84,10 @@ jobs:
       # cloud: the cloud suite and the framework code it builds on. Its scenarios run against a
       # live cloud deployment from apim-saas, not here, so a cloud-suite-only change doesn't run
       # the integration suite.
+      # gateway_migrations: the gateway-controller schema files, everything under
+      # gateway/migrations (the steps, the config changelogs and the migration.yaml
+      # release chain that orders both) and the operator-facing config-template.toml. These guard the upgrade path, which only a change to one of
+      # those surfaces can break, so the migration jobs stay off every other pull request.
       # A manual run runs everything.
       - name: Classify changed files
         id: filter
@@ -91,6 +99,7 @@ jobs:
             echo "ui=true" >> "$GITHUB_OUTPUT"
             echo "ui_unit=true" >> "$GITHUB_OUTPUT"
             echo "cloud=true" >> "$GITHUB_OUTPUT"
+            echo "gateway_migrations=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -105,6 +114,7 @@ jobs:
           backend_skip='^(portals/(ai-workspace|api-control-plane|cloud-plugins)/|tests/framework/suites/(ui|cloud)/|docs/)|\.md$'
           cloud_match='^(tests/framework/|\.github/workflows/platform-tests\.yml$)'
           ui_match='^(portals/|platform-api/|gateway/|common/|httpkit/|tests/framework/|\.github/workflows/platform-tests\.yml$)'
+          migrations_match='^(gateway/(gateway-controller/(pkg/storage|resources)/.*\.sql$|migrations/|configs/config-template\.toml$)|\.github/workflows/platform-tests\.yml$)'
 
           # Captured rather than piped into grep -q: under pipefail an early-exiting grep -q can
           # turn a match into a failed pipeline.
@@ -113,6 +123,7 @@ jobs:
             | grep -vE '^(portals/cloud-plugins/|tests/framework/suites/(it|cloud)/)|\.md$' || true)"
           cloud_plugin_files="$(echo "$changed" | grep -E '^portals/cloud-plugins/' | grep -vE '\.md$' || true)"
           cloud_files="$(echo "$changed" | grep -E "$cloud_match" | grep -vE '^tests/framework/suites/(it|ui)/' || true)"
+          migrations_files="$(echo "$changed" | grep -E "$migrations_match" | grep -vE '\.md$' || true)"
 
           # The integration-block selection below reads the same files.
           echo "$backend_files" > "$RUNNER_TEMP/backend-files.txt"
@@ -121,22 +132,25 @@ jobs:
           ui=false
           ui_unit=false
           cloud=false
+          gateway_migrations=false
           if [ -n "$backend_files" ]; then backend=true; fi
           if [ -n "$ui_files" ]; then ui=true; ui_unit=true; fi
           if [ -n "$cloud_plugin_files" ]; then ui_unit=true; fi
           if [ -n "$cloud_files" ]; then cloud=true; fi
+          if [ -n "$migrations_files" ]; then gateway_migrations=true; fi
 
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "ui=$ui" >> "$GITHUB_OUTPUT"
           echo "ui_unit=$ui_unit" >> "$GITHUB_OUTPUT"
           echo "cloud=$cloud" >> "$GITHUB_OUTPUT"
-          echo "backend=$backend ui=$ui ui_unit=$ui_unit cloud=$cloud"
+          echo "gateway_migrations=$gateway_migrations" >> "$GITHUB_OUTPUT"
+          echo "backend=$backend ui=$ui ui_unit=$ui_unit cloud=$cloud gateway_migrations=$gateway_migrations"
 
       - name: Set up Go
         if: github.event_name == 'pull_request' && steps.filter.outputs.backend == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       # The blocks the integration suite runs: the blocks of the changed features and block
@@ -150,6 +164,104 @@ jobs:
         continue-on-error: true
         working-directory: tests/framework
         run: go run ./cmd/affectedblocks < "$RUNNER_TEMP/backend-files.txt" >> "$GITHUB_OUTPUT"
+
+  # The gateway's upgrade path: the schema steps in gateway/migrations/storage and the config
+  # changelog in gateway/migrations/config. One concern - what an operator has to do to move
+  # from one release to the next - keyed by the same migration.yaml chain, and gated on
+  # gateway_migrations so the three jobs stay off every pull request that touches neither a
+  # schema file nor config-template.toml.
+  #
+  # Three jobs rather than three steps: a config mistake and a schema mistake are different
+  # mistakes, and one should not hide the other's result behind it.
+  #
+  # Both static checks diff against the pull request's base, so they have nothing to compare on
+  # a manual run; PostgreSQL runs on both.
+  #
+  # Absorbed from the Gateway Migrations Check workflow. If a branch-protection rule still
+  # names "Gateway Migrations Check / PostgreSQL", point it at
+  # "Platform Tests / Gateway migrations (PostgreSQL)" instead.
+  migration-schema-steps:
+    name: Gateway migration steps
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.gateway_migrations == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      # Depth 2 for the same reason as the changes job: HEAD^1 is the base this pull request
+      # was merged onto, which is what the script diffs against.
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # A schema file change ships a step in storage/next/, and no already-released step is
+      # edited. CREATE TABLE IF NOT EXISTS is a no-op against an existing database, so a change
+      # with no step reaches fresh installs only - which is how the artifacts.cp_sync_* columns
+      # and graphql_apis were missed.
+      - name: Check migration steps
+        run: bash gateway/migrations/scripts/check-migration-steps.sh HEAD^1
+
+  migration-config-changelog:
+    name: Gateway config changelog
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.gateway_migrations == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # A key added to, removed from or re-defaulted in config-template.toml appears in
+      # migrations/config/next.yaml, and no already-released changelog is edited. config.toml is
+      # operator-owned, so a changed default is a behaviour change shipped without a code change
+      # on their side.
+      - name: Check config changelog
+        run: bash gateway/migrations/scripts/check-config-changelog.sh HEAD^1
+
+  migration-postgres:
+    name: Gateway migrations (PostgreSQL)
+    needs: changes
+    if: needs.changes.outputs.gateway_migrations == 'true'
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: migration-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: migration-tests
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install psql
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      # Migrates a database from every supported source release up to the current tree and
+      # compares it against a fresh install. This is what catches a column added to a schema
+      # file with no step: a fresh install gets it, every upgraded database does not, and
+      # nothing notices until a query fails in production.
+      - name: Migrate every source release to the current schema
+        run: bash gateway/migrations/scripts/verify-migrations.sh
 
   unit-backend:
     name: Unit tests (backend)
@@ -167,7 +279,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       - name: Ensure C compiler is available
@@ -256,7 +368,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       - name: Set up Node.js
@@ -435,7 +547,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       # Built the way apim-saas's e2e image builds it (test/e2e/Dockerfile).
@@ -487,7 +599,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       - name: Ensure C compiler is available
@@ -623,7 +735,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache-dependency-path: '**/go.sum'
 
       # The coverage report merges Node/V8 and browser coverage with npm and node.

@@ -153,7 +153,7 @@ func testLLMProviderYAML(t *testing.T, handle, displayName, template string) []b
 			Upstream: api.LLMProviderConfigData_Upstream{
 				Url: stringPtr("https://example.com"),
 			},
-			AccessControl: api.LLMAccessControl{
+			AccessControl: &api.LLMAccessControl{
 				Mode: api.AllowAll,
 			},
 		},
@@ -1016,7 +1016,7 @@ func TestLLMDeploymentService_DeployLLMProxyConfiguration_ConflictValidation(t *
 				Upstream: api.LLMProviderConfigData_Upstream{
 					Url: stringPtr("https://example.com"),
 				},
-				AccessControl: api.LLMAccessControl{Mode: api.AllowAll},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
 			},
 		},
 	}
@@ -1163,7 +1163,7 @@ func TestLLMDeploymentService_DeleteLLMProvider_WithDBAndEventHubPublishesDelete
 				Upstream: api.LLMProviderConfigData_Upstream{
 					Url: stringPtr("https://example.com"),
 				},
-				AccessControl: api.LLMAccessControl{Mode: api.AllowAll},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
 			},
 		},
 		DesiredState: models.StateDeployed,
@@ -1239,7 +1239,7 @@ func TestLLMDeploymentService_DeleteLLMProxy_WithDBAndEventHubPublishesDeleteAnd
 				Upstream: api.LLMProviderConfigData_Upstream{
 					Url: stringPtr("https://example.com"),
 				},
-				AccessControl: api.LLMAccessControl{Mode: api.AllowAll},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
 			},
 		},
 		DesiredState: models.StateDeployed,
@@ -1607,13 +1607,6 @@ func (m *llmWriteFailingDB) DeleteConfig(id string) error {
 	return m.testMockDB.DeleteConfig(id)
 }
 
-func (m *llmWriteFailingDB) RemoveAPIKeysAPI(apiID string) error {
-	if err := m.fail["RemoveAPIKeysAPI"]; err != nil {
-		return err
-	}
-	return m.testMockDB.RemoveAPIKeysAPI(apiID)
-}
-
 func (m *llmWriteFailingDB) SaveLLMProviderTemplate(t *models.StoredLLMProviderTemplate) error {
 	if err := m.fail["SaveLLMProviderTemplate"]; err != nil {
 		return err
@@ -1769,10 +1762,8 @@ func TestLLMDeploymentService_RecordsAuditForFailedWrites(t *testing.T) {
 			_, err := s.DeployLLMProxyConfiguration(llmAuditParams(testLLMProxyYAML(t, "flight-proxy", "Flight Proxy", "hotel-provider")))
 			return err
 		}, []string{"CREATE", "flight-proxy", "llm_proxy"}},
-		{"provider keys not removed", "RemoveAPIKeysAPI", diskErr, deleteProvider, []string{"DELETE", "hotel-provider", "llm_provider"}},
 		{"provider not deleted", "DeleteConfig", diskErr, deleteProvider, []string{"DELETE", "hotel-provider", "llm_provider"}},
 		{"provider already gone", "DeleteConfig", storage.ErrNotFound, deleteProvider, nil},
-		{"proxy keys not removed", "RemoveAPIKeysAPI", diskErr, deleteProxy, []string{"DELETE", "hotel-proxy", "llm_proxy"}},
 		{"proxy not deleted", "DeleteConfig", diskErr, deleteProxy, []string{"DELETE", "hotel-proxy", "llm_proxy"}},
 		{"proxy already gone", "DeleteConfig", storage.ErrNotFound, deleteProxy, nil},
 	} {

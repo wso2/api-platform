@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/modelgateway"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
@@ -70,6 +72,11 @@ type LLMDeploymentParams struct {
 	IsUpdate      bool                // True when the caller has resolved this as an update (e.g. from DB lookup)
 	DesiredState  models.DesiredState // Desired deployment state; empty defaults to StateDeployed
 	Actor         string              // Authenticated user, recorded in the audit log
+
+	// Provisioning marks the gateway's own write of the default model endpoint at
+	// startup — the one write allowed to create it while provisioning is on. Never
+	// set from a request.
+	Provisioning bool
 }
 
 // LLMDeploymentService encapsulates validate+transform+persist+deploy for LLM Providers
@@ -91,6 +98,9 @@ type LLMDeploymentService struct {
 	controlPlaneClient    ArtifactPusher
 	deploymentPushEnabled bool
 	auditService          *audit.AuditService
+
+	// modelsConfig is [controller.models]; see SetModelsConfig.
+	modelsConfig config.ModelsConfig
 }
 
 func (s *LLMDeploymentService) SetAuditService(auditService *audit.AuditService) {
@@ -126,6 +136,7 @@ func NewLLMDeploymentService(store *storage.ConfigStore, db storage.Storage,
 		validator:           config.NewLLMValidator(),
 		policyValidator:     policyValidator,
 		transformer:         NewLLMProviderTransformer(store, db, routerConfig, policyVersionResolver),
+		routerConfig:        routerConfig,
 	}
 
 	// Initialize OOB templates
@@ -245,6 +256,19 @@ func (s *LLMDeploymentService) InitializeExistingLLMState() error {
 		}
 	}
 
+	// Each model endpoint's provider_name maps to its inbound template, as each
+	// provider's maps to its own.
+	for _, cfg := range s.store.GetAllByKind(models.KindModelEndpoint) {
+		endpoint, ok := cfg.SourceConfiguration.(api.ModelEndpointConfiguration)
+		if !ok {
+			continue
+		}
+		name := models.ModelEndpointProviderName(cfg.Handle)
+		if err := s.publishProviderTemplateMappingAsLazyResource(name, models.EffectiveInboundTemplate(endpoint.Spec), ""); err != nil {
+			errs = append(errs, fmt.Sprintf("failed to publish provider-template mapping for model endpoint %s: %v", cfg.Handle, err))
+		}
+	}
+
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
@@ -306,6 +330,19 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 			errs = append(errs, fmt.Sprintf("%d. %s: %s", i+1, e.Field, e.Message))
 		}
 		return nil, fmt.Errorf("provider validation failed with %d error(s): %s", len(validationErrors), strings.Join(errs, "; "))
+	}
+
+	// A provider with exposure none publishes no route, and an LLM proxy reaches its
+	// providers through their routes, so a provider a proxy uses keeps its route.
+	if !models.IsLLMProviderExposed(renderedProvider.Spec) {
+		proxies, err := s.llmProxiesUsingProvider(renderedProvider.Metadata.Name)
+		if err != nil {
+			return nil, err
+		}
+		if len(proxies) > 0 {
+			return nil, conflictf("provider '%s' cannot have exposure 'none': LLM proxy(s) %s reach it through its route; "+
+				"remove it from those proxies first", renderedProvider.Metadata.Name, strings.Join(proxies, ", "))
+		}
 	}
 
 	// Transform rendered config to RestAPI configuration. Configuration on the resulting
@@ -495,6 +532,9 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 			errs = append(errs, fmt.Sprintf("%d. %s: %s", i+1, e.Field, e.Message))
 		}
 		return nil, fmt.Errorf("%w: %d error(s): %s", ErrLLMProxyValidation, len(validationErrors), strings.Join(errs, "; "))
+	}
+	if err := s.ensureProxyProvidersExposed(&renderedProxy); err != nil {
+		return nil, err
 	}
 
 	// Transform rendered config to RestAPI. Configuration is built from rendered
@@ -1136,6 +1176,7 @@ func matchesFilters(config *models.StoredConfig, params any) bool {
 		if sc.Spec.Context != nil {
 			configContext = *sc.Spec.Context
 		}
+		configVHost = sc.Spec.Vhost
 	default:
 		restCfg, ok := config.Configuration.(api.RestAPI)
 		if !ok {
@@ -1195,6 +1236,11 @@ func (s *LLMDeploymentService) UpdateLLMProvider(handle string, params LLMDeploy
 	if isUndeploy, err := s.isLLMProviderUndeployRequest(params); err != nil {
 		return nil, err
 	} else if isUndeploy {
+		// An undeployed provider serves nothing, so every Model with a target on it
+		// would stop resolving. Refused like a delete, naming those Models.
+		if err := s.ensureProviderNotReferenced(handle, "undeploy"); err != nil {
+			return nil, err
+		}
 		params.DesiredState = models.StateUndeployed
 		// DeployedAt left nil — deploy method will set time.Now() to mark undeployment time
 	} else {
@@ -1210,8 +1256,99 @@ func (s *LLMDeploymentService) UpdateLLMProvider(handle string, params LLMDeploy
 	if err != nil {
 		return nil, err
 	}
+	s.warnUnresolvableDependentModels(handle, params.Logger)
 	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
 	return result, nil
+}
+
+// ensureProxyProvidersExposed refuses an LLM proxy that names a provider with
+// exposure none: a proxy reaches its providers through their own routes, which
+// such a provider does not publish. A provider that cannot be found is left to the
+// transformer, which reports it.
+func (s *LLMDeploymentService) ensureProxyProvidersExposed(proxy *api.LLMProxyConfiguration) error {
+	attachments, err := models.NormaliseLLMProxyAttachments(proxy.Spec)
+	if err != nil {
+		return nil
+	}
+	for _, a := range attachments {
+		cfg, err := s.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), a.Id)
+		if err != nil || cfg == nil {
+			continue
+		}
+		if provider, ok := cfg.SourceConfiguration.(api.LLMProviderConfiguration); ok && !models.IsLLMProviderExposed(provider.Spec) {
+			return fmt.Errorf("%w: provider '%s' has exposure 'none' and serves no route, so an LLM proxy cannot use it",
+				ErrLLMProxyValidation, a.Id)
+		}
+	}
+	return nil
+}
+
+// llmProxiesUsingProvider returns the handles of the stored LLM proxies that name
+// the provider, as their primary or an additional provider, sorted.
+func (s *LLMDeploymentService) llmProxiesUsingProvider(providerHandle string) ([]string, error) {
+	configs, err := s.db.GetAllConfigsByKind(string(api.LLMProxyConfigurationKindLlmProxy))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list LLM proxies: %w", err)
+	}
+	var handles []string
+	for _, cfg := range configs {
+		proxy, ok := cfg.SourceConfiguration.(api.LLMProxyConfiguration)
+		if !ok {
+			continue
+		}
+		attachments, err := models.NormaliseLLMProxyAttachments(proxy.Spec)
+		if err != nil {
+			continue
+		}
+		for _, a := range attachments {
+			if a.Id == providerHandle {
+				handles = append(handles, cfg.Handle)
+				break
+			}
+		}
+	}
+	sort.Strings(handles)
+	return handles, nil
+}
+
+// warnUnresolvableDependentModels logs every Model a provider change has left
+// unresolvable. The change is allowed — a provider's owner may change its exposure,
+// its template or its access control — but a Model that targets it then stops being
+// served until it is updated, and the operator who made the change should hear
+// about that from the change, not from the Model's callers.
+func (s *LLMDeploymentService) warnUnresolvableDependentModels(providerHandle string, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	handles, err := s.ModelsReferencingProvider(providerHandle)
+	if err != nil || len(handles) == 0 {
+		return
+	}
+	lookup := s.modelLookup()
+	for _, handle := range handles {
+		cfg, err := s.GetModelByHandle(handle)
+		if err != nil {
+			continue
+		}
+		source, ok := cfg.SourceConfiguration.(api.ModelConfiguration)
+		if !ok {
+			continue
+		}
+		holder := &models.StoredConfig{Configuration: source}
+		if err := templateengine.RenderSpec(holder, s.deploymentService.secretResolver, nil); err != nil {
+			continue
+		}
+		rendered, ok := holder.Configuration.(api.ModelConfiguration)
+		if !ok {
+			continue
+		}
+		if _, err := modelgateway.Resolve(&rendered, lookup, ModelResolveOptions(s.routerConfig, false)); err != nil {
+			logger.Warn("Provider change leaves a Model that targets it unservable; update the Model",
+				slog.String("provider", providerHandle),
+				slog.String("model", handle),
+				slog.String("reason", err.Error()))
+		}
+	}
 }
 
 // DeleteLLMProvider deletes by name+version using store/db and updates snapshot
@@ -1224,12 +1361,16 @@ func (s *LLMDeploymentService) DeleteLLMProvider(handle, correlationID, actor st
 	if cfg == nil {
 		return cfg, fmt.Errorf("LLM provider configuration with handle '%s' not found", handle)
 	}
+	// Checked before anything is removed: a refused delete must leave the provider
+	// exactly as it was, API keys included.
+	if err := s.ensureProviderNotReferenced(handle, "delete"); err != nil {
+		return cfg, err
+	}
 	// Remove the canonical row first so every replica observes the same delete
 	// via the follow-up event, instead of each writer mutating local state inline.
-	if err := s.db.RemoveAPIKeysAPI(cfg.UUID); err != nil {
-		s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "llm_provider", audit.OutcomeFailed, actor, correlationID)
-		return cfg, fmt.Errorf("failed to delete LLM provider API keys from database: %w", err)
-	}
+	// DeleteConfig removes the provider's API keys in the same transaction, so a
+	// delete that fails (a proxy still references the provider) keeps them; removing
+	// them beforehand, as this once did, lost them whenever the delete was refused.
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
 		if !storage.IsNotFoundError(err) {
 			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "llm_provider", audit.OutcomeFailed, actor, correlationID)
@@ -1360,10 +1501,7 @@ func (s *LLMDeploymentService) DeleteLLMProxy(handle, correlationID, actor strin
 	if cfg == nil {
 		return nil, fmt.Errorf("%w: LLM proxy configuration with handle '%s' not found", storage.ErrNotFound, handle)
 	}
-	if err := s.db.RemoveAPIKeysAPI(cfg.UUID); err != nil {
-		s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "llm_proxy", audit.OutcomeFailed, actor, correlationID)
-		return cfg, fmt.Errorf("failed to delete LLM proxy API keys from database: %w", err)
-	}
+	// DeleteConfig removes the proxy's API keys in the same transaction as the row.
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
 		if !storage.IsNotFoundError(err) {
 			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "llm_proxy", audit.OutcomeFailed, actor, correlationID)

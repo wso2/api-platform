@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -636,6 +636,21 @@ func TestAPIUtilsService_FetchControlPlaneDeployments(t *testing.T) {
 		assert.Error(t, err)
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "500")
+		assert.NotErrorIs(t, err, ErrDeploymentSyncNotSupported)
+	})
+
+	t.Run("Control plane without the endpoint (404) reports not supported", func(t *testing.T) {
+		server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		cfg := PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}
+		svc := NewAPIUtilsService(cfg, testHTTPClient(), logger)
+
+		result, err := svc.FetchControlPlaneDeployments(nil)
+		assert.ErrorIs(t, err, ErrDeploymentSyncNotSupported)
+		assert.Nil(t, result)
 	})
 
 	t.Run("Connection error", func(t *testing.T) {

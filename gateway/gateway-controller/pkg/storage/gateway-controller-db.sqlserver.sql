@@ -1,5 +1,5 @@
 -- SQL Server Schema for Gateway-Controller API Configurations
--- Version: 6
+-- Version: 7
 --
 -- Portable counterpart of gateway-controller-db.postgres.sql. Type mapping:
 --   TEXT (keyed)      -> NVARCHAR(64)/NVARCHAR(255)  (NVARCHAR(MAX) cannot be indexed;
@@ -133,6 +133,29 @@ CREATE TABLE dbo.graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- Models (added in schema version 7). A Model is served on the model endpoints it
+-- names and compiled into each one's config; the row holds the authored Model as
+-- JSON, like every other per-kind table.
+IF OBJECT_ID(N'dbo.models', N'U') IS NULL
+CREATE TABLE dbo.models (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints (added in schema version 7): the client-facing endpoints that
+-- serve Models, kind 'ModelEndpoint'. The row holds the authored endpoint as JSON.
+IF OBJECT_ID(N'dbo.model_endpoints', N'U') IS NULL
+CREATE TABLE dbo.model_endpoints (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Table for custom TLS certificates
 IF OBJECT_ID(N'dbo.certificates', N'U') IS NULL
 CREATE TABLE dbo.certificates (
@@ -166,18 +189,6 @@ CREATE TABLE dbo.certificates (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE(gateway_id, name)
 );
--- Upgrade path for already-provisioned databases (the guarded CREATE TABLE
--- above is a no-op against them): add the columns if this table pre-dates them.
-IF COL_LENGTH('dbo.certificates', 'usage') IS NULL
-ALTER TABLE dbo.certificates ADD usage NVARCHAR(20) NOT NULL DEFAULT 'upstream';
-IF COL_LENGTH('dbo.certificates', 'role') IS NULL
-ALTER TABLE dbo.certificates ADD role NVARCHAR(20) NOT NULL DEFAULT 'client';
-IF COL_LENGTH('dbo.certificates', 'match_json') IS NULL
-ALTER TABLE dbo.certificates ADD match_json NVARCHAR(MAX) NULL;
-IF COL_LENGTH('dbo.certificates', 'private_key_ciphertext') IS NULL
-ALTER TABLE dbo.certificates ADD private_key_ciphertext NVARCHAR(MAX) NULL;
-IF COL_LENGTH('dbo.certificates', 'key_algorithm') IS NULL
-ALTER TABLE dbo.certificates ADD key_algorithm NVARCHAR(32) NULL;
 
 -- LLM Provider Templates table
 IF OBJECT_ID(N'dbo.llm_provider_templates', N'U') IS NULL

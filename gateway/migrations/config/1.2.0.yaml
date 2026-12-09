@@ -1,0 +1,498 @@
+# Config changes an operator upgrading 1.1.0 -> 1.2.0 has to make.
+# Schema: ../README.md
+version: v1
+spec:
+  release: 1.2.0
+  previous: 1.1.0
+
+  changes:
+
+    # Keys that did not exist before.
+    added:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: mcp.append_resource_path_to_backend
+              type: boolean
+              default: false
+          action: |
+            set - true if any MCP API predates 1.2.0. Their upstream was written as the
+            backend's base URL and 1.2.0 stops appending /mcp, so the backend starts
+            seeing "/" where it used to see "/mcp".
+
+              [mcp]
+              append_resource_path_to_backend = true
+
+            Helm: gateway.config.mcp.append_resource_path_to_backend
+          detail: >
+            Not every MCP backend serves at /mcp - some serve at the root, some at
+            another path - so the upstream URL is now authoritative and the gateway
+            appends nothing to it. The suffix was never stored, so an artifact whose
+            upstream is the bare base URL starts reaching "/" at the first restart.
+            Put the /mcp in the upstream URL; the key is a blunt fallback.
+        - keys:
+            - key: collector.server.mode
+              type: string
+              default: uds
+          action: |
+            set - "tcp" keeps analytics on TCP 18090; the new default moves it to a Unix
+            socket. Either way, point your consumer at the one you chose.
+
+              [collector.server]
+              mode = "tcp"
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            The access-log stream used to be served over TCP on
+            analytics.grpc_event_server.server_port, default 18090. collector.server
+            replaces that server, defaults to a Unix socket, and no longer reads
+            server_port - so a port pinned in your file is ignored rather than
+            honoured. Anything that dialled 18090, a sidecar, an external ALS
+            consumer, a NetworkPolicy or a firewall rule, stops receiving data.
+            Verify with "ss -lntp | grep 18090" before and after.
+        - keys:
+            - key: controller.auth.idp.audience
+              type: list
+              default: '[]'
+            - key: controller.auth.idp.roles_claim
+              type: string
+              default: '"roles"'
+          action: |
+            set - only if IdP auth is on. Without an audience, a token signed by your IdP
+            but minted for another client is accepted.
+
+              [controller.auth.idp]
+              audience = ["gateway-controller"]
+
+            Helm: no audience field, and the chart already writes [controller.auth.idp],
+            so gateway.config_toml would be a duplicate table. Mount your own config.toml.
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: controller.storage.database.driver
+              type: string
+              default: '"sqlserver"'
+            - key: controller.storage.database.dsn
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_DATABASE_DSN\" \"\" }}'"
+            - key: controller.storage.database.host
+              type: string
+              default: '"localhost"'
+            - key: controller.storage.database.port
+              type: int
+              default: 1433
+            - key: controller.storage.database.database
+              type: string
+              default: '"gateway"'
+            - key: controller.storage.database.user
+              type: string
+              default: '"gateway"'
+            - key: controller.storage.database.password
+              type: string
+              default: '""'
+            - key: controller.storage.database.application_name
+              type: string
+              default: '"gateway-controller"'
+            - key: controller.storage.database.connect_timeout
+              type: duration
+              default: '"5s"'
+            - key: controller.storage.database.conn_max_idle_time
+              type: duration
+              default: '"5m"'
+            - key: controller.storage.database.conn_max_lifetime
+              type: duration
+              default: '"30m"'
+            - key: controller.storage.database.max_idle_conns
+              type: int
+              default: 5
+            - key: controller.storage.database.max_open_conns
+              type: int
+              default: 25
+            - key: controller.storage.database.options.encrypt
+              type: string
+              default: '"true"'
+              allowed_values: [disable, false, true, strict]
+            - key: controller.storage.database.options.trust_server_certificate
+              type: string
+              default: '"false"'
+          action: |
+            set - only if you move controller.storage.type to "database" for SQL Server.
+            sqlite and postgres are untouched.
+
+              [controller.storage]
+              type = "database"
+
+              [controller.storage.database]
+              driver = "sqlserver"
+              host = "localhost"
+              port = 1433
+              database = "gateway"
+              user = "gateway"
+              password = '{{ env "APIP_GW_CONTROLLER_STORAGE_DATABASE_PASSWORD" "" }}'
+
+            Helm: gateway.config.controller.storage.database.*
+        - keys:
+            - key: collector.request_body
+              type: boolean
+              default: false
+            - key: collector.request_headers
+              type: boolean
+              default: false
+            - key: collector.response_body
+              type: boolean
+              default: false
+            - key: collector.response_headers
+              type: boolean
+              default: false
+            - key: collector.ignore_path_prefixes
+              type: list
+              default: '[]'
+            - key: analytics.send_request_body
+              type: boolean
+              default: false
+            - key: analytics.send_response_body
+              type: boolean
+              default: false
+          action: |
+            none - all off, as in 1.1.0. Turning any body or header capture on sends
+            payload content to the collector.
+        - keys:
+            - key: traffic_logging.enabled
+              type: boolean
+              default: false
+            - key: traffic_logging.request_body
+              type: boolean
+              default: false
+            - key: traffic_logging.request_headers
+              type: boolean
+              default: false
+            - key: traffic_logging.response_body
+              type: boolean
+              default: false
+            - key: traffic_logging.response_headers
+              type: boolean
+              default: false
+            - key: traffic_logging.exclude_fields
+              type: list
+              default: '[]'
+            - key: traffic_logging.masked_headers
+              type: list
+              default: '["authorization", "x-api-key", "x-jwt-assertion"]'
+            - key: traffic_logging.max_payload_size
+              type: int
+              default: 0
+          action: |
+            none - traffic_logging.enabled is false. If you turn it on, masked_headers
+            already covers authorization, x-api-key and x-jwt-assertion.
+        - keys:
+            - key: router.http_listener.timeouts.idle_timeout
+              type: duration
+              default: '"1h"'
+            - key: router.http_listener.timeouts.request_headers_timeout
+              type: duration
+              default: '"0s"'
+            - key: router.http_listener.timeouts.request_timeout
+              type: duration
+              default: '"0s"'
+            - key: router.http_listener.timeouts.stream_idle_timeout
+              type: duration
+              default: '"5m"'
+            - key: router.http_listener.per_connection_buffer_limit_bytes
+              type: int
+              default: 1048576
+            - key: router.http_listener.disable_path_normalization
+              type: boolean
+              default: false
+            - key: router.http_listener.path_with_escaped_slashes_action
+              type: string
+              default: '"KEEP_UNCHANGED"'
+          action: |
+            none - every default is what the router already did, including
+            disable_path_normalization = false and
+            path_with_escaped_slashes_action = "KEEP_UNCHANGED".
+        - keys:
+            - key: controller.admin_server.pprof.enabled
+              type: boolean
+              default: false
+            - key: controller.admin_server.pprof.block_profile_rate
+              type: int
+              default: 0
+            - key: controller.admin_server.pprof.mutex_profile_fraction
+              type: int
+              default: 0
+            - key: policy_engine.admin.pprof.enabled
+              type: boolean
+              default: false
+            - key: policy_engine.admin.pprof.block_profile_rate
+              type: int
+              default: 0
+            - key: policy_engine.admin.pprof.mutex_profile_fraction
+              type: int
+              default: 0
+          action: |
+            none - profiling is off. Turn it on only behind the admin server's own auth;
+            it exposes runtime state.
+        - keys:
+            - key: policy_engine.python_executor.server.mode
+              type: string
+              default: '"uds"'
+            - key: policy_engine.python_executor.server.host
+              type: string
+              default: '"localhost"'
+            - key: policy_engine.python_executor.server.port
+              type: int
+              default: 9010
+            - key: policy_engine.python_executor.timeout
+              type: duration
+              default: '"30s"'
+            - key: policy_engine.request_body.max_decompressed_bytes
+              type: int
+              default: 10485760
+            - key: policy_engine.response_body.max_decompressed_bytes
+              type: int
+              default: 10485760
+          action: |
+            none - the 10 MiB decompressed-body ceilings bound what the policy engine
+            inflates. Raise them only if a legitimate payload is being rejected.
+        - keys:
+            - key: controller.controlplane.gateway_name
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_GATEWAY_NAME\" \"default\" }}'"
+            - key: controller.controlplane.deployment_sync_enabled
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_DEPLOYMENT_SYNC_ENABLED\" \"true\" }}'"
+            - key: controller.controlplane.sync_batch_size
+              type: int
+              default: 50
+            - key: controller.controlplane.apim_oauth2_client_id
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_APIM_OAUTH2_CLIENT_ID\" \"\" }}'"
+            - key: controller.controlplane.apim_oauth2_client_secret
+              type: string
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_APIM_OAUTH2_CLIENT_SECRET\" \"\" }}'"
+            - key: controller.controlplane.apim_sync_pool_size
+              type: int
+              default: 0
+            - key: controller.controlplane.apim_sync_queue_size
+              type: int
+              default: 0
+            - key: controller.controlplane.ai_workspace_sync_pool_size
+              type: int
+              default: 0
+            - key: controller.controlplane.ai_workspace_sync_queue_size
+              type: int
+              default: 0
+          action: >
+            none - pool and queue sizes default to 0, meaning the built-in sizing.
+
+    # Keys that existed and are gone. Nothing replaces them.
+    removed:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: analytics.grpc_event_server.server_port
+              type: int
+              was: 18090
+          action: |
+            delete - no longer read, so the port it names is not honoured. If you were
+            serving the access-log stream over TCP here, and the shipped default means you
+            were, set collector.server.mode = "tcp" as well.
+
+            Drop server_port from [analytics.grpc_event_server].
+        - keys:
+            - key: router.policy_engine.failure_mode_allow
+              type: boolean
+              was: false
+            - key: router.policy_engine.allow_mode_override
+              type: boolean
+              was: true
+          action: |
+            delete - nothing replaces them. Policy-engine failure handling is no longer
+            configurable at the router.
+
+            Drop failure_mode_allow and allow_mode_override from [router.policy_engine].
+
+    # Keys that moved to a new name.
+    renamed:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - renames:
+            - from: analytics.grpc_event_server.als_plain_text
+              to: collector.server.als_plain_text
+            - from: analytics.grpc_event_server.buffer_flush_interval
+              to: collector.server.buffer_flush_interval
+            - from: analytics.grpc_event_server.buffer_size_bytes
+              to: collector.server.buffer_size_bytes
+            - from: analytics.grpc_event_server.grpc_request_timeout
+              to: collector.server.grpc_request_timeout
+            - from: analytics.grpc_event_server.max_header_limit
+              to: collector.server.max_header_limit
+            - from: analytics.grpc_event_server.max_message_size
+              to: collector.server.max_message_size
+            - from: analytics.grpc_event_server.private_key_path
+              to: collector.server.private_key_path
+            - from: analytics.grpc_event_server.public_key_path
+              to: collector.server.public_key_path
+            - from: analytics.grpc_event_server.shutdown_timeout
+              to: collector.server.shutdown_timeout
+          action: |
+            rename - the section moved to [collector.server]. Every key keeps its name
+            and its value.
+
+              [collector.server]
+              als_plain_text = false
+              buffer_flush_interval = "1s"
+              buffer_size_bytes = 32768
+              grpc_request_timeout = "20s"
+              max_header_limit = 8192
+              max_message_size = 1048576
+              private_key_path = ""
+              public_key_path = ""
+              shutdown_timeout = "10s"
+
+            Helm: the same block under gateway.config_toml.
+
+    # Keys that kept their name; the shipped default moved.
+    redefaulted:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: controller.auth.basic.users.username
+              type: string
+              was: '"admin"'
+              default: 'empty, from APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME'
+            - key: controller.auth.basic.users.password
+              type: string
+              was: '"admin"'
+              default: 'empty, from APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH'
+            - key: controller.auth.basic.users.password_hashed
+              type: boolean
+              was: false
+              default: true
+          action: |
+            set - admin/admin still works; 1.2.0 does not touch what is already in your
+            file. Change it anyway: every deployment that copied this template shares one
+            published credential on its management API.
+
+              [[controller.auth.basic.users]]
+              username = '{{ env "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME" "" }}'
+              password = '{{ env "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH" "" }}'
+              password_hashed = true
+
+            Helm: leave users empty and the chart generates one, or point
+            gateway.controller.adminCredentials.existingSecret at your own.
+          detail: >
+            The code default is an empty user list, unchanged; what moved is that
+            the shipped template stopped carrying a working credential. So this is a
+            change to what a FRESH install gets, not to your running one - a new
+            install now refuses to start until an operator chooses a credential,
+            rather than starting on admin/admin.
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: controller.controlplane.insecure_skip_verify
+              type: boolean
+              was: false
+              default: true
+          action: |
+            none - and do not follow this one. Your file pins false and keeps verifying
+            the control plane's certificate; the new default exists for self-signed
+            setups.
+        - keys:
+            - key: analytics.enabled
+              type: boolean
+              default: false
+          action: |
+            none - the effective default is false, beforehand and now, so nothing is
+            published unless you set it. Copying the new template's analytics section
+            does turn it on; check enabled_publishers first if it matters where the
+            data goes.
+          detail: >
+            The code default in config.go is false and did not move. What changed is
+            the value the shipped template and config.toml carry, which is true - so
+            this reaches you only by adopting the new template, never by upgrading a
+            config you already have.
+        - keys:
+            - key: controller.metrics.enabled
+              type: boolean
+              was: true
+              default: false
+          action: |
+            none - your file pins true and the Prometheus endpoint stays. Do not follow
+            this if anything scrapes it: nothing fails loudly, the scrape just goes
+            quiet.
+        - keys:
+            - key: controller.server.gateway_id
+              type: string
+              was: '"platform-gateway-id"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_SERVER_GATEWAY_ID\" \"platform-gateway-id\" }}'"
+            - key: controller.logging.level
+              type: string
+              was: '"info"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_LOGGING_LEVEL\" \"info\" }}'"
+            - key: controller.metrics.port
+              type: string
+              was: 9091
+              default: "'{{ env \"APIP_GW_CONTROLLER_METRICS_PORT\" \"9091\" }}'"
+            - key: controller.policies.definitions_path
+              type: string
+              was: '"./default-policies"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_POLICIES_DEFINITIONS_PATH\" \"./default-policies\" }}'"
+            - key: controller.controlplane.host
+              type: string
+              was: '""'
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_HOST\" \"\" }}'"
+            - key: controller.controlplane.token
+              type: string
+              was: '""'
+              default: "'{{ env \"APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN\" \"\" }}'"
+            - key: controller.storage.type
+              type: string
+              was: '"sqlite"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_TYPE\" \"sqlite\" }}'"
+            - key: controller.storage.sqlite.path
+              type: string
+              was: '"./data/gateway.db"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_SQLITE_PATH\" \"./data/gateway.db\" }}'"
+            - key: controller.storage.postgres.host
+              type: string
+              was: '"localhost"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_HOST\" \"localhost\" }}'"
+            - key: controller.storage.postgres.port
+              type: string
+              was: 5432
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_PORT\" \"5432\" }}'"
+            - key: controller.storage.postgres.database
+              type: string
+              was: '"gateway"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_DATABASE\" \"gateway\" }}'"
+            - key: controller.storage.postgres.user
+              type: string
+              was: '"gateway"'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_USER\" \"gateway\" }}'"
+            - key: controller.storage.postgres.password
+              type: string
+              was: '""'
+              default: "'{{ env \"APIP_GW_CONTROLLER_STORAGE_POSTGRES_PASSWORD\" \"\" }}'"
+            - key: controller.storage.postgres.sslmode
+              type: string
+              was: '"require"'
+              default: '''{{ env "APIP_GW_CONTROLLER_STORAGE_POSTGRES_SSLMODE" "require" }}'''
+              allowed_values: [disable, require, verify-ca, verify-full]
+            - key: analytics.publishers.moesif.application_id
+              type: string
+              was: '"<MOESIF_APPLICATION_ID>"'
+              default: "'{{ env \"APIP_GW_ANALYTICS_PUBLISHERS_MOESIF_APPLICATION_ID\" \"<your-moesif-application-id>\" }}'"
+          action: |
+            none - every effective default is unchanged. What is new is that each can be
+            set by environment variable instead of by editing the file.

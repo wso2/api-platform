@@ -94,21 +94,31 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 	if err := limits.Nth(0).Locator(".cfg-limit-count").Fill(freePlanMinuteLimit); err != nil {
 		return err
 	}
+	// A handle with unsupported characters is refused before anything is sent. The handle is checked after the limits, so the limits are valid first.
+	for _, bad := range []string{"bad handle!", "gold.v2"} {
+		if err := fillAndCheck(page, "#pol-id", bad); err != nil {
+			return err
+		}
+		if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Handle may only contain letters, numbers, hyphens and underscores."); err != nil {
+			return err
+		}
+	}
+	// An empty handle asks the portal to generate one.
+	if err := fillAndCheck(page, "#pol-id", ""); err != nil {
+		return err
+	}
 	// The plan is registered as soon as the portal answers the create, inside the wait for the
 	// reload, so it is cleaned up even if the toast or the reload then fails.
 	var planID string
-	if _, err := page.ExpectNavigation(func() error {
+	if err := reloadingSave(ctx, page, "Plan created.", func() error {
 		created, err := createdBy(page, http.MethodPost, portalPath("/subscription-plans"), "id",
 			func() error { return page.Locator("#cfg-plan-modal-save").Click() })
 		if err != nil {
 			return err
 		}
 		planID = created
-		if err := u.registerCreatedPlan(ctx, page, planID, name); err != nil {
-			return err
-		}
-		return u.expectToast(page, "Plan created.")
-	}, playwright.PageExpectNavigationOptions{WaitUntil: playwright.WaitUntilStateLoad}); err != nil {
+		return u.registerCreatedPlan(ctx, page, planID, name)
+	}); err != nil {
 		return fmt.Errorf("saving should say %q and reload the page: %w", "Plan created.", err)
 	}
 	return u.expect.Locator(planRow(page, name)).ToHaveAttribute("id", "cfg-plan-row-"+planID)
@@ -163,7 +173,7 @@ func (u *Steps) editFreePlanLimit(ctx context.Context) error {
 	if err := minute.Locator(".cfg-limit-count").Fill(freePlanMinuteLimitEdited); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-plan-modal-save"), "Plan updated."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-plan-modal-save"), "Plan updated."); err != nil {
 		return err
 	}
 	status, body, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
