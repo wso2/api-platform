@@ -102,6 +102,7 @@ roles:
       - dp:webhook_subscriber:update
       - dp:webhook_subscriber:delete
       - dp:webhook_subscriber:manage
+      - dp:control_plane_key:manage
       - dp:event:read
 
   # This role has application creation in the issuer's scopes but is read-only

@@ -249,11 +249,13 @@ organization) is not supported: the portal has one IDP login configuration.
 
 ## Onboarding an organization's catalog
 
-APIs published from the Platform API (its shared-key calls to the portal) always land in
-the configured organization, `organization.handle`: the portal has one shared key for
-all of them, so it doesn't let those calls pick an organization, and one whose
-`organization` header names any other organization is refused with `403`. A provisioned
-organization gets its catalog through the portal's REST API, with a token issued for it.
+A control plane (the Platform API, an AI Control Plane) publishes into the organization its key belongs
+to. The instance key in `config.toml` belongs to the configured organization, `organization.handle`:
+calls with it always land there, and one whose `organization` header names any other organization is
+refused with `403`. To let a control plane publish into a provisioned organization, that
+organization's admin creates a [Portal Access Key](control-plane-keys.md) for it on **Settings →
+Portal Access Keys**; calls with that key land in that organization and nowhere else. A provisioned
+organization can also get its catalog through the portal's REST API, with a token issued for it.
 
 ## Turning it off
 

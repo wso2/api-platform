@@ -28,6 +28,7 @@ const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
+const controlPlaneKeyDao = require('../dao/controlPlaneKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -36,6 +37,7 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
+const controlPlaneKeyService = require('../services/controlPlaneKeyService');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -285,6 +287,23 @@ const loadSettingsPage = async (req, res) => {
         // shows up without editing the template. Hidden types aren't offered.
         templateContent.webhookEventGroups = groupWebhookEventTypes(
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
+
+        // Control plane key groups with their keys: shown by name, last four characters and
+        // last use; never the key.
+        let controlPlaneKeys = [];
+        try {
+            controlPlaneKeys = (await controlPlaneKeyService.toDtos(await controlPlaneKeyDao.listGroups(orgId)))
+                .map((dto) => {
+                    // The group's last use: the latest of its keys'.
+                    dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
+                        .sort((a, b) => new Date(b) - new Date(a))[0] || null;
+                    return dto;
+                });
+        } catch (err) {
+            logger.warn('Failed to load control plane keys for settings page', { error: err.message });
+        }
+        templateContent.controlPlaneKeys = controlPlaneKeys;
+        templateContent.controlPlaneKeyLimit = controlPlaneKeyService.MAX_GROUPS_PER_ORG;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

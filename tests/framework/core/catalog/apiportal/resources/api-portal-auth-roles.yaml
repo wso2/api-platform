@@ -113,6 +113,7 @@ roles:
       - dp:webhook_subscriber:update
       - dp:webhook_subscriber:delete
       - dp:webhook_subscriber:manage
+      - dp:control_plane_key:manage
       - dp:event:read
 
   # API publisher — manages catalogue content while retaining read-only access

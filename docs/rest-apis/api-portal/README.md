@@ -163,6 +163,16 @@ Base URLs:
 - [Delete a webhook subscriber](webhook-subscribers.md#delete-a-webhook-subscriber)
 - [List recent deliveries for a webhook subscriber](webhook-subscribers.md#list-recent-deliveries-for-a-webhook-subscriber)
 
+### [Portal Access Keys](portal-access-keys.md)
+
+- [Check a control plane's connection](portal-access-keys.md#check-a-control-planes-connection)
+- [Create a Portal Access Key](portal-access-keys.md#create-a-portal-access-key)
+- [List Portal Access Keys](portal-access-keys.md#list-portal-access-keys)
+- [Get a Portal Access Key](portal-access-keys.md#get-a-portal-access-key)
+- [Delete a Portal Access Key](portal-access-keys.md#delete-a-portal-access-key)
+- [Add a key to a Portal Access Key (rotate)](portal-access-keys.md#add-a-key-to-a-portal-access-key-rotate)
+- [Remove a key from a Portal Access Key](portal-access-keys.md#remove-a-key-from-a-portal-access-key)
+
 ### [Schemas](schemas.md)
 
 - [Pagination](schemas.md#pagination)
@@ -202,6 +212,10 @@ Base URLs:
 - [KeyManagerResponseSchema](schemas.md#keymanagerresponseschema)
 - [KeyManagerPublicResponseSchema](schemas.md#keymanagerpublicresponseschema)
 - [WebhookSubscriberRequest](schemas.md#webhooksubscriberrequest)
+- [ControlPlaneKeyGroupRequest](schemas.md#controlplanekeygrouprequest)
+- [ControlPlaneKeyResponse](schemas.md#controlplanekeyresponse)
+- [ControlPlaneKeyGroupResponse](schemas.md#controlplanekeygroupresponse)
+- [ControlPlaneKeyCreatedResponse](schemas.md#controlplanekeycreatedresponse)
 - [WebhookSubscriberResponseSchema](schemas.md#webhooksubscriberresponseschema)
 - [WebhookSubscriberDeliverySummary](schemas.md#webhooksubscriberdeliverysummary)
 - [AppKeyMappingRequest](schemas.md#appkeymappingrequest)
