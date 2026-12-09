@@ -10969,7 +10969,8 @@ func TestSweepPortalRemovesTheLeftoversOfEveryRunAndNothingElse(t *testing.T) {
 	plans = append(plans, "syn-plan-qqqqq333-0", "syn-plan-ownrun12-0")
 	listings := []string{"weather-api", "syn-api-abcde234-1", "syn-api-zzzzz222-2", "syn-graphql-zzzzz222-3"}
 	fake := newFakePortalAdminAPI(t, plans, listings)
-	fake.subscribers = []string{"partner-hook", "syn-webhook-subscribers-abcde234-1", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2"}
+	fake.subscribers = []string{"partner-hook", "syn-webhook-subscribers-abcde234-1", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2",
+		"syn-webhook-subscribers-partner", "syn-webhook-subscribers-abcde234-1-copy", "syn-webhook-subscribers-ABCDE234-1"}
 	fake.names["a1b2-uuid"] = "syn-handle-abcde234-3"
 	fake.names["c3d4-uuid"] = "Partner hook"
 	fake.created["syn-webhook-subscribers-qqqqq333-2"] = time.Now().Add(-5 * time.Minute)
@@ -10988,8 +10989,9 @@ func TestSweepPortalRemovesTheLeftoversOfEveryRunAndNothingElse(t *testing.T) {
 		"every run's old synthetic plans and this run's go, across pages; the portal's own plans, one in use and another run's recent one stay")
 	require.Equal(t, []string{"weather-api", "syn-api-abcde234-1"}, fake.listings,
 		"only synthetic listings the platform no longer holds go")
-	require.Equal(t, []string{"partner-hook", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2"}, fake.subscribers,
-		"old subscribers the suite created go, by the id it gave them; one that only has a synthetic-looking name, the portal's own and another run's recent one stay")
+	require.Equal(t, []string{"partner-hook", "a1b2-uuid", "c3d4-uuid", "syn-webhook-subscribers-qqqqq333-2",
+		"syn-webhook-subscribers-partner", "syn-webhook-subscribers-abcde234-1-copy", "syn-webhook-subscribers-ABCDE234-1"}, fake.subscribers,
+		"old subscribers the suite created go, by the whole id it generated; one that only has a synthetic-looking name or an id that only starts like one, the portal's own and another run's recent one stay")
 	require.Len(t, sweep.removed, 60+1+2+1)
 	require.Contains(t, sweep.removed, "api/syn-graphql-zzzzz222-3")
 	require.Contains(t, sweep.removed, "subscription-plan/syn-plan-ownrun12-0", "this run's plan goes however recent")
