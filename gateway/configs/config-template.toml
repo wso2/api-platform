@@ -356,6 +356,23 @@ allowed_schemes = []
 # APIP_GW_CONTROLLER_POLICIES_DEFINITIONS_PATH=/app/policies, which this token reads.
 definitions_path = '{{ env "APIP_GW_CONTROLLER_POLICIES_DEFINITIONS_PATH" "./default-policies" }}'
 
+[controller.models.endpoint]
+# Model endpoints (kind ModelEndpoint) are the client-facing APIs for Models (kind
+# Model): OpenAI, Anthropic or Gemini shaped endpoints that dispatch each request to
+# the Model it names.
+#
+# Provision the default endpoint "openai" (OpenAI format, api-key-auth, and the
+# transformers for the supported provider templates) at startup. While on, "openai"
+# cannot be created or deleted through the management API. Other endpoints are
+# created with POST /model-endpoints either way.
+provision = true
+# Context of the default endpoint, "openai". The controller refuses to start rather
+# than provision the endpoint at a context another artifact already serves.
+context = "/openai/v1"
+# Largest request body any model endpoint accepts for dispatch. 0 means the listener's
+# router.http_listener.per_connection_buffer_limit_bytes; a larger value is rejected.
+max_request_body_bytes = 0
+
 [controller.auth.basic]
 enabled = true
 
@@ -457,7 +474,7 @@ enabled = true
 format = "text"
 # Text format template
 text_format = """
-[%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
+[%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
 """
 
 [router.access_logs.json_fields]
@@ -471,9 +488,7 @@ bytesRx = "%BYTES_RECEIVED%"
 bytesTx = "%BYTES_SENT%"
 dur = "%DURATION%"
 upSvcT = "%RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%"
-# The resolved client address. For a request rejected before X-Forwarded-For is read
-# (respCdDtl path_normalization_failed or http1.*) it is the connection peer, which may be a proxy.
-xff = "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
+xff = "%REQ(X-FORWARDED-FOR)%"
 ua = "%REQ(USER-AGENT)%"
 reqId = "%REQ(X-REQUEST-ID)%"
 host = "%REQ(:AUTHORITY)%"
@@ -570,13 +585,6 @@ path_with_escaped_slashes_action = "KEEP_UNCHANGED"
 # ignored (e.g. "/Secure/data" for "/secure/data") gets a 404, so it cannot reach a broader route
 # without that route's policies. Set to true to let such requests fall through as before.
 allow_path_case_variants = false
-# Number of proxies in front of the gateway (load balancer, ingress) that append to
-# X-Forwarded-For. The client address used for rate limits, logs and analytics, and sent to the
-# backend as X-Forwarded-For, is the entry that many from the right. Defaults to 0: the
-# connection's peer address, so a caller-set X-Forwarded-For is never trusted.
-# A nonzero value is only safe when callers cannot reach the gateway except through those
-# proxies: block direct access to the gateway, or a caller can set the entries it trusts.
-xff_num_trusted_hops = 0
 
 # HTTP Connection Manager (downstream) timeouts
 # A value of zero disables any of these timeout settings.
@@ -650,6 +658,25 @@ skip_verify = false
 # report a failure inside a 200 body and are not covered yet.
 [policy_engine.fault_policies]
 handle_upstream_faults = false
+
+# llm_errors controls how gateway-produced errors on an LlmProvider or LlmProxy
+# route reach the client. By default they are rendered in the OpenAI error
+# envelope, so OpenAI SDKs can parse them:
+#   {"error":{"message":"...","type":"...","param":null,"code":"..."}}
+#
+# While the envelope is on:
+#   - policy rejections, router failures (e.g. no healthy upstream) and engine
+#     errors are rendered in the OpenAI shape, including a body a policy wrote
+#     in its own format (its message is kept);
+#   - a body written by one of the API's own fault policies, and the backend
+#     provider's own error document, are passed through unchanged;
+#   - the HTTP status code is never changed.
+#
+# Set enable_openai_format = false to send errors as they are produced instead
+# (the bodies policies write themselves, the router's own replies), e.g. for
+# clients that parse a guardrail's own response. Fault policies run either way.
+[policy_engine.llm_errors]
+enable_openai_format = true
 
 # max_decompressed_bytes caps decompressed bytes buffered per body (buffered
 # mode) or per chunk (streaming) — not cumulative, so long-lived streams such
@@ -1536,6 +1563,12 @@ insecure = true
 service_version = "1.0.0"
 batch_timeout = "1s"
 max_export_batch_size = 512
+# Fraction of requests to trace (0.0 < rate <= 1.0; unset means 1.0). The router
+# samples each request randomly at this rate, including requests that arrive with a
+# W3C traceparent header marked sampled ("-01"). A request whose traceparent is marked
+# not sampled ("-00") is never traced, at any rate. The policy engine always follows
+# the router's decision for a request, so its spans are kept or dropped together with
+# the router's.
 sampling_rate = 1.0
 
 # GenAI, MCP and A2A client spans, following the OpenTelemetry GenAI semantic

@@ -115,7 +115,7 @@ func forwardedBody(t *testing.T, resp *extprocv3.ProcessingResponse) ([]byte, in
 	return body, length
 }
 
-func metaTraceparent(t *testing.T, body []byte) string {
+func mcpMetaTraceparent(t *testing.T, body []byte) string {
 	t.Helper()
 	return genai.MCPMetaContext(body).Get("traceparent")
 }
@@ -151,7 +151,7 @@ func TestProcess_MCPToolCallSpan(t *testing.T) {
 
 	// The server receives the gateway's MCP span as its parent, in _meta.
 	body, length := forwardedBody(t, stream.responses[1])
-	assert.Equal(t, traceparentOf(span), metaTraceparent(t, body))
+	assert.Equal(t, traceparentOf(span), mcpMetaTraceparent(t, body))
 	assert.Equal(t, len(body), length, "Content-Length must match the rewritten body")
 	var req map[string]any
 	require.NoError(t, json.Unmarshal(body, &req))
@@ -244,7 +244,7 @@ func TestProcess_MCPGzipRequestRecompressed(t *testing.T) {
 	require.NoError(t, err)
 	span := spanByName(sr.Ended(), "tools/call get_forecast")
 	require.NotNil(t, span)
-	assert.Equal(t, traceparentOf(span), metaTraceparent(t, plain))
+	assert.Equal(t, traceparentOf(span), mcpMetaTraceparent(t, plain))
 }
 
 // With GenAI tracing off the request is forwarded exactly as before.

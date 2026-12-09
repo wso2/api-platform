@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -24,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +64,7 @@ var finalizerCollections = []struct {
 	budget time.Duration
 }{
 	{collection: secretsCollection, idFields: []string{"id", "handle"}},
+	{collection: serviceAccountsCollection, idFields: []string{"id"}},
 	{collection: selfHostedGatewaysPath, idFields: []string{"id"}},
 	{collection: managedGatewaysCollection, idFields: []string{"id"}},
 	// Each project is retried for finalizerDeleteTimeout, so the budget holds several of them.
@@ -160,6 +164,80 @@ func (f *Finalizer) Finalize(ctx context.Context) ([]string, error) {
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// staleGatewayAge is how old a managed gateway a scenario created must be before any later run
+// removes it. A run takes well under an hour, so a gateway this old is no running run's.
+const staleGatewayAge = 2 * time.Hour
+
+// suiteGatewayName matches a name of a gateway a scenario requested: the "sg" base, a runner suffix
+// and a counter, as the unique generator shapes it, alone or after the environment.
+var suiteGatewayName = regexp.MustCompile(`(^|[-_])sg[-_][a-z2-7]{8}[-_][0-9]+$`)
+
+// SweepStaleGateways removes the managed gateways earlier runs of the suite requested and never
+// removed: a run that was interrupted never reaches its finalizer, and nothing else deletes them. A
+// gateway is removed only when the suite's description and naming say a scenario requested it, it
+// is older than staleGatewayAge, it is not being deleted already and it is not an environment's
+// default. It returns the gateways removed and an error for those it could not remove.
+func (f *Finalizer) SweepStaleGateways(ctx context.Context, now time.Time) ([]string, error) {
+	f.mu.Lock()
+	bases := make([]string, 0, len(f.bases))
+	for base := range f.bases {
+		bases = append(bases, base)
+	}
+	f.mu.Unlock()
+	if len(bases) == 0 {
+		return nil, nil
+	}
+	token, err := consoleToken()
+	if err != nil {
+		return nil, fmt.Errorf("cloud run gateway sweep: %w", err)
+	}
+	var removed []string
+	var errs []error
+	for _, base := range bases {
+		items, err := listCollection(ctx, f.client, base, token, managedGatewaysCollection)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listing the managed gateways: %w", err))
+		}
+		for _, item := range items {
+			id := firstString(item, []string{"id"})
+			if id == "" || !staleSuiteGateway(item, now) {
+				continue
+			}
+			f.log.Warn("removing a gateway an earlier run left behind", "id", id)
+			if err := deleteLeftover(ctx, f.client, base, token, managedGatewaysCollection, id); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			removed = append(removed, managedGatewaysCollection+"/"+id)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+// staleSuiteGateway reports whether a listed managed gateway is one a scenario of an earlier run
+// requested and left behind.
+func staleSuiteGateway(item map[string]any, now time.Time) bool {
+	if description, _ := item["description"].(string); description != scenarioGatewayDescription {
+		return false
+	}
+	if isDefault, _ := item["isDefault"].(bool); isDefault {
+		return false
+	}
+	if status, _ := item["status"].(string); strings.EqualFold(status, "DELETING") {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, firstString(item, []string{"createdAt"}))
+	if err != nil || now.Sub(created) < staleGatewayAge {
+		return false
+	}
+	for _, name := range namesOf(item) {
+		if suiteGatewayName.MatchString(strings.ToLower(name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // cloudSweeps describes the organisation's collections to the framework's finalizer. owns reports
@@ -464,6 +542,20 @@ func listCollection(ctx context.Context, client *httpx.Client, base, token, coll
 // pages are read with the limit and offset it advertises. A failure part way returns the items of
 // the pages already read together with the error.
 func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token, collection string, query url.Values) ([]map[string]any, error) {
+	return listCollectionPages(ctx, client, base, token, collection, query, nil)
+}
+
+// listCollectionPages is listCollectionQuery that sends each page through funnel when one is given,
+// so a step's own listing is cleared and published like any other request it asserts on. The
+// sweeps pass none and read through client.
+func listCollectionPages(ctx context.Context, client *httpx.Client, base, token, collection string, query url.Values,
+	funnel *httpx.Funnel) ([]map[string]any, error) {
+	send := func(ctx context.Context, req httpx.Request) (*httpx.Response, error) {
+		return client.Do(ctx, req, 0, 0)
+	}
+	if funnel != nil {
+		send = funnel.Send
+	}
 	var all []map[string]any
 	offset, limit := 0, 0
 	for page := 0; page < maxListPages; page++ {
@@ -479,7 +571,7 @@ func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token,
 		if len(params) > 0 {
 			target += "?" + params.Encode()
 		}
-		resp, err := getListPage(ctx, client, target, token)
+		resp, err := getListPage(ctx, send, target, token)
 		if err != nil {
 			return all, err
 		}
@@ -517,14 +609,15 @@ func listCollectionQuery(ctx context.Context, client *httpx.Client, base, token,
 // getListPage reads one page of a list. A transport error, a 5xx or a 429 is retried, since a
 // listing that is missed leaves the run's resources in the organisation for good. Any other answer
 // is returned for the caller to judge.
-func getListPage(ctx context.Context, client *httpx.Client, target, token string) (*httpx.Response, error) {
+func getListPage(ctx context.Context, send func(context.Context, httpx.Request) (*httpx.Response, error),
+	target, token string) (*httpx.Response, error) {
 	return retry.Until(ctx, retry.Options{Fast: true},
 		func(ctx context.Context) (*httpx.Response, error) {
-			resp, err := client.Do(ctx, httpx.Request{
+			resp, err := send(ctx, httpx.Request{
 				Method:  http.MethodGet,
 				URL:     target,
 				Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
-			}, 0, 0)
+			})
 			if err != nil {
 				return nil, retry.Transient(err)
 			}

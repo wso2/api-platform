@@ -171,6 +171,10 @@ type PolicyExecutionContext struct {
 	// Used when UpstreamName is set to compute the correct path transformation.
 	upstreamDefinitionPaths map[string]string
 
+	// upstreamDefinitionURLs maps upstream definition names to their URLs, on a route that
+	// shows its policies the upstream they redirect to. See withUpstreamRedirectHook.
+	upstreamDefinitionURLs map[string]string
+
 	// defaultUpstream is this route's own compiled-in upstream (cluster name, URL, base
 	// path) — whichever slot it belongs to. Always present; surfaced to policies via the
 	// "current_upstream" dynamic metadata object when no dynamic override is in effect.
@@ -378,6 +382,11 @@ type PolicyExecutionContext struct {
 	// spans. Empty means identity.
 	resolverName string
 
+	// errorFormat is the error shape this route opted into (RouteMetadata.ErrorFormat),
+	// "" for every route that named none. Copied from the route when the context is
+	// created, so every error-formatting call this request makes reads one value.
+	errorFormat string
+
 	// chainKey is the policy chain key actually selected. Equals routeKey on an
 	// identity route.
 	chainKey string
@@ -520,7 +529,8 @@ type engineFailure struct {
 // The response body is left AUTHORED on purpose, which switches formatting off for it: the
 // body carries the correlation id that the x-error-id header and the internal error log also
 // carry, and re-rendering it would drop that. Fault policies still run, so a notifier reports
-// the failure — they just cannot reshape it.
+// the failure — they just cannot reshape it. On an OpenAI route the body is rendered in the
+// OpenAI envelope instead, which carries the same id as error_id.
 //
 // Not covered, deliberately: the 500 returned when no policy chain matched the route, since
 // there are no fault policies to select.
@@ -608,6 +618,7 @@ func (ec *PolicyExecutionContext) rejectUnsupportedEncoding(
 	)
 
 	errorBody := fmt.Sprintf(`{"error":%q,"error_id":"%s"}`, clientError, errorID)
+	body, contentType := ec.formatEngineRejection(ctx, httpStatus, errorID, clientError, []byte(errorBody))
 
 	resp := &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
@@ -616,10 +627,10 @@ func (ec *PolicyExecutionContext) rejectUnsupportedEncoding(
 					Code: statusCode,
 				},
 				Headers: buildHeaderValueOptions(map[string]string{
-					"content-type": "application/json",
+					"content-type": contentType,
 					"x-error-id":   errorID,
 				}),
-				Body: []byte(errorBody),
+				Body: body,
 			},
 		},
 	}
@@ -692,6 +703,7 @@ func (ec *PolicyExecutionContext) rejectUndecodableBody(
 	)
 
 	errorBody := fmt.Sprintf(`{"error":%q,"error_id":"%s"}`, clientError, errorID)
+	body, contentType := ec.formatEngineRejection(ctx, httpStatus, errorID, clientError, []byte(errorBody))
 
 	resp := &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
@@ -700,10 +712,10 @@ func (ec *PolicyExecutionContext) rejectUndecodableBody(
 					Code: statusCode,
 				},
 				Headers: buildHeaderValueOptions(map[string]string{
-					"content-type": "application/json",
+					"content-type": contentType,
 					"x-error-id":   errorID,
 				}),
-				Body: []byte(errorBody),
+				Body: body,
 			},
 		},
 	}
@@ -965,7 +977,7 @@ func (ec *PolicyExecutionContext) getModeOverride() *extprocconfigv3.ProcessingM
 		mode.RequestBodyMode = extprocconfigv3.ProcessingMode_NONE
 	}
 
-	if ec.needsResponseBody() {
+	if ec.needsResponseBody() || ec.needsErrorBodyForFormatting() {
 		if ec.isStreamingResponse {
 			mode.ResponseBodyMode = extprocconfigv3.ProcessingMode_FULL_DUPLEX_STREAMED
 			slog.Debug("[mode] upgraded response body mode to FULL_DUPLEX_STREAMED",
@@ -1035,7 +1047,7 @@ func (ec *PolicyExecutionContext) processRequestHeaders(
 	}
 
 	execResult, err := ec.server.executor.ExecuteRequestHeaderPolicies(
-		ctx,
+		ec.withUpstreamRedirectHook(ctx),
 		ec.policyChain.Policies,
 		ec.requestHeaderCtx,
 		ec.policyChain.PolicySpecs,
@@ -1160,7 +1172,7 @@ func (ec *PolicyExecutionContext) processRequestBodyForEmptyRequest(
 	)
 
 	bodyResult, err := ec.server.executor.ExecuteRequestPolicies(
-		ctx,
+		ec.withUpstreamRedirectHook(ctx),
 		ec.policyChain.Policies,
 		ec.requestBodyCtx,
 		ec.policyChain.PolicySpecs,
@@ -1281,7 +1293,7 @@ func (ec *PolicyExecutionContext) processRequestBody(
 		}
 
 		execResult, err := ec.server.executor.ExecuteRequestPolicies(
-			ctx,
+			ec.withUpstreamRedirectHook(ctx),
 			ec.policyChain.Policies,
 			ec.requestBodyCtx,
 			ec.policyChain.PolicySpecs,
@@ -1597,6 +1609,10 @@ func (ec *PolicyExecutionContext) processResponseHeaders(
 			"status", ec.responseHeaderCtx.ResponseStatus,
 			"code_details", ec.responseCodeDetails)
 	}
+	if ec.needsErrorBodyForFormatting() {
+		// Buffered for the same reason as an upstream fault: the formatter needs the whole body.
+		ec.isStreamingResponse = false
+	}
 
 	headerPols, headerSpecs := ec.responsePolicies()
 	execResult, err := ec.server.executor.ExecuteResponseHeaderPolicies(
@@ -1739,6 +1755,20 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		}
 		ec.captureResponse(bodyContent, body.EndOfStream)
 	}
+
+	// Buffered only for the formatter (needsErrorBodyForFormatting): no policy runs, but the
+	// failure goes through handleFault like any other.
+	if ec.needsErrorBodyForFormatting() {
+		ec.responseBodyCtx.ResponseBody = &policy.Body{
+			Content:     body.Body,
+			EndOfStream: body.EndOfStream,
+			Present:     true,
+		}
+		execResult := &executor.ResponseExecutionResult{}
+		ec.handleFault(ctx, faultFromResponseBody(execResult, false))
+		return TranslateResponseBodyActions(execResult, ec)
+	}
+
 	return &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_ResponseBody{
 			ResponseBody: &extprocv3.BodyResponse{},
@@ -2511,4 +2541,43 @@ func (ec *PolicyExecutionContext) anyPolicyNeedsMoreResponseData(accumulated []b
 		}
 	}
 	return false
+}
+
+// withUpstreamRedirectHook returns ctx with the hook that shows later request policies the
+// upstream an earlier policy redirected the request to (UpstreamName).
+//
+// Only a route whose upstream definitions carry their URLs gets the hook: the model
+// endpoint, where a Model's route job picks the provider and a policy after it — a SigV4
+// signer, which signs for the host and path the request goes to — must see that provider
+// rather than the route's default. Every other route's policies see exactly what they did.
+func (ec *PolicyExecutionContext) withUpstreamRedirectHook(ctx context.Context) context.Context {
+	if len(ec.upstreamDefinitionURLs) == 0 {
+		return ctx
+	}
+	return executor.WithUpstreamRedirectHook(ctx, ec.noteUpstreamRedirect)
+}
+
+// noteUpstreamRedirect makes the named upstream definition the upstream every later request
+// policy sees: its URL and base path, as the route's config gives them. A name the route does
+// not know changes nothing, and routing then falls back exactly as it always has.
+func (ec *PolicyExecutionContext) noteUpstreamRedirect(name string) {
+	url, known := ec.upstreamDefinitionURLs[name]
+	if !known {
+		return
+	}
+	info, _, _, ok := resolveUpstreamRedirect(ec, upstreamRedirectDirective{name: &name})
+	if !ok {
+		return
+	}
+	info.URL = url
+	if ec.requestHeaderCtx != nil {
+		ec.requestHeaderCtx.Upstream = toRequestUpstream(&info)
+	}
+	if ec.requestBodyCtx != nil {
+		ec.requestBodyCtx.UpstreamInfo = &info
+		ec.requestBodyCtx.Upstream = toRequestUpstream(&info)
+	}
+	if ec.requestStreamContext != nil {
+		ec.requestStreamContext.Upstream = toRequestUpstream(&info)
+	}
 }

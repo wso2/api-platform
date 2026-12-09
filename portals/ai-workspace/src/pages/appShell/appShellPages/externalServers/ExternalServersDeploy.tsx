@@ -36,6 +36,7 @@ import { GatewayDeployMainSection } from '../../../../Components/GatewayDeploy';
 import { mcpProxiesApis } from '../../../../apis/MCP/mcpProxiesApis';
 import { AIEntityProvider } from '../../../../contexts/AIEntitiesContext';
 import { useAppShell } from '../../../../contexts/AppShellContext';
+import { GuardrailsProvider } from '../../../../contexts/GuardrailsContext';
 import { PLATFORM_API_BASE_URL } from '../../../../paths';
 import type { MCPServer } from '../../../../utils/types';
 import ExternalServerStepBanner from '../quickStart/ExternalServerStepBanner';
@@ -175,13 +176,15 @@ export default function ExternalServersDeploy() {
 
   return (
     <AIEntityProvider type="mcp-server" id={serverId} initialEntity={server}>
-      <GatewayDeployProvider
-        apiId={serverId}
-        resourceType="mcp-server"
-        readOnly={Boolean(server.readOnly)}
-      >
-        <ExternalServersDeployLayout server={server} />
-      </GatewayDeployProvider>
+      <GuardrailsProvider categories="MCP">
+        <GatewayDeployProvider
+          apiId={serverId}
+          resourceType="mcp-server"
+          readOnly={Boolean(server.readOnly)}
+        >
+          <ExternalServersDeployLayout server={server} />
+        </GatewayDeployProvider>
+      </GuardrailsProvider>
     </AIEntityProvider>
   );
 }
