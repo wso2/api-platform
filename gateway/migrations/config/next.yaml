@@ -57,7 +57,10 @@ spec:
               [controller.models.endpoint]
               provision = false
 
-            Helm: the same block under gateway.config_toml.
+            Helm: provision: false under gateway.config.controller.models.endpoint, not
+            this block in gateway.config_toml. The chart already renders
+            [controller.models.endpoint], and a second copy of the table stops the
+            controller from starting; remove the block if you added it there.
           detail: >
             New in this release and on by default. The endpoint "openai" is the
             OpenAI-format API for Models and authenticates with API keys issued on it,
