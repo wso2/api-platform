@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -30,12 +32,18 @@ import (
 
 	corecatalog "github.com/wso2/api-platform/tests/framework/core/catalog/cloudconsole"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
+	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
 const (
 	serviceAccountsCollection = "/service-accounts"
+	// serviceAccountDescription marks a service account as the test's. Cleanup deletes only accounts
+	// that carry it under a name the test generated.
+	serviceAccountDescription = "Created and deleted by the APIP cloud integration test. Safe to delete."
+	// serviceAccountNameBase is what the generated name of a test's service account starts with.
+	serviceAccountNameBase = "syn-sa"
 	// serviceAccountTokenPath is the token exchange. The CP gateway serves it without jwt-auth,
 	// since a workload has no token yet; platform-api checks the client credentials.
 	serviceAccountTokenPath = serviceAccountsCollection + "/token"
@@ -72,7 +80,7 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 	if strings.TrimSpace(role) == "" {
 		return fmt.Errorf("a service account needs a role")
 	}
-	if err := generateResourceAndStore(ctx, "syn-sa", keyServiceAccountID); err != nil {
+	if err := generateResourceAndStore(ctx, serviceAccountNameBase, keyServiceAccountID); err != nil {
 		return err
 	}
 	name, err := requiredValue(ctx, keyServiceAccountID)
@@ -81,13 +89,14 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 	}
 	// The platform generates the account's id from its display name, so the name is registered
 	// before the call: a create that succeeds with an undecodable answer still has something to
-	// sweep. A wrong guess is harmless, since its delete answers 404.
+	// sweep. Another account may hold that handle, so the deleter reads the account first and
+	// deletes it only when it is the test's.
 	if err := registerServiceAccount(ctx, name); err != nil {
 		return err
 	}
 	resp, err := s.doAuthenticatedRaw(ctx, http.MethodPost, serviceAccountsCollection, map[string]any{
 		"displayName": name,
-		"description": "Created and deleted by the APIP cloud integration test. Safe to delete.",
+		"description": serviceAccountDescription,
 		"roles":       []string{role},
 	})
 	if err != nil {
@@ -112,7 +121,10 @@ func (s *Steps) createServiceAccount(ctx context.Context, role string) error {
 		ClientSecret string `json:"clientSecret"`
 	}
 	if err := json.Unmarshal(resp.Body, &answer); err != nil || answer.ServiceAccount.ID == "" {
-		return fmt.Errorf("the service account %q was created, but its answer names no id", name)
+		// The platform may have suffixed the id the name was registered under, so the account is
+		// found by its display name and registered before the step fails.
+		failure := fmt.Errorf("the service account %q was created, but its answer names no id", name)
+		return errors.Join(failure, s.registerServiceAccountNamed(ctx, name))
 	}
 	created := struct{ ID, ClientID, ClientSecret string }{
 		answer.ServiceAccount.ID, answer.ClientID, answer.ClientSecret,
@@ -147,6 +159,95 @@ func registerServiceAccount(ctx context.Context, id string) error {
 		return fmt.Errorf("registering service account %q for cleanup: %w", id, err)
 	}
 	return nil
+}
+
+// registerServiceAccountNamed finds the service account the step created under name among those
+// listed, and registers its id for cleanup in place of the guessed one. Accounts read before a
+// later page fails still count. It fails when the account is not found, so the leak is reported.
+func (s *Steps) registerServiceAccountNamed(ctx context.Context, name string) error {
+	token, err := bearerToken(ctx)
+	if err != nil {
+		return err
+	}
+	base, err := s.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	if err != nil {
+		return err
+	}
+	accounts, listErr := listCollection(ctx, s.client, base, token, serviceAccountsCollection)
+	for _, account := range accounts {
+		id, _ := account["id"].(string)
+		if id == "" || !isTestServiceAccount(account, name) {
+			continue
+		}
+		if id == name {
+			return nil // already registered under its name
+		}
+		if err := registerServiceAccount(ctx, id); err != nil {
+			return err
+		}
+		// The guess names another account's handle, or none, so it is dropped.
+		deregister(ctx, kindServiceAccount, name)
+		return nil
+	}
+	if listErr != nil {
+		return fmt.Errorf("service account %q may be left behind: it is not among the %d read before listing failed: %w",
+			name, len(accounts), listErr)
+	}
+	return fmt.Errorf("service account %q may be left behind: it is not among the %d listed", name, len(accounts))
+}
+
+// isTestServiceAccount reports whether an account is one a test created: it carries the test's
+// description under a generated name, the given one when name is not empty. A display name alone
+// is not unique, so it never decides by itself.
+func isTestServiceAccount(account map[string]any, name string) bool {
+	displayName, _ := account["displayName"].(string)
+	description, _ := account["description"].(string)
+	if description != serviceAccountDescription {
+		return false
+	}
+	if name != "" {
+		return displayName == name
+	}
+	return strings.HasPrefix(displayName, serviceAccountNameBase+"-")
+}
+
+// serviceAccountDeleter is the cleanup handler of kindServiceAccount. A registered id may be a guess
+// at the handle the platform derives from the name, and another account can hold that handle, so
+// the account is read first and deleted only when it is a test's. A missing account counts as
+// deleted, and one that is not a test's is left alone: nothing of the run's is there.
+func serviceAccountDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+		if err != nil {
+			return err
+		}
+		bearer, err := bearerToken(ctx)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(ctx, httpx.Request{
+			Method:  http.MethodGet,
+			URL:     cloudResourceURL(base, serviceAccountsCollection, resource.ID),
+			Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(bearer)},
+		}, 0, 0)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return responseError(resp)
+		}
+		var account map[string]any
+		if err := json.Unmarshal(resp.Body, &account); err != nil {
+			return fmt.Errorf("reading service account %q before deleting it: %w", resource.ID, err)
+		}
+		if !isTestServiceAccount(account, "") {
+			return nil
+		}
+		return deleteCloudResource(ctx, client, base, bearer, serviceAccountsCollection, resource.ID)
+	}
 }
 
 // removeUnregisteredServiceAccount is the best-effort delete of an account that could not be

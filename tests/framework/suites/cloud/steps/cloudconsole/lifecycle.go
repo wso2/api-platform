@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -26,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,8 +111,15 @@ func (s *Steps) findGateway(ctx context.Context, extra ...gatewayFilter) error {
 		return fmt.Errorf("decoding APIP gateways: %w", err)
 	}
 	filters := append(gatewayFilters(strings.TrimSpace(os.Getenv(cloudGatewayPinEnv))), extra...)
-	if projectID, resolveErr := tcontext.ResolveString(ctx, keyProjectID); resolveErr == nil && strings.TrimSpace(projectID) != "" {
-		paths, err := s.pipelinePaths(ctx)
+	project := optionalValue(ctx, keyProjectID)
+	if project == "" {
+		// A scenario that never looks its project up still deploys within it, so its gateway stays
+		// in the project's pipeline. Otherwise an environment's default gateway would come first
+		// even when that environment belongs to someone else in the shared organisation.
+		project = optionalValue(ctx, keyScenarioProject)
+	}
+	if project != "" {
+		paths, err := s.projectPipelinePaths(ctx, project)
 		if err != nil {
 			return fmt.Errorf("reading the environments of the project's deployment pipeline: %w", err)
 		}
@@ -137,6 +147,27 @@ func (s *Steps) findGateway(ctx context.Context, extra ...gatewayFilter) error {
 		}
 	}
 	return tcontext.Set(ctx, keyGatewayEndpoint, choice.endpoint)
+}
+
+// defaultGatewaysFirst orders the listed gateways so that an environment's default gateway is
+// considered before the others, keeping the listing's order otherwise. The shared organisation also
+// holds short-lived gateways that other clients create and delete, and choosing one of those can
+// leave a scenario deploying to a gateway that is gone or no longer active.
+func defaultGatewaysFirst(items []map[string]any) []map[string]any {
+	ordered := slices.Clone(items)
+	slices.SortStableFunc(ordered, func(a, b map[string]any) int {
+		aDefault, _ := a["isDefault"].(bool)
+		bDefault, _ := b["isDefault"].(bool)
+		switch {
+		case aDefault == bDefault:
+			return 0
+		case aDefault:
+			return -1
+		default:
+			return 1
+		}
+	})
+	return ordered
 }
 
 // gatewayChoice is a listed gateway a scenario can deploy to and send traffic through. The host is
@@ -259,7 +290,7 @@ func (s *Steps) chooseActiveGateway(ctx context.Context, items []map[string]any,
 	// only "none found" hides the difference between an organization with no
 	// gateways and one whose gateways were all filtered out here.
 	skipped := make([]string, 0, len(items))
-	for _, item := range items {
+	for _, item := range defaultGatewaysFirst(items) {
 		id, _ := item["id"].(string)
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -337,6 +368,13 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 	if want < 100 || want > 599 {
 		return fmt.Errorf("sending %s request: invalid HTTP status %d", strings.ToUpper(request.Method), want)
 	}
+	return s.sendRequestUntil(ctx, request, func(response *httpx.Response) bool {
+		return response.StatusCode == want
+	}, fmt.Sprintf("to return %d", want))
+}
+
+// sendRequestUntil sends a data-plane request until the gateway's answer satisfies done.
+func (s *Steps) sendRequestUntil(ctx context.Context, request httpx.Request, done func(*httpx.Response) bool, what string) error {
 	request, err := s.prepareDataPlaneRequest(ctx, request)
 	if err != nil {
 		return err
@@ -350,9 +388,9 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 			return response, nil
 		},
 		func(response *httpx.Response) bool {
-			return response != nil && response.StatusCode == want
+			return response != nil && done(response)
 		},
-		fmt.Sprintf("waiting for %s %s to return %d", request.Method, request.URL, want))
+		fmt.Sprintf("waiting for %s %s %s", request.Method, request.URL, what))
 }
 
 func (s *Steps) assertAPIResponse(ctx context.Context, post int) error {

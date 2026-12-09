@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -2387,6 +2389,22 @@ func TestFindActiveGatewayWithoutAProjectDoesNotFilterByPipeline(t *testing.T) {
 	require.Equal(t, "prod-default", id)
 }
 
+func TestFindActiveGatewayKeepsToTheScenarioProjectsPipelineWhenNoProjectWasLookedUp(t *testing.T) {
+	steps, ctx := gatewayChoiceStub(t, []map[string]any{
+		listedGateway("other-team-default", "other-team", map[string]any{"isDefault": true}),
+		listedGateway("dev-gw", "development", nil),
+	}, nil)
+	local, ok := tcontext.LocalOf(ctx)
+	require.True(t, ok)
+	local.Set(keyProjectID, "")
+	local.Set(keyScenarioProject, "default")
+	require.NoError(t, steps.findActiveGateway(ctx))
+	id, err := tcontext.ResolveString(ctx, keyGatewayID)
+	require.NoError(t, err)
+	require.Equal(t, "dev-gw", id, "another environment's default gateway is not the scenario's to use")
+	require.Empty(t, optionalValue(ctx, keyProjectID), "the project is read, not recorded as looked up")
+}
+
 func TestFindActiveGatewayHonoursAPinnedGateway(t *testing.T) {
 	steps, ctx := gatewayChoiceStub(t, []map[string]any{
 		listedGateway("dev-first", "development", nil),
@@ -2630,6 +2648,45 @@ func TestRequestManagedGatewayOnceItsNameIsFreeDeletesTheSuffixedGatewayAndTries
 		pending = append(pending, resource.ID)
 	}
 	require.Equal(t, []string{"dev-syn-gw-1"}, pending)
+}
+
+func TestRequestManagedGatewayOnceItsNameIsFreeWaitsOutAConflict(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	gatewayNameReleaseInterval = time.Millisecond
+	defer func() { gatewayNameReleaseInterval = 30 * time.Second }()
+	statuses := []int{http.StatusConflict, http.StatusConflict, http.StatusCreated}
+	requests := 0
+	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method, "a refused name leaves nothing to delete")
+		status := statuses[requests]
+		requests++
+		if status == http.StatusConflict {
+			writeJSON(w, status, map[string]string{"code": "conflict"})
+			return
+		}
+		writeJSON(w, status, map[string]string{"id": "dev-syn-gw-1"})
+	})
+	local.Set(keyManagedGatewayName, "syn-gw-1")
+
+	require.NoError(t, steps.requestManagedGatewayOnceItsNameIsFreeWith(ctx, map[string]string{"environment": "dev"}))
+	require.Equal(t, 3, requests, "each 409 is waited out and the request made again")
+	require.Equal(t, []string{"dev-syn-gw-1"}, pendingOf(registry, cleanup.KindGateway), "only the gateway created is cleaned up")
+}
+
+func TestRequestManagedGatewayOnceItsNameIsFreeStopsOnAnotherRefusal(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	gatewayNameReleaseInterval = time.Millisecond
+	defer func() { gatewayNameReleaseInterval = 30 * time.Second }()
+	requests := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request"})
+	})
+	local.Set(keyManagedGatewayName, "syn-gw-1")
+
+	require.ErrorContains(t, steps.requestManagedGatewayOnceItsNameIsFreeWith(ctx, map[string]string{"environment": "dev"}),
+		"was not accepted")
+	require.Equal(t, 1, requests, "only a held name is waited out")
 }
 
 func TestRequestManagedGatewayRegistersForCleanupAndKeepsOnlyWhatWasCreated(t *testing.T) {
@@ -4171,6 +4228,18 @@ func TestScenarioGatewayRequestAnsweredWithAnErrorIsNoLongerRegistered(t *testin
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
 	require.Empty(t, registry.Pending(), "a refused request created nothing to clean up")
 	require.Empty(t, syntheticGatewayIDs(ctx))
+}
+
+func TestScenarioGatewayTheCloudAcceptedIsNotNumberedForLaterScenarios(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	steps, ctx, _, registry := cloudSteps(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": "development-sg-abcde234-1", "status": "PROVISIONING"})
+	})
+	require.NoError(t, steps.requestManagedGatewayWith(ctx, map[string]string{
+		"environment": "development", "displayName": "sg-abcde234-1", "handle": "sg-abcde234-1", "version": "latest"}))
+	require.Equal(t, []string{"development-sg-abcde234-1"}, pendingOf(registry, cleanup.KindGateway), "it is still cleaned up")
+	require.Empty(t, syntheticGatewayIDs(ctx), "a scenario's own gateway is not synthetic gateway 1")
+	require.Equal(t, "development-sg-abcde234-1", optionalValue(ctx, keyManagedGatewayID), "the scenario itself works with it")
 }
 
 func TestProbeHandleBudgetReadsTheLimitAndCreatesNothing(t *testing.T) {
@@ -7207,6 +7276,7 @@ func TestSelfHostedGatewayListedReadsEveryPage(t *testing.T) {
 	}
 	platform.pageSize = 2
 	require.NoError(t, steps.assertSelfHostedGatewayListed(ctx), "the scenario's gateway is on the second page")
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the list is read through the funnel, which publishes it")
 	delete(platform.gateways, id)
 	require.ErrorContains(t, steps.assertSelfHostedGatewayListed(ctx), "is not among the 3 listed")
 
@@ -10664,6 +10734,14 @@ type serviceAccountPlatform struct {
 	tokenBody    string
 	tokenForm    url.Values
 	tokenAuth    string
+	// listSuffix, when set, makes the account list name the last created account with this suffix
+	// on its id, as the platform does when the id its name gives is taken. The list also holds a
+	// person's account with the same display name, since display names are not unique.
+	listSuffix string
+	// failSecondPage makes the account list report a second page and refuse it.
+	failSecondPage bool
+	// accounts are what GET /service-accounts/{id} answers, by id.
+	accounts map[string]map[string]any
 }
 
 func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
@@ -10681,6 +10759,29 @@ func (p *serviceAccountPlatform) handler(t *testing.T) http.HandlerFunc {
 			name, _ := p.created["displayName"].(string)
 			w.WriteHeader(p.createStatus)
 			_, _ = w.Write([]byte(strings.ReplaceAll(p.createBody, "{{name}}", name)))
+		case r.Method == http.MethodGet && r.URL.Path == "/service-accounts" && p.listSuffix != "":
+			name, _ := p.created["displayName"].(string)
+			page := []map[string]any{
+				{"id": "someone-elses", "displayName": name, "description": "A person's account"},
+				{"id": name + p.listSuffix, "displayName": name, "description": p.created["description"]},
+			}
+			if !p.failSecondPage {
+				writeJSON(w, http.StatusOK, map[string]any{"list": page})
+				return
+			}
+			if r.URL.Query().Get("offset") != "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "BAD_REQUEST"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"list": page,
+				"pagination": map[string]int{"total": 5, "offset": 0, "limit": 2}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/service-accounts/"):
+			account, ok := p.accounts[strings.TrimPrefix(r.URL.Path, "/service-accounts/")]
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND"})
+				return
+			}
+			writeJSON(w, http.StatusOK, account)
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/service-accounts/"):
 			p.deleted = append(p.deleted, strings.TrimPrefix(r.URL.Path, "/service-accounts/"))
 			w.WriteHeader(http.StatusNoContent)
@@ -10871,15 +10972,19 @@ func TestRedactAccessToken(t *testing.T) {
 
 func TestServiceAccountCleanupDeletesTheAccount(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
-	platform := &serviceAccountPlatform{}
+	platform := &serviceAccountPlatform{accounts: map[string]map[string]any{
+		"syn-sa-1": {"id": "syn-sa-1", "displayName": "syn-sa-1", "description": serviceAccountDescription},
+		"person":   {"id": "person", "displayName": "person", "description": "A person's account"},
+	}}
 	topo := cloudAPIStub(t, platform.handler(t))
 	registry := cleanup.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, RegisterDeleters(registry, topo))
 	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
 	require.NoError(t, cleanup.Install(ctx, registry))
 	require.NoError(t, registerServiceAccount(ctx, "syn-sa-1"))
+	require.NoError(t, registerServiceAccount(ctx, "person"))
 	require.NoError(t, registry.Sweep(ctx))
-	require.Equal(t, []string{"syn-sa-1"}, platform.deleted)
+	require.Equal(t, []string{"syn-sa-1"}, platform.deleted, "only the test's account is deleted")
 }
 
 // planPlatform answers the subscription-plan routes and records what it was sent.
@@ -11063,4 +11168,284 @@ func TestSelfHostedGatewayNestedPropertiesAreComparedStructurally(t *testing.T) 
 	require.NotPanics(t, func() {
 		require.ErrorContains(t, steps.assertSelfHostedGatewayKeepsItsValues(ctx), `property "zones"`)
 	})
+}
+
+func TestJSONBodyOfSizeIsExactAndValid(t *testing.T) {
+	for _, size := range []int{14, 15, 1024} {
+		body, err := jsonBodyOfSize(size)
+		require.NoError(t, err)
+		require.Len(t, body, size)
+		require.True(t, json.Valid(body), size)
+	}
+	_, err := jsonBodyOfSize(13)
+	require.ErrorContains(t, err, "at least 14 bytes")
+}
+
+func TestSendOnceSendsTheHeaderAndBodyAndPublishesAnyStatus(t *testing.T) {
+	var gotHeader string
+	var gotBody int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Request-Id")
+		body, _ := io.ReadAll(r.Body)
+		gotBody = len(body)
+		w.Header().Set("X-Request-Id", "answered")
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer server.Close()
+	steps, ctx, local, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	local.Set("probe", "client-1")
+
+	require.NoError(t, steps.sendOnceWithHeader(ctx, http.MethodGet, server.URL, "X-Request-Id", "${CTX:probe}"))
+	require.Equal(t, "client-1", gotHeader)
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusTeapot), "a single send publishes whatever status it gets")
+	require.NoError(t, steps.assertResponseHeader(ctx, "x-request-id", "be", "answered"))
+
+	require.NoError(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 64))
+	require.Equal(t, 64, gotBody)
+	require.ErrorContains(t, steps.sendOnceWithHeader(ctx, http.MethodGet, server.URL, " ", "v"), "header name is required")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
+	require.NoError(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 64))
+	require.ErrorContains(t, steps.sendOnceWithJSONBody(ctx, http.MethodPost, server.URL, 1), "at least 14 bytes")
+	_, err = httpx.Published(ctx)
+	require.Error(t, err, "a refused send leaves no earlier answer published")
+}
+
+func TestResponseHeaderAssertions(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	headers := http.Header{}
+	headers.Set("Cache-Control", "public, max-age=300")
+	headers.Set("X-Request-Id", "9b821994-8aa4-4fbb-a21f-f6cea5b78a0b")
+	headers.Set("ETag", `"abc"`)
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: 200, Headers: headers}))
+
+	require.NoError(t, steps.assertResponseHeader(ctx, "cache-control", "be", "public, max-age=300"))
+	require.ErrorContains(t, steps.assertResponseHeader(ctx, "Cache-Control", "be", "no-store"), `want "no-store"`)
+	require.NoError(t, steps.assertResponseHeader(ctx, "Cache-Control", "contain", "max-age"))
+	require.ErrorContains(t, steps.assertResponseHeader(ctx, "Allow", "contain", "GET"), "want it to contain")
+	require.NoError(t, steps.assertResponseHeader(ctx, "X-Request-Id", "not be", "policy-set-value"))
+	require.ErrorContains(t, steps.assertResponseHeader(ctx, "ETag", "not be", `"abc"`), "want anything else")
+	require.NoError(t, steps.assertResponseHeader(ctx, "Allow", "not be", "GET"), "an absent header is not the value")
+	require.ErrorContains(t, steps.assertResponseHeader(ctx, "ETag", "match", "x"), "unsupported header relation")
+
+	require.NoError(t, steps.storeResponseHeader(ctx, "ETag", "jwksETag"))
+	got, err := requiredValue(ctx, "jwksETag")
+	require.NoError(t, err)
+	require.Equal(t, `"abc"`, got)
+	require.ErrorContains(t, steps.storeResponseHeader(ctx, "Allow", "allow"), "no \"Allow\" header to store")
+
+	require.NoError(t, steps.assertGeneratedRequestID(ctx))
+	headers.Set("X-Request-Id", "client-request-id-123")
+	require.ErrorContains(t, steps.assertGeneratedRequestID(ctx), "not one the gateway generated")
+	headers.Del("X-Request-Id")
+	require.ErrorContains(t, steps.assertGeneratedRequestID(ctx), "not one the gateway generated")
+}
+
+func TestBodyAssertions(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, 304, "")
+	require.NoError(t, steps.assertEmptyBody(ctx))
+	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object")
+	for _, body := range []string{"null", "[]", `"healthy"`, "1"} {
+		publishedResponse(t, steps, ctx, 200, body)
+		require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "not a JSON object", body)
+	}
+
+	publishedResponse(t, steps, ctx, 200, `{"status":"healthy","checks":{}}`)
+	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
+	require.NoError(t, steps.assertResponseOmits(ctx, "checks.policy_engine"))
+	require.ErrorContains(t, steps.assertResponseOmits(ctx, "checks"), "want it absent")
+}
+
+func TestSendUntilTimedOutNeedsTheStatusAfterTheTimeout(t *testing.T) {
+	var delay atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(time.Duration(delay.Load()))
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+
+	delay.Store(int64(1100 * time.Millisecond))
+	require.NoError(t, steps.sendUntilTimedOut(ctx, http.MethodGet, server.URL, 1, http.StatusServiceUnavailable))
+
+	delay.Store(0)
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	require.Error(t, steps.sendUntilTimedOut(short, http.MethodGet, server.URL, 1, http.StatusServiceUnavailable),
+		"an immediate 503 is a refusal, not a timeout the gateway waited out")
+	require.ErrorContains(t, steps.sendUntilTimedOut(ctx, http.MethodGet, server.URL, 0, http.StatusServiceUnavailable), "positive number of seconds")
+}
+
+func TestDefaultGatewaysFirstKeepsTheListingOrderOtherwise(t *testing.T) {
+	items := []map[string]any{
+		{"id": "development-syn-gw-1", "isDefault": false},
+		{"id": "development-default", "isDefault": true},
+		{"id": "other"},
+		{"id": "production-default", "isDefault": true},
+	}
+	var ids []string
+	for _, item := range defaultGatewaysFirst(items) {
+		ids = append(ids, item["id"].(string))
+	}
+	require.Equal(t, []string{"development-default", "production-default", "development-syn-gw-1", "other"}, ids)
+	require.Equal(t, "development-syn-gw-1", items[0]["id"], "the listing itself is not reordered")
+}
+
+func TestFindActiveGatewayPrefersTheDefaultGateway(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	t.Setenv(cloudGatewayPinEnv, "")
+	topo := cloudAPIStub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{
+			{"id": "development-syn-gw-qr8cz8", "isActive": true, "endpoints": []string{"https://syn.example.com"}},
+			{"id": "development-default", "isActive": true, "isDefault": true, "endpoints": []string{"https://gw.example.com"}},
+		}})
+	})
+	steps := &Steps{topo: topo, client: httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}),
+		dataPlaneURLResolver: func(_ context.Context, target string) (string, error) { return target, nil }}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	require.NoError(t, steps.findActiveGateway(ctx))
+	id, err := requiredValue(ctx, keyGatewayID)
+	require.NoError(t, err)
+	require.Equal(t, "development-default", id)
+}
+
+func TestSendUntilHeaderWaitsForTheHeaderValue(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) >= 3 {
+			w.Header().Set("X-Matched-Operation", "inner")
+		} else {
+			w.Header().Set("X-Matched-Operation", "outer-wildcard")
+		}
+	}))
+	defer server.Close()
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	require.NoError(t, steps.sendUntilHeader(ctx, http.MethodGet, server.URL, "X-Matched-Operation", "inner"))
+	require.GreaterOrEqual(t, calls.Load(), int32(3))
+	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	require.Error(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Matched-Operation", "never"))
+}
+
+func TestSendUntilHeaderReadsTwoValuesAsTheAssertionDoes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("X-Route", "blue")
+		w.Header().Add("X-Route", "canary")
+	}))
+	defer server.Close()
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.dataPlaneURLResolver = func(_ context.Context, target string) (string, error) { return target, nil }
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, steps.sendUntilHeader(short, http.MethodGet, server.URL, "X-Route", "blue, canary"))
+	require.NoError(t, steps.assertResponseHeader(ctx, "X-Route", "be", "blue, canary"))
+}
+
+func TestServiceAccountWhoseAnswerNamesNoIdIsFoundByItsName(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix = `{"clientSecret":"apsa_leak"}`, "-x7k2"
+	err := steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.NotContains(t, err.Error(), "apsa_leak")
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
+		"the test's account is registered under the suffixed id the platform gave, and the guess is dropped")
+
+	// When the account cannot be found, the step says it may be left behind.
+	platform.listSuffix = ""
+	err = steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.ErrorContains(t, err, "may be left behind")
+}
+
+func TestEachScenarioNamesItsOwnPlans(t *testing.T) {
+	steps, ctx, registry, _ := planSteps(t, map[string]any{"name": "Randil", "sub": "user-1"})
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	first := optionalValue(ctx, keyPlanWord)
+	require.NotEmpty(t, first)
+
+	forgetScenarioPlans(ctx) // what the scenario Before hook does
+	require.Empty(t, optionalValue(ctx, keyPlanWord))
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})),
+		"a later scenario of the runner may name its own plan A")
+	require.NotEqual(t, first, optionalValue(ctx, keyPlanWord), "and searches its own word")
+	require.Len(t, pendingOf(registry, cleanup.KindSubscriptionPlan), 2, "the earlier plan stays registered")
+}
+
+func TestDuplicatePlanAfterARefusedCreateIsRegistered(t *testing.T) {
+	steps, ctx, registry, platform := planSteps(t, map[string]any{"name": "Randil", "sub": "user-1"})
+	platform.createStatus = http.StatusBadRequest
+	require.NoError(t, steps.submitPlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	require.Empty(t, pendingOf(registry, cleanup.KindSubscriptionPlan), "a refused create stores nothing")
+
+	platform.createStatus = http.StatusCreated
+	require.NoError(t, steps.submitDuplicatePlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	id, err := planID(ctx, "A")
+	require.NoError(t, err)
+	require.Equal(t, []string{id}, pendingOf(registry, cleanup.KindSubscriptionPlan), "the duplicate may be the create that stored it")
+	require.NoError(t, steps.submitDuplicatePlan(ctx, "A", valuesTable(t, []string{"status", "ACTIVE"})))
+	require.Equal(t, []string{id}, pendingOf(registry, cleanup.KindSubscriptionPlan), "a repeated registration is one")
+}
+
+func TestTimeoutWindowRejectsATimeoutThatDoubled(t *testing.T) {
+	floor, ceiling := timeoutWindow(5)
+	require.Equal(t, 4750*time.Millisecond, floor)
+	require.Equal(t, 8*time.Second, ceiling)
+	require.Less(t, ceiling, 10*time.Second, "an answer after twice the timeout does not count")
+}
+
+func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix, platform.failSecondPage = `{}`, "-x7k2", true
+	err := steps.createServiceAccount(ctx, "ap_service_account")
+	require.ErrorContains(t, err, "names no id")
+	require.NotContains(t, err.Error(), "may be left behind", "the account was on the page read before the failure")
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount))
+}
+
+func TestServiceAccountCleanupNeverDeletesAnAccountThatIsNotTheTests(t *testing.T) {
+	steps, ctx, registry, platform := serviceAccountSteps(t)
+	platform.createBody, platform.listSuffix = `{}`, "-x7k2"
+	require.Error(t, steps.createServiceAccount(ctx, "ap_service_account"))
+	name := optionalValue(ctx, keyServiceAccountID)
+	require.Equal(t, []string{name + "-x7k2"}, pendingOf(registry, kindServiceAccount),
+		"a guess whose handle another account holds is not left registered")
+
+	// The handle the name gives belongs to a person's account; the test's has the suffix.
+	platform.accounts = map[string]map[string]any{
+		name:           {"id": name, "displayName": name, "description": "A person's account"},
+		name + "-x7k2": {"id": name + "-x7k2", "displayName": name, "description": serviceAccountDescription},
+		"other-run":    {"id": "other-run", "displayName": "someone", "description": serviceAccountDescription},
+	}
+	deleter := serviceAccountDeleter(steps.topo, steps.client)
+	for _, id := range []string{name, "other-run", "gone"} {
+		require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindServiceAccount, ID: id}), id)
+	}
+	require.Empty(t, platform.deleted, "a person's account, an account without a generated name and a missing one are left alone")
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindServiceAccount, ID: name + "-x7k2"}))
+	require.Equal(t, []string{name + "-x7k2"}, platform.deleted, "the test's own account is deleted")
+}
+
+func TestStepListingsAreSentThroughTheFunnel(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{"list": []map[string]any{{"id": "a"}}})
+	}))
+	defer server.Close()
+	_, ctx, _, _ := cloudSteps(t, nil)
+	funnel := httpx.NewFunnel(httpx.NewClient(httpx.Options{}), 0, 0)
+	// No raw client is given, so the page can only have gone through the funnel.
+	items, err := listCollectionPages(ctx, nil, server.URL, "token", "/things", nil, funnel)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, int32(1), calls.Load())
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err, "the funnel published the page")
+	require.Equal(t, http.StatusOK, published.StatusCode)
 }

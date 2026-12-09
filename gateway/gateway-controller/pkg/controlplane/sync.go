@@ -20,6 +20,7 @@ package controlplane
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -63,9 +64,25 @@ func (c *Client) syncDeployments(gatewayID string) {
 		return
 	}
 
-	// 1. Fetch expected deployments from platform-API (full sync — no since filter)
+	// 1. Get local control-plane-originated configs from DB (gateway-API configs are excluded).
+	//    Read before the remote list, so an artifact deployed in between is never seen as an orphan.
+	localConfigs, err := c.db.GetAllConfigsByOrigin(models.OriginControlPlane)
+	if err != nil {
+		c.logger.Error("Failed to get local configs for sync diff",
+			slog.Any("error", err),
+		)
+		return
+	}
+
+	// 2. Fetch expected deployments from the control plane (full sync — no since filter)
 	remoteDeployments, err := c.apiUtilsService.FetchControlPlaneDeployments(nil)
 	if err != nil {
+		if errors.Is(err, utils.ErrDeploymentSyncNotSupported) {
+			c.logger.Info("Control plane does not support startup deployment sync; skipping",
+				slog.Bool("on_prem", c.isOnPrem()),
+			)
+			return
+		}
 		c.logger.Error("Failed to fetch control plane deployments for sync",
 			slog.Any("error", err),
 		)
@@ -76,14 +93,9 @@ func (c *Client) syncDeployments(gatewayID string) {
 		slog.Int("count", len(remoteDeployments)),
 	)
 
-	// 2. Get local control-plane-originated configs from DB (gateway-API configs are excluded)
-	localConfigs, err := c.db.GetAllConfigsByOrigin(models.OriginControlPlane)
-	if err != nil {
-		c.logger.Error("Failed to get local configs for sync diff",
-			slog.Any("error", err),
-		)
-		return
-	}
+	// Match bottom-up synced artifacts by their local UUID, as resolveLocalArtifactID does for
+	// live events; otherwise each is fetched as new and also treated as an orphan.
+	remoteDeployments = c.resolveSyncArtifactIDs(remoteDeployments, localConfigs)
 
 	// 3. Compute diff
 	diff := computeSyncDiff(remoteDeployments, localConfigs)
@@ -99,9 +111,14 @@ func (c *Client) syncDeployments(gatewayID string) {
 	//    Before deleting, check with the platform which artifacts still exist — artifacts
 	//    that exist but have no deployment (e.g., deployment was deleted) should be retained
 	//    to preserve their API keys and subscriptions on the gateway.
+	if len(diff.toDelete) > 0 && c.isOnPrem() {
+		// On-prem APIM lists only deployed APIs and can't say whether an unlisted one still exists,
+		// so undeploy it like the live api.undeployed handler. Deletes arrive as api.deleted events.
+		c.processSyncOrphansAsUndeployed(diff.toDelete, localConfigs, gatewayID)
+		diff.toDelete = nil
+	}
 	if len(diff.toDelete) > 0 {
-		// Check artifact existence only for non-on-prem control planes.
-		// On-prem CP does not support the /artifacts/exists endpoint.
+		// Check artifact existence (platform-API control planes only; on-prem handled above).
 		if c.apiUtilsService != nil && !c.isOnPrem() {
 			existingIDs, err := c.apiUtilsService.CheckArtifactsExist(diff.toDelete)
 			if err != nil {
@@ -203,9 +220,9 @@ func computeSyncDiff(remote []models.ControlPlaneDeployment, local []*models.Sto
 			continue
 		}
 
-		// 3. Same deployment ID, same state, but deployed_at is different or
-		//    null locally — re-fetch to ensure consistency with platform-API.
-		if localCfg.DeployedAt == nil || !dep.DeployedAt.Equal(*localCfg.DeployedAt) {
+		// 3. Same deployment ID and state, but remote deployed_at is newer (or null locally).
+		//    An older one is skipped: the guarded upsert would discard it on every start.
+		if localCfg.DeployedAt == nil || dep.DeployedAt.After(*localCfg.DeployedAt) {
 			result.toFetch = append(result.toFetch, dep)
 			continue
 		}
@@ -469,6 +486,68 @@ func (c *Client) processSyncStatusUpdates(deployments []models.ControlPlaneDeplo
 	}
 }
 
+// processSyncOrphansAsUndeployed marks artifacts that an on-prem control plane no longer lists
+// as undeployed, keeping the row and API keys. local is the snapshot the diff was computed from.
+func (c *Client) processSyncOrphansAsUndeployed(artifactIDs []string, local []*models.StoredConfig, gatewayID string) {
+	snapshot := make(map[string]*models.StoredConfig, len(local))
+	for _, cfg := range local {
+		snapshot[cfg.UUID] = cfg
+	}
+	var updates []models.ControlPlaneDeployment
+	for _, id := range artifactIDs {
+		cfg, ok := snapshot[id]
+		if !ok || cfg.DesiredState == models.StateUndeployed {
+			continue
+		}
+		// 1 ms after the diffed deploy time rather than the gateway clock, so any later
+		// control-plane event (e.g. a redeploy) still wins the guarded upsert.
+		undeployedAt := time.Now().Truncate(time.Millisecond)
+		if cfg.DeployedAt != nil {
+			undeployedAt = cfg.DeployedAt.Add(time.Millisecond)
+		}
+		c.logger.Info("Marking artifact undeployed during sync (not deployed on on-prem control plane)",
+			slog.String("artifact_id", id),
+			slog.String("kind", cfg.Kind),
+		)
+		updates = append(updates, models.ControlPlaneDeployment{
+			ArtifactID:   id,
+			DeploymentID: cfg.DeploymentID,
+			Kind:         cfg.Kind,
+			State:        string(models.StateUndeployed),
+			DeployedAt:   undeployedAt,
+		})
+	}
+	if len(updates) > 0 {
+		c.processSyncStatusUpdates(updates, gatewayID)
+	}
+}
+
+// resolveSyncArtifactIDs rewrites remote artifact IDs that match a local artifact's
+// cp_artifact_id (a bottom-up synced artifact, of either origin) to its local UUID.
+func (c *Client) resolveSyncArtifactIDs(remote []models.ControlPlaneDeployment, controlPlaneLocal []*models.StoredConfig) []models.ControlPlaneDeployment {
+	localByCPID := make(map[string]string)
+	index := func(cfgs []*models.StoredConfig) {
+		for _, cfg := range cfgs {
+			if cfg != nil && cfg.CPArtifactID != "" && cfg.CPArtifactID != cfg.UUID {
+				localByCPID[cfg.CPArtifactID] = cfg.UUID
+			}
+		}
+	}
+	index(controlPlaneLocal)
+	gatewayLocal, err := c.db.GetAllConfigsByOrigin(models.OriginGatewayAPI)
+	if err != nil {
+		c.logger.Warn("Failed to load gateway-origin configs for sync ID mapping", slog.Any("error", err))
+	}
+	index(gatewayLocal)
+
+	for i := range remote {
+		if localID, ok := localByCPID[remote[i].ArtifactID]; ok {
+			remote[i].ArtifactID = localID
+		}
+	}
+	return remote
+}
+
 // processSyncDeletions removes orphaned artifacts that exist locally but are
 // no longer present in the remote deployment list. Processes in reverse
 // dependency order: REST APIs first, then LLM Proxies, then LLM Providers.
@@ -690,9 +769,13 @@ func (c *Client) pushGatewayArtifacts() {
 		return
 	}
 
-	// The query returns metadata only; load each full config to push.
+	// The query returns metadata only; load each full config to push. A kind the
+	// control plane cannot import yet is left out rather than pushed.
 	full := make([]*models.StoredConfig, 0, len(configs))
 	for _, meta := range configs {
+		if !models.IsControlPlaneSyncedKind(meta.Kind) {
+			continue
+		}
 		cfg, err := c.db.GetConfig(meta.UUID)
 		if err != nil || cfg == nil {
 			c.logger.Warn("Failed to load full config for control plane push",
