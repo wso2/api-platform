@@ -27,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cucumber/godog"
+
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
@@ -42,6 +44,7 @@ var generatedRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)"$`, s.sendOnce)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the header "([^"]*)" set to "([^"]*)"$`, s.sendOnceWithHeader)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the headers:$`, s.sendOnceWithHeaders)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with a JSON body of (\d+) bytes$`, s.sendOnceWithJSONBody)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after (\d+) seconds with status (\d+)$`, s.sendUntilTimedOut)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response header "([^"]*)" is "([^"]*)"$`, s.sendUntilHeader)
@@ -50,6 +53,7 @@ func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
 	sc.Step(`^the response body should be empty$`, s.assertEmptyBody)
 	sc.Step(`^the cloud API response should not report "([^"]*)"$`, s.assertResponseOmits)
+	sc.Step(`^the echoed request header "([^"]*)" should be "([^"]*)"$`, s.assertEchoedHeader)
 }
 
 // sendOnce sends one data-plane request and publishes the answer, whatever its status.
@@ -70,6 +74,30 @@ func (s *Steps) sendOnceWithHeader(ctx context.Context, method, target, name, va
 	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: map[string]string{name: resolved}})
 }
 
+// sendOnceWithHeaders sends one data-plane request with the headers of a name and value table.
+func (s *Steps) sendOnceWithHeaders(ctx context.Context, method, target string, table *godog.Table) error {
+	httpx.ClearPublished(ctx)
+	values, err := tableValues(table)
+	if err != nil {
+		return err
+	}
+	headers := make(map[string]string, len(values))
+	seen := make(map[string]string, len(values))
+	for name, value := range values {
+		// Header names are case-insensitive, so two that differ only by case would leave the one
+		// sent to map order.
+		key := strings.ToLower(name)
+		if previous, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("header %q duplicates %q: names differ only by case", name, previous)
+		}
+		seen[key] = name
+		if headers[name], err = expandCloudValue(ctx, value); err != nil {
+			return err
+		}
+	}
+	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: headers})
+}
+
 // sendOnceWithJSONBody sends a JSON document of exactly size bytes: a string field padded to fill it.
 func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string, size int) error {
 	httpx.ClearPublished(ctx)
@@ -81,15 +109,20 @@ func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string,
 }
 
 // sendUntilHeader sends a data-plane request until the answer carries a header with the value, so a
-// scenario can wait for a route that only its own operation serves.
+// scenario can wait for a route that only its own operation serves. An empty value waits for the
+// header to be gone from a successful answer, not merely empty: a transient error answer carries no
+// header either, so it does not end the wait.
 func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value string) error {
 	want, err := expandCloudValue(ctx, value)
 	if err != nil {
 		return err
 	}
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
-		got, _ := headerValue(response.Headers, name)
-		return got == want
+		got, present := headerValue(response.Headers, name)
+		if want == "" {
+			return response.Succeeded() && !present
+		}
+		return present && got == want
 	}, fmt.Sprintf("to answer with %s: %s", name, want))
 }
 
@@ -115,10 +148,11 @@ func (s *Steps) sendUntilTimedOut(ctx context.Context, method, target string, se
 
 // timeoutWindow is how long a timeout of the given seconds may take to be answered: no sooner than
 // the timeout less timeoutTolerance, and no later than the timeout plus timeoutOverhead for the
-// request's own round trip, so a timeout that doubled does not pass.
+// request's own round trip. The overhead is capped below the timeout itself, so a timeout that
+// doubled never passes, however short.
 func timeoutWindow(seconds int) (floor, ceiling time.Duration) {
 	timeout := time.Duration(seconds) * time.Second
-	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + timeoutOverhead
+	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + min(timeoutOverhead, timeout*9/10)
 }
 
 // jsonBodyOfSize returns a JSON object of exactly size bytes.
@@ -231,6 +265,25 @@ func (s *Steps) assertResponseOmits(ctx context.Context, path string) error {
 	}
 	if got, present := documentPath(document, path); present {
 		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
+	}
+	return nil
+}
+
+func (s *Steps) assertEchoedHeader(ctx context.Context, name, expected string) error {
+	want, err := expandCloudValue(ctx, expected)
+	if err != nil {
+		return err
+	}
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	got, present := echoedHeader(response.Body, name)
+	if !present {
+		return fmt.Errorf("the echoed request has no %q header: %s", name, response.Describe())
+	}
+	if got != want {
+		return fmt.Errorf("the echoed request's %q header is %q, want %q", name, got, want)
 	}
 	return nil
 }

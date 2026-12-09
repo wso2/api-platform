@@ -373,6 +373,42 @@ func (s *Steps) sendRequestUntilStatus(ctx context.Context, request httpx.Reques
 	}, fmt.Sprintf("to return %d", want))
 }
 
+// keyCountedRequests holds how many requests a wait for a counted route sent that the gateway
+// counted.
+const keyCountedRequests = "cloudCountedRequests"
+
+// sendCountedRequestUntilStatus is sendRequestUntilStatus for a request the gateway counts, such as
+// one under a rate limit: an answer lost in transit fails the step instead of repeating the request,
+// since the gateway may have counted it and the scenario's count would then be off.
+func (s *Steps) sendCountedRequestUntilStatus(ctx context.Context, request httpx.Request, want int) error {
+	if want < 100 || want > 599 {
+		return fmt.Errorf("sending %s request: invalid HTTP status %d", strings.ToUpper(request.Method), want)
+	}
+	request, err := s.prepareDataPlaneRequest(ctx, request)
+	if err != nil {
+		return err
+	}
+	// Every answer but the router's 404 for a route it does not hold yet came through the API, so
+	// the gateway counted it; the count is kept for the steps that use up what the limit allows.
+	counted := 0
+	defer func() { _ = tcontext.Set(ctx, keyCountedRequests, strconv.Itoa(counted)) }()
+	return retry.Await(ctx, retry.Options{Timeout: propagationTimeout(s.topo)},
+		func(ctx context.Context) (*httpx.Response, error) {
+			response, sendErr := s.funnel.Send(ctx, request)
+			if sendErr != nil {
+				return nil, fmt.Errorf("the answer to a counted request was lost, so the gateway may have counted it: %w", sendErr)
+			}
+			if response.StatusCode != http.StatusNotFound {
+				counted++
+			}
+			return response, nil
+		},
+		func(response *httpx.Response) bool {
+			return response != nil && response.StatusCode == want
+		},
+		fmt.Sprintf("waiting for %s %s to return %d", request.Method, request.URL, want))
+}
+
 // sendRequestUntil sends a data-plane request until the gateway's answer satisfies done.
 func (s *Steps) sendRequestUntil(ctx context.Context, request httpx.Request, done func(*httpx.Response) bool, what string) error {
 	request, err := s.prepareDataPlaneRequest(ctx, request)

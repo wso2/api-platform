@@ -358,8 +358,10 @@ func (s *Steps) assertNoAccessToken(ctx context.Context) error {
 	if err := json.Unmarshal(response.Body, &answer); err != nil {
 		return fmt.Errorf("the answer is not a JSON object: %s", response.Describe())
 	}
-	if _, carried := answer[accessTokenField]; carried {
-		return fmt.Errorf("the answer carries an access token: %s", response.Describe())
+	for key := range answer {
+		if strings.EqualFold(key, accessTokenField) {
+			return fmt.Errorf("the answer carries an access token: %s", response.Describe())
+		}
 	}
 	return nil
 }
@@ -431,11 +433,18 @@ func redactAccessToken(resp *httpx.Response) *httpx.Response {
 		copied.Body = []byte(redactedValue)
 		return &copied
 	}
-	// The decoded key, so an escaped spelling of it (acc\u0065ss_token) is found too.
-	if _, present := answer[accessTokenField]; !present {
+	// Keys are matched as encoding/json matches them, so an escaped (acc\u0065ss_token) or
+	// differently cased spelling is redacted too.
+	found := false
+	for key := range answer {
+		if strings.EqualFold(key, accessTokenField) {
+			answer[key] = redactedValue
+			found = true
+		}
+	}
+	if !found {
 		return resp
 	}
-	answer[accessTokenField] = redactedValue
 	redacted, err := json.Marshal(answer)
 	if err != nil {
 		copied.Body = []byte(redactedValue)
