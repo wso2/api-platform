@@ -367,7 +367,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the consumer should be signed in to the managed API Portal
     And a visitor without the consumer's session should be sent to sign in
 
-  @TC_APIP_PORTALRT_019 @ID_APIP_PORTAL_008 @layer:cloud-owned
+  @TC_APIP_PORTALRT_019 @ID_APIP_PORTAL_008 @layer:cloud-owned @fresh-sign-in
   Scenario: A consumer who signed up signs in again with a username and password
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
@@ -384,7 +384,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I sign in to the managed API Portal as the consumer
     Then the consumer should be signed in to the managed API Portal
 
-  @TC_APIP_PORTALRT_027 @ID_APIP_PORTAL_010 @layer:cloud-owned
+  @TC_APIP_PORTALRT_027 @ID_APIP_PORTAL_010 @layer:cloud-owned @fresh-sign-in
   Scenario: Signing out ends the consumer's session
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal

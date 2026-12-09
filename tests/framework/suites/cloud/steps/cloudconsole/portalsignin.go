@@ -667,6 +667,22 @@ func confirmConsumer(ctx context.Context, username string) error {
 // refused it, or created the account and lost the answer. Those credentials are tried once, and a
 // refused sign-in signs a new consumer up instead of failing every later scenario.
 func (s *Steps) signInRunnerConsumer(ctx context.Context) error {
+	if reused, err := s.reuseConsumerSession(ctx); reused || err != nil {
+		return err
+	}
+	if err := s.signInRunnerConsumerAfresh(ctx); err != nil {
+		return err
+	}
+	browser, err := scenarioBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	return keepRunnerSession(ctx, keyRunnerConsumerSession, browser)
+}
+
+// signInRunnerConsumerAfresh signs the runner's consumer in with a new browser, signing it up first
+// when the runner has none.
+func (s *Steps) signInRunnerConsumerAfresh(ctx context.Context) error {
 	if _, _, err := consumerCredentials(ctx); err != nil {
 		return s.signUpConsumer(ctx)
 	}
