@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -429,7 +431,7 @@ func (s *Starter) prepareGateway(ctx context.Context, platform organisationAPI, 
 // preparePortal leaves the organisation with an active managed API Portal. A portal the starter
 // built and could not make active is removed.
 func (s *Starter) preparePortal(ctx context.Context, platform organisationAPI) error {
-	outcome, err := ensureDefaultPortal(ctx, platform, s.portalName(), s.log)
+	outcome, err := ensureDefaultPortal(ctx, platform, s.portalName(), strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv)), s.log)
 	if err != nil {
 		if outcome.Created {
 			err = s.removeCreated(ctx, platform, "managed API Portal", managedPortalsCollection, outcome.ID, err)
@@ -736,11 +738,12 @@ func awaitGatewayActive(ctx context.Context, platform organisationAPI, id string
 		"waiting for gateway "+id+" to become active")
 }
 
-// ensureDefaultPortal leaves the organisation with a managed API Portal that is active. A portal
-// that is still being built is waited for rather than duplicated; only when the organisation has
-// none that is active or being built is one created. The outcome names a portal the starter
-// created even when it did not become active, so the caller can remove it.
-func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name string, log *slog.Logger) (portalOutcome, error) {
+// ensureDefaultPortal leaves the organisation with the suite's managed API Portal (see suitePortal)
+// active. A portal that is still being built is waited for rather than duplicated, and one in any
+// other state fails the run rather than being passed over for another portal; only when the
+// organisation has no portal the suite could use is one created. The outcome names a portal the
+// starter created even when it did not become active, so the caller can remove it.
+func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name, pin string, log *slog.Logger) (portalOutcome, error) {
 	items, err := listCollection(ctx, platform.client, platform.base, platform.token, managedPortalsCollection)
 	if errors.Is(err, errCollectionNotServed) {
 		return portalOutcome{}, unavailable("the platform does not serve managed API Portals")
@@ -749,23 +752,22 @@ func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name str
 		return portalOutcome{}, fmt.Errorf("listing the managed API Portals: %w", err)
 	}
 
-	var building []string
-	for _, item := range items {
+	item, found, err := suitePortal(items, pin)
+	if err != nil {
+		return portalOutcome{}, err
+	}
+	if found {
 		id, _ := item["id"].(string)
-		if id == "" {
-			continue
-		}
 		switch status, _ := item["status"].(string); status {
 		case portalStatusActive:
 			log.Info("the organisation already has a managed API Portal; leaving it as it is", "portal", id)
 			return portalOutcome{ID: id}, nil
 		case portalStatusPending:
-			building = append(building, id)
+			log.Info("waiting for a managed API Portal that is still being built", "portal", id)
+			return portalOutcome{ID: id}, awaitPortalActive(ctx, platform, id)
+		default:
+			return portalOutcome{}, fmt.Errorf("managed API Portal %q is %s, not active, and the suite uses no other portal", id, status)
 		}
-	}
-	if len(building) > 0 {
-		log.Info("waiting for a managed API Portal that is still being built", "portal", building[0])
-		return portalOutcome{ID: building[0]}, awaitPortalActive(ctx, platform, building[0])
 	}
 
 	if !starterCreatesPortal {
