@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -163,6 +164,80 @@ func (f *Finalizer) Finalize(ctx context.Context) ([]string, error) {
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// staleGatewayAge is how old a managed gateway a scenario created must be before any later run
+// removes it. A run takes well under an hour, so a gateway this old is no running run's.
+const staleGatewayAge = 2 * time.Hour
+
+// suiteGatewayName matches a name of a gateway a scenario requested: the "sg" base, a runner suffix
+// and a counter, as the unique generator shapes it, alone or after the environment.
+var suiteGatewayName = regexp.MustCompile(`(^|[-_])sg[-_][a-z2-7]{8}[-_][0-9]+$`)
+
+// SweepStaleGateways removes the managed gateways earlier runs of the suite requested and never
+// removed: a run that was interrupted never reaches its finalizer, and nothing else deletes them. A
+// gateway is removed only when the suite's description and naming say a scenario requested it, it
+// is older than staleGatewayAge, it is not being deleted already and it is not an environment's
+// default. It returns the gateways removed and an error for those it could not remove.
+func (f *Finalizer) SweepStaleGateways(ctx context.Context, now time.Time) ([]string, error) {
+	f.mu.Lock()
+	bases := make([]string, 0, len(f.bases))
+	for base := range f.bases {
+		bases = append(bases, base)
+	}
+	f.mu.Unlock()
+	if len(bases) == 0 {
+		return nil, nil
+	}
+	token, err := consoleToken()
+	if err != nil {
+		return nil, fmt.Errorf("cloud run gateway sweep: %w", err)
+	}
+	var removed []string
+	var errs []error
+	for _, base := range bases {
+		items, err := listCollection(ctx, f.client, base, token, managedGatewaysCollection)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listing the managed gateways: %w", err))
+		}
+		for _, item := range items {
+			id := firstString(item, []string{"id"})
+			if id == "" || !staleSuiteGateway(item, now) {
+				continue
+			}
+			f.log.Warn("removing a gateway an earlier run left behind", "id", id)
+			if err := deleteLeftover(ctx, f.client, base, token, managedGatewaysCollection, id); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			removed = append(removed, managedGatewaysCollection+"/"+id)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+// staleSuiteGateway reports whether a listed managed gateway is one a scenario of an earlier run
+// requested and left behind.
+func staleSuiteGateway(item map[string]any, now time.Time) bool {
+	if description, _ := item["description"].(string); description != scenarioGatewayDescription {
+		return false
+	}
+	if isDefault, _ := item["isDefault"].(bool); isDefault {
+		return false
+	}
+	if status, _ := item["status"].(string); strings.EqualFold(status, "DELETING") {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339Nano, firstString(item, []string{"createdAt"}))
+	if err != nil || now.Sub(created) < staleGatewayAge {
+		return false
+	}
+	for _, name := range namesOf(item) {
+		if suiteGatewayName.MatchString(strings.ToLower(name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // cloudSweeps describes the organisation's collections to the framework's finalizer. owns reports
