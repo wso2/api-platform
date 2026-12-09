@@ -4697,7 +4697,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
   # The cloud counterpart of on-premises APIP-031's session and CSRF checks. A managed portal signs
   # its users in through its identity provider, so the password login checks do not apply here; a
   # refused sign-in and signing out are covered by the portal's own sign-in scenarios.
-  @ID_APIP_PORTAL_114 @layer:inherited @type:security
+  @ID_APIP_PORTAL_114 @layer:inherited @type:security @fresh-sign-in
   Scenario: A portal session cookie is protected and replaced at sign-in, and a session write without a valid CSRF token is refused
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
