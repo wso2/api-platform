@@ -192,7 +192,7 @@ so no running run's:
 | Collection | What the stale sweep removes |
 |---|---|
 | managed gateways | a gateway a scenario requested (`sg-`, with the suite's description), never an environment's default |
-| REST APIs and GraphQL APIs | an API a scenario created (`syn-api-`, `syn-graphql-`), in `apip-test-project-1` and `apip-test-project-2` |
+| REST APIs and GraphQL APIs | an API a scenario created (`syn-api-`, `syn-graphql-`), in `apip-test-project-1` and `apip-test-project-2`, after its listings in the active portals; an API whose listings cannot all be removed stays |
 
 Each sweep has a budget of its own. What it cannot remove is reported and does not fail the run; a
 later run tries again.

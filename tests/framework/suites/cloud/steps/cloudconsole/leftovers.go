@@ -257,8 +257,9 @@ var suiteAPIName = regexp.MustCompile(`^syn-(api|graphql)-[a-z2-7]{8}-[0-9]+$`)
 // SweepStaleAPIs removes the REST and GraphQL APIs earlier runs of the suite created in the suite's
 // projects and never removed: a run that was interrupted never reaches its finalizer, and the
 // finalizer of a later run removes only what carries its own runners' suffixes. An API is removed
-// only when its id is one a scenario generates and it is older than staleAPIAge. It returns the APIs
-// removed and an error for those it could not list or remove.
+// only when its id is one a scenario generates and it is older than staleAPIAge, and only after it
+// is unpublished from every active portal that lists it. It returns the APIs removed and an error
+// for those it could not list or remove; it goes on past each failure.
 func (f *Finalizer) SweepStaleAPIs(ctx context.Context, now time.Time) ([]string, error) {
 	bases := f.watchedBases()
 	if len(bases) == 0 {
@@ -274,26 +275,55 @@ func (f *Finalizer) SweepStaleAPIs(ctx context.Context, now time.Time) ([]string
 	var removed []string
 	var errs []error
 	for _, base := range bases {
-		for _, collection := range projectScopedCollections {
-			items, err := projectScopedItems(ctx, f.client, base, token, ownsNone, collection)
+		// The platform removes a listing only through its API, so an API's listings go before the
+		// API, as in the finalizer. Without the portals the listings are unknown, and the APIs stay.
+		portals, err := activePortals(ctx, f.client, base, token)
+		if err != nil && !errors.Is(err, errCollectionNotServed) {
+			errs = append(errs, fmt.Errorf("cloud run API sweep: %w", err))
+			continue
+		}
+		for _, kind := range publishedAPICollections {
+			items, err := projectScopedItems(ctx, f.client, base, token, ownsNone, kind.collection)
 			if err != nil {
 				errs = append(errs, err)
 			}
 			for _, item := range items {
-				id := firstString(item, []string{"id"})
 				if !staleSuiteAPI(item, now) {
 					continue
 				}
-				f.log.Warn("removing an API an earlier run left behind", "collection", collection, "id", id)
-				if err := deleteLeftover(ctx, f.client, base, token, collection, id); err != nil {
+				id := firstString(item, []string{"id"})
+				f.log.Warn("removing an API an earlier run left behind", "collection", kind.collection, "id", id)
+				if err := removeStaleAPI(ctx, f.client, base, token, portals, kind.apiType, kind.collection, id); err != nil {
 					errs = append(errs, err)
 					continue
 				}
-				removed = append(removed, collection+"/"+id)
+				removed = append(removed, kind.collection+"/"+id)
 			}
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// staleAPIDeleteTimeout bounds the removal of one stale API, its listings included, so an API the
+// platform keeps refusing does not take the time of the others. Tests shorten it.
+var staleAPIDeleteTimeout = 2 * finalizerDeleteTimeout
+
+// removeStaleAPI unpublishes an API from every active portal that lists it, then deletes it. An
+// API whose listings could not all be read or removed is kept, so a later run retries it and no
+// listing is left without its API.
+func removeStaleAPI(ctx context.Context, client *httpx.Client, base, token string, portals []string, apiType, collection, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, staleAPIDeleteTimeout)
+	defer cancel()
+	listings, err := apiPublications(ctx, client, base, token, portals, apiType, id)
+	if err != nil {
+		return fmt.Errorf("keeping %s/%s: %w", collection, id, err)
+	}
+	for _, listing := range listings {
+		if err := unpublishListing(ctx, client, base, token, listing); err != nil {
+			return fmt.Errorf("keeping %s/%s: %w", collection, id, err)
+		}
+	}
+	return deleteLeftover(ctx, client, base, token, collection, id)
 }
 
 // staleSuiteAPI reports whether a listed API is one a scenario of an earlier run created and left
@@ -464,27 +494,7 @@ func portalSweeps(client *httpx.Client, base, token string, owns func(names []st
 				return portalPublications(ctx, client, base, token, owns)
 			},
 			Delete: func(ctx context.Context, id string) error {
-				method, path, settled, err := unpublishRequest(id)
-				if err != nil {
-					return err
-				}
-				return retry.Await(ctx, retry.Options{Timeout: finalizerDeleteTimeout, Interval: 5 * time.Second},
-					func(ctx context.Context) (bool, error) {
-						resp, err := client.Do(ctx, httpx.Request{
-							Method:  method,
-							URL:     cloudAPIURL(base, path),
-							Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
-						}, 0, 0)
-						if err != nil {
-							return false, retry.Transient(err)
-						}
-						if !settled(resp) {
-							return false, retry.Transient(responseError(resp))
-						}
-						return true, nil
-					},
-					func(done bool) bool { return done },
-					"unpublishing "+id)
+				return unpublishListing(ctx, client, base, token, id)
 			},
 		},
 		{
@@ -513,21 +523,13 @@ func portalSweeps(client *httpx.Client, base, token string, owns func(names []st
 // portalPublications lists, as publication ids, the listings the run's APIs hold in the active
 // portals. An API that no portal lists has no publication route to read, so it is not a leftover.
 func portalPublications(ctx context.Context, client *httpx.Client, base, token string, owns func(names []string) bool) ([]finalizer.Leftover, error) {
-	portals, err := listCollection(ctx, client, base, token, managedPortalsCollection)
+	active, err := activePortals(ctx, client, base, token)
 	if errors.Is(err, errCollectionNotServed) {
 		return nil, nil
 	}
 	var errs []error
 	if err != nil {
-		errs = append(errs, fmt.Errorf("listing the managed API Portals: %w", err))
-	}
-	var active []string
-	for _, portal := range portals {
-		if status, _ := portal["status"].(string); status == portalStatusActive {
-			if id := firstString(portal, []string{"id"}); id != "" {
-				active = append(active, id)
-			}
-		}
+		errs = append(errs, err)
 	}
 	if len(active) == 0 {
 		return nil, errors.Join(errs...)
@@ -543,26 +545,88 @@ func portalPublications(ctx context.Context, client *httpx.Client, base, token s
 			if api == "" || !owns(namesOf(item)) {
 				continue
 			}
-			for _, portal := range active {
-				target := publicationTarget{portal: portal, apiType: kind.apiType, api: api}
-				resp, err := client.Do(ctx, httpx.Request{
-					Method:  http.MethodGet,
-					URL:     cloudAPIURL(base, target.path("/publication")),
-					Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
-				}, 0, 0)
-				switch {
-				case err != nil:
-					errs = append(errs, fmt.Errorf("reading the publication %s: %w", target.id(), err))
-				case resp.StatusCode == http.StatusNotFound:
-				case resp.StatusCode == http.StatusOK:
-					leftovers = append(leftovers, finalizer.Leftover{ID: target.id(), Names: namesOf(item)})
-				default:
-					errs = append(errs, fmt.Errorf("reading the publication %s: %w", target.id(), responseError(resp)))
-				}
+			ids, err := apiPublications(ctx, client, base, token, active, kind.apiType, api)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			for _, id := range ids {
+				leftovers = append(leftovers, finalizer.Leftover{ID: id, Names: namesOf(item)})
 			}
 		}
 	}
 	return leftovers, errors.Join(errs...)
+}
+
+// activePortals lists the ids of the organisation's active managed API Portals: the only portals
+// whose listings the publication routes read. It returns errCollectionNotServed when the platform
+// serves no portals.
+func activePortals(ctx context.Context, client *httpx.Client, base, token string) ([]string, error) {
+	portals, err := listCollection(ctx, client, base, token, managedPortalsCollection)
+	if errors.Is(err, errCollectionNotServed) {
+		return nil, err
+	}
+	if err != nil {
+		err = fmt.Errorf("listing the managed API Portals: %w", err)
+	}
+	var active []string
+	for _, portal := range portals {
+		if status, _ := portal["status"].(string); status == portalStatusActive {
+			if id := firstString(portal, []string{"id"}); id != "" {
+				active = append(active, id)
+			}
+		}
+	}
+	return active, err
+}
+
+// apiPublications returns, as publication ids, the listings one API holds in the given portals.
+// A failed read is returned with the listings already found.
+func apiPublications(ctx context.Context, client *httpx.Client, base, token string, portals []string, apiType, api string) ([]string, error) {
+	var ids []string
+	var errs []error
+	for _, portal := range portals {
+		target := publicationTarget{portal: portal, apiType: apiType, api: api}
+		resp, err := client.Do(ctx, httpx.Request{
+			Method:  http.MethodGet,
+			URL:     cloudAPIURL(base, target.path("/publication")),
+			Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
+		}, 0, 0)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("reading the publication %s: %w", target.id(), err))
+		case resp.StatusCode == http.StatusNotFound:
+		case resp.StatusCode == http.StatusOK:
+			ids = append(ids, target.id())
+		default:
+			errs = append(errs, fmt.Errorf("reading the publication %s: %w", target.id(), responseError(resp)))
+		}
+	}
+	return ids, errors.Join(errs...)
+}
+
+// unpublishListing removes one listing, given as a publication id, retrying until it settles.
+func unpublishListing(ctx context.Context, client *httpx.Client, base, token, id string) error {
+	method, path, settled, err := unpublishRequest(id)
+	if err != nil {
+		return err
+	}
+	return retry.Await(ctx, retry.Options{Timeout: finalizerDeleteTimeout, Interval: 5 * time.Second},
+		func(ctx context.Context) (bool, error) {
+			resp, err := client.Do(ctx, httpx.Request{
+				Method:  method,
+				URL:     cloudAPIURL(base, path),
+				Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
+			}, 0, 0)
+			if err != nil {
+				return false, retry.Transient(err)
+			}
+			if !settled(resp) {
+				return false, retry.Transient(responseError(resp))
+			}
+			return true, nil
+		},
+		func(done bool) bool { return done },
+		"unpublishing "+id)
 }
 
 // defaultGatewayLast moves a gateway the starter created behind every other gateway. The finalizer
