@@ -16,12 +16,13 @@
  * under the License.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiScopeProvider } from '@/api/core/ApiScopeProvider';
 import { resetHttpClient } from '@/api/core/http';
 import {
   accepts,
+  aCustomPolicy,
   aGraphQLApiDetail,
   aRestApi,
   aSubscriptionPlan,
@@ -30,6 +31,7 @@ import {
   recorder,
   resource,
 } from '@/test/msw';
+import { policyHubHandlers, stubHubFetch } from '@/test/policyHub';
 import { server } from '@/test/server';
 import { renderWithProviders, screen, waitFor, within } from '@/test/utils';
 import { GraphqlUsagePlansPanel, graphqlUsagePlansMetadata, UsagePlansPanel } from './UsagePlansPage';
@@ -64,7 +66,19 @@ const renderPanel = (overrides: Parameters<typeof aRestApi>[0] = {}) => {
 
 beforeEach(() => {
   resetHttpClient();
-  server.use(collection('/subscription-plans', [gold, silver, legacy]), collection('/api-publications', []));
+  server.use(
+    collection('/subscription-plans', [gold, silver, legacy]),
+    collection('/api-publications', []),
+    // region-guard, which the custom conditions below name, is not in the Policy Hub but is synced
+    // from a gateway.
+    ...policyHubHandlers([]),
+    collection('/gateway-custom-policies', [aCustomPolicy({ name: 'region-guard', version: 'v1' })]),
+  );
+  stubHubFetch();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const rowOf = (name: string) => screen.getByText(name).closest('tr') as HTMLElement;
@@ -234,6 +248,33 @@ describe('UsagePlansPanel', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+  });
+
+  it('does not offer a custom condition’s policy that is neither in the Policy Hub nor synced from a gateway', async () => {
+    const regional = aSubscriptionPlan({
+      conditions: [
+        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+      ],
+      displayName: 'Regional',
+      id: 'regional',
+    });
+    server.use(
+      collection('/subscription-plans', [regional, gold]),
+      collection('/gateway-custom-policies', [aCustomPolicy({ name: 'region-guard', version: 'v2' })]),
+    );
+    renderPanel({ policies: [], subscriptionPlans: [{ id: 'regional' }] });
+
+    expect(
+      await screen.findByText(/aren’t in the Policy Hub or synced from any gateway/),
+    ).toBeInTheDocument();
+    const [missing, unavailable] = screen.getAllByRole('alert');
+    expect(within(missing).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
+      'subscription-validation v2',
+    ]);
+    expect(within(unavailable).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
+      'region-guard v1',
+    ]);
+    expect(within(unavailable).queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('offers v2 for an unlimited plan, also when it is ticked after a plan whose policies were skipped', async () => {

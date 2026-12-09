@@ -340,3 +340,32 @@ export const unenforcedConditionTypes = (
     ),
   );
 };
+
+/** What is known of where a policy can come from: the Policy Hub, or the custom policies synced from the gateways. */
+export type PolicySources = {
+  /**
+   * The versions the Policy Hub lists, by policy name: `null` when the hub does not have the
+   * policy (or no hub is configured), absent while that is unknown (loading, or the hub failed).
+   */
+  hubVersions: ReadonlyMap<string, readonly string[] | null>;
+  /** The custom policies synced from the organization's gateways, or undefined while unknown. */
+  customPolicies?: readonly { name: string; version: string }[];
+};
+
+/**
+ * The custom-condition policy keys (`name@v<major>`) that neither the Policy Hub nor any gateway's
+ * synced custom policies have at that major version, so attaching them would deploy a policy no
+ * gateway is known to run. Only a key known to be missing from both is listed: while either source
+ * is unknown, it is not.
+ */
+export const unavailablePolicies = (keys: readonly string[], sources: PolicySources): string[] =>
+  keys.filter((key) => {
+    const { name, version } = parsePolicyKey(key);
+    if (!version || !sources.customPolicies || !sources.hubVersions.has(name)) return false;
+    const atVersion = (candidate: string) => policyKey(name, candidate) === key;
+    if (sources.customPolicies.some((policy) => policy.name === name && atVersion(policy.version))) {
+      return false;
+    }
+    const hub = sources.hubVersions.get(name);
+    return !hub || !hub.some(atVersion);
+  });

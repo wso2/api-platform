@@ -40,7 +40,9 @@ import {
   useUpdateGraphQLApi,
   type GraphQLApiDetail,
 } from '@/api/resources/graphqlApis';
+import { useAllGatewayCustomPolicies } from '@/api/resources/gatewayCustomPolicies';
 import { useMetersById } from '@/api/resources/meters';
+import { usePolicyHubVersionsByName } from '@/api/resources/policyHub';
 import { useRestApi, useUpdateRestApi, type Policy, type RestApi } from '@/api/resources/restApis';
 import { useAllSubscriptionPlans, type SubscriptionPlan } from '@/api/resources/subscriptionPlans';
 import { AppPage } from '@/components/AppPage';
@@ -68,6 +70,7 @@ import {
   policyLabel,
   requiredPolicies,
   SUBSCRIPTION_VALIDATION,
+  unavailablePolicies,
 } from './planPolicies';
 import { PolicyName } from '../policies/PolicyChip';
 import { SaveBar } from '../SaveBar';
@@ -142,6 +145,12 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachedSummary',
     defaultMessage: '{count, plural, one {<n>#</n> plan attached} other {<n>#</n> plans attached}}',
     description: '<n> wraps the number, which is styled.',
+  },
+  unavailablePolicies: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.unavailablePolicies',
+    defaultMessage:
+      'The attached plans have conditions enforced by these policies, which aren’t in the Policy Hub or synced from any gateway, so they can’t be attached. If a gateway runs one, sync it from that gateway’s Policies tab, then attach it here.',
+    description: 'Followed by a bullet list of custom-condition policies that no source offers.',
   },
   missingPolicies: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies',
@@ -526,6 +535,23 @@ function PlanAttachmentPanel({
   const { meters } = useMetersById(shownPlans.flatMap((plan) => summaryMeterIds(plan.pricing)));
   const attachment = policyAttachment({ operations: ops, policies });
 
+  // A custom condition's policy can be attached only when the Policy Hub has it or a gateway synced
+  // it (Gateways › Policies › Sync). One in neither is listed apart, with what to do, and never
+  // attached: no gateway is known to run it.
+  const customKeys = [...customPolicyConditions(shownPlans, kind).keys()];
+  const hubVersions = usePolicyHubVersionsByName(customKeys.map((key) => parsePolicyKey(key).name));
+  const canReadCustomPolicies = useCan('ListGatewayCustomPolicies');
+  const customPoliciesQuery = useAllGatewayCustomPolicies({
+    enabled: canReadCustomPolicies && customKeys.length > 0,
+  });
+  const unavailable = new Set(
+    unavailablePolicies(customKeys, {
+      customPolicies: customPoliciesQuery.data?.list,
+      hubVersions,
+    }),
+  );
+  const attachable = (keys: string[]) => keys.filter((key) => !unavailable.has(key));
+
   // Each as `name version`: a custom policy's key carries its version; a built-in one's comes from
   // the API (when removing) or its default (when attaching).
   const labelOf = (key: string) => {
@@ -536,12 +562,14 @@ function PlanAttachmentPanel({
       defaultPolicy(key).version;
     return `${key} ${version}`;
   };
-  const missing = missingPolicies(
+  const allMissing = missingPolicies(
     planIds.flatMap((id) => plansById.get(id) ?? []),
     kind,
     attachment,
     policies,
   );
+  const missing = attachable(allMissing);
+  const missingUnavailable = allMissing.filter((key) => unavailable.has(key));
 
   /**
    * The dialog that attaches the policies `needed` for `count` plans named `plan`, or null when there are none:
@@ -572,7 +600,7 @@ function PlanAttachmentPanel({
     const attached = planIds.flatMap((id) => plansById.get(id) ?? []);
     setPrompt(
       attachPrompt(
-        policiesToAttach(attached, kind, attachment, policies, attached),
+        attachable(policiesToAttach(attached, kind, attachment, policies, attached)),
         attached.length,
         attached.length === 1 ? attached[0].displayName : intl.formatMessage(messages.selectedPlans),
       ),
@@ -603,7 +631,7 @@ function PlanAttachmentPanel({
     if (added.length > 0) {
       const tickedPlans = next.flatMap((id) => plansById.get(id) ?? []);
       const prompt = attachPrompt(
-        policiesToAttach(added, kind, attachment, policies, tickedPlans),
+        attachable(policiesToAttach(added, kind, attachment, policies, tickedPlans)),
         added.length,
         nameOf(added),
       );
@@ -856,6 +884,12 @@ function PlanAttachmentPanel({
         >
           <FormattedMessage {...messages.missingPolicies} />
           <PolicyBullets labels={missing.map(labelOf)} />
+        </Alert>
+      )}
+      {plansQuery.data && missingUnavailable.length > 0 && prompt === null && (
+        <Alert severity="warning">
+          <FormattedMessage {...messages.unavailablePolicies} />
+          <PolicyBullets labels={missingUnavailable.map(labelOf)} />
         </Alert>
       )}
       {notice}

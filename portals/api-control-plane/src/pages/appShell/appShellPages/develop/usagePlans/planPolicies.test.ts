@@ -30,6 +30,7 @@ import {
   policyLabel,
   requiredPolicies,
   SUBSCRIPTION_VALIDATION,
+  unavailablePolicies,
   unenforcedConditionTypes,
 } from './planPolicies';
 
@@ -377,5 +378,52 @@ describe('a custom condition that names its policy', () => {
     expect(requiredPolicies([unlimited], 'rest', new Set([SUBSCRIPTION_VALIDATION]))).toEqual([
       SUBSCRIPTION_VALIDATION,
     ]);
+  });
+});
+
+describe('unavailablePolicies', () => {
+  const keys = ['region-guard@v1'];
+  const hubMissing = new Map([['region-guard', null]]);
+
+  it('allows a policy synced from a gateway, though the Policy Hub lacks it', () => {
+    expect(
+      unavailablePolicies(keys, {
+        customPolicies: [{ name: 'region-guard', version: 'v1.0' }],
+        hubVersions: hubMissing,
+      }),
+    ).toEqual([]);
+  });
+
+  it('allows a policy the Policy Hub has at that major version', () => {
+    expect(
+      unavailablePolicies(keys, {
+        customPolicies: [],
+        hubVersions: new Map([['region-guard', ['1.2']]]),
+      }),
+    ).toEqual([]);
+  });
+
+  it('lists a policy in neither, or at another major version only', () => {
+    expect(unavailablePolicies(keys, { customPolicies: [], hubVersions: hubMissing })).toEqual(keys);
+    expect(
+      unavailablePolicies(keys, {
+        customPolicies: [{ name: 'region-guard', version: 'v2.0' }],
+        hubVersions: new Map([['region-guard', ['2.0']]]),
+      }),
+    ).toEqual(keys);
+  });
+
+  it('lists nothing while either source is unknown', () => {
+    expect(unavailablePolicies(keys, { hubVersions: hubMissing })).toEqual([]);
+    expect(unavailablePolicies(keys, { customPolicies: [], hubVersions: new Map() })).toEqual([]);
+  });
+
+  it('never lists a policy named without a version (a built-in condition’s)', () => {
+    expect(
+      unavailablePolicies(['subscription-validation'], {
+        customPolicies: [],
+        hubVersions: new Map([['subscription-validation', null]]),
+      }),
+    ).toEqual([]);
   });
 });

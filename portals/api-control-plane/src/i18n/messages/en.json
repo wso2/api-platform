@@ -3204,6 +3204,10 @@
     "defaultMessage": "Usage Plans",
     "description": "Heading of the page where the subscription plans an API offers are attached. Noun."
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.unavailablePolicies": {
+    "defaultMessage": "The attached plans have conditions enforced by these policies, which aren’t in the Policy Hub or synced from any gateway, so they can’t be attached. If a gateway runs one, sync it from that gateway’s Policies tab, then attach it here.",
+    "description": "Followed by a bullet list of custom-condition policies that no source offers."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.unselectRow": {
     "defaultMessage": "Detach plan"
   },
