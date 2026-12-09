@@ -159,7 +159,7 @@ func applyAPIOverrides(ctx context.Context, definition map[string]any, overrides
 			}
 			definition[key] = parsed
 		case "upstreamUrl":
-			definition["upstream"] = map[string]any{"main": map[string]string{"url": value}}
+			definition["upstream"] = withMainUpstreamURL(definition["upstream"], value)
 		case "paddingBytes":
 			size, err := strconv.Atoi(strings.TrimSpace(value))
 			if err != nil || size <= 0 {
@@ -781,4 +781,30 @@ func forgeSignature(token string) (string, error) {
 	}
 	parts[2] = string(signature)
 	return strings.Join(parts, "."), nil
+}
+
+// withMainUpstreamURL returns the upstream with only its main URL set to the value, keeping the main
+// upstream's other settings (its auth, say) and any other upstream (the sandbox one). An absent
+// upstream or main upstream is created.
+func withMainUpstreamURL(upstream any, value string) map[string]any {
+	updated := map[string]any{}
+	if existing, ok := upstream.(map[string]any); ok {
+		for name, entry := range existing {
+			updated[name] = entry
+		}
+	}
+	main := map[string]any{}
+	switch existing := updated["main"].(type) {
+	case map[string]any:
+		for key, entry := range existing {
+			main[key] = entry
+		}
+	case map[string]string:
+		for key, entry := range existing {
+			main[key] = entry
+		}
+	}
+	main["url"] = value
+	updated["main"] = main
+	return updated
 }

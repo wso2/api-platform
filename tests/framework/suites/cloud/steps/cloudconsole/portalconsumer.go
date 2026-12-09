@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -96,9 +98,9 @@ func (s *Steps) registerPortalConsumerSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer updates the synthetic application on the managed API Portal with:$`, s.updateConsumerApplication)
 	sc.Step(`^the consumer deletes the synthetic application on the managed API Portal$`, s.deleteConsumerApplication)
 	sc.Step(`^the consumer subscribes to the synthetic REST API on the managed API Portal with (the|the other) synthetic subscription plan$`, s.subscribeConsumer)
-	sc.Step(`^the consumer reads the synthetic subscription on the managed API Portal$`, s.readConsumerSubscription)
-	sc.Step(`^the consumer moves the synthetic subscription to (the|the other) synthetic subscription plan on the managed API Portal$`, s.changeConsumerPlan)
-	sc.Step(`^the consumer sets the synthetic subscription (ACTIVE|INACTIVE) on the managed API Portal$`, s.setConsumerSubscriptionStatus)
+	sc.Step(`^the consumer reads (the synthetic|a missing) subscription on the managed API Portal$`, s.readConsumerSubscription)
+	sc.Step(`^the consumer moves the synthetic subscription to (the|the other|a missing) synthetic subscription plan on the managed API Portal$`, s.changeConsumerPlan)
+	sc.Step(`^the consumer sets the synthetic subscription (ACTIVE|INACTIVE|PAUSED|EXPIRED) on the managed API Portal$`, s.setConsumerSubscriptionStatus)
 	sc.Step(`^the consumer regenerates the token of the synthetic subscription on the managed API Portal$`, s.regenerateConsumerSubscriptionToken)
 	sc.Step(`^the synthetic subscription's token should be (unchanged|replaced)$`, s.assertConsumerSubscriptionToken)
 	sc.Step(`^the consumer unsubscribes from the synthetic REST API on the managed API Portal$`, s.unsubscribeConsumer)
@@ -136,6 +138,26 @@ func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, bod
 		}
 	}
 	return b.sendWith(ctx, method, target.String(), raw, headers)
+}
+
+// apiRawRequest is apiRequest for a body that is not JSON: it is sent as it is, with its type.
+func (b *portalBrowser) apiRawRequest(ctx context.Context, method, path string, body []byte, contentType string) (*httpx.Response, error) {
+	target, err := b.portal.Parse(portalAPIBasePath + path)
+	if err != nil {
+		return nil, fmt.Errorf("the portal API path %q does not parse: %w", path, err)
+	}
+	if !sameOrigin(target, b.portal) {
+		return nil, fmt.Errorf("the portal API request would leave the portal for %s", target.Redacted())
+	}
+	headers := map[string]string{"Accept": "application/json", "Content-Type": contentType}
+	if method != http.MethodGet {
+		token := b.cookie(target, portalCSRFCookie)
+		if token == "" {
+			return nil, errNoConsumerSession
+		}
+		headers[portalCSRFHeader] = token
+	}
+	return b.sendWith(ctx, method, target.String(), body, headers)
 }
 
 // cookie returns the value of the named cookie the browser holds for target, or "".
@@ -239,6 +261,10 @@ func listPages(
 	ctx context.Context, call func(context.Context, string, string, any) (*httpx.Response, error), path string, query url.Values,
 ) (items []map[string]any, found bool, err error) {
 	for offset := 0; ; offset += listPageSize {
+		if offset >= maxListPages*listPageSize {
+			// A collection that ignores the page it is asked for would otherwise be read forever.
+			return items, true, fmt.Errorf("%s holds more than %d pages; the rest were not read", path, maxListPages)
+		}
 		page := url.Values{}
 		for key, values := range query {
 			page[key] = values
@@ -370,6 +396,24 @@ func (s *Steps) deleteConsumerApplication(ctx context.Context) error {
 	return nil
 }
 
+// missingOr returns an identifier no resource holds when which is "a missing", and the scenario's
+// own identifier otherwise.
+func missingOr(which string, own func() (string, error)) (string, error) {
+	if which != "a missing" {
+		return own()
+	}
+	suffix, err := randomHex(8)
+	if err != nil {
+		return "", err
+	}
+	return "missing-" + suffix, nil
+}
+
+// consumerSubscriptionOr is the scenario's subscription, or one no one holds.
+func consumerSubscriptionOr(ctx context.Context, which string) (string, error) {
+	return missingOr(which, func() (string, error) { return consumerSubscription(ctx) })
+}
+
 func planKeyFor(which string) string {
 	if which == "the other" {
 		return keySecondPlanID
@@ -442,8 +486,9 @@ func consumerSubscription(ctx context.Context) (string, error) {
 	return requiredValue(ctx, keyConsumerSubscriptionID)
 }
 
-func (s *Steps) readConsumerSubscription(ctx context.Context) error {
-	id, err := consumerSubscription(ctx)
+// readConsumerSubscription reads the scenario's subscription, or one no one holds.
+func (s *Steps) readConsumerSubscription(ctx context.Context, which string) error {
+	id, err := consumerSubscriptionOr(ctx, which)
 	if err != nil {
 		return err
 	}
@@ -451,12 +496,14 @@ func (s *Steps) readConsumerSubscription(ctx context.Context) error {
 	return err
 }
 
+// changeConsumerPlan moves the scenario's subscription to one of its plans, or to a plan that does
+// not exist.
 func (s *Steps) changeConsumerPlan(ctx context.Context, which string) error {
 	id, err := consumerSubscription(ctx)
 	if err != nil {
 		return err
 	}
-	plan, err := requiredValue(ctx, planKeyFor(which))
+	plan, err := missingOr(which, func() (string, error) { return requiredValue(ctx, planKeyFor(which)) })
 	if err != nil {
 		return err
 	}
@@ -1061,6 +1108,9 @@ func registerConsumerDeleters(reg *cleanup.Registry, signIn func(ctx context.Con
 		},
 		kindConsumerOAuth2KeysNamed: func(ctx context.Context, resource cleanup.Resource) error {
 			return session.removeOAuth2Keys(ctx, resource.ID)
+		},
+		kindConsumerKeyMapping: func(ctx context.Context, resource cleanup.Resource) error {
+			return session.deleteKeyMapping(ctx, resource.ID)
 		},
 		kindConsumerApplication: func(ctx context.Context, resource cleanup.Resource) error {
 			return session.deleteApplication(ctx, resource.ID)
