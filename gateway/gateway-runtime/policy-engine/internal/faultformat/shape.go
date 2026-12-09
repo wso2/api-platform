@@ -62,9 +62,9 @@ const (
 	ShapeXML ShapeID = "xml"
 	// ShapeOpenAI, ShapeAnthropic and ShapeGemini are the error objects of the OpenAI
 	// API, the Anthropic Messages API and the Gemini API, for a model endpoint route
-	// that serves that format and opted into it with error_format. Unlike every shape
-	// above they are never chosen from the API kind or the request: see
-	// Request.RouteFormat.
+	// that serves that format and opted into it with error_format (see
+	// Request.RouteFormat). They are never chosen from the request. OpenAI is also the shape
+	// of the LLM kinds while policy_engine.llm_errors.enable_openai_format is on.
 	ShapeOpenAI    ShapeID = "openai"
 	ShapeAnthropic ShapeID = "anthropic"
 	ShapeGemini    ShapeID = "gemini"
@@ -229,6 +229,13 @@ func Negotiate(req Request) ShapeID {
 			return ShapeJSONRPCEventStream
 		}
 		return ShapeJSONRPC
+	case policy.APIKindLlmProvider, policy.APIKindLlmProxy:
+		// Whatever the Accept header, including a streaming call: the reference API returns
+		// errors as plain JSON before the stream opens.
+		//
+		// Returned even with enable_openai_format off: the opt-out is enforced by leaving the
+		// LLM kinds out of the formatter's kind set, so these never reach negotiation.
+		return ShapeOpenAI
 	}
 	// 2. Protocols identified by the request's own media type. SOAP is the case this
 	// exists for: a single SOAP API serves both versions, and the version is carried

@@ -762,6 +762,11 @@ func (s *Steps) pipelinePaths(ctx context.Context) ([]promotionPath, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.projectPipelinePaths(ctx, projectID)
+}
+
+// projectPipelinePaths reads the promotion paths of the deployment pipeline a project is bound to.
+func (s *Steps) projectPipelinePaths(ctx context.Context, projectID string) ([]promotionPath, error) {
 	return pipelinePathsOf(ctx, projectID, func(ctx context.Context, path string) (*httpx.Response, error) {
 		return s.doAuthenticatedRaw(ctx, http.MethodGet, path, nil)
 	})

@@ -14,3 +14,23 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: IF COL_LENGTH(...) IS NULL, IF OBJECT_ID(...) IS NULL.
+
+-- Models: the authored Model as JSON, kind 'Model'.
+IF OBJECT_ID(N'dbo.models', N'U') IS NULL
+CREATE TABLE dbo.models (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints: the authored endpoint as JSON, kind 'ModelEndpoint'.
+IF OBJECT_ID(N'dbo.model_endpoints', N'U') IS NULL
+CREATE TABLE dbo.model_endpoints (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

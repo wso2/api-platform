@@ -158,7 +158,9 @@ func TestNegotiate_RouteFormatOutranksKindAndRequest(t *testing.T) {
 
 // An unknown route format changes nothing: the kind and the request decide as before.
 func TestNegotiate_UnknownRouteFormatIsIgnored(t *testing.T) {
-	assert.Equal(t, ShapeJSON, Negotiate(Request{APIKind: policy.APIKindLlmProxy, RouteFormat: "cohere"}))
+	assert.Equal(t, ShapeJSON, Negotiate(Request{APIKind: policy.APIKindRestApi, RouteFormat: "cohere"}))
+	assert.Equal(t, ShapeOpenAI, Negotiate(Request{APIKind: policy.APIKindLlmProxy, RouteFormat: "cohere"}),
+		"an LLM kind falls back to its own shape, which enable_openai_format gates")
 	assert.Equal(t, ShapeJSONRPC, Negotiate(Request{APIKind: policy.APIKindMCP, RouteFormat: "OpenAI"}),
 		"route formats are matched exactly")
 }
