@@ -162,6 +162,9 @@ func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
 		forgetScenarioPlans(ctx)
+		if err := markFreshSignIn(ctx, scenario); err != nil {
+			return ctx, err
+		}
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)

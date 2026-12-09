@@ -99,9 +99,16 @@ func portalAdminCredentials(ctx context.Context) (username, password string, err
 // signInPortalAdmin signs the portal administrator in to the runner's portal in a browser of the
 // scenario's own.
 func (s *Steps) signInPortalAdmin(ctx context.Context) error {
-	browser, err := s.portalAdminSignIn(ctx)
-	if err != nil {
-		return err
+	browser := reusableAdminSession(ctx)
+	if browser == nil {
+		signedIn, err := s.portalAdminSignIn(ctx)
+		if err != nil {
+			return err
+		}
+		if err := keepRunnerSession(ctx, keyRunnerAdminSession, signedIn); err != nil {
+			return err
+		}
+		browser = signedIn
 	}
 	return tcontext.Set(ctx, keyPortalAdminBrowser, browser)
 }
@@ -251,6 +258,8 @@ func (a *adminCleanupSession) call(ctx context.Context, method, path string, bod
 	if a.browser == nil {
 		if browser, err := portalAdminBrowser(ctx); err == nil {
 			a.browser = browser
+		} else if browser := runnerSession(ctx, keyRunnerAdminSession); browser != nil {
+			a.browser = browser
 		} else if err := a.signInAgain(ctx); err != nil {
 			return nil, err
 		}
@@ -274,7 +283,7 @@ func (a *adminCleanupSession) signInAgain(ctx context.Context) error {
 		return fmt.Errorf("signing the portal administrator in to clean up: %w", err)
 	}
 	a.browser, a.fresh = browser, true
-	return nil
+	return keepRunnerSession(ctx, keyRunnerAdminSession, browser)
 }
 
 // delete removes one resource, "/<collection>/<escaped id>"; one already gone counts as removed.

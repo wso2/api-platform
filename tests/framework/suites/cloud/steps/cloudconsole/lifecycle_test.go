@@ -13056,3 +13056,74 @@ func TestDoThroughEdgeLimitWaitsOutOnlyTheEdgesOwnRateLimit(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the wait is bounded")
 	require.Equal(t, 1, *calls)
 }
+
+// newTagOf builds an element of a godog tag list without naming the messages type.
+func newTagOf[T any](_ []*T) *T { return new(T) }
+
+func TestMarkFreshSignInReadsTheScenarioTag(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	scenario := &godog.Scenario{}
+	require.NoError(t, markFreshSignIn(ctx, scenario))
+	require.Empty(t, optionalValue(ctx, keyFreshSignIn))
+	tag := newTagOf(scenario.Tags)
+	tag.Name = freshSignInTag
+	scenario.Tags = append(scenario.Tags, tag)
+	require.NoError(t, markFreshSignIn(ctx, scenario))
+	require.Equal(t, "true", optionalValue(ctx, keyFreshSignIn))
+}
+
+func TestPortalSessionsAreReusedOnlyWhileThePortalTakesThem(t *testing.T) {
+	signedIn := true
+	var probes []string
+	portal := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes = append(probes, r.URL.Path)
+		if !signedIn {
+			if strings.Contains(r.URL.Path, "/views/") {
+				http.Redirect(w, r, "/signin", http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"list": []any{}})
+	}))
+	defer portal.Close()
+	base, err := url.Parse(portal.URL)
+	require.NoError(t, err)
+	client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true})
+	browser, err := newPortalBrowser(client, base)
+	require.NoError(t, err)
+	browser.org, browser.view = "acme", "default"
+	steps := &Steps{client: client}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+
+	reused, err := steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a runner with no session signs in")
+	require.Nil(t, reusableAdminSession(ctx))
+
+	require.NoError(t, keepRunnerSession(ctx, keyRunnerConsumerSession, browser))
+	require.NoError(t, keepRunnerSession(ctx, keyRunnerAdminSession, browser))
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.True(t, reused, "a session the portal takes is reused")
+	got, err := scenarioBrowser(ctx)
+	require.NoError(t, err)
+	require.Same(t, browser, got)
+	require.Same(t, browser, reusableAdminSession(ctx))
+
+	signedIn = false
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a session the portal no longer takes is signed in again")
+	require.Nil(t, reusableAdminSession(ctx))
+
+	signedIn, probes = true, nil
+	local, _ := tcontext.LocalOf(ctx)
+	local.Set(keyFreshSignIn, "true")
+	reused, err = steps.reuseConsumerSession(ctx)
+	require.NoError(t, err)
+	require.False(t, reused, "a scenario that tests its sign-in signs in afresh")
+	require.Nil(t, reusableAdminSession(ctx))
+	require.Empty(t, probes, "and the portal is not even asked")
+}
