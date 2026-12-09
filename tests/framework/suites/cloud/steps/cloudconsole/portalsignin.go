@@ -26,7 +26,9 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
@@ -139,7 +141,7 @@ func (b *portalBrowser) sendWith(ctx context.Context, method, target string, bod
 		}
 		headers["Accept"] = "application/json"
 	}
-	resp, err := b.client.Do(ctx, request, 0, 0)
+	resp, err := doThroughEdgeLimit(ctx, func() (*httpx.Response, error) { return b.client.Do(ctx, request, 0, 0) })
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +157,47 @@ func (b *portalBrowser) sendWith(ctx context.Context, method, target string, bod
 		}
 	}
 	return resp, nil
+}
+
+// edgeLimitWait bounds how long a request waits out the edge's rate limit, and edgeLimitFirstPause
+// is its first pause, doubled after each refusal up to edgeLimitLongestPause.
+var edgeLimitWait, edgeLimitFirstPause, edgeLimitLongestPause = 2 * time.Minute, time.Second, 16 * time.Second
+
+// edgeRateLimited reports the edge proxy's own rate limit refusal (Envoy's local rate limit), which
+// never reached the portal or the identity provider and so is safe to send again. An application's
+// own 429 carries another body and is left to its caller.
+func edgeRateLimited(resp *httpx.Response) bool {
+	return resp != nil && resp.StatusCode == http.StatusTooManyRequests &&
+		strings.HasPrefix(strings.TrimSpace(string(resp.Body)), "local_rate_limited")
+}
+
+// doThroughEdgeLimit sends a request again while the edge proxy refuses it with its own rate limit,
+// pausing as Retry-After asks or with a doubling pause, within edgeLimitWait. Many scenarios sign
+// in, and the identity provider's edge throttles a burst of sign-ins rather than refusing them.
+func doThroughEdgeLimit(ctx context.Context, do func() (*httpx.Response, error)) (*httpx.Response, error) {
+	deadline := time.Now().Add(edgeLimitWait)
+	pause := edgeLimitFirstPause
+	for {
+		resp, err := do()
+		if err != nil || !edgeRateLimited(resp) {
+			return resp, err
+		}
+		wait := pause
+		if seconds, convErr := strconv.Atoi(resp.Headers.Get("Retry-After")); convErr == nil && seconds > 0 {
+			wait = time.Duration(seconds) * time.Second
+		}
+		if time.Now().Add(wait).After(deadline) {
+			return resp, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		if pause *= 2; pause > edgeLimitLongestPause {
+			pause = edgeLimitLongestPause
+		}
+	}
 }
 
 // postJSON sends a JSON body and decodes a JSON answer into out. It never repeats the body in an
