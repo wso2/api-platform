@@ -226,6 +226,7 @@ type Controller struct {
 	PolicyServer PolicyServerConfig `koanf:"policy_server"`
 	Policies     PoliciesConfig     `koanf:"policies"`
 	LLM          LLMConfig          `koanf:"llm"`
+	Models       ModelsConfig       `koanf:"models"`
 	Auth         AuthConfig         `koanf:"auth"`
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
@@ -461,6 +462,48 @@ type PoliciesConfig struct {
 
 type LLMConfig struct {
 	TemplateDefinitionsPath string `koanf:"template_definitions_path"`
+}
+
+// DefaultModelsContext is the default model endpoint's context when none is configured.
+const DefaultModelsContext = "/openai/v1"
+
+// ModelsConfig configures Models and the model endpoints that serve them. The
+// feature is always on; whether the gateway provisions its default endpoint is
+// Endpoint.Provision.
+type ModelsConfig struct {
+	// Endpoint configures model endpoints: the default one the gateway provisions,
+	// and the request limit every endpoint applies.
+	Endpoint ModelEndpointConfig `koanf:"endpoint"`
+}
+
+// ModelEndpointConfig is [controller.models.endpoint].
+type ModelEndpointConfig struct {
+	// Provision makes the gateway create and own the default model endpoint,
+	// `openai`, at Context. On by default. While it is on, `openai` can be neither
+	// created nor deleted through the API.
+	Provision bool `koanf:"provision"`
+
+	// Context is the path the provisioned default endpoint (`openai`) is served at.
+	// The startup check refuses to start when another artifact already uses it.
+	Context string `koanf:"context"`
+
+	// MaxRequestBodyBytes is the largest request body any model endpoint accepts
+	// for dispatch, the provisioned one or another. Zero means the listener's
+	// per_connection_buffer_limit_bytes, which is the most Envoy will buffer anyway.
+	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
+}
+
+// ProvisionsDefaultEndpoint reports whether the gateway provisions `openai`.
+func (m ModelsConfig) ProvisionsDefaultEndpoint() bool {
+	return m.Endpoint.Provision
+}
+
+// EffectiveContext returns the default endpoint's configured context, or the default.
+func (m ModelsConfig) EffectiveContext() string {
+	if strings.TrimSpace(m.Endpoint.Context) == "" {
+		return DefaultModelsContext
+	}
+	return strings.TrimSpace(m.Endpoint.Context)
 }
 
 // StorageConfig holds storage-related configuration
@@ -845,10 +888,6 @@ type HTTPListenerConfig struct {
 	// AllowPathCaseVariants turns off the 404 for a path that matches a route only when compared
 	// case-insensitively, letting such a request fall through to a broader route as before.
 	AllowPathCaseVariants bool `koanf:"allow_path_case_variants"`
-	// XffNumTrustedHops is the number of proxies in front of the gateway that append to
-	// X-Forwarded-For. The client address is taken that many entries from the right; 0 uses
-	// the connection's peer address, so a caller-set X-Forwarded-For is never trusted.
-	XffNumTrustedHops uint32 `koanf:"xff_num_trusted_hops"`
 }
 
 // HCMTimeouts holds HTTP Connection Manager (downstream/connection) timeouts.
@@ -1391,6 +1430,9 @@ func defaultConfig() *Config {
 			LLM: LLMConfig{
 				TemplateDefinitionsPath: "./default-llm-provider-templates",
 			},
+			Models: ModelsConfig{
+				Endpoint: ModelEndpointConfig{Provision: true, Context: DefaultModelsContext},
+			},
 			Storage: StorageConfig{
 				Type: "sqlite",
 				SQLite: SQLiteConfig{
@@ -1526,7 +1568,7 @@ func defaultConfig() *Config {
 					"bytesTx":    "%BYTES_SENT%",
 					"dur":        "%DURATION%",
 					"upSvcT":     "%RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%",
-					"xff":        "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%",
+					"xff":        "%REQ(X-FORWARDED-FOR)%",
 					"ua":         "%REQ(USER-AGENT)%",
 					"reqId":      "%REQ(X-REQUEST-ID)%",
 					"host":       "%REQ(:AUTHORITY)%",
@@ -1552,7 +1594,7 @@ func defaultConfig() *Config {
 					"%REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% " +
 					"%CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% " +
 					"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% " +
-					"\"%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%\" \"%REQ(USER-AGENT)%\" \"%REQ(X-REQUEST-ID)%\" " +
+					"\"%REQ(X-FORWARDED-FOR)%\" \"%REQ(USER-AGENT)%\" \"%REQ(X-REQUEST-ID)%\" " +
 					"\"%REQ(:AUTHORITY)%\" \"%UPSTREAM_HOST%\"\n",
 			},
 			ListenerPort: 8080,
@@ -1631,7 +1673,6 @@ func defaultConfig() *Config {
 				ReturnRequestIDInResponse:     true,                           // x-request-id returned by default
 				PathWithEscapedSlashesAction:  commonconstants.KEEP_UNCHANGED, // Leave escaped-slash paths unchanged by default
 				AllowPathCaseVariants:         false,                          // Case variants of a route's path get a 404 by default
-				XffNumTrustedHops:             0,                              // No proxy in front is trusted by default
 			},
 		},
 		Analytics: AnalyticsConfig{
@@ -2137,6 +2178,12 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.validateHTTPListenerConfig(); err != nil {
+		return err
+	}
+
+	// After the listener: an unset model body limit defaults to the listener's
+	// buffer limit, which validateHTTPListenerConfig has just defaulted.
+	if err := c.validateModelsConfig(); err != nil {
 		return err
 	}
 
@@ -2993,6 +3040,46 @@ func (c *Config) validateSubscriptionsConfig() error {
 // IsAccessLogsEnabled returns true if access logs are enabled
 func (c *Config) IsAccessLogsEnabled() bool {
 	return c.Router.AccessLogs.Enabled
+}
+
+// modelsContextPattern is the context shape every LLM kind accepts.
+var modelsContextPattern = regexp.MustCompile(`^/([a-zA-Z0-9_\-/]*[^/])?$`)
+
+// validateModelsConfig validates [controller.models], failing closed. The checks
+// run whether or not the default endpoint is provisioned, so a bad value is found
+// when it is written rather than on the day someone switches provisioning on.
+func (c *Config) validateModelsConfig() error {
+	m := &c.Controller.Models
+	ep := &m.Endpoint
+	ep.Context = m.EffectiveContext()
+
+	if !modelsContextPattern.MatchString(ep.Context) || strings.Contains(ep.Context, "//") ||
+		strings.Contains(ep.Context, "/./") || strings.Contains(ep.Context, "/../") ||
+		strings.HasSuffix(ep.Context, "/.") || strings.HasSuffix(ep.Context, "/..") {
+		return fmt.Errorf("controller.models.endpoint.context must be an absolute path with no trailing slash, "+
+			"empty segment or dot segment, got: %q", ep.Context)
+	}
+	if ep.Context == "/" {
+		return fmt.Errorf("controller.models.endpoint.context must not be '/': the default model endpoint would shadow every other API")
+	}
+	if errs := validateNotReservedGatewayPath("controller.models.endpoint.context", ep.Context); len(errs) > 0 {
+		return fmt.Errorf("controller.models.endpoint.context: %s", errs[0].Message)
+	}
+
+	listenerLimit := int64(c.Router.HTTPListener.PerConnectionBufferLimitBytes)
+	switch {
+	case ep.MaxRequestBodyBytes < 0:
+		return fmt.Errorf("controller.models.endpoint.max_request_body_bytes must not be negative, got: %d", ep.MaxRequestBodyBytes)
+	case ep.MaxRequestBodyBytes == 0:
+		ep.MaxRequestBodyBytes = listenerLimit
+	case listenerLimit > 0 && ep.MaxRequestBodyBytes > listenerLimit:
+		// Envoy stops buffering at the listener's limit, so a larger value here would
+		// promise bodies the gateway can never receive. Raise both together.
+		return fmt.Errorf("controller.models.endpoint.max_request_body_bytes (%d) must not exceed "+
+			"router.http_listener.per_connection_buffer_limit_bytes (%d); raise both together",
+			ep.MaxRequestBodyBytes, listenerLimit)
+	}
+	return nil
 }
 
 // validateHTTPListenerConfig validates the HTTP listener configuration

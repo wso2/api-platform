@@ -25,6 +25,7 @@ const tagDao = require('../dao/tagDao');
 const viewDao = require('../dao/viewDao');
 const apiWorkflowDao = require('../dao/apiWorkflowDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
+const { resolveApiSubscriptionPlans } = require('./apiSubscriptionPlans');
 const apiFileDao = require('../dao/apiFileDao');
 const apiKeyDao = require("../dao/apiKeyDao");
 const util = require("../utils/util");
@@ -168,6 +169,11 @@ const createAPIMetadata = async (req, res) => {
         apiMetadata.endPoints.productionURL = changeEndpoint(apiMetadata.endPoints.productionURL);
         apiMetadata.endPoints.sandboxURL = changeEndpoint(apiMetadata.endPoints.sandboxURL);
         normalizeGraphQLEndpoints(apiMetadata);
+        // The plans the request lists must exist. Checked before any billing work, so a request that
+        // names an unknown plan never reaches the billing provider.
+        if (apiMetadata.subscriptionPlans) {
+            await resolveApiSubscriptionPlans(orgId, null, apiMetadata.subscriptionPlans);
+        }
         // Paid plans are created with the billing provider before anything is saved: when any part
         // fails, what was created is removed and the request fails, and the API is not created.
         const billing = await buildPaidPlans(orgId, billingApi(null, apiMetadata), apiMetadata.subscriptionPlans);
@@ -179,22 +185,7 @@ const createAPIMetadata = async (req, res) => {
             const apiId = createdAPI.uuid;
             apiMetadata.handle = createdAPI.handle;
             if (apiMetadata.subscriptionPlans) {
-                const subscriptionPlans = [];
-                const apiSubscriptionPlans = apiMetadata.subscriptionPlans;
-                if (!Array.isArray(apiSubscriptionPlans)) {
-                    throw new ValidationError(
-                        "Missing or Invalid fields in the request payload"
-                    );
-                } else {
-                    for (const plan of apiSubscriptionPlans) {
-                        const subscriptionPlan = await subscriptionPlanDao.getByName(orgId, plan.id);
-                        if (!subscriptionPlan) {
-                            throw new NotFoundError("Subscription plan not found");
-                        } else {
-                            subscriptionPlans.push({ apiId: apiId, planId: subscriptionPlan.uuid });
-                        }
-                    };
-                }
+                const subscriptionPlans = await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans, t);
                 await subscriptionPlanDao.createApiMapping(subscriptionPlans, apiId, userId, t);
                 await billingCatalogService.saveApiPlans(billing.apiPlans, t, apiId);
             }
@@ -607,11 +598,7 @@ const updateAPIMetadata = async (req, res) => {
         // subscriptions to it.
         let removedPlans = [];
         if (Array.isArray(apiMetadata.subscriptionPlans)) {
-            for (const plan of apiMetadata.subscriptionPlans) {
-                if (!plan || !(await subscriptionPlanDao.getByName(orgId, plan.id))) {
-                    throw new NotFoundError("Subscription plan not found");
-                }
-            }
+            await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans);
             const kept = new Set(apiMetadata.subscriptionPlans.map((plan) => plan && plan.id));
             removedPlans = (await subscriptionPlanDao.listByApi(apiId)).filter((plan) => !kept.has(plan.handle));
             await refuseSubscribedPlans(orgId, apiId, removedPlans);
@@ -678,25 +665,10 @@ const updateAPIMetadata = async (req, res) => {
             // Tags are fully replaced on every update, matching the previous TAGS column's overwrite semantics
             await tagDao.replaceApiMapping(orgId, apiId, apiMetadata.tags || [], userId, t);
             if (apiMetadata.subscriptionPlans) {
-                const subscriptionPlans = [];
-                const apiSubscriptionPlans = apiMetadata.subscriptionPlans;
-                if (!Array.isArray(apiSubscriptionPlans)) {
-                    throw new ValidationError(
-                        "Missing or Invalid fields in the request payload"
-                    );
-                } else {
-                    for (const plan of apiSubscriptionPlans) {
-                        const subscriptionPlan = await subscriptionPlanDao.getByName(orgId, plan.id);
-                        if (!subscriptionPlan) {
-                            throw new NotFoundError("Subscription plan not found");
-                        } else {
-                            subscriptionPlans.push({ apiId: apiId, planId: subscriptionPlan.uuid });
-                        }
-                    };
-                }
+                // Fails (400) naming every unknown plan id; a non-array value is rejected here too.
+                const subscriptionPlans = await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans, t);
                 // Checked again with the plans locked: a subscription may have been made since the first check.
                 await refuseSubscribedPlans(orgId, apiId, removedPlans, t);
-                // Get subscription plan IDs and fail if any plan is not found
                 await subscriptionPlanDao.updateApiMapping(subscriptionPlans, apiId, userId, t);
                 await billingApiPlanDao.deleteApiPlans(orgId,
                     removedApiPlans.map((apiPlan) => ({ apiUuid: apiPlan.api_uuid, planUuid: apiPlan.plan_uuid })), t);
@@ -1167,8 +1139,13 @@ const MAX_PLAN_HANDLE_CHARS = 40;
 
 /** Refuses (400) a new plan whose handle the Platform API could not keep. */
 function checkNewPlanHandle(plan) {
-    if ([...String(plan.handle)].length > MAX_PLAN_HANDLE_CHARS) {
+    const handle = String(plan.handle);
+    if ([...handle].length > MAX_PLAN_HANDLE_CHARS) {
         throw new CustomError(400, constants.ERROR_CODE[400], `id must be at most ${MAX_PLAN_HANDLE_CHARS} characters`);
+    }
+    // "." and ".." are dot segments: URL clients drop them, so /subscription-plans/{id} would address the collection.
+    if (/^\.+$/.test(handle)) {
+        throw new CustomError(400, constants.ERROR_CODE[400], 'id must not consist only of dots');
     }
 }
 
@@ -2001,9 +1978,14 @@ function billingApi(apiUuid, apiMetadata) {
  */
 async function buildPaidPlans(orgId, api, plans) {
     const pairs = [];
+    const seenPlanUuids = new Set();
     for (const plan of Array.isArray(plans) ? plans : []) {
         const found = plan && plan.id ? await subscriptionPlanDao.getByName(orgId, plan.id) : null;
-        if (found) pairs.push({ api, planUuid: found.uuid });
+        // One billing pair per plan, however many times the request lists it.
+        if (found && !seenPlanUuids.has(found.uuid)) {
+            seenPlanUuids.add(found.uuid);
+            pairs.push({ api, planUuid: found.uuid });
+        }
     }
     const conn = pairs.length > 0 ? await billingConfigurationDao.getWithSecrets(orgId) : null;
     return billingCatalogService.build(orgId, conn, pairs);

@@ -65,6 +65,18 @@ interface GuardrailsProviderProps {
   categories?: string;
 }
 
+const fetchAllGuardrails = async (categories: string): Promise<GuardrailsResponse> => {
+  const data: PolicyHubPolicy[] = [];
+  for (;;) {
+    const page = await getGuardrails(categories, undefined, data.length);
+    const rows = page.data ?? [];
+    data.push(...rows);
+    if (rows.length === 0 || data.length >= (page.pagination?.total ?? data.length)) {
+      return { data, count: data.length };
+    }
+  }
+};
+
 export function GuardrailsProvider({ children, categories = 'Guardrails,AI' }: GuardrailsProviderProps) {
   const [guardrailsResponse, setGuardrailsResponse] = useState<GuardrailsResponse>(EMPTY_GUARDRAILS_RESPONSE);
   const [isLoading, setIsLoading] = useState(true);
@@ -76,7 +88,7 @@ export function GuardrailsProvider({ children, categories = 'Guardrails,AI' }: G
       setIsLoading(true);
       setError(null);
       logger.info('Fetching guardrails with categories:', categories);
-      const response = await getGuardrails(categories);
+      const response = await fetchAllGuardrails(categories);
       logger.info('Guardrails response:', response);
       setGuardrailsResponse(response);
     } catch (err) {
