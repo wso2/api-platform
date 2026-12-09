@@ -108,6 +108,7 @@ type ControlPlaneClient interface {
 	SubmitAPIMSync(task func())
 	SubmitAPIMSyncAndWait(task func())
 	SubmitArtifactPush(task func())
+	SetBudgetApplier(applier utils.ControlPlaneBudgetApplier)
 }
 
 // secretSyncer is the narrow interface the sync loop needs from the secrets service.
@@ -159,6 +160,24 @@ type Client struct {
 	gatewayPath                 string      // cached gateway path from well-known discovery
 	syncOnce                    sync.Once   // ensures deployment sync runs only on first connect
 	isFirstConnect              atomic.Bool // true on first connect, flipped to false after
+
+	// budgetApplier stores the budgets the control plane sends; nil until SetBudgetApplier.
+	budgetApplierMu sync.RWMutex
+	budgetApplier   utils.ControlPlaneBudgetApplier
+	// budgetReconcileMu lets one budget sync run at a time (every connect starts one).
+	budgetReconcileMu sync.Mutex
+	// budgetTouched holds the IDs of the budgets live events touched while a budget sync
+	// runs (budgetSyncs counts the syncs running), so the sync leaves them as the events made them.
+	budgetSyncMu  sync.Mutex
+	budgetSyncs   int
+	budgetTouched map[string]struct{}
+	// budgetUsage reports budget spend; nil when budgets are not reported.
+	budgetUsage *BudgetUsageReporter
+	// costReporter sends the AI cost totals; nil when cost tracking is off.
+	costReporter *CostReporter
+	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
+	pricingWarned   atomic.Bool
+	pricingRejected atomic.Bool
 
 	// httpClient is the single shared outbound *http.Client for this entire process (built
 	// once in cmd/controller/main.go and injected here), used for every plain (non-WebSocket)
@@ -383,12 +402,34 @@ func (c *Client) Start() error {
 	c.wg.Add(1)
 	go c.connectionLoop()
 
+	if c.budgetUsage != nil {
+		c.budgetUsage.connected = c.IsConnected
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.budgetUsage.run(c.stopChan, c.sendBudgetUsage)
+		}()
+	}
+
+	if c.costReporter != nil {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.costReporter.Run(c.stopChan)
+		}()
+	}
+
 	return nil
 }
 
 // Stop gracefully stops the control plane client
 func (c *Client) Stop() {
 	c.logger.Info("Stopping control plane client")
+
+	// One last send of the AI cost totals in memory, while the connection is open.
+	if c.costReporter != nil {
+		c.costReporter.Flush(costFlushTimeout)
+	}
 
 	// Signal shutdown
 	close(c.stopChan)
@@ -518,6 +559,16 @@ func (c *Client) Connect() error {
 		slog.String("connection_id", c.state.ConnectionID),
 	)
 
+	// Every (re)connect sends every current total again, so spend reported while the
+	// connection was down, or lost with the replica it was on, reaches the control plane.
+	if c.budgetUsage != nil {
+		c.budgetUsage.Resync()
+	}
+	// Cost totals are all sent again too.
+	if c.costReporter != nil {
+		c.costReporter.Resync()
+	}
+
 	// Capture a stable gateway ID for background sync work to avoid
 	// reading mutable state from goroutines.
 	gatewayID := c.state.GatewayID
@@ -549,6 +600,7 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -576,6 +628,7 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -588,6 +641,15 @@ func (c *Client) Connect() error {
 		defer c.wg.Done()
 		c.pushGatewayManifestOnConnect(gwID)
 	}(gatewayID)
+
+	// Push the price catalog to the control plane on connect, when cost tracking or budgets are on.
+	if c.pricingEnabled() {
+		c.wg.Add(1)
+		go func(gwID string) {
+			defer c.wg.Done()
+			c.pushPricingOnConnect(gwID)
+		}(gatewayID)
+	}
 
 	// Start heartbeat monitor
 	c.wg.Add(1)
@@ -1504,6 +1566,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleSubscriptionPlanUpdatedEvent(event)
 	case "subscriptionPlan.deleted":
 		c.handleSubscriptionPlanDeletedEvent(event)
+	case "budget.created", "budget.updated":
+		c.handleBudgetEvent(event)
+	case "budget.deleted":
+		c.handleBudgetDeletedEvent(event)
 	case "mcpproxy.deployed":
 		c.handleMCPProxyDeploymentEvent(event)
 	case "mcpproxy.undeployed":
@@ -4738,6 +4804,53 @@ func (c *Client) pushArtifactsWithRetry(configs []*models.StoredConfig) (*utils.
 	return resp, lastErr
 }
 
+// retryPush runs a DP->CP push other than an artifact push (the pricing catalog) with the same retry policy as pushArtifactWithRetry: up to pushArtifactMaxAttempts
+// attempts, exponential backoff from pushArtifactRetryBaseWait capped at
+// pushArtifactRetryMaxWait, abandoned early if the client is shutting down. what names the
+// push in logs; attrs are added to its log lines.
+func (c *Client) retryPush(what string, push func() error, attrs ...any) error {
+	maxAttempts := pushArtifactMaxAttempts
+	if c.pushMaxAttempts > 0 {
+		maxAttempts = c.pushMaxAttempts
+	}
+	wait := pushArtifactRetryBaseWait
+	if c.pushRetryBaseWait > 0 {
+		wait = c.pushRetryBaseWait
+	}
+	maxWait := pushArtifactRetryMaxWait
+	if c.pushRetryMaxWait > 0 {
+		maxWait = c.pushRetryMaxWait
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		lastErr = push()
+		if lastErr == nil {
+			if attempt > 1 {
+				c.logger.Info("DP->CP "+what+" succeeded after retry", append(attrs, slog.Int("attempt", attempt))...)
+			}
+			return nil
+		}
+		c.logger.Warn("DP->CP "+what+" attempt failed", append(attrs, slog.Int("attempt", attempt),
+			slog.Int("max_attempts", maxAttempts), slog.Any("error", lastErr))...)
+		if attempt == maxAttempts {
+			break
+		}
+		select {
+		case <-time.After(wait):
+		case <-c.ctx.Done():
+			c.logger.Debug("DP->CP "+what+" retry abandoned: client shutting down", attrs...)
+			return lastErr
+		}
+		if wait *= 2; wait > maxWait {
+			wait = maxWait
+		}
+	}
+	c.logger.Error("DP->CP "+what+" failed after all retries",
+		append(attrs, slog.Int("attempts", maxAttempts), slog.Any("error", lastErr))...)
+	return lastErr
+}
+
 // recordArtifactSyncStatus persists the outcome of a DP->CP push on the artifact's row
 // (cp_sync_status / cp_sync_info / cp_artifact_id), mirroring the on-prem APIM bottom-up
 // sync. On success it stores the control-plane UUID; on failure it preserves the prior
@@ -4847,7 +4960,7 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 
 	policies := make([]models.PolicyDefinition, 0, len(c.policyDefinitions))
 	for _, def := range c.policyDefinitions {
-		if strings.HasPrefix(def.Name, "wso2_apip_sys_") {
+		if strings.HasPrefix(def.Name, "wso2_apip_sys_") || strings.HasPrefix(def.Name, "choreolabs_apip_sys_") {
 			// Skip internal system policies
 			continue
 		}
