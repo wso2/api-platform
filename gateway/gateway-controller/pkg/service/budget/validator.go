@@ -328,6 +328,20 @@ var celEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)))
 })
 
+// splitValueType reports whether out can be what a split divides the limit by: a string, or a
+// list of strings. A list whose element type is known only at run (a claim) passes: the
+// policy checks it per request.
+func splitValueType(out *types.Type) bool {
+	if out == types.StringType {
+		return true
+	}
+	if out.Kind() != types.ListKind {
+		return false
+	}
+	params := out.Parameters()
+	return len(params) == 0 || params[0] == types.StringType || params[0].Kind() == types.DynKind
+}
+
 // expressionErrors compiles every attribute expression as the AI cost system policy does,
 // so a budget the policy would skip is refused instead: it must compile, and return bool
 // as a condition (a filter or an exemption) or a string or list as the value a split
@@ -348,7 +362,7 @@ func expressionErrors(spec api.BudgetSpec) []config.ValidationError {
 		if out == types.DynType {
 			return
 		}
-		if split && out != types.StringType && out.Kind() != types.ListKind {
+		if split && !splitValueType(out) {
 			errs = append(errs, config.ValidationError{Field: field, Message: MsgExpression})
 		}
 		if !split && out != types.BoolType {

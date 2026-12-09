@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wso2/api-platform/common/budgetspend"
@@ -61,6 +62,7 @@ type Service struct {
 	logger    *slog.Logger
 	// counters hold budget spend; nil until SetSpend (budgets off). reported sends usage
 	// totals to the control plane; nil when none are.
+	spendMu  sync.RWMutex // guards counters and reported
 	counters CounterStore
 	reported UsageResender
 	now      func() time.Time
@@ -79,8 +81,20 @@ type UsageResender interface {
 
 // SetSpend wires the counter store budget spend is kept in, which budget usage reads,
 // and, when it is reported, what sends the totals.
+//
+// The control-plane client can hand the service a live event while this runs, so the two
+// settings are read and written under spendMu.
 func (s *Service) SetSpend(counters CounterStore, reported UsageResender) {
+	s.spendMu.Lock()
+	defer s.spendMu.Unlock()
 	s.counters, s.reported = counters, reported
+}
+
+// spend returns the counter store and the usage sender set by SetSpend; nil before it.
+func (s *Service) spend() (CounterStore, UsageResender) {
+	s.spendMu.RLock()
+	defer s.spendMu.RUnlock()
+	return s.counters, s.reported
 }
 
 // spendTimeout bounds reading spend in the counter store.
@@ -120,16 +134,17 @@ func (s *Service) ReadSpend() (SpendTotals, error) {
 }
 
 func (s *Service) readSpend(prefix string) (SpendTotals, error) {
-	if s.counters == nil {
+	counters, _ := s.spend()
+	if counters == nil {
 		return SpendTotals{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), spendTimeout)
 	defer cancel()
-	spend, err := s.counters.Totals(ctx, budgetspend.NamespaceSpend, prefix)
+	spend, err := counters.Totals(ctx, budgetspend.NamespaceSpend, prefix)
 	if err != nil {
 		return SpendTotals{}, fmt.Errorf("failed to read budget spend: %w", err)
 	}
-	unpriced, err := s.counters.Totals(ctx, budgetspend.NamespaceUnpriced, prefix)
+	unpriced, err := counters.Totals(ctx, budgetspend.NamespaceUnpriced, prefix)
 	if err != nil {
 		return SpendTotals{}, fmt.Errorf("failed to read budget spend: %w", err)
 	}
@@ -384,8 +399,8 @@ func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 
 // resendUsage has a budget just made reported: its key may already hold spend.
 func (s *Service) resendUsage(name string) {
-	if s.reported != nil {
-		s.reported.Resend(name)
+	if _, reported := s.spend(); reported != nil {
+		reported.Resend(name)
 	}
 }
 

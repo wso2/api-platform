@@ -38,6 +38,28 @@ import (
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
+// maxBudgetRequestBodyBytes is the largest budget document a write accepts, as the other write
+// handlers cap theirs: the body is read whole before it is validated.
+const maxBudgetRequestBodyBytes = 64 << 10
+
+// readBudgetBody reads the body of a budget write, at most maxBudgetRequestBodyBytes. It
+// writes the response and reports false for a body that is too large (413) or unreadable (400).
+func readBudgetBody(w http.ResponseWriter, r *http.Request, log *slog.Logger) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBudgetRequestBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			httputil.WriteJSON(w, http.StatusRequestEntityTooLarge, api.ErrorResponse{Status: "error", Message: "Request body too large"})
+			return nil, false
+		}
+		log.Error("Failed to read request body", slog.Any("error", err))
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: "Failed to read request body"})
+		return nil, false
+	}
+	return body, true
+}
+
 // CreateBudget implements ServerInterface.CreateBudget
 // (POST /budgets)
 func (s *APIServer) CreateBudget(w http.ResponseWriter, r *http.Request) {
@@ -46,10 +68,8 @@ func (s *APIServer) CreateBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	log := middleware.GetLogger(r, s.logger)
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Error("Failed to read request body", slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: "Failed to read request body"})
+	body, ok := readBudgetBody(w, r, log)
+	if !ok {
 		return
 	}
 
@@ -121,10 +141,8 @@ func (s *APIServer) UpdateBudget(w http.ResponseWriter, r *http.Request, id stri
 	}
 	log := middleware.GetLogger(r, s.logger)
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Error("Failed to read request body", slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: "Failed to read request body"})
+	body, ok := readBudgetBody(w, r, log)
+	if !ok {
 		return
 	}
 

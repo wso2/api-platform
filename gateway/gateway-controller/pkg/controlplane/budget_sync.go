@@ -32,10 +32,21 @@ import (
 // the newer ones and drops the control-plane budgets no longer listed.
 
 // SetBudgetApplier sets what stores the budgets the control plane sends: the budget service.
+//
+// The client starts before the budget service exists, so a connection can be up before the
+// applier is registered: its sync found none and did nothing, and would not run again until the
+// next connect. Registering an applier on a connected client therefore runs the sync.
 func (c *Client) SetBudgetApplier(applier utils.ControlPlaneBudgetApplier) {
 	c.budgetApplierMu.Lock()
-	defer c.budgetApplierMu.Unlock()
 	c.budgetApplier = applier
+	c.budgetApplierMu.Unlock()
+	if applier != nil && c.IsConnected() {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.syncBudgets()
+		}()
+	}
 }
 
 func (c *Client) getBudgetApplier() utils.ControlPlaneBudgetApplier {
@@ -57,10 +68,12 @@ func (c *Client) handleBudgetEvent(event map[string]interface{}) {
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))
-	c.eventTouches(evt.Payload.BudgetID, func() {
-		if err := applier.ApplyControlPlaneBudget(evt.Payload, evt.CorrelationID, log); err != nil {
+	c.eventTouches(evt.Payload.BudgetID, false, func() error {
+		err := applier.ApplyControlPlaneBudget(evt.Payload, evt.CorrelationID, log)
+		if err != nil {
 			log.Error("Failed to apply control-plane budget", slog.String("budget_id", evt.Payload.BudgetID), slog.Any("error", err))
 		}
+		return err
 	})
 }
 
@@ -77,10 +90,12 @@ func (c *Client) handleBudgetDeletedEvent(event map[string]interface{}) {
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))
-	c.eventTouches(evt.Payload.BudgetID, func() {
-		if err := applier.DeleteControlPlaneBudget(evt.Payload.BudgetID, evt.CorrelationID, log); err != nil {
+	c.eventTouches(evt.Payload.BudgetID, true, func() error {
+		err := applier.DeleteControlPlaneBudget(evt.Payload.BudgetID, evt.CorrelationID, log)
+		if err != nil {
 			log.Error("Failed to delete control-plane budget", slog.String("budget_id", evt.Payload.BudgetID), slog.Any("error", err))
 		}
+		return err
 	})
 }
 
@@ -88,16 +103,21 @@ func (c *Client) handleBudgetDeletedEvent(event map[string]interface{}) {
 // the sync fetched its list before the event, so it must leave the budget as the event made it.
 // op runs under the lock the sync takes for each of its own changes, so the two never
 // interleave on one budget.
-func (c *Client) eventTouches(id string, op func()) {
+//
+// A create or update that failed changed nothing, so the sync still saves the budget; one that
+// is refused only because an older budget holds its name is saved once the sync has deleted
+// that one. A delete is noted even when it failed: the budget may not be stored, and the list
+// fetched before the event must not bring it back (alwaysTouches).
+func (c *Client) eventTouches(id string, alwaysTouches bool, op func() error) {
 	c.budgetSyncMu.Lock()
 	defer c.budgetSyncMu.Unlock()
-	if c.budgetSyncs > 0 {
+	err := op()
+	if c.budgetSyncs > 0 && (err == nil || alwaysTouches) {
 		if c.budgetTouched == nil {
 			c.budgetTouched = make(map[string]struct{})
 		}
 		c.budgetTouched[id] = struct{}{}
 	}
-	op()
 }
 
 // syncChanges runs op, the sync's change to budget id, unless an event touched the budget
