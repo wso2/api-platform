@@ -25,6 +25,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { addMissingSqliteColumns } = require('./sqliteAddedColumns');
@@ -99,6 +100,45 @@ test('runs again without changes once the column exists', async () => {
     }
     const names = columnNames(conn, 'subscriptions');
     assert.strictEqual(names.filter((n) => n === 'display_name').length, 1);
+    conn.close();
+});
+
+test('accepts a column that another process added after the check', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-sqlite-'));
+    const file = path.join(dir, 'portal.db');
+    const mine = new DatabaseSync(file);
+    const other = new DatabaseSync(file);
+    try {
+        mine.exec(OLD_SUBSCRIPTIONS_TABLE);
+        const db = wrap(mine);
+        const query = db.query;
+        let raced = false;
+        // The other process adds the column between this one's check and its ALTER TABLE.
+        db.query = async (sql) => {
+            const rows = await query(sql);
+            if (!raced) {
+                raced = true;
+                other.exec('ALTER TABLE subscriptions ADD COLUMN display_name VARCHAR(255)');
+            }
+            return rows;
+        };
+        await addMissingSqliteColumns(db, silentLogger);
+        assert.strictEqual(raced, true);
+        assert.strictEqual(columnNames(mine, 'subscriptions').filter((n) => n === 'display_name').length, 1);
+    } finally {
+        mine.close();
+        other.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('throws a failed ALTER TABLE when the column is still missing', async () => {
+    const conn = new DatabaseSync(':memory:');
+    conn.exec(OLD_SUBSCRIPTIONS_TABLE);
+    const db = wrap(conn);
+    db.execute = async () => { throw new Error('database is locked'); };
+    await assert.rejects(addMissingSqliteColumns(db, silentLogger), /database is locked/);
+    assert.ok(!columnNames(conn, 'subscriptions').includes('display_name'));
     conn.close();
 });
 

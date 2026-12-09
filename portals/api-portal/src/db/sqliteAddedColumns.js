@@ -31,12 +31,26 @@ const SQLITE_ADDED_COLUMNS = [
 /**
  * Adds each column of `columns` that its table lacks. A table that doesn't exist yet is skipped:
  * the schema file creates it with the column.
+ *
+ * Two portals that start together on one database file can both find the column missing; the
+ * second ALTER TABLE then fails. A failed ALTER TABLE is therefore accepted when the column is
+ * there afterwards, and any other failure is thrown.
  */
 async function addMissingSqliteColumns(db, logger, columns = SQLITE_ADDED_COLUMNS) {
+    const hasColumn = async (table, column) =>
+        (await db.query(`PRAGMA table_info(${table})`)).some((c) => c.name === column);
     for (const { table, column, definition } of columns) {
         const existing = await db.query(`PRAGMA table_info(${table})`);
         if (existing.length === 0 || existing.some((c) => c.name === column)) continue;
-        await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        try {
+            await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        } catch (err) {
+            if (await hasColumn(table, column)) {
+                logger.info('Database: column was added by another process', { table, column });
+                continue;
+            }
+            throw err;
+        }
         logger.info('Database: added missing column', { table, column });
     }
 }

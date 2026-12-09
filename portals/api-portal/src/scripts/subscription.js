@@ -225,9 +225,12 @@ function refreshModalOrReload(orgId) {
 // GET /subscriptions returns one page at a time (20 items unless asked for more, 100 at
 // most). A developer can hold any number of subscriptions to one API, so read every page:
 // a page that replaced its list with only the first would drop the rest from view.
-// A subscription added or removed between two pages shifts every later row by one, so a page
-// whose total differs from the first page's starts the read over; a set that keeps changing
-// rejects after a few tries rather than returning a list with rows missing or repeated.
+// The list is ordered by creation, oldest first. A subscription added or removed ahead of the
+// rows already read shifts every later row by one, and the count can stay the same when one is
+// added and another removed. So each later page starts one row early, on the last row already
+// read: a page that does not start on that row, or whose total differs from the first page's,
+// starts the read over. A set that keeps changing rejects after a few tries rather than
+// returning a list with rows missing or repeated.
 // Resolves to the first page's body with `list` holding every subscription; rejects if any
 // page fails.
 var SUBSCRIPTION_PAGE_SIZE = 100;
@@ -240,12 +243,13 @@ async function fetchAllSubscriptions(apiId) {
     throw new Error('Subscriptions kept changing while they were read');
 }
 
-// One pass over every page. Resolves to null when the total changed partway.
+// One pass over every page. Resolves to null when the list changed partway.
 async function readSubscriptionPages(apiId) {
     var first = null;
     var firstTotal;
     var all = [];
-    for (var offset = 0; ; offset += SUBSCRIPTION_PAGE_SIZE) {
+    for (;;) {
+        var offset = first ? all.length - 1 : 0;
         var resp = await fetch(apiPortalApi.root('/subscriptions?artifactId=' + encodeURIComponent(apiId)
             + '&limit=' + SUBSCRIPTION_PAGE_SIZE + '&offset=' + offset),
             { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
@@ -253,15 +257,18 @@ async function readSubscriptionPages(apiId) {
         var page = await resp.json();
         var items = (page && page.list) || [];
         var total = page && page.pagination ? page.pagination.total : undefined;
+        var fresh = items;
         if (!first) {
             first = page || {};
             firstTotal = total;
-        } else if (total !== firstTotal) {
-            return null;
+        } else {
+            var last = all[all.length - 1];
+            if (total !== firstTotal || !items[0] || items[0].subscriptionId !== last.subscriptionId) return null;
+            fresh = items.slice(1);
         }
-        all = all.concat(items);
-        // An empty page also ends the loop, so it cannot spin on a total it never reaches.
-        if (items.length === 0 || typeof total !== 'number' || all.length >= total) break;
+        all = all.concat(fresh);
+        // A page with no new rows also ends the loop, so it cannot spin on a total it never reaches.
+        if (fresh.length === 0 || typeof total !== 'number' || all.length >= total) break;
     }
     return Object.assign({}, first, { list: all });
 }

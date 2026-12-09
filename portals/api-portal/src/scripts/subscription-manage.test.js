@@ -388,7 +388,7 @@ const DEFAULT_SUBS = [
  * test replaces; alerts are recorded in page.alerts.
  */
 function loadPage(opts) {
-    const o = Object.assign({ kind: 'api', subs: DEFAULT_SUBS, names: true, plans: PLANS, pageScript: undefined, scripts: [] }, opts);
+    const o = Object.assign({ kind: 'api', subs: DEFAULT_SUBS, names: true, plans: PLANS, pageScript: undefined, scripts: [], sharedScript: true }, opts);
     const doc = new FakeDocument();
     doc.body.innerHTML = `
       <div class="aov-body-main"></div>
@@ -439,7 +439,8 @@ function loadPage(opts) {
     };
     win.window = win;
     page.window = vm.createContext(win);
-    const scripts = ['subscription.js'].concat(o.scripts);
+    // sharedScript: false loads a page as a theme that leaves out subscription.js.
+    const scripts = (o.sharedScript ? ['subscription.js'] : []).concat(o.scripts);
     const pageScript = o.pageScript === undefined ? o.kind + '-subscription-plans.js' : o.pageScript;
     if (pageScript) scripts.push(pageScript);
     for (const file of scripts) {
@@ -939,8 +940,8 @@ test('refresh: every page of subscriptions is read, so none past the first page 
     await page.window.refreshLandingPageSubscriptions();
     assert.deepStrictEqual(page.requests.map((r) => r.url), [
         '/subscriptions?artifactId=api-1&limit=100&offset=0',
-        '/subscriptions?artifactId=api-1&limit=100&offset=100',
-        '/subscriptions?artifactId=api-1&limit=100&offset=200',
+        '/subscriptions?artifactId=api-1&limit=100&offset=99',
+        '/subscriptions?artifactId=api-1&limit=100&offset=198',
     ]);
     assert.strictEqual(page.window.existingSubscriptions.length, 205);
     assert.strictEqual(page.window.existingSubscriptions[204].name, 'App 205');
@@ -975,14 +976,14 @@ test('refresh: a subscription deleted between two pages starts the read over, so
     page.respond = async (url) => {
         const offset = Number(new URL(url, 'http://portal').searchParams.get('offset'));
         // Another tab deletes the first subscription once the first page has been served.
-        if (offset === 100 && all[0].subscriptionId === 'sub-1') all = all.slice(1);
+        if (offset === 99 && all[0].subscriptionId === 'sub-1') all = all.slice(1);
         const list = all.slice(offset, offset + 100);
         return json(200, { count: list.length, list, pagination: { limit: 100, offset, total: all.length } });
     };
     await page.window.refreshLandingPageSubscriptions();
     assert.deepStrictEqual(page.requests.map((r) => r.url), [
         '/subscriptions?artifactId=api-1&limit=100&offset=0',
-        '/subscriptions?artifactId=api-1&limit=100&offset=100',
+        '/subscriptions?artifactId=api-1&limit=100&offset=99',
         '/subscriptions?artifactId=api-1&limit=100&offset=0',
     ]);
     const ids = page.window.existingSubscriptions.map((s) => s.subscriptionId);
@@ -992,13 +993,38 @@ test('refresh: a subscription deleted between two pages starts the read over, so
     assert.strictEqual(page.reloads, 0);
 });
 
+test('refresh: a subscription removed and another added between two pages starts the read over, though the count is unchanged', async () => {
+    const page = loadPage({ pageScript: null, subs: [] });
+    page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
+    const sub = (n) => ({ subscriptionId: 'sub-' + n, subscriptionPlanId: 'gold', subscriptionPlanName: 'gold', status: 'ACTIVE' });
+    let all = Array.from({ length: 101 }, (_, i) => sub(i + 1));
+    page.respond = async (url) => {
+        const offset = Number(new URL(url, 'http://portal').searchParams.get('offset'));
+        // Another tab deletes the first subscription and creates sub-102 once the first page has been served.
+        if (offset === 99 && all[0].subscriptionId === 'sub-1') all = all.slice(1).concat([sub(102)]);
+        const list = all.slice(offset, offset + 100);
+        return json(200, { count: list.length, list, pagination: { limit: 100, offset, total: all.length } });
+    };
+    await page.window.refreshLandingPageSubscriptions();
+    assert.deepStrictEqual(page.requests.map((r) => r.url), [
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+        '/subscriptions?artifactId=api-1&limit=100&offset=99',
+        '/subscriptions?artifactId=api-1&limit=100&offset=0',
+        '/subscriptions?artifactId=api-1&limit=100&offset=99',
+    ]);
+    const ids = page.window.existingSubscriptions.map((s) => s.subscriptionId);
+    // Copied out of the page's realm so deepStrictEqual compares the values, not the prototypes.
+    assert.deepStrictEqual(Array.from(ids), Array.from({ length: 101 }, (_, i) => 'sub-' + (i + 2)));
+    assert.strictEqual(page.reloads, 0);
+});
+
 test('refresh: subscriptions that keep changing while read reload the page after three tries', async () => {
     const page = loadPage({ pageScript: null, subs: [] });
     page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
     let count = 150;
     page.respond = async (url) => {
         const offset = Number(new URL(url, 'http://portal').searchParams.get('offset'));
-        if (offset === 100) count += 1; // one more subscription arrives before every second page
+        if (offset === 99) count += 1; // one more subscription arrives before every second page
         const list = Array.from({ length: Math.max(0, Math.min(100, count - offset)) }, (_, i) => ({
             subscriptionId: 'sub-' + (offset + i + 1), subscriptionPlanId: 'gold', subscriptionPlanName: 'gold', status: 'ACTIVE',
         }));
@@ -1013,7 +1039,7 @@ test('refresh: a page that fails reloads instead of showing part of the list', a
     const page = loadPage({ pageScript: null, subs: [] });
     page.doc.querySelector('#subscriptionPlans').appendChild(subscribeButton(page, 'gold'));
     const pages = pagedSubscriptions(150);
-    page.respond = async (url) => (url.endsWith('offset=100') ? json(500, {}) : pages(url));
+    page.respond = async (url) => (url.endsWith('offset=99') ? json(500, {}) : pages(url));
     await page.window.refreshLandingPageSubscriptions();
     assert.strictEqual(page.requests.length, 2);
     assert.strictEqual(page.reloads, 1);
@@ -1066,9 +1092,9 @@ test('paid checkout: any other refusal is shown as an error, without a reload', 
 /* ── The subscription dialog of other pages ────────────────────────────────── */
 
 test('subscription dialog: without subscription.js, it still lists the first page', async () => {
-    const page = loadPage({ pageScript: null, scripts: ['subscription-modal.js'], subs: [] });
     // A theme page that loads the dialog's script alone.
-    page.window.fetchAllSubscriptions = undefined;
+    const page = loadPage({ pageScript: null, sharedScript: false, scripts: ['subscription-modal.js'], subs: [] });
+    assert.strictEqual(typeof page.window.fetchAllSubscriptions, 'undefined');
     page.doc.body.innerHTML = `
       <div id="planModal-api-1" class="modal custom-modal" data-org-id="org-1">
         <div class="subscription-plans-body"></div>
@@ -1092,7 +1118,7 @@ test('subscription dialog: lists subscriptions from every page', async () => {
     await page.window.prepareSubscriptionModal('planModal-api-1');
     assert.deepStrictEqual(page.requests.map((r) => r.url), [
         '/subscriptions?artifactId=api-1&limit=100&offset=0',
-        '/subscriptions?artifactId=api-1&limit=100&offset=100',
+        '/subscriptions?artifactId=api-1&limit=100&offset=99',
     ]);
     const rows = page.doc.querySelectorAll('#subscriptionContent-api-1 tbody tr');
     assert.strictEqual(rows.length, 101);
