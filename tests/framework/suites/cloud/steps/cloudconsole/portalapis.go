@@ -188,6 +188,11 @@ func (s *Steps) writePortalAPI(ctx context.Context, actor, method, collection, i
 	for name, value := range overrides {
 		fields[name] = value
 	}
+	// The step's id is the one registered for cleanup and addressed by an update, so the table may
+	// not send another: a create committed under it would be left behind.
+	if fields["id"] != id {
+		return fmt.Errorf("the table gives the portal API the id %v, but the step names %q; give the id in the step", fields["id"], id)
+	}
 	metadata, err := json.Marshal(fields)
 	if err != nil {
 		return err
@@ -210,6 +215,9 @@ func (s *Steps) writePortalAPI(ctx context.Context, actor, method, collection, i
 	}
 	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor,
 		Description: "portal resource " + collection + "/" + id}
+	// added says this create registered the API, so a refusal takes back only that registration and
+	// never the one of an API an earlier step created.
+	added := !resourcePending(ctx, resource)
 	if err := registerConsumerResource(ctx, resource); err != nil {
 		return fmt.Errorf("registering %s for cleanup: %w", resource.Description, err)
 	}
@@ -221,7 +229,9 @@ func (s *Steps) writePortalAPI(ctx context.Context, actor, method, collection, i
 	// A conflict says an API with that id exists, which may be one the scenario created and
 	// registered before, so its registration stays.
 	if refusedCreate(resp) && resp.StatusCode != http.StatusConflict {
-		deregister(ctx, kindPortalAdminResource, resource.ID)
+		if added {
+			deregister(ctx, kindPortalAdminResource, resource.ID)
+		}
 	} else if created := createdPortalAPIID(resp.Body); created != "" && created != id {
 		// An id the portal chose over the scenario's is registered too, so it is cleaned up.
 		if err := registerConsumerResource(ctx, cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + created,

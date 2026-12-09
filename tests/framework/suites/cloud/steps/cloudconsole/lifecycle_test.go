@@ -13011,6 +13011,17 @@ func TestPortalAdministratorCreatesAPortalAPIRegisteredBeforeTheCall(t *testing.
 	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest", "", portalAPIPublicEndpoint))
 	require.Equal(t, http.StatusConflict, publishedStatusOf(t, ctx))
 	require.Contains(t, pendingOf(registry, kindPortalAdminResource), "/apis/syn-handle-2")
+	// A repeat create the portal refuses with another status keeps the first create's record too.
+	require.NoError(t, steps.createPortalAPI(ctx, "syn-handle-2", "rest oversized", "", portalAPIPublicEndpoint))
+	require.Equal(t, http.StatusRequestEntityTooLarge, publishedStatusOf(t, ctx))
+	require.Contains(t, pendingOf(registry, kindPortalAdminResource), "/apis/syn-handle-2",
+		"a refused repeat create does not drop the record of the API the first create made")
+	// The table may not send an id other than the step's, which is the one registered for cleanup.
+	calls := len(site.consumer.definitionSizes)
+	require.ErrorContains(t, steps.writePortalAPIWith(ctx, "portal administrator", "creates", "syn-handle-4", "rest",
+		valuesTable(t, []string{"id", "syn-handle-other"})), "give the id in the step")
+	require.Len(t, site.consumer.definitionSizes, calls, "nothing reaches the portal")
+	require.NotContains(t, pendingOf(registry, kindPortalAdminResource), "/apis/syn-handle-4")
 	require.ErrorContains(t, steps.createPortalAPI(ctx, "a/b", "rest", "", portalAPIPublicEndpoint), "without a slash")
 	require.ErrorContains(t, steps.createPortalAPI(ctx, "x", "bogus", "", portalAPIPublicEndpoint), "unknown portal API definition")
 
