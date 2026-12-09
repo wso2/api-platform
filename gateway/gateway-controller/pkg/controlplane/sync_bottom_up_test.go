@@ -38,9 +38,6 @@ func shopV(version string) gatewayAPI {
 	}
 }
 
-// waitUntilBlockedOnAPILock waits until a goroutine running attemptBottomUpAPI is blocked waiting for a
-// per-API lock. It is how a test knows a second pass has really reached the lock, instead of
-// assuming it did after a fixed sleep. The timeout is only the failure deadline.
 // syncedShop seeds one API at version v2, syncs it once and returns its UUID.
 func syncedShop(t *testing.T, c *Client, f *fakeAPIM) string {
 	t.Helper()

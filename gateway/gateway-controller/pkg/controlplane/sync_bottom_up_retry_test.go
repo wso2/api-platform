@@ -17,6 +17,7 @@
 package controlplane
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -158,4 +159,78 @@ func TestSyncAPI_RejectsAnUnknownAPI(t *testing.T) {
 	f := newFakeAPIM(t)
 	assert.Error(t, c.SyncAPIToOnPremAPIM(f.config(), "no-such-uuid"))
 	assert.Error(t, c.SyncAPIToOnPremAPIM(nil, "x"))
+}
+
+// The checkpoint written before the old version is undeployed moves updated_at. That write is the
+// run's own, so a later failure in the same run must still count as a failed run, not as an edit.
+func TestSync_VersionChangeUndeployTransientFailureKeepsTheBackoff(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	realWait(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 503)
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	require.Equal(t, models.CPSyncStatusFailed, row.Status)
+	require.Equal(t, "apim-1", row.Info.PreviousID, "the checkpoint was written")
+	assert.False(t, row.Info.Permanent)
+	assert.Equal(t, 1, row.Info.Attempts, "the checkpoint write is not an edit")
+	assert.Greater(t, row.Info.NextRetryAt, time.Now().Unix(), "the failed undeploy waits before the next run")
+}
+
+func TestSync_VersionChangeUndeployPermanentFailureIsNotRetried(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := syncedShop(t, c, f)
+
+	editGatewayAPI(t, db, uuid, shopV("v3"), models.StateDeployed)
+	f.failAlways("undeploy:apim-1", 400)
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status, "a refused undeploy is reported, it does not fail the sync")
+	assert.Equal(t, "apim-2", row.Info.ID)
+	assert.Equal(t, 1, f.count("undeploy"), "a 400 is final: it is not retried")
+}
+
+// An edit that arrives while the run is importing the older content must not be marked synced.
+func TestSync_EditDuringImportLeavesTheAPIPending(t *testing.T) {
+	c, db := newSyncTestClient(t)
+	f := newFakeAPIM(t)
+	uuid := seedGatewayAPI(t, db, shopV("v2"))
+	edited := shopV("v2")
+	edited.Context = "/testshop-new"
+	var once sync.Once
+	f.onImport = func() {
+		once.Do(func() { editGatewayAPI(t, db, uuid, edited, models.StateDeployed) })
+	}
+
+	runSync(t, c, f)
+
+	row := readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusPending, row.Status, "the edit has not been sent yet")
+	assert.Equal(t, "apim-1", row.Info.ID, "the APIM id from this import is kept")
+
+	// The next run sends the edit to the same APIM API.
+	runSync(t, c, f)
+	row = readSyncRow(t, db, uuid)
+	assert.Equal(t, models.CPSyncStatusSuccess, row.Status)
+	assert.Equal(t, 1, f.apiCount(), "the edit updates the same APIM API")
+	assert.Equal(t, "/testshop-new", f.lastImport().Context)
+}
+
+// A retry time further away than the longest backoff comes from a clock that moved; it must not
+// keep the API waiting.
+func TestRetryNotDue_IgnoresARetryTimeBeyondTheLongestBackoff(t *testing.T) {
+	now := time.Now()
+	mk := func(next time.Time) *models.StoredConfig {
+		info := models.CPSyncInfoData{Error: "e", Attempts: 2, NextRetryAt: next.Unix()}
+		return &models.StoredConfig{CPSyncStatus: models.CPSyncStatusFailed, CPSyncInfo: info.Encode()}
+	}
+	assert.True(t, retryNotDue(mk(now.Add(time.Minute)), now), "within the longest backoff: wait")
+	assert.False(t, retryNotDue(mk(now.Add(maxCrossRunBackoff+time.Hour)), now), "implausibly far: due")
+	assert.False(t, retryNotDue(mk(now.Add(-time.Second)), now), "in the past: due")
 }

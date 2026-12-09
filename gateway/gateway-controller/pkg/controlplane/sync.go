@@ -844,6 +844,11 @@ func (c *Client) SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error {
 		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
 	}
 
+	// One run at a time. A caller that arrives during a run waits, then reads the pending set
+	// again, so what changed in the meantime is still picked up.
+	c.bottomUpSyncMu.Lock()
+	defer c.bottomUpSyncMu.Unlock()
+
 	apis, err := c.db.GetPendingBottomUpAPIs()
 	if err != nil {
 		c.logger.Error("Bottom-up sync: failed to query pending APIs", slog.Any("error", err))
@@ -891,6 +896,10 @@ func (c *Client) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) 
 		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
 	}
 
+	// Same lock as a full run: the two must not import the same API at once.
+	c.bottomUpSyncMu.Lock()
+	defer c.bottomUpSyncMu.Unlock()
+
 	api, err := c.db.GetConfig(uuid)
 	if err != nil {
 		return fmt.Errorf("failed to load API %s for the bottom-up sync: %w", uuid, err)
@@ -909,7 +918,12 @@ func retryNotDue(api *models.StoredConfig, now time.Time) bool {
 		return false
 	}
 	info := models.ParseCPSyncInfo(api.CPSyncInfo)
-	return !info.Permanent && info.NextRetryAt > now.Unix()
+	if info.Permanent {
+		return false
+	}
+	// A retry time further away than the longest backoff can only come from a clock that was
+	// stepped forward and back; treat it as due instead of leaving the API waiting for it.
+	return info.NextRetryAt > now.Unix() && info.NextRetryAt <= now.Add(maxCrossRunBackoff).Unix()
 }
 
 // maxBottomUpSyncAttempts is how many times one APIM call is tried before the sync of an API fails.
@@ -919,14 +933,17 @@ var maxBottomUpSyncAttempts = 3
 // again: 30s after the first failed run, doubling up to 10 minutes.
 var crossRunBackoff = func(failedRuns int) time.Duration {
 	d := 30 * time.Second
-	for i := 1; i < failedRuns && d < 10*time.Minute; i++ {
+	for i := 1; i < failedRuns && d < maxCrossRunBackoff; i++ {
 		d *= 2
 	}
-	if d > 10*time.Minute {
-		d = 10 * time.Minute
+	if d > maxCrossRunBackoff {
+		d = maxCrossRunBackoff
 	}
 	return d
 }
+
+// maxCrossRunBackoff is the longest wait between two runs that try the same failed API.
+const maxCrossRunBackoff = 10 * time.Minute
 
 // syncRetryBackoff is the wait before attempt+1 after a failed attempt.
 var syncRetryBackoff = func(attempt int) time.Duration {
@@ -1227,7 +1244,13 @@ func (c *Client) editedSince(api *models.StoredConfig) bool {
 func (c *Client) recordSyncSuccess(api *models.StoredConfig, info models.CPSyncInfoData) {
 	info.Error, info.Permanent = "", false
 	info.Attempts, info.NextRetryAt = 0, 0
-	c.writeSyncStatus(api, info.ID, models.CPSyncStatusSuccess, info)
+	status := models.CPSyncStatusSuccess
+	if c.editedSince(api) {
+		// The API was edited while this run was importing the older content. Keep the APIM id
+		// but leave it pending, or the edit would be marked synced without ever being sent.
+		status = models.CPSyncStatusPending
+	}
+	c.writeSyncStatus(api, info.ID, status, info)
 }
 
 func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncInfoData) error {
@@ -1238,6 +1261,13 @@ func (c *Client) recordSyncPending(api *models.StoredConfig, info models.CPSyncI
 
 func (c *Client) writeSyncStatus(api *models.StoredConfig, artifactID string, status models.CPSyncStatus, info models.CPSyncInfoData) error {
 	dbErr := c.db.UpdateCPSyncStatus(api.UUID, artifactID, status, info.Encode())
+	if dbErr == nil {
+		// The write moves updated_at. Take it as the new baseline so editedSince only reports
+		// an edit made by someone else, not this run's own checkpoint.
+		if current, err := c.db.GetConfig(api.UUID); err == nil {
+			api.UpdatedAt = current.UpdatedAt
+		}
+	}
 	if dbErr != nil {
 		c.logger.Error("Bottom-up sync: failed to record sync status",
 			slog.String("uuid", api.UUID),

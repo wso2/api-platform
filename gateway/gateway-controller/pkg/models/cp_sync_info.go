@@ -53,8 +53,9 @@ type CPSyncInfoData struct {
 	// Permanent marks Error as a failure that will not clear by retrying until the API is updated.
 	Permanent bool
 	// Attempts counts the consecutive transient failures since the last success, and NextRetryAt
-	// (Unix seconds) is the earliest time the next sync run tries the API again. Both are cleared
-	// by a success, by a permanent failure, and when the API is updated.
+	// (Unix seconds) is the earliest time the next sync run tries the API again. Both are reset
+	// by a success and by a permanent failure; an update leaves the stored text in place until
+	// the next sync run rewrites it.
 	Attempts    int
 	NextRetryAt int64
 }

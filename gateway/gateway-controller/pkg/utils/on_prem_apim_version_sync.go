@@ -103,7 +103,7 @@ type APIMAPIInfo struct {
 	Version string `json:"version"`
 }
 
-// apimRequest sends one authenticated request and returns the status and bounded body.
+// apimRequest sends one authenticated request and returns the status and body.
 func apimRequest(apimConfig APIMConfig, httpClient *http.Client, method, url, operation string) (int, []byte, error) {
 	tokenService := NewAPIMTokenService(apimConfig, httpClient)
 	token, err := tokenService.getAccessToken()
