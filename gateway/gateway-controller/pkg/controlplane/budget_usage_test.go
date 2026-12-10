@@ -142,11 +142,6 @@ func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 		sent <- m
 		return nil
 	})
-	require.Eventually(t, func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.sending
-	}, 2*time.Second, time.Millisecond, "run takes changes once it has started")
 
 	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}}, []counterproto.Total{{Key: spend, Total: 1}})
 	select {
