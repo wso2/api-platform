@@ -7815,8 +7815,10 @@ func TestRemoveUnregisteredSelfHostedGatewayDeletesItAndReportsWhenItMayRemain(t
 // fakeConsumerAPI is the consumer's part of a portal's REST API; it checks the session and CSRF token.
 type fakeConsumerAPI struct {
 	// resources holds what the portal administrator created in the generic collections (views,
-	// labels), keyed "<collection>/<id>".
-	resources map[string]map[string]any
+	// labels), keyed "<collection>/<id>". resourceRead, when set, runs after each read of one,
+	// under the site's lock.
+	resources    map[string]map[string]any
+	resourceRead func(key string)
 	// deliveries lists each webhook subscriber's deliveries. deliveriesRead, when set, runs after
 	// each read of a subscriber's deliveries, under the site's lock.
 	deliveries     map[string][]any
@@ -7857,6 +7859,8 @@ type fakeConsumerAPI struct {
 	// definitionSizes the size of the definition each create sent.
 	portalAPIs      map[string]map[string]any
 	definitionSizes []int
+	// artifactTypes is the Content-Type of each artifact upload.
+	artifactTypes []string
 	// onPortalAPICreate, when set, runs as an API create arrives, before it is answered.
 	onPortalAPICreate func()
 }
@@ -7870,6 +7874,32 @@ func (a *fakeConsumerAPI) servePortalAPICreate(t *testing.T, w http.ResponseWrit
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		t.Errorf("the API create is not multipart: %v", err)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"message": "Bad Request"})
+		return
+	}
+	if artifact, _, err := r.FormFile("artifact"); err == nil {
+		defer artifact.Close()
+		a.artifactTypes = append(a.artifactTypes, r.Header.Get("Content-Type"))
+		content, _ := io.ReadAll(artifact)
+		reader, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "Invalid artifact"})
+			return
+		}
+		for _, entry := range reader.File {
+			if entry.Name != "api.yaml" {
+				continue
+			}
+			opened, _ := entry.Open()
+			metadata, _ := io.ReadAll(opened)
+			name := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(metadata), "\n", 3)[1], "  name:"))
+			if a.portalAPIs == nil {
+				a.portalAPIs = map[string]map[string]any{}
+			}
+			a.portalAPIs[name] = map[string]any{"id": name}
+			writeJSON(w, http.StatusCreated, map[string]any{"id": name})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "Invalid artifact"})
 		return
 	}
 	var metadata map[string]any
@@ -8132,6 +8162,9 @@ func (a *fakeConsumerAPI) serveResources(w http.ResponseWriter, method string, p
 	case len(parts) == 2 && method == http.MethodGet:
 		if stored, ok := a.resources[parts[0]+"/"+parts[1]]; ok {
 			writeJSON(w, http.StatusOK, stored)
+			if a.resourceRead != nil {
+				a.resourceRead(parts[0] + "/" + parts[1])
+			}
 			return
 		}
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
@@ -13720,6 +13753,108 @@ func TestDoThroughEdgeLimitWaitsOutOnlyTheEdgesOwnRateLimit(t *testing.T) {
 	require.Equal(t, 1, *calls)
 }
 
+func TestPortalArtifactZipBuildsEachVariant(t *testing.T) {
+	entries := func(kind string) map[string]string {
+		archive, err := portalArtifactZip(kind, "syn-handle-1", "syn-labels-1")
+		require.NoError(t, err, kind)
+		reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		require.NoError(t, err, kind)
+		files := map[string]string{}
+		for _, file := range reader.File {
+			opened, err := file.Open()
+			require.NoError(t, err)
+			content, err := io.ReadAll(opened)
+			require.NoError(t, err)
+			files[file.Name] = string(content)
+		}
+		return files
+	}
+	valid := entries("valid")
+	require.Len(t, valid, 2)
+	require.Contains(t, valid["api.yaml"], "name: syn-handle-1")
+	require.Contains(t, valid["api.yaml"], `displayName: "Artifact API syn-handle-1"`)
+	require.NotContains(t, valid["api.yaml"], "labels:")
+	require.Contains(t, entries("valid-with-label")["api.yaml"], "labels: [syn-labels-1]")
+	require.Contains(t, entries("labels-update-empty")["api.yaml"], "labels: []")
+	require.Contains(t, entries("stable-update")["api.yaml"], "artifact upload updated")
+	require.Contains(t, entries("mcp-type")["api.yaml"], "type: MCP")
+	require.Contains(t, entries("invalid-status")["api.yaml"], "status: BOGUS")
+	require.NotContains(t, entries("missing-metadata"), "api.yaml")
+	require.NotContains(t, entries("missing-definition"), "definition.json")
+	require.Contains(t, entries("zip-slip"), "../outside.txt")
+	require.Contains(t, entries("absolute-path"), "/tmp/apip-absolute-entry.txt")
+	require.Len(t, entries("too-many-entries"), 522)
+	require.Len(t, entries("oversized")["large.bin"], 11*1024*1024)
+	notZip, err := portalArtifactZip("not-a-zip", "syn-handle-1", "")
+	require.NoError(t, err)
+	_, err = zip.NewReader(bytes.NewReader(notZip), int64(len(notZip)))
+	require.Error(t, err)
+	_, err = portalArtifactZip("no-such-variant", "syn-handle-1", "")
+	require.ErrorContains(t, err, "unknown artifact variant")
+	_, err = portalArtifactZip("valid", "", "")
+	require.ErrorContains(t, err, "the API's id")
+}
+
+func TestPortalArtifactUploadRegistersItsAPIBeforeTheCall(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	registry, err := cleanup.Of(ctx)
+	require.NoError(t, err)
+	require.ErrorContains(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "valid", "/apis"), "apiId")
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "valid", "/apis"))
+	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
+	require.True(t, strings.HasPrefix(site.consumer.artifactTypes[0], "multipart/form-data"), site.consumer.artifactTypes)
+
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-2"))
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource), "a refused upload leaves nothing registered")
+
+	// A refused upload for an API an earlier step created keeps that API's registration.
+	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-1"))
+	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
+	require.Equal(t, http.StatusBadRequest, publishedStatusOf(t, ctx))
+	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource), "the API created earlier is still cleaned up")
+}
+
+func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	portalReportWait, portalReportInterval = 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { portalReportWait, portalReportInterval = time.Minute, 2*time.Second })
+	// The first read is stale; the portal applies the change only after serving it.
+	reads := 0
+	site.mu.Lock()
+	site.consumer.resources = map[string]map[string]any{"views/v1": {"id": "v1", "labels": []any{"a"}}}
+	site.consumer.resourceRead = func(key string) {
+		if reads++; reads == 1 {
+			site.consumer.resources[key] = map[string]any{"id": "v1", "labels": []any{}}
+		}
+	}
+	site.mu.Unlock()
+	require.NoError(t, steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", "[]"})))
+	site.mu.Lock()
+	require.GreaterOrEqual(t, reads, 2, "the stale read and the changed one were both made")
+	site.mu.Unlock()
+	// retry raises a wait this short to its one-minute floor, so the never-met read is bounded by the
+	// test's own deadline instead.
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	require.ErrorContains(t, steps.readPortalUntilReported(short, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
+		"labels is []")
+}
+
 // newTagOf builds an element of a godog tag list without naming the messages type.
 func newTagOf[T any](_ []*T) *T { return new(T) }
 
@@ -13899,4 +14034,35 @@ func TestSubscriptionToAMissingAPIIsFoundAndRemoved(t *testing.T) {
 	require.NoError(t, registry.Sweep(ctx))
 	require.NotContains(t, site.consumer.subs, "sub-orphan", "cleanup finds the orphan in the whole listing")
 	require.Contains(t, site.consumer.subs, "sub-kept", "another API's subscription is left alone")
+}
+
+// A request that fails while the portal is still answering with the old value stops the wait with
+// that failure, not with the earlier mismatch.
+func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	portalReportWait, portalReportInterval = 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { portalReportWait, portalReportInterval = time.Minute, 2*time.Second })
+	// The run is cancelled during the second read, after the first answered with the old value.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reads := 0
+	site.mu.Lock()
+	site.consumer.resources = map[string]map[string]any{"views/v1": {"id": "v1", "labels": []any{"a"}}}
+	site.consumer.resourceRead = func(string) {
+		if reads++; reads == 2 {
+			cancel()
+		}
+	}
+	site.mu.Unlock()
+
+	err := steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", "[]"}))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "after 2s", "the stop is not reported as the wait running out")
+	require.ErrorContains(t, err, "the answer before it")
 }

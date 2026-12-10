@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -865,6 +865,10 @@ func (m *MockStorage) UpdateCPSyncStatus(uuid, cpArtifactID string, status model
 	return storage.ErrNotFound
 }
 
+func (m *MockStorage) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}
+
 func (m *MockStorage) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {
 	for _, config := range m.configs {
 		if config.CPArtifactID == cpArtifactID {
@@ -1110,6 +1114,16 @@ func (m *MockControlPlaneClient) SyncArtifactsToOnPremAPIM(apimConfig *utils.API
 	return nil
 }
 
+func (m *MockControlPlaneClient) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error {
+	// Mock implementation - does nothing for testing
+	return nil
+}
+
+func (m *MockControlPlaneClient) UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool {
+	// Mock implementation - does nothing for testing
+	return true
+}
+
 // SubmitAPIMSync runs the task in a goroutine, mirroring the previous per-op
 // goroutine behavior so existing eventual-consistency test assertions still hold.
 func (m *MockControlPlaneClient) SubmitAPIMSync(task func()) {
@@ -1125,6 +1139,8 @@ func (m *MockControlPlaneClient) SubmitAPIMSyncAndWait(task func()) {
 		task()
 	}
 }
+
+func (m *MockControlPlaneClient) SetBudgetApplier(utils.ControlPlaneBudgetApplier) {}
 
 // SubmitArtifactPush runs the task in a goroutine, mirroring the previous per-op
 // goroutine behavior so existing eventual-consistency test assertions still hold.
