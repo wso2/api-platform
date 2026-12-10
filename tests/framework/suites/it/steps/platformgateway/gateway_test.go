@@ -1628,6 +1628,23 @@ func TestObservabilityHelpers(t *testing.T) {
 	require.Equal(t, "fail", outcome(wrong))
 	require.ErrorContains(t, wrong, "does not show tls")
 
+	// A refused request's traffic log line has no operation path, only its API's context.
+	refused := `{"status":401,"correlationId":"c-1","api":{"context":"/actx-fail"},"operation":{"method":"GET"},"properties":{"authSubject":""}}`
+	empty := []logExpectation{{describe: "empty subject", shownIn: func(s string) bool { return strings.Contains(s, `"authSubject":""`) }}}
+	matched, err := observeLogLineWith("noise\n"+refused, `"context":"/actx-fail"`, "/actx-fail", empty)
+	require.NoError(t, err)
+	require.Equal(t, []string{`"correlationId":"c-1"`, "c-1"}, correlationIDField.FindStringSubmatch(matched))
+	_, err = observeLogLineWith(refused, `"context":"/other"`, "/other", empty)
+	require.Equal(t, "tolerated", outcome(err))
+	var notTable godog.Table
+	require.NoError(t, json.Unmarshal([]byte(`{"rows":[{"cells":[{"value":"not \"authSubject\":\"\""}]}]}`), &notTable))
+	notEmpty, err := accessLogExpectations(context.Background(), &notTable)
+	require.NoError(t, err)
+	_, err = observeLogLineWith(refused, `"context":"/actx-fail"`, "/actx-fail", notEmpty)
+	require.Equal(t, "fail", outcome(err))
+	_, err = observeLogLineWith(`{"api":{"context":"/actx"},"properties":{"authSubject":"alice"}}`, `"context":"/actx"`, "/actx", notEmpty)
+	require.NoError(t, err)
+
 	require.NoError(t, observeCounterGrowth("policy_executions_total", `{status="denied"}`, 1, 2, 1))
 	require.Equal(t, "tolerated", outcome(observeCounterGrowth("policy_executions_total", `{status="denied"}`, 1, 1, 1)))
 	fell := observeCounterGrowth("policy_executions_total", `{status="denied"}`, 4, 3, 1)
@@ -3448,6 +3465,23 @@ func TestControllerResourceKindsHaveCleanupKinds(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, cleanup.KindAgent, kind)
 
+	for stepKind, want := range map[string]struct {
+		declared, collection string
+		kind                 cleanup.Kind
+	}{
+		"Model":          {"Model", "/models", cleanup.KindModel},
+		"model endpoint": {"ModelEndpoint", "/model-endpoints", cleanup.KindModelEndpoint},
+	} {
+		spec, ok := resourceKinds[stepKind]
+		require.Truef(t, ok, "the %s step kind is registered", stepKind)
+		require.Equal(t, want.declared, spec.declared)
+		require.Equal(t, want.collection, spec.collection)
+		kind, ok := cleanupKindForCollection(spec.collection)
+		require.True(t, ok)
+		require.Equal(t, want.kind, kind)
+		require.Equal(t, want.collection, managementCollections[want.kind], "the cleanup sweep deletes a %s", stepKind)
+	}
+
 	_, ok = cleanupKindForCollection("/not-a-collection")
 	require.False(t, ok)
 }
@@ -4085,10 +4119,12 @@ func TestControllerEndpointsFollowTheGatewayRelease(t *testing.T) {
 
 func TestCleanupKindForResource(t *testing.T) {
 	for kind, want := range map[string]cleanup.Kind{
-		"API":         cleanup.KindAPI,
-		"MCP proxy":   cleanup.KindMCPProxy,
-		"LLM proxy":   cleanup.KindLLMProxy,
-		"GraphQL API": cleanup.KindGraphQLAPI,
+		"API":            cleanup.KindAPI,
+		"MCP proxy":      cleanup.KindMCPProxy,
+		"LLM proxy":      cleanup.KindLLMProxy,
+		"GraphQL API":    cleanup.KindGraphQLAPI,
+		"Model":          cleanup.KindModel,
+		"model endpoint": cleanup.KindModelEndpoint,
 	} {
 		got, err := CleanupKindForResource(kind)
 		require.NoError(t, err, kind)
@@ -4130,6 +4166,14 @@ func TestMCPServiceResolvesToTheTestbenchMCPEndpoint(t *testing.T) {
 	require.Equal(t, "testbench", spec.component)
 	require.Equal(t, "mcp", spec.endpoint)
 	require.False(t, spec.partitioned, "the MCP server is stateless, so it is not partitioned")
+}
+
+func TestEntraServiceResolvesToTheTestbenchEntraEndpoint(t *testing.T) {
+	spec, ok := serviceEndpoints["entra"]
+	require.True(t, ok)
+	require.Equal(t, "testbench", spec.component)
+	require.Equal(t, "entra", spec.endpoint)
+	require.False(t, spec.partitioned, "a scenario addresses its own tenant or block partition in the path")
 }
 
 func TestResolveServiceURLAndStoreChoosesTheNetworkOfTheClient(t *testing.T) {
@@ -4192,6 +4236,92 @@ func TestAnalyticsCompanyIDAssertions(t *testing.T) {
 // A readiness call's event is what a scenario waits for before resetting the collector: an event
 // for the path with another status doesn't count, so the step keeps polling until the wanted one
 // arrives, and fails when it never does.
+// analyticsTestGateway is a Gateway whose analytics collector is a test server answering
+// /analytics-block/test/events with the given body and status.
+func analyticsTestGateway(t *testing.T, status int, body string) *Gateway {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/analytics-block/test/events", r.URL.Path)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	parsed, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	serverPort, err := strconv.Atoi(parsed.Port())
+	require.NoError(t, err)
+	definition := &components.Definition{
+		Name: "testbench", Alias: "testbench",
+		Endpoints: []components.Endpoint{{Name: "analytics", Port: 3008, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1", map[int]int{3008: serverPort})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	return &Gateway{
+		topo:   &frameworkruntime.Topology{Instances: instances, Block: &topology.ResolvedBlock{Name: "analytics-block"}},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, time.Millisecond),
+		base:   stubBase{},
+	}
+}
+
+func TestAnalyticsNoEvent(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	events := `[{"request":{"uri":"/endpoint/chat/completions"},"response":{"status":200},` +
+		`"metadata":{"apiContext":"/endpoint"}}]`
+
+	require.NoError(t, analyticsTestGateway(t, http.StatusOK, events).
+		analyticsNoEvent(ctx, analyticsByPath, "/provider/chat/completions"))
+	require.NoError(t, analyticsTestGateway(t, http.StatusOK, `[]`).
+		analyticsNoEvent(ctx, analyticsByPath, "/provider/chat/completions"))
+	require.NoError(t, analyticsTestGateway(t, http.StatusOK, events).
+		analyticsNoEvent(ctx, analyticsByAPIContext, "/provider"))
+
+	err := analyticsTestGateway(t, http.StatusOK, events).
+		analyticsNoEvent(ctx, analyticsByPath, "/endpoint/chat/completions")
+	require.ErrorContains(t, err, "holds an event for path")
+	err = analyticsTestGateway(t, http.StatusOK, events).analyticsNoEvent(ctx, analyticsByAPIContext, "/endpoint")
+	require.ErrorContains(t, err, "holds an event for API context")
+
+	require.Error(t, analyticsTestGateway(t, http.StatusOK, `not json`).
+		analyticsNoEvent(ctx, analyticsByPath, "/provider/chat/completions"))
+	require.Error(t, analyticsTestGateway(t, http.StatusServiceUnavailable, ``).
+		analyticsNoEvent(ctx, analyticsByPath, "/provider/chat/completions"))
+	require.Error(t, analyticsTestGateway(t, http.StatusOK, `[]`).
+		analyticsNoEvent(ctx, analyticsByPath, "${CTX:undefined}"), "an unresolved path is an error, not an absence")
+	require.ErrorContains(t, analyticsTestGateway(t, http.StatusOK, `[]`).
+		analyticsNoEvent(ctx, "host", "/provider"), "unsupported analytics event selector")
+}
+
+func TestAnalyticsEventsSelectedByAPIContext(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	// A model endpoint's event records its API context as the URI, not the request path.
+	events := `[{"request":{"uri":"/other"},"response":{"status":500},"metadata":{"apiContext":"/other"}},` +
+		`{"request":{"uri":"/endpoint"},"response":{"status":200},` +
+		`"metadata":{"apiContext":"/endpoint","modelAnalytics":{"handle":"m1"}}},` +
+		`{"request":{"uri":"/no-context"},"response":{"status":200}}]`
+	gateway := analyticsTestGateway(t, http.StatusOK, events)
+
+	require.NoError(t, gateway.waitForAnalyticsEvent(ctx, analyticsByAPIContext, "/endpoint", 200))
+	require.NoError(t, gateway.analyticsResponseStatus(ctx, analyticsByAPIContext, "/endpoint", 200))
+	require.NoError(t, gateway.analyticsMetadataField(ctx, analyticsByAPIContext, "/endpoint", "modelAnalytics.handle", "m1"))
+	require.ErrorContains(t, gateway.analyticsResponseStatus(ctx, analyticsByAPIContext, "/endpoint", 404),
+		`API context "/endpoint" has response status 200, want 404`)
+	require.ErrorContains(t, gateway.analyticsMetadataField(ctx, analyticsByAPIContext, "/endpoint", "modelAnalytics.handle", "m2"),
+		`is "m1", want "m2"`)
+	require.ErrorContains(t, gateway.analyticsMetadataField(ctx, analyticsByAPIContext, "/endpoint", "modelAnalytics.target", "a"),
+		"no field")
+
+	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	require.Error(t, gateway.waitForAnalyticsEvent(short, analyticsByPath, "/endpoint/chat/completions", 200),
+		"the request path is not the URI such an event records")
+	require.Error(t, gateway.waitForAnalyticsEvent(short, analyticsByAPIContext, "", 200),
+		"an empty API context matches no event, not one without a context")
+	require.ErrorContains(t, gateway.waitForAnalyticsEvent(short, "host", "/endpoint", 200),
+		"unsupported analytics event selector")
+}
+
 func TestWaitForAnalyticsEventWaitsForTheStatus(t *testing.T) {
 	var mu sync.Mutex
 	polls := 0
@@ -4228,12 +4358,93 @@ func TestWaitForAnalyticsEventWaitsForTheStatus(t *testing.T) {
 	}
 	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
 
-	require.NoError(t, gateway.waitForAnalyticsEvent(ctx, "/shop/v1.0/items/42", 200))
+	require.NoError(t, gateway.waitForAnalyticsEvent(ctx, analyticsByPath, "/shop/v1.0/items/42", 200))
 	mu.Lock()
 	require.GreaterOrEqual(t, polls, 2, "a 403 event for the path is not the readiness call's 200")
 	mu.Unlock()
 
 	short, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	require.Error(t, gateway.waitForAnalyticsEvent(short, "/shop/v1.0/items/42", 500))
+	require.Error(t, gateway.waitForAnalyticsEvent(short, analyticsByPath, "/shop/v1.0/items/42", 500))
+}
+
+func TestReplaceTOMLStringChangesOnlyTheKeyInItsSection(t *testing.T) {
+	content := "[router.vhosts.main]\ndefault = \"*.wso2.com\"\n\n[router.vhosts.sandbox]\ndefault = '*-sandbox.wso2.com'\n"
+	got, err := replaceTOMLString(content, "router.vhosts.main.default", "*.wso2.com", "*.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[router.vhosts.main]\ndefault = \"*.example.org\"\n\n[router.vhosts.sandbox]\ndefault = '*-sandbox.wso2.com'\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	got, err = replaceTOMLString(content, "router.vhosts.sandbox.default", "*-sandbox.wso2.com", "*-sandbox.example.org")
+	if err != nil || got != "[router.vhosts.main]\ndefault = \"*.wso2.com\"\n\n[router.vhosts.sandbox]\ndefault = \"*-sandbox.example.org\"\n" {
+		t.Fatalf("single-quoted value: got %q, %v", got, err)
+	}
+}
+
+func TestReplaceTOMLStringRefusesWhatItCannotChangeExactly(t *testing.T) {
+	for name, tc := range map[string]struct{ content, key, from string }{
+		"missing key":     {"[router.vhosts.main]\nother = \"x\"\n", "router.vhosts.main.default", "x"},
+		"other section":   {"[router.vhosts.sandbox]\ndefault = \"x\"\n", "router.vhosts.main.default", "x"},
+		"different value": {"[router.vhosts.main]\ndefault = \"y\"\n", "router.vhosts.main.default", "x"},
+		"set twice":       {"[router.vhosts.main]\ndefault = \"x\"\ndefault = \"x\"\n", "router.vhosts.main.default", "x"},
+		"no section":      {"default = \"x\"\n", "default", "x"},
+	} {
+		if _, err := replaceTOMLString(tc.content, tc.key, tc.from, "z"); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestGatewayServiceStopRegistersNothingForAServiceItCannotStop(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	reg := cleanup.NewRegistry(nil)
+	require.NoError(t, cleanup.Install(ctx, reg))
+	steps := &Steps{topo: &frameworkruntime.Topology{}}
+
+	require.ErrorContains(t, steps.stopService(ctx, "gateway-controller"), `no service or compose component named "gateway-controller"`)
+	require.Zero(t, reg.Count(), "a service that was never stopped needs no restart at cleanup")
+
+	require.NoError(t, reg.Register(cleanup.Resource{Kind: gatewayServiceStoppedKind, ID: "gateway-controller", Actor: "admin"}))
+	require.Error(t, steps.startService(ctx, "gateway-controller"))
+	require.Equal(t, 1, reg.Count(), "a service that failed to start is still restarted at cleanup")
+}
+
+func TestServiceLogMarkerHelpers(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("log-marker-runner"))
+	require.NoError(t, tcontext.Set(ctx, "apiContext", "/fault-skipped-1"))
+
+	marker, err := expandLogMarker(ctx, "route=POST|${CTX:apiContext}/check|* hint=")
+	require.NoError(t, err)
+	require.Equal(t, "route=POST|/fault-skipped-1/check|* hint=", marker)
+
+	_, err = expandLogMarker(ctx, "  ")
+	require.ErrorContains(t, err, "must not be empty")
+	_, err = expandLogMarker(ctx, "${CTX:missing}")
+	require.Error(t, err)
+
+	logs := "line one\nmsg=skipped route=POST|/a/check|* hint=x\nline three"
+	require.True(t, logsHaveMarker(logs, "route=POST|/a/check|* hint="))
+	require.False(t, logsHaveMarker(logs, "route=POST|/b/check|* hint="))
+	require.False(t, logsHaveMarker("", "x"))
+
+	require.True(t, logEventMatches(logs, "route=POST|/a", "hint=", true))
+	require.False(t, logEventMatches(logs, "route=POST|/a", "secret", true))
+	require.True(t, logEventMatches(logs, "route=POST|/a", "secret", false))
+	require.False(t, logEventMatches(logs, "route=POST|/a", "hint=", false))
+	require.False(t, logEventMatches(logs, "no such event", "secret", true))
+	require.False(t, logEventMatches(logs, "no such event", "secret", false),
+		"an absent event satisfies neither check")
+	events := "access /x/check 200\nrecord /x/check FAULT\nother FAULT"
+	require.True(t, logEventMatches(events, "/x/check", "FAULT", true), "any event with the marker may hold the text")
+	require.False(t, logEventMatches(events, "/x/check", "FAULT", false), "no event with the marker may hold the text")
+	require.False(t, logEventMatches(events, "/y/check", "FAULT", true))
+
+	long := strings.Repeat("a", 2500) + "tail"
+	described := serviceLog(long).Describe()
+	require.Len(t, described, 2000)
+	require.True(t, strings.HasSuffix(described, "tail"))
+	require.Equal(t, "short", serviceLog("short").Describe())
 }

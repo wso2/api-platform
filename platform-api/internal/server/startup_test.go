@@ -146,6 +146,47 @@ func TestBindListenersServesAndSwapsHandler(t *testing.T) {
 	}
 }
 
+func TestBindListenersCapsRequestBody(t *testing.T) {
+	// The handler reads with no limit of its own, as an uncapped decoder does.
+	readAll := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	post := func(t *testing.T, url string, size int) int {
+		t.Helper()
+		resp, err := http.Post(url, "application/json", bytes.NewReader(make([]byte, size)))
+		if err != nil {
+			t.Fatalf("POST %d bytes: %v", size, err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	capped := httpOnly(0)
+	capped.MaxRequestBodyBytes = 16
+	ls := bindForTest(t, capped, nil, readAll)
+	url := fmt.Sprintf("http://%s/anything", ls.addrs[0])
+	if got := post(t, url, 16); got != http.StatusOK {
+		t.Errorf("body at the cap: status = %d, want 200", got)
+	}
+	if got := post(t, url, 17); got != http.StatusRequestEntityTooLarge {
+		t.Errorf("body over the cap: status = %d, want 413", got)
+	}
+
+	uncapped := bindForTest(t, httpOnly(0), nil, readAll)
+	if got := post(t, fmt.Sprintf("http://%s/anything", uncapped.addrs[0]), 1<<20); got != http.StatusOK {
+		t.Errorf("no cap configured: status = %d, want 200", got)
+	}
+}
+
 func TestBindListenersServesTLS(t *testing.T) {
 	certDir := t.TempDir()
 	writeTestCertPair(t, certDir)
@@ -457,7 +498,9 @@ func servingConfig(t *testing.T, db config.Database) *config.Server {
 	t.Helper()
 	cfg := &config.Server{Database: db}
 	cfg.Listeners = httpOnly(freePort(t))
-	cfg.Health = config.Health{CacheTTL: time.Nanosecond, Database: testDatabaseSettings()}
+	// The refresh interval startServing starts the health checker with: short, so a
+	// change shows quickly, without running the checks back to back.
+	cfg.Health = config.Health{CacheTTL: 20 * time.Millisecond, Database: testDatabaseSettings()}
 	cfg.Health.Database.CheckTimeout = 100 * time.Millisecond
 	return cfg
 }
@@ -548,6 +591,8 @@ func TestStartServingRejectsInvalidAllowedClients(t *testing.T) {
 func TestHealthCheckerServesOnlyAllowedClients(t *testing.T) {
 	cfg := servingConfig(t, sqliteDatabase(t))
 	cfg.Health.AllowedClients = []string{"127.0.0.1", "::1"}
+	// Not started and not cached, so every served request runs the checks.
+	cfg.Health.CacheTTL = time.Nanosecond
 	checker, err := newHealthChecker(cfg, discardLogger())
 	if err != nil {
 		t.Fatalf("newHealthChecker: %v", err)
@@ -588,6 +633,8 @@ func TestStartupWaitLogsDatabaseFailureOnce(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	cfg := servingConfig(t, sqliteDatabase(t))
+	// Not started and not cached, so every poll of the wait runs the checks.
+	cfg.Health.CacheTTL = time.Nanosecond
 	checker, err := newHealthChecker(cfg, logger)
 	if err != nil {
 		t.Fatalf("newHealthChecker: %v", err)
@@ -883,5 +930,62 @@ func TestValidateServerConfigAppliesHealthDefaults(t *testing.T) {
 	cfg.Health.Database.FailureWindow = 8760 * time.Hour
 	if err := validateServerConfig(cfg); err == nil || !strings.Contains(err.Error(), "failure_window") {
 		t.Fatalf("validateServerConfig() = %v, want a failure_window error", err)
+	}
+}
+
+// A config built in code (platform.WithConfig) gets the loader's feature-usage
+// limits, so an oversized queue is rejected before the reporter is built.
+func TestValidateServerConfigAppliesFeatureUsageLimits(t *testing.T) {
+	cfg := &config.Server{}
+	cfg.FeatureUsage = config.FeatureUsage{
+		Enabled:        true,
+		CollectorURL:   "http://collector.example",
+		Token:          config.FeatureUsageToken{TokenURL: "http://idp.example/token", ClientID: "id", ClientSecret: "s3cr3t-value"},
+		QueueSize:      1 << 30,
+		Workers:        2,
+		RequestTimeout: time.Second,
+		MaxAttempts:    3,
+		OverallTimeout: 10 * time.Second,
+	}
+	err := validateServerConfig(cfg)
+	if err == nil || !strings.Contains(err.Error(), "feature_usage.queue_size") {
+		t.Fatalf("validateServerConfig() = %v, want a feature_usage.queue_size error", err)
+	}
+	if strings.Contains(err.Error(), "s3cr3t-value") {
+		t.Error("the validation error must not echo the client secret")
+	}
+
+	// Left off, the section is not checked.
+	if err := validateServerConfig(&config.Server{}); err != nil {
+		t.Fatalf("validateServerConfig() with reporting off = %v, want nil", err)
+	}
+}
+
+// The reporter's flush never takes more than half of what is left of the
+// shutdown deadline, so the plugins after it keep a usable context.
+func TestFeatureUsageShutdownBudget(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remaining time.Duration
+		max       time.Duration
+	}{
+		"plenty of time left":   {10 * time.Second, featureUsageShutdownTimeout},
+		"less than 2x the cap":  {4 * time.Second, 2 * time.Second},
+		"almost nothing left":   {100 * time.Millisecond, 50 * time.Millisecond},
+		"deadline already past": {-time.Second, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.remaining)
+			defer cancel()
+			got := featureUsageShutdownBudget(ctx)
+			if got > tc.max || (tc.remaining > 0 && got <= 0) {
+				t.Errorf("budget = %s with %s left, want at most %s and positive", got, tc.remaining, tc.max)
+			}
+			if deadline, _ := ctx.Deadline(); tc.remaining > 0 && got > time.Until(deadline)/2+time.Millisecond {
+				t.Errorf("budget %s leaves the plugins less than half of what is left", got)
+			}
+		})
+	}
+	if got := featureUsageShutdownBudget(context.Background()); got != featureUsageShutdownTimeout {
+		t.Errorf("budget without a deadline = %s, want %s", got, featureUsageShutdownTimeout)
 	}
 }

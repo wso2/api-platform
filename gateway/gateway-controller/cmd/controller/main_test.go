@@ -20,7 +20,10 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -829,6 +832,44 @@ func TestGenerateAuthConfig(t *testing.T) {
 			assert.Equal(t, authConfig.ResourceRoles[prefixed], authConfig.ResourceRoles[route])
 		}
 	})
+
+	t.Run("Only admins write Models and model endpoints; developers read them", func(t *testing.T) {
+		authConfig, err := generateAuthConfig(&config.Config{})
+		require.NoError(t, err)
+
+		modelRoutes := map[string][]string{
+			"POST /models":        {"admin"},
+			"GET /models":         {"admin", "developer"},
+			"GET /models/{id}":    {"admin", "developer"},
+			"PUT /models/{id}":    {"admin"},
+			"DELETE /models/{id}": {"admin"},
+
+			// Model endpoints carry the policies every Model runs behind.
+			"POST /model-endpoints":        {"admin"},
+			"GET /model-endpoints":         {"admin", "developer"},
+			"GET /model-endpoints/{id}":    {"admin", "developer"},
+			"PUT /model-endpoints/{id}":    {"admin"},
+			"DELETE /model-endpoints/{id}": {"admin"},
+
+			// Keys on both kinds, like every other kind's keys.
+			"POST /model-endpoints/{id}/api-keys":                         {"admin", "consumer"},
+			"GET /model-endpoints/{id}/api-keys":                          {"admin", "consumer"},
+			"PUT /model-endpoints/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
+			"POST /model-endpoints/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
+			"DELETE /model-endpoints/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
+			"POST /models/{id}/api-keys":                                  {"admin", "consumer"},
+			"GET /models/{id}/api-keys":                                   {"admin", "consumer"},
+			"PUT /models/{id}/api-keys/{apiKeyName}":                      {"admin", "consumer"},
+			"POST /models/{id}/api-keys/{apiKeyName}/regenerate":          {"admin", "consumer"},
+			"DELETE /models/{id}/api-keys/{apiKeyName}":                   {"admin", "consumer"},
+		}
+		for route, wantRoles := range modelRoutes {
+			prefixed := route[:strings.Index(route, " ")+1] + managementAPIBasePath + route[strings.Index(route, " ")+1:]
+			require.Contains(t, authConfig.ResourceRoles, prefixed, "no role entry for %q", prefixed)
+			assert.ElementsMatch(t, wantRoles, authConfig.ResourceRoles[prefixed], "unexpected roles for %q", prefixed)
+			assert.Equal(t, authConfig.ResourceRoles[prefixed], authConfig.ResourceRoles[route])
+		}
+	})
 }
 
 // Additional edge case tests for policybuilder.DerivePolicyFromAPIConfig
@@ -975,4 +1016,36 @@ func createTestStoredConfigMultipleOps(name, version, context string, apiPolicie
 		Configuration:       apiConfig,
 		SourceConfiguration: apiConfig,
 	}
+}
+
+func TestNewAuthentication(t *testing.T) {
+	t.Run("basic auth", func(t *testing.T) {
+		cfg := &config.Config{Controller: config.Controller{Auth: config.AuthConfig{
+			Basic: config.BasicAuth{Enabled: true, Users: []config.AuthUser{
+				{Username: "admin", Password: "admin123", Roles: []string{"admin"}},
+			}},
+		}}}
+
+		authConfig, middleware, err := newAuthentication(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+		require.NoError(t, err)
+		assert.True(t, authConfig.BasicAuth.Enabled)
+		require.NotNil(t, middleware)
+		rr := httptest.NewRecorder()
+		middleware(http.NotFoundHandler()).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, managementAPIBasePath+"/rest-apis", nil))
+		assert.Equal(t, http.StatusUnauthorized, rr.Code, "a request without credentials must be rejected")
+	})
+
+	t.Run("IDP without an audience is warned about; an unreachable key set fails", func(t *testing.T) {
+		cfg := &config.Config{Controller: config.Controller{Auth: config.AuthConfig{
+			IDP: config.IDPConfig{Enabled: true, JWKSURL: "https://idp.invalid/jwks", Issuer: "https://idp.invalid"},
+		}}}
+		var logs strings.Builder
+
+		_, middleware, err := newAuthentication(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+
+		assert.Contains(t, logs.String(), "no auth.idp.audience is configured")
+		require.ErrorContains(t, err, "failed to create auth middleware")
+		assert.Nil(t, middleware)
+	})
 }

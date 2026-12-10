@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -30,13 +30,13 @@
  * same-origin.
  *
  * That makes this module an outbound-request sink driven by a browser-supplied
- * URL, i.e. an SSRF surface. Two independent controls apply:
+ * URL, so its destination must be controlled. Two independent controls apply:
  *
  *   1. The target must match one of the endpoints registered for *that* API in
  *      the portal's own database (production/sandbox). The caller cannot name a
  *      host — it can only pick among URLs the portal already publishes in the
  *      spec's `servers` block. This is the primary control.
- *   2. Dial-time IP checking via ssrfGuard, as defense in depth against an API
+ *   2. Dial-time IP checking via destinationGuard, as defense in depth against an API
  *      registered (or later re-resolving) to a metadata/link-local address.
  */
 
@@ -49,7 +49,13 @@ const logger = require('../config/logger');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
 const apiMetadataService = require('./apiMetadataService');
-const { createGuardedLookup, assertAllowedScheme, assertAllowedHost } = require('../utils/ssrfGuard');
+const {
+    createGuardedLookup,
+    assertAllowedScheme,
+    assertAllowedHost,
+    getAccessControl,
+    effectiveAllowPrivate,
+} = require('../utils/destinationGuard');
 const { buildOutboundAgents } = require('../config/httpClientOptions');
 
 function tryoutConfig() {
@@ -95,9 +101,15 @@ function getClient() {
     if (cachedClient) return cachedClient;
 
     const cfg = tryoutConfig();
-    const lookup = createGuardedLookup({ allowPrivate: cfg.allowPrivateEndpoints !== false });
+    // allow_private_endpoints is opt-in (=== true): an unset value must deny, not
+    // permit. Network access control can tighten it further and adds its host rule.
+    const accessControl = getAccessControl();
+    const lookup = createGuardedLookup({
+        allowPrivate: effectiveAllowPrivate(cfg.allowPrivateEndpoints === true, accessControl),
+        accessControl,
+    });
     // Same cipher/curve/version tuning as this portal's other outbound clients
-    // (see httpClientOptions.js); rejectUnauthorized and the SSRF-guarded lookup
+    // (see httpClientOptions.js); rejectUnauthorized and the destination-guarded lookup
     // stay specific to this client, so it keeps building its own Agent rather
     // than reusing the shared one.
     const { tlsOptions } = buildOutboundAgents(config);
@@ -113,6 +125,10 @@ function getClient() {
         responseType: 'arraybuffer',
         // Upstream 4xx/5xx are a legitimate try-it result, not a proxy failure.
         validateStatus: () => true,
+        // Connect directly, so the guarded lookup checks the target's address. With
+        // an HTTP(S)_PROXY from the environment axios would dial the proxy instead,
+        // and the proxy would resolve the target unchecked.
+        proxy: false,
         httpAgent: new http.Agent({ lookup }),
         httpsAgent: new https.Agent({ ...tlsOptions, lookup, rejectUnauthorized: !cfg.tlsSkipVerify }),
     });
@@ -124,11 +140,17 @@ function getClient() {
  * replaceEndpointParams() publishes as the spec's `servers` entries, so the
  * allowlist cannot drift from what the try-it panel is able to call.
  *
+ * Resolved within the view like the spec page itself: an API the view does not
+ * include, or one that is not published, has no endpoints to try.
+ *
  * @returns {Promise<string[]>}
  */
-async function resolveAllowedEndpoints(orgName, apiHandle) {
+async function resolveAllowedEndpoints(orgName, apiHandle, viewName) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getId(orgId, apiHandle);
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+    if (!apiId) {
+        return [];
+    }
     const metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
     if (!metaData) {
         return [];
@@ -163,14 +185,19 @@ function pathContains(basePath, targetPath) {
  */
 function selectAllowedTarget(rawTarget, allowedEndpoints) {
     const cfg = tryoutConfig();
-    assertAllowedScheme(rawTarget, { allowHttp: cfg.allowHttpEndpoints !== false });
+    const accessControl = getAccessControl();
+    assertAllowedScheme(rawTarget, { allowHttp: cfg.allowHttpEndpoints !== false, accessControl });
 
     const target = new URL(rawTarget);
 
     // An IP-literal host never reaches the Agent's lookup hook — Node skips DNS
     // resolution for literals — so the denylist has to be applied here or a
-    // target like "http://169.254.169.254/" would connect unchecked.
-    assertAllowedHost(target.hostname, { allowPrivate: cfg.allowPrivateEndpoints !== false });
+    // target like "http://169.254.169.254/" would connect unchecked. Network
+    // access control's host rule is applied here too, to every host.
+    assertAllowedHost(target.hostname, {
+        allowPrivate: effectiveAllowPrivate(cfg.allowPrivateEndpoints === true, accessControl),
+        accessControl,
+    });
 
     // No legitimate try-it target carries credentials, and userinfo is exactly
     // the shape that makes "https://gateway.example.com@attacker.example" read
@@ -227,6 +254,7 @@ function relayableResponseHeaders(headers) {
  *
  * @param {object} params
  * @param {string} params.orgName
+ * @param {string} params.viewName
  * @param {string} params.apiHandle
  * @param {string} params.rawTarget   absolute target URL
  * @param {string} params.method
@@ -234,8 +262,8 @@ function relayableResponseHeaders(headers) {
  * @param {Buffer} [params.body]
  * @returns {Promise<{status:number, headers:object, body:Buffer}>}
  */
-async function proxyTryout({ orgName, apiHandle, rawTarget, method, headers, body }) {
-    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle);
+async function proxyTryout({ orgName, viewName, apiHandle, rawTarget, method, headers, body }) {
+    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle, viewName);
     if (allowedEndpoints.length === 0) {
         throw Object.assign(new Error('API has no registered endpoints'), { statusCode: 422 });
     }
@@ -272,4 +300,5 @@ module.exports = {
     // Exported for tests.
     resolveAllowedEndpoints,
     selectAllowedTarget,
+    getClient,
 };

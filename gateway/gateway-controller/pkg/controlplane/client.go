@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -48,6 +48,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/workerpool"
@@ -102,11 +103,18 @@ type ControlPlaneClient interface {
 	IsConnected() bool
 	PushArtifact(apiID string, apiConfig *models.StoredConfig, deploymentID string) error
 	SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error
+	// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state.
+	SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error
+	// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM using the caller's copy of
+	// its row, waiting up to maxWait. It reports whether the undeploy finished; an unfinished
+	// one continues in the background.
+	UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool
 	IsOnPrem() bool
 	GetAPIMConfig() *utils.APIMConfig
 	SubmitAPIMSync(task func())
 	SubmitAPIMSyncAndWait(task func())
 	SubmitArtifactPush(task func())
+	SetBudgetApplier(applier utils.ControlPlaneBudgetApplier)
 }
 
 // secretSyncer is the narrow interface the sync loop needs from the secrets service.
@@ -159,6 +167,24 @@ type Client struct {
 	syncOnce                    sync.Once   // ensures deployment sync runs only on first connect
 	isFirstConnect              atomic.Bool // true on first connect, flipped to false after
 
+	// budgetApplier stores the budgets the control plane sends; nil until SetBudgetApplier.
+	budgetApplierMu sync.RWMutex
+	budgetApplier   utils.ControlPlaneBudgetApplier
+	// budgetReconcileMu lets one budget sync run at a time (every connect starts one).
+	budgetReconcileMu sync.Mutex
+	// budgetTouched holds the IDs of the budgets live events touched while a budget sync
+	// runs (budgetSyncs counts the syncs running), so the sync leaves them as the events made them.
+	budgetSyncMu  sync.Mutex
+	budgetSyncs   int
+	budgetTouched map[string]struct{}
+	// budgetUsage reports budget spend; nil when budgets are not reported.
+	budgetUsage *BudgetUsageReporter
+	// costReporter sends the AI cost totals; nil when cost tracking is off.
+	costReporter *CostReporter
+	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
+	pricingWarned   atomic.Bool
+	pricingRejected atomic.Bool
+
 	// httpClient is the single shared outbound *http.Client for this entire process (built
 	// once in cmd/controller/main.go and injected here), used for every plain (non-WebSocket)
 	// REST call this Client makes to the control plane host — well-known gateway-path
@@ -180,6 +206,12 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// bottomUpSyncMu makes the on-prem APIM bottom-up sync handle one API at a time. Two
+	// overlapping runs would import the same API twice, and a version change (import, record the
+	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
+	// so a delete waits for the API in progress and not for the rest of the run.
+	bottomUpSyncMu fairMutex
 }
 
 // NewClient creates a new control plane client
@@ -286,6 +318,9 @@ func NewClient(
 		policyVersionResolver,
 		policyValidator,
 	)
+	if systemConfig != nil {
+		client.llmDeploymentService.SetModelsConfig(systemConfig.Controller.Models)
+	}
 	client.mcpDeploymentService = utils.NewMCPDeploymentService(
 		store,
 		db,
@@ -379,12 +414,34 @@ func (c *Client) Start() error {
 	c.wg.Add(1)
 	go c.connectionLoop()
 
+	if c.budgetUsage != nil {
+		c.budgetUsage.connected = c.IsConnected
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.budgetUsage.run(c.stopChan, c.sendBudgetUsage)
+		}()
+	}
+
+	if c.costReporter != nil {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.costReporter.Run(c.stopChan)
+		}()
+	}
+
 	return nil
 }
 
 // Stop gracefully stops the control plane client
 func (c *Client) Stop() {
 	c.logger.Info("Stopping control plane client")
+
+	// One last send of the AI cost totals in memory, while the connection is open.
+	if c.costReporter != nil {
+		c.costReporter.Flush(costFlushTimeout)
+	}
 
 	// Signal shutdown
 	close(c.stopChan)
@@ -514,6 +571,16 @@ func (c *Client) Connect() error {
 		slog.String("connection_id", c.state.ConnectionID),
 	)
 
+	// Every (re)connect sends every current total again, so spend reported while the
+	// connection was down, or lost with the replica it was on, reaches the control plane.
+	if c.budgetUsage != nil {
+		c.budgetUsage.Resync()
+	}
+	// Cost totals are all sent again too.
+	if c.costReporter != nil {
+		c.costReporter.Resync()
+	}
+
 	// Capture a stable gateway ID for background sync work to avoid
 	// reading mutable state from goroutines.
 	gatewayID := c.state.GatewayID
@@ -529,13 +596,15 @@ func (c *Client) Connect() error {
 			// Sync secrets before deployments so {{ secret "..." }} placeholders
 			// in API configs resolve correctly during the first render pass.
 			c.syncSecrets()
-			if c.config.DeploymentSyncEnabled && !c.IsOnPrem() {
+			// Pull deployments for every control plane, on-prem APIM included, so a controller
+			// that starts with an empty database gets back the APIs deployed to it.
+			if c.config.DeploymentSyncEnabled {
 				c.syncDeployments(gwID)
 			}
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -543,6 +612,7 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -558,7 +628,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync on reconnect
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -570,6 +640,7 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -582,6 +653,15 @@ func (c *Client) Connect() error {
 		defer c.wg.Done()
 		c.pushGatewayManifestOnConnect(gwID)
 	}(gatewayID)
+
+	// Push the price catalog to the control plane on connect, when cost tracking or budgets are on.
+	if c.pricingEnabled() {
+		c.wg.Add(1)
+		go func(gwID string) {
+			defer c.wg.Done()
+			c.pushPricingOnConnect(gwID)
+		}(gatewayID)
+	}
 
 	// Start heartbeat monitor
 	c.wg.Add(1)
@@ -1498,6 +1578,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleSubscriptionPlanUpdatedEvent(event)
 	case "subscriptionPlan.deleted":
 		c.handleSubscriptionPlanDeletedEvent(event)
+	case "budget.created", "budget.updated":
+		c.handleBudgetEvent(event)
+	case "budget.deleted":
+		c.handleBudgetDeletedEvent(event)
 	case "mcpproxy.deployed":
 		c.handleMCPProxyDeploymentEvent(event)
 	case "mcpproxy.undeployed":
@@ -1673,7 +1757,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 	result, err := c.fetchAndDeployGraphQLAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "graphqlapi", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -1946,7 +2030,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 	result, err := c.fetchAndDeployAPI(apiID, deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID)
 	if err != nil {
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, apiID, "api", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -2471,7 +2555,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "llmproxy", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -2584,7 +2668,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, providerID, "llmprovider", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -3119,7 +3203,7 @@ func (c *Client) handleMCPProxyDeploymentEvent(event map[string]any) {
 			slog.Any("error", err),
 		)
 		c.sendDeploymentAck(deployedEvent.Payload.DeploymentID, proxyID, "mcpproxy", "deploy", "failed",
-			deployedEvent.Payload.PerformedAt, "GATEWAY_PROCESSING_ERROR")
+			deployedEvent.Payload.PerformedAt, deployFailureCode(err))
 		return
 	}
 
@@ -3322,7 +3406,21 @@ const (
 	ackCodeAgentValidationFailed    = "AGENT_VALIDATION_FAILED"
 	ackCodeAgentRenderFailed        = "AGENT_CONFIG_RENDER_FAILED"
 	ackCodeAgentConflict            = "AGENT_CONFLICT"
+	// ackCodeUpstreamURLNotAllowed reports an artifact whose upstream or policy URL
+	// controller.server.network_security.access_control refuses — a definition the
+	// gateway rejects by configuration, not a gateway fault.
+	ackCodeUpstreamURLNotAllowed = "UPSTREAM_URL_NOT_ALLOWED"
 )
+
+// deployFailureCode classifies a deploy failure for the deployment ack: a URL
+// network access control refuses is UPSTREAM_URL_NOT_ALLOWED, anything else
+// GATEWAY_PROCESSING_ERROR.
+func deployFailureCode(err error) string {
+	if upstreamguard.IsRefused(err) {
+		return ackCodeUpstreamURLNotAllowed
+	}
+	return ackCodeGatewayProcessingError
+}
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
 // deployment ack reports, so a definition the gateway rejects is distinguishable
@@ -3338,6 +3436,8 @@ func agentAckFailureCode(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case upstreamguard.IsRefused(err):
+		return ackCodeUpstreamURLNotAllowed
 	case errors.As(err, &validationErr), errors.As(err, &parseErr),
 		errors.As(err, &kindErr), errors.As(err, &handleErr):
 		return ackCodeAgentValidationFailed
@@ -4716,6 +4816,53 @@ func (c *Client) pushArtifactsWithRetry(configs []*models.StoredConfig) (*utils.
 	return resp, lastErr
 }
 
+// retryPush runs a DP->CP push other than an artifact push (the pricing catalog) with the same retry policy as pushArtifactWithRetry: up to pushArtifactMaxAttempts
+// attempts, exponential backoff from pushArtifactRetryBaseWait capped at
+// pushArtifactRetryMaxWait, abandoned early if the client is shutting down. what names the
+// push in logs; attrs are added to its log lines.
+func (c *Client) retryPush(what string, push func() error, attrs ...any) error {
+	maxAttempts := pushArtifactMaxAttempts
+	if c.pushMaxAttempts > 0 {
+		maxAttempts = c.pushMaxAttempts
+	}
+	wait := pushArtifactRetryBaseWait
+	if c.pushRetryBaseWait > 0 {
+		wait = c.pushRetryBaseWait
+	}
+	maxWait := pushArtifactRetryMaxWait
+	if c.pushRetryMaxWait > 0 {
+		maxWait = c.pushRetryMaxWait
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		lastErr = push()
+		if lastErr == nil {
+			if attempt > 1 {
+				c.logger.Info("DP->CP "+what+" succeeded after retry", append(attrs, slog.Int("attempt", attempt))...)
+			}
+			return nil
+		}
+		c.logger.Warn("DP->CP "+what+" attempt failed", append(attrs, slog.Int("attempt", attempt),
+			slog.Int("max_attempts", maxAttempts), slog.Any("error", lastErr))...)
+		if attempt == maxAttempts {
+			break
+		}
+		select {
+		case <-time.After(wait):
+		case <-c.ctx.Done():
+			c.logger.Debug("DP->CP "+what+" retry abandoned: client shutting down", attrs...)
+			return lastErr
+		}
+		if wait *= 2; wait > maxWait {
+			wait = maxWait
+		}
+	}
+	c.logger.Error("DP->CP "+what+" failed after all retries",
+		append(attrs, slog.Int("attempts", maxAttempts), slog.Any("error", lastErr))...)
+	return lastErr
+}
+
 // recordArtifactSyncStatus persists the outcome of a DP->CP push on the artifact's row
 // (cp_sync_status / cp_sync_info / cp_artifact_id), mirroring the on-prem APIM bottom-up
 // sync. On success it stores the control-plane UUID; on failure it preserves the prior
@@ -4825,7 +4972,7 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 
 	policies := make([]models.PolicyDefinition, 0, len(c.policyDefinitions))
 	for _, def := range c.policyDefinitions {
-		if strings.HasPrefix(def.Name, "wso2_apip_sys_") {
+		if strings.HasPrefix(def.Name, "wso2_apip_sys_") || strings.HasPrefix(def.Name, "choreolabs_apip_sys_") {
 			// Skip internal system policies
 			continue
 		}

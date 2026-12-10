@@ -33,10 +33,13 @@ import (
 	accesslog "github.com/envoyproxy/go-control-plane/envoy/config/accesslog/v3"
 	cluster "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	endpoint "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	rbacconfigv3 "github.com/envoyproxy/go-control-plane/envoy/config/rbac/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	tracev3 "github.com/envoyproxy/go-control-plane/envoy/config/trace/v3"
 	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
+	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	otelresourcedetectorsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -54,6 +57,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/testutil/pki"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func TestResolveUpstreamDefinition_Found(t *testing.T) {
@@ -2149,7 +2154,15 @@ func TestTranslator_TranslateConfigs_GatewayHealthRoutes(t *testing.T) {
 		assert.Less(t, healthyIdx, catchAllIdx,
 			"gateway-healthy must be evaluated before the Prefix:\"/\" catch-all or it will be shadowed")
 
+		// Health requests go through the policy engine; only the catch-all skips it.
+		assert.NotContains(t, readyRoute.GetTypedPerFilterConfig(), constants.ExtProcFilterName,
+			"gateway-ready must not bypass the policy engine")
+		assert.NotContains(t, healthyRoute.GetTypedPerFilterConfig(), constants.ExtProcFilterName,
+			"gateway-healthy must not bypass the policy engine")
+
 		catchAllRoute := vh.Routes[catchAllIdx]
+		assert.Contains(t, catchAllRoute.GetTypedPerFilterConfig(), constants.ExtProcFilterName,
+			"the no-api-found catch-all still bypasses the policy engine")
 		assert.Nil(t, catchAllRoute.GetTracing(),
 			"tracing suppression must be scoped to the health routes only, not the no-api-found catch-all")
 	}
@@ -2301,7 +2314,13 @@ func TestTranslator_TranslateConfigs_GatewayJWKSRoute(t *testing.T) {
 				assert.Less(t, jwksIdx, i, "the JWKS route must precede API route %q on %q", vh.Routes[i].Name, vh.Name)
 			}
 			if vh.Name == "localhost" {
-				assert.Len(t, apiIdx, 2, "expected both APIs' routes on the API vhost")
+				apiRoutes := 0
+				for _, i := range apiIdx {
+					if !isCaseVariantGuard(vh.Routes[i]) {
+						apiRoutes++
+					}
+				}
+				assert.Equal(t, 2, apiRoutes, "expected both APIs' routes on the API vhost")
 				checked++
 			}
 		}
@@ -2783,6 +2802,9 @@ func TestTranslator_CreateGRPCAccessLog(t *testing.T) {
 	assert.False(t, evalAccessLogFilter(t, accessLog.Filter, map[string]string{
 		":path": constants.GatewayHealthyPath,
 	}), "gateway health-check path is suppressed even with no ignore_path_prefixes configured")
+	assert.False(t, evalAccessLogFilter(t, accessLog.Filter, map[string]string{
+		":path": constants.GatewayReadyPath,
+	}), "the readiness path is suppressed too, so probes never reach analytics")
 	assert.True(t, evalAccessLogFilter(t, accessLog.Filter, map[string]string{
 		":path": "/orders",
 	}), "non-health path is still logged")
@@ -3815,6 +3837,109 @@ func TestCreateWeightedCluster_PeerHostnameMetadata(t *testing.T) {
 	})
 }
 
+// TestEndpointAuthority: the host name auto host rewrite writes into the Host header
+// keeps a port that is not the scheme's default, and is left unset on the default
+// port, where Envoy's own default (the bare address) is already right.
+func TestEndpointAuthority(t *testing.T) {
+	cases := []struct {
+		name string
+		host string
+		port uint32
+		tls  bool
+		want string
+	}{
+		{"http on its default port", "backend", 80, false, ""},
+		{"https on its default port", "bedrock-runtime.us-east-1.amazonaws.com", 443, true, ""},
+		{"http on another port", "testbench", 3006, false, "testbench:3006"},
+		{"https on another port", "api.example.com", 8443, true, "api.example.com:8443"},
+		{"http on the https port", "backend", 443, false, "backend:443"},
+		{"https on the http port", "backend", 80, true, "backend:80"},
+		{"IPv4 literal", "10.0.0.5", 8080, false, "10.0.0.5:8080"},
+		{"IPv6 literal", "::1", 8080, false, "[::1]:8080"},
+		{"no host", "", 8080, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, endpointAuthority(tc.host, tc.port, tc.tls))
+		})
+	}
+}
+
+// TestUpstreamEndpointHostnameKeepsNonDefaultPort: every upstream endpoint path sets
+// the endpoint host name, so an upstream on a non-default port receives Host
+// host:port, the Host aws-authentication signs for. Envoy's default for a DNS
+// cluster drops the port, and the upstream's signature check then fails.
+func TestUpstreamEndpointHostnameKeepsNonDefaultPort(t *testing.T) {
+	translator := createTestTranslator()
+	hostnameOf := func(lb *endpoint.LbEndpoint) string { return lb.GetEndpoint().GetHostname() }
+
+	t.Run("a single endpoint keeps its non-default port", func(t *testing.T) {
+		for raw, want := range map[string]string{
+			"http://testbench:3006":                           "testbench:3006",
+			"https://api.example.com:8443/v1":                 "api.example.com:8443",
+			"http://backend:80/v1":                            "",
+			"https://bedrock-runtime.us-east-1.amazonaws.com": "",
+		} {
+			u, err := url.Parse(raw)
+			require.NoError(t, err)
+			endpoints, _, err := translator.processEndpoint(u, nil, nil, "")
+			require.NoError(t, err)
+			assert.Equal(t, want, hostnameOf(endpoints[0].GetLbEndpoints()[0]), raw)
+		}
+	})
+
+	t.Run("each weighted endpoint keeps its non-default port, an explicit host name wins", func(t *testing.T) {
+		endpoints := []models.Endpoint{
+			{Host: "a.internal", Port: 8080},
+			{Host: "b.internal", Port: 80},
+			{Host: "c.internal", Port: 8080, Hostname: "provider.example.com"},
+		}
+		c, err := translator.createWeightedCluster("upstream_plain", endpoints, nil, nil, "")
+		require.NoError(t, err)
+		lbs := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()
+		require.Len(t, lbs, 3)
+		assert.Equal(t, "a.internal:8080", hostnameOf(lbs[0]))
+		assert.Empty(t, hostnameOf(lbs[1]), "the default port leaves Envoy's default in place")
+		assert.Equal(t, "provider.example.com", hostnameOf(lbs[2]))
+
+		c, err = translator.createWeightedCluster("upstream_secure", []models.Endpoint{
+			{Host: "a.example.com", Port: 443},
+			{Host: "b.example.com", Port: 8443},
+		}, &models.UpstreamTLS{Enabled: true}, nil, "")
+		require.NoError(t, err)
+		lbs = c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()
+		assert.Empty(t, hostnameOf(lbs[0]))
+		assert.Equal(t, "b.example.com:8443", hostnameOf(lbs[1]))
+	})
+
+	t.Run("a model endpoint's loopback keeps its vhost, or else the listener port", func(t *testing.T) {
+		rdc := &models.RuntimeDeployConfig{
+			Metadata: models.Metadata{UUID: "u", Kind: "ModelEndpoint"},
+			Routes:   map[string]*models.Route{},
+			UpstreamClusters: map[string]*models.UpstreamCluster{
+				"on_vhost": {
+					BasePath:  "/provider",
+					Endpoints: []models.Endpoint{{Host: "127.0.0.1", Port: 8080, Hostname: "provider.example.com"}},
+				},
+				"on_default_vhost": {
+					BasePath:  "/provider",
+					Endpoints: []models.Endpoint{{Host: "127.0.0.1", Port: 8080}},
+				},
+			},
+		}
+		_, clusters, err := translator.translateRuntimeConfig(rdc)
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, c := range clusters {
+			got[c.GetName()] = hostnameOf(c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()[0])
+		}
+		assert.Equal(t, map[string]string{
+			"on_vhost":         "provider.example.com",
+			"on_default_vhost": "127.0.0.1:8080",
+		}, got)
+	})
+}
+
 // parseDurationAllowZero must accept exactly what the CRD admission controller accepts
 // (constants.ResilienceDurationPattern): single-unit durations including "0s" to disable, while
 // rejecting compound, negative, and unitless values.
@@ -4329,4 +4454,233 @@ func TestTranslator_RoutesWithoutPolicyChain_StripClientCertificateHeaders(t *te
 		assert.Contains(t, r.RequestHeadersToRemove, xfccHeaderName, "%s must strip the forwarded-certificate header", name)
 		assert.Contains(t, r.RequestHeadersToRemove, "x-wso2-client-certificate", "%s must strip the relayed-certificate header", name)
 	}
+}
+
+// healthRouteRBAC returns the per-route RBAC config of r, or nil when it has none.
+func healthRouteRBAC(t *testing.T, r *route.Route) *rbacv3.RBACPerRoute {
+	t.Helper()
+	cfg, ok := r.GetTypedPerFilterConfig()[constants.RBACFilterName]
+	if !ok {
+		return nil
+	}
+	perRoute := &rbacv3.RBACPerRoute{}
+	require.NoError(t, cfg.UnmarshalTo(perRoute))
+	return perRoute
+}
+
+// Every listener's filter chain runs an RBAC filter with no rules ahead of ext_proc, so
+// API traffic is unaffected and a refused health request never reaches the policy engine.
+func TestTranslator_CreateListener_RBACFilterBeforeExtProc(t *testing.T) {
+	for _, isHTTPS := range []bool{false, true} {
+		t.Run(fmt.Sprintf("https=%t", isHTTPS), func(t *testing.T) {
+			logger := createTestLogger()
+			routerCfg := testRouterConfig()
+			routerCfg.HTTPSEnabled = isHTTPS
+			routerCfg.HTTPSPort = 8443
+			cfg := testConfig()
+			cfg.Router = *routerCfg
+			translator, err := NewTranslator(logger, routerCfg, nil, cfg)
+			require.NoError(t, err)
+			translator.certStore = certstore.NewCertStore(logger, nil, "", "")
+
+			lis, _, err := translator.createListener(nil, isHTTPS, isHTTPS)
+			require.NoError(t, err)
+			require.NotEmpty(t, lis.GetFilterChains())
+
+			for _, chain := range lis.GetFilterChains() {
+				manager := &hcm.HttpConnectionManager{}
+				require.NoError(t, chain.GetFilters()[0].GetTypedConfig().UnmarshalTo(manager))
+				rbacIdx, extProcIdx := -1, -1
+				for i, f := range manager.GetHttpFilters() {
+					switch f.GetName() {
+					case constants.RBACFilterName:
+						rbacIdx = i
+						base := &rbacv3.RBAC{}
+						require.NoError(t, f.GetTypedConfig().UnmarshalTo(base))
+						assert.Nil(t, base.GetRules(), "the listener-level RBAC config must have no rules")
+						assert.Nil(t, base.GetMatcher(), "the listener-level RBAC config must have no matcher")
+						assert.Nil(t, base.GetShadowRules())
+					case constants.ExtProcFilterName:
+						extProcIdx = i
+					}
+				}
+				require.NotEqual(t, -1, rbacIdx, "the RBAC filter must be on every filter chain")
+				require.NotEqual(t, -1, extProcIdx)
+				assert.Less(t, rbacIdx, extProcIdx, "RBAC must run before ext_proc")
+				assert.NotNil(t, manager.GetNormalizePath(), "path normalization must stay configured")
+			}
+		})
+	}
+}
+
+func TestTranslator_TranslateConfigs_HealthRouteRBAC(t *testing.T) {
+	translate := func(t *testing.T, allowed config.ClientList) []*route.VirtualHost {
+		t.Helper()
+		routerCfg := testRouterConfig()
+		routerCfg.Health.AllowedClients = allowed
+		cfg := testConfig()
+		cfg.Router = *routerCfg
+		translator, err := NewTranslator(createTestLogger(), routerCfg, nil, cfg)
+		require.NoError(t, err)
+		translator.SetGatewayJWKSRoute(true)
+		resources, err := translator.TranslateConfigs(
+			[]*models.StoredConfig{makeRestAPI("uuid-api-1", "api-one", "/api-one")}, "test-correlation-id")
+		require.NoError(t, err)
+		var out []*route.VirtualHost
+		for _, res := range resources[resource.RouteType] {
+			out = append(out, res.(*route.RouteConfiguration).VirtualHosts...)
+		}
+		require.NotEmpty(t, out)
+		return out
+	}
+	isHealthRoute := func(r *route.Route) bool {
+		return r.GetName() == constants.GatewayReadyRouteName || r.GetName() == constants.GatewayHealthyRouteName
+	}
+
+	tests := []struct {
+		name    string
+		allowed config.ClientList
+		want    []*core.CidrRange
+	}{
+		{
+			name:    "loopback only",
+			allowed: config.ClientList{"127.0.0.1", "::1"},
+			want: []*core.CidrRange{
+				{AddressPrefix: "127.0.0.1", PrefixLen: wrapperspb.UInt32(32)},
+				{AddressPrefix: "::1", PrefixLen: wrapperspb.UInt32(128)},
+			},
+		},
+		{
+			name:    "configured ranges",
+			allowed: config.ClientList{"10.1.0.0/16", "fc00::/7", "192.168.1.5", "::ffff:172.16.0.0/108"},
+			want: []*core.CidrRange{
+				{AddressPrefix: "10.1.0.0", PrefixLen: wrapperspb.UInt32(16)},
+				{AddressPrefix: "fc00::", PrefixLen: wrapperspb.UInt32(7)},
+				{AddressPrefix: "192.168.1.5", PrefixLen: wrapperspb.UInt32(32)},
+				{AddressPrefix: "172.16.0.0", PrefixLen: wrapperspb.UInt32(12)},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, vh := range translate(t, tt.allowed) {
+				healthRoutes := 0
+				for _, r := range vh.GetRoutes() {
+					perRoute := healthRouteRBAC(t, r)
+					if !isHealthRoute(r) {
+						assert.Nil(t, perRoute, "route %q on %q must not carry RBAC", r.GetName(), vh.GetName())
+						continue
+					}
+					healthRoutes++
+					require.NotNil(t, perRoute, "route %q on %q must carry RBAC", r.GetName(), vh.GetName())
+					assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.ExtProcFilterName,
+						"health routes still go through the policy engine")
+
+					rules := perRoute.GetRbac().GetRules()
+					require.NotNil(t, rules)
+					assert.Equal(t, rbacconfigv3.RBAC_ALLOW, rules.GetAction())
+					require.Len(t, rules.GetPolicies(), 1)
+					policy := rules.GetPolicies()[constants.GatewayHealthClientsPolicyName]
+					require.NotNil(t, policy)
+					require.Len(t, policy.GetPermissions(), 1)
+					assert.True(t, policy.GetPermissions()[0].GetAny())
+					require.Len(t, policy.GetPrincipals(), 1)
+					ids := policy.GetPrincipals()[0].GetOrIds().GetIds()
+					require.Len(t, ids, len(tt.want))
+					for i, id := range ids {
+						assert.Nil(t, id.GetRemoteIp(), "remote_ip follows forwarding headers")
+						assert.Nil(t, id.GetSourceIp())
+						assert.Nil(t, id.GetHeader(), "headers can be forged")
+						require.NotNil(t, id.GetDirectRemoteIp(), "clients must be matched on the connection peer")
+						assert.True(t, proto.Equal(tt.want[i], id.GetDirectRemoteIp()),
+							"want %v, got %v", tt.want[i], id.GetDirectRemoteIp())
+					}
+				}
+				assert.Equal(t, 2, healthRoutes, "virtual host %q", vh.GetName())
+			}
+		})
+	}
+
+	// The default (nothing configured) allows every client, the same as "*".
+	for name, allowed := range map[string]config.ClientList{"wildcard": {"*"}, "default": nil} {
+		t.Run(name+" emits no RBAC config", func(t *testing.T) {
+			for _, vh := range translate(t, allowed) {
+				for _, r := range vh.GetRoutes() {
+					assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.RBACFilterName,
+						"route %q on %q", r.GetName(), vh.GetName())
+				}
+			}
+		})
+	}
+
+	t.Run("invalid allowed clients fail translation", func(t *testing.T) {
+		routerCfg := testRouterConfig()
+		routerCfg.Health.AllowedClients = config.ClientList{"*", "10.0.0.0/8"}
+		cfg := testConfig()
+		cfg.Router = *routerCfg
+		translator, err := NewTranslator(createTestLogger(), routerCfg, nil, cfg)
+		require.NoError(t, err)
+
+		_, err = translator.TranslateConfigs(nil, "test-correlation-id")
+		assert.EqualError(t, err, `router.health.allowed_clients: "*" cannot be combined with other entries`)
+	})
+}
+
+// A model endpoint's routes forward the path the policy engine sets. Envoy applies
+// a route's rewrite after that path is in place, so such a route must carry none:
+// with one, an engine path that starts with the route's context (a provider whose
+// base path is the endpoint's context) would be rewritten a second time. Its
+// default cluster has no endpoints and must still be built, so a request no policy
+// placed fails closed instead of naming a cluster Envoy does not know.
+func TestTranslateRuntimeConfig_EnginePathedRouteAndFailClosedDefault(t *testing.T) {
+	logger := createTestLogger()
+	translator, err := NewTranslator(logger, testRouterConfig(), nil, testConfig())
+	require.NoError(t, err)
+
+	const (
+		enginePathed = "POST|/anthropic/v1/messages|"
+		rewritten    = "POST|/anthropic/v1/other|"
+	)
+	rdc := &models.RuntimeDeployConfig{
+		Context: "/anthropic",
+		Routes: map[string]*models.Route{
+			enginePathed: {
+				Method: "POST", Path: "/anthropic/v1/messages", OperationPath: "/v1/messages",
+				PathMatchType: "Exact", NoPathRewrite: true,
+				Upstream: models.RouteUpstream{ClusterKey: "unrouted", UseClusterHeader: true, DefaultCluster: "unrouted"},
+			},
+			rewritten: {
+				Method: "POST", Path: "/anthropic/v1/other", OperationPath: "/v1/other",
+				Upstream: models.RouteUpstream{ClusterKey: "main"},
+			},
+		},
+		UpstreamClusters: map[string]*models.UpstreamCluster{
+			"unrouted": {FailClosed: true},
+			"main":     {BasePath: "/base", Endpoints: []models.Endpoint{{Host: "echo", Port: 80}}},
+			"empty":    {},
+		},
+	}
+
+	routes, clusters, err := translator.translateRuntimeConfig(rdc)
+	require.NoError(t, err)
+
+	byName := map[string]*route.Route{}
+	for _, r := range routes {
+		byName[r.GetName()] = r
+	}
+	require.NotNil(t, byName[enginePathed])
+	assert.Nil(t, byName[enginePathed].GetRoute().GetRegexRewrite(), "an engine-pathed route rewrites nothing")
+	assert.Empty(t, byName[enginePathed].GetRoute().GetPrefixRewrite())
+	assert.Equal(t, "/base/v1/other", applyEnvoyRewrite(t, byName[rewritten], "/anthropic/v1/other"),
+		"every other route keeps its rewrite")
+
+	byCluster := map[string]*cluster.Cluster{}
+	for _, c := range clusters {
+		byCluster[c.GetName()] = c
+	}
+	failClosed := byCluster["unrouted"]
+	require.NotNil(t, failClosed, "a fail-closed cluster is built although it has no endpoints")
+	assert.Equal(t, cluster.Cluster_STATIC, failClosed.GetType())
+	assert.Empty(t, failClosed.GetLoadAssignment().GetEndpoints())
+	assert.NotContains(t, byCluster, "empty", "a cluster with no endpoints and no intent is still skipped")
 }

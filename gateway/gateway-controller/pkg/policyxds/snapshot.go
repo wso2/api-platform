@@ -27,6 +27,7 @@ import (
 
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -152,8 +153,9 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 		slog.Int("rdc_count", len(rdcs)),
 		slog.String("node_id", sm.nodeID))
 
-	// Translate RuntimeDeployConfigs to xDS resources (both types)
-	resourcesMap, err := sm.translator.TranslateRuntimeConfigs(rdcs)
+	// Translate RuntimeDeployConfigs to xDS resources (both types). The gateway's own
+	// health routes go last, so they win over any colliding route key.
+	resourcesMap, err := sm.translator.TranslateRuntimeConfigs(append(rdcs, gatewayHealthRuntimeConfig()))
 	if err != nil {
 		sm.logger.Error("Failed to translate runtime configs", slog.Any("error", err))
 		return fmt.Errorf("failed to translate runtime configs: %w", err)
@@ -303,13 +305,17 @@ func (t *Translator) TranslateRuntimeConfigs(rdcs []*models.RuntimeDeployConfig)
 			// Build upstream definition paths, keyed by definition name so the
 			// policy engine can resolve them from a policy's targetUpstream value.
 			upstreamDefPaths := make(map[string]string)
+			upstreamDefURLs := make(map[string]string)
 			for _, uc := range rdc.UpstreamClusters {
 				if uc.Name != "" {
 					upstreamDefPaths[uc.Name] = uc.BasePath
+					if uc.URL != "" {
+						upstreamDefURLs[uc.Name] = uc.URL
+					}
 				}
 			}
 
-			resource, err := t.createRouteConfigResource(routeKey, rdc, upstreamBasePath, upstreamDefPaths)
+			resource, err := t.createRouteConfigResource(routeKey, rdc, upstreamBasePath, upstreamDefPaths, upstreamDefURLs)
 			if err != nil {
 				t.logger.Error("Failed to create route config resource",
 					slog.String("route_key", routeKey),
@@ -331,6 +337,38 @@ func (t *Translator) TranslateRuntimeConfigs(rdcs []*models.RuntimeDeployConfig)
 		slog.Int("route_resources", len(routeResources)))
 
 	return result, nil
+}
+
+// gatewayHealthRuntimeConfig describes the gateway's own health routes to the policy
+// engine as routes with an empty policy chain and no upstream. A current policy engine
+// answers these routes itself, before it looks up any route configuration, so it never
+// uses these entries. A policy engine that predates that handling would otherwise find
+// no configuration for the routes and reject every health probe; with these entries it
+// runs no policy and lets Envoy serve the route's own response, which keeps such
+// runtimes healthy while they wait to be upgraded.
+func gatewayHealthRuntimeConfig() *models.RuntimeDeployConfig {
+	rdc := &models.RuntimeDeployConfig{
+		Metadata: models.Metadata{
+			Kind:        "GatewayHealth",
+			DisplayName: "gateway-health",
+		},
+		PolicyChainResolver: models.RouteKeyResolverName,
+		Routes:              make(map[string]*models.Route, 2),
+		PolicyChains:        make(map[string]*models.PolicyChain, 2),
+	}
+	for routeKey, path := range map[string]string{
+		constants.GatewayReadyRouteName:   constants.GatewayReadyPath,
+		constants.GatewayHealthyRouteName: constants.GatewayHealthyPath,
+	} {
+		rdc.Routes[routeKey] = &models.Route{
+			Method:        "GET",
+			Path:          path,
+			OperationPath: path,
+			PathMatchType: "Exact",
+		}
+		rdc.PolicyChains[routeKey] = &models.PolicyChain{}
+	}
+	return rdc
 }
 
 // createPolicyChainResource creates a PolicyChainConfig xDS resource.
@@ -382,6 +420,7 @@ func (t *Translator) createRouteConfigResource(
 	rdc *models.RuntimeDeployConfig,
 	upstreamBasePath string,
 	upstreamDefPaths map[string]string,
+	upstreamDefURLs map[string]string,
 ) (types.Resource, error) {
 	route := rdc.Routes[routeKey]
 
@@ -395,6 +434,14 @@ func (t *Translator) createRouteConfigResource(
 		"api_context":  rdc.Context,
 		"vhost":        route.Vhost,
 		"path":         route.OperationPath,
+	}
+	// Present only when the artifact carries the annotation, so a route without one is
+	// emitted exactly as before.
+	if rdc.Metadata.AgentID != "" {
+		metadataMap["agent_id"] = rdc.Metadata.AgentID
+	}
+	if rdc.Metadata.EnvironmentID != "" {
+		metadataMap["environment_id"] = rdc.Metadata.EnvironmentID
 	}
 	if rdc.Metadata.LLM != nil {
 		metadataMap["template_handle"] = rdc.Metadata.LLM.TemplateHandle
@@ -412,6 +459,15 @@ func (t *Translator) createRouteConfigResource(
 		"upstream_base_path":        upstreamBasePath,
 		"upstream_definition_paths": upstreamDefPaths,
 	}
+	// Only the model endpoint's routes carry definition URLs, so every other route's
+	// config is byte-identical to before.
+	if len(upstreamDefURLs) > 0 {
+		urls := make(map[string]interface{}, len(upstreamDefURLs))
+		for name, u := range upstreamDefURLs {
+			urls[name] = u
+		}
+		data["upstream_definition_urls"] = urls
+	}
 
 	// Emitted explicitly on every *directly-resolved* route, including one where it
 	// equals the route key. The policy engine reads this field and never reconstructs
@@ -425,6 +481,12 @@ func (t *Translator) createRouteConfigResource(
 	// fallback here would put on the wire exactly what the model refuses to accept.
 	if models.IsDirectlyResolved(rdc.EffectiveResolverName(route)) {
 		data["canonical_chain_key"] = rdc.EffectiveCanonicalChainKey(routeKey, route)
+	}
+
+	// The per-route error format (the model endpoint's routes only), omitted when
+	// empty for the same reason as the fields below.
+	if route.ErrorFormat != "" {
+		data["error_format"] = route.ErrorFormat
 	}
 
 	// Omitted when empty, deliberately. A field serialising as {} or 0 changes the

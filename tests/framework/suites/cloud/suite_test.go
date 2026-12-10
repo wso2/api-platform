@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloud_test
@@ -110,6 +112,14 @@ func repoRoot(t *testing.T) string {
 }
 
 // TestCloudSuite runs the externally hosted cloud suite declared in YAML.
+// staleGatewaySweepBudget bounds the end-of-run sweep of gateways earlier runs left; a later run
+// removes what it could not.
+const staleGatewaySweepBudget = 5 * time.Minute
+
+// staleAPISweepBudget bounds the end-of-run sweep of APIs earlier runs left in the suite's
+// projects; a later run removes what it could not.
+const staleAPISweepBudget = 5 * time.Minute
+
 func TestCloudSuite(t *testing.T) {
 	if selection.CloudEnvironment == "" {
 		t.Skip("cloud suite requires -cloud-env; external cloud coverage is opt-in")
@@ -146,14 +156,25 @@ func TestCloudSuite(t *testing.T) {
 	}
 
 	finalizer := cloudsteps.NewFinalizer()
-	// The starter hands the finalizer what it created, so the cleanup below removes it.
-	starter, err := cloudsteps.NewStarter(finalizer)
+	// The starter makes sure the organisation holds the projects the runners work in first (creating
+	// one it lacks), and checks the rest of what the organisation holds when a scenario first needs
+	// it, so a run of apip-basic alone checks the gateway (reading its project's pipeline binding to
+	// do so) and never looks at the organisation's portals or other environments.
+	starter, err := cloudsteps.NewStarter()
 	if err != nil {
 		t.Fatalf("creating the cloud run starter: %v", err)
 	}
 	// Cleanup runs after every runner has finished, also when a scenario failed or a runner
-	// panicked, and removes what the per-scenario cleanup left in the shared organisation.
+	// panicked. The starter says which scenarios the organisation could not support and fails the
+	// run for what it tried to prepare and could not; the finalizer removes what the per-scenario
+	// cleanup left in the shared organisation.
 	t.Cleanup(func() {
+		for _, line := range starter.Report() {
+			t.Logf("cloud run starter: %s", line)
+		}
+		if err := starter.Failures(); err != nil {
+			t.Errorf("cloud run starter could not prepare the organisation: %v", err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		removed, err := finalizer.Finalize(ctx)
@@ -162,6 +183,41 @@ func TestCloudSuite(t *testing.T) {
 		}
 		if err != nil {
 			t.Errorf("cloud run finalizer left resources in the organisation: %v", err)
+		}
+		// After the finalizer has unpublished the run's listings, the portal administrator removes
+		// what every run left on the shared portal. A leftover it cannot remove is reported, and
+		// does not fail the run.
+		swept, err := starter.SweepPortal(ctx, finalizer.Owns)
+		for _, resource := range swept {
+			t.Logf("cloud run portal sweep removed a leftover: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run portal sweep could not remove every leftover: %v", err)
+		}
+		// A run that was interrupted never reached its finalizer, so the gateways its scenarios
+		// requested stay in the organisation. Any later run removes them once they are old enough to
+		// be no running run's. It runs last, with a budget of its own, so refused deletes cannot take
+		// the time of the sweeps above. A gateway it cannot remove is reported, and does not fail the
+		// run.
+		gatewayCtx, cancelGateways := context.WithTimeout(context.Background(), staleGatewaySweepBudget)
+		defer cancelGateways()
+		stale, err := finalizer.SweepStaleGateways(gatewayCtx, time.Now())
+		for _, resource := range stale {
+			t.Logf("cloud run gateway sweep removed a gateway an earlier run left: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run gateway sweep could not remove every stale gateway: %v", err)
+		}
+		// The same holds for the APIs its scenarios created in the suite's projects. This sweep has
+		// a budget of its own too, and an API it cannot remove is reported and does not fail the run.
+		apiCtx, cancelAPIs := context.WithTimeout(context.Background(), staleAPISweepBudget)
+		defer cancelAPIs()
+		staleAPIs, err := finalizer.SweepStaleAPIs(apiCtx, time.Now())
+		for _, resource := range staleAPIs {
+			t.Logf("cloud run API sweep removed an API an earlier run left: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run API sweep could not remove every stale API: %v", err)
 		}
 	})
 
@@ -188,6 +244,7 @@ func TestCloudSuite(t *testing.T) {
 			funnel := httpx.NewFunnel(client, 3, 2*time.Second)
 			return func(sc *godog.ScenarioContext) {
 				finalizer.Register(sc, topo, funnel)
+				starter.Register(sc)
 			}, nil
 		},
 		CleanupDeleters: func(reg *cleanup.Registry, topo *frameworkruntime.Topology) {

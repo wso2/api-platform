@@ -67,6 +67,8 @@ help: ## Show this help message
 	@echo ''
 	@echo 'Version Management:'
 	@echo '  make version-set VERSION=X              - Set gateway version and update artifacts'
+	@echo '  make migrations-promote VERSION=X       - Move migration steps from next/ into a release directory'
+	@echo '  make config-changelog-promote VERSION=X - Move the config changelog from next.yaml into a release file'
 	@echo '  make version-bump-patch                 - Bump patch version'
 	@echo '  make version-bump-minor                 - Bump minor version'
 	@echo '  make version-bump-major                 - Bump major version'
@@ -187,6 +189,24 @@ test-integration-all: ## Run the whole integration framework suite (tests/framew
 
 # Version Management Targets
 .PHONY: version-set
+migrations-promote: ## Move gateway-controller migration steps from next/ into a release directory
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Error: VERSION required"; \
+		echo "Usage: make migrations-promote VERSION=1.2.0"; \
+		exit 1; \
+	fi
+	@bash migrations/scripts/promote-migrations.sh "$(VERSION)"
+
+.PHONY: config-changelog-promote
+config-changelog-promote: ## Promote the gateway-controller config changelog into a release
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Error: VERSION required"; \
+		echo "Usage: make config-changelog-promote VERSION=1.2.0"; \
+		exit 1; \
+	fi
+	@bash migrations/scripts/promote-config-changelog.sh "$(VERSION)"
+
+.PHONY: version-set
 version-set: ## Set gateway version and update artifacts
 	@if [ -z "$(VERSION)" ]; then \
 		echo "Error: VERSION required"; \
@@ -238,14 +258,12 @@ AI_DIST_ZIP  := target/$(AI_DIST_NAME).zip
 dist: clean-dist ## Build standalone gateway distribution zip
 	@echo "Building distribution $(DIST_NAME)..."
 	@mkdir -p $(DIST_DIR)/configs $(DIST_DIR)/resources/certificates \
-	          $(DIST_DIR)/resources/listener-certs $(DIST_DIR)/resources/secure-backend \
+	          $(DIST_DIR)/resources/secure-backend \
 			  $(DIST_DIR)/resources/gateway-controller/db-scripts
 	@cp build.yaml build-manifest.yaml $(DIST_DIR)/
 	@cp -R configs/. $(DIST_DIR)/configs/
 	@cp -R observability $(DIST_DIR)/
 	@cp gateway-controller/certificates/default-listener.crt   $(DIST_DIR)/resources/certificates/
-	@cp gateway-controller/listener-certs/default-listener.crt $(DIST_DIR)/resources/listener-certs/
-	@cp gateway-controller/listener-certs/default-listener.key $(DIST_DIR)/resources/listener-certs/
 	@cp -R resources/secure-backend/. $(DIST_DIR)/resources/secure-backend/
 	@cp gateway-controller/pkg/storage/gateway-controller-db.postgres.sql  $(DIST_DIR)/resources/gateway-controller/db-scripts/
 	@cp gateway-controller/pkg/storage/gateway-controller-db.sqlserver.sql $(DIST_DIR)/resources/gateway-controller/db-scripts/

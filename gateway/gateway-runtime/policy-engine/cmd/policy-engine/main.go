@@ -33,16 +33,21 @@ import (
 	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/google/uuid"
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/admin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/counters"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/health"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/pkg/cel"
@@ -52,6 +57,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/tracing"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/utils"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/xdsclient"
+	sdkcounters "github.com/wso2/api-platform/sdk/core/counters"
 	"github.com/wso2/api-platform/sdk/core/signing"
 	sdkutils "github.com/wso2/api-platform/sdk/core/utils"
 )
@@ -195,6 +201,12 @@ func main() {
 		slog.ErrorContext(ctx, "Failed to build shared outbound HTTP client for policies", "error", err)
 		os.Exit(1)
 	}
+	if sharedHTTPClientCfg.TLS.InsecureSkipVerify {
+		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_verify is enabled: certificate verification is disabled for every outbound call made by every policy")
+	}
+	if sharedHTTPClientCfg.TLS.InsecureSkipHostnameVerify {
+		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_hostname_verify is enabled: server certificate names are not checked for any outbound call made by any policy")
+	}
 	sdkutils.SetSharedHTTPClient(sharedHTTPClient)
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
 
@@ -248,6 +260,11 @@ func main() {
 			slog.ErrorContext(ctx, "Error: -xds-server flag is required when config mode is 'xds'")
 			os.Exit(1)
 		}
+		// The shared counter service policies use through sdk/core/counters, synced once
+		// a policy uses a counter (with Redis when set up, otherwise with the
+		// gateway-controller on the policy server connection); until then the engine does
+		// not connect.
+		startCounterSync(ctx, cfg, *xdsServerAddr)
 		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to initialize xDS client", "error", err)
@@ -286,8 +303,18 @@ func main() {
 	}
 
 	// Create and start ext_proc gRPC server
+	// The gateway's health routes reach the policy engine like API traffic and are
+	// answered by these checkers.
+	var pythonExecutorCheck health.CheckFunc
+	if pythonbridge.IsAvailable(cfg.PolicyEngine.PythonExecutor) {
+		pythonExecutorCheck = pythonbridge.NewHealthCheck(pythonbridge.GetStreamManager())
+	}
+	livenessChecker, readinessChecker := buildHealthCheckers(cfg, logger, healthProvider, xdsClient, pythonExecutorCheck)
+
 	extprocServer := kernel.NewExternalProcessorServer(k, chainExecutor, cfg.TracingConfig, cfg.PolicyEngine.TracingServiceName, cfg.PolicyEngine.RequestBody.MaxDecompressedBytes, cfg.PolicyEngine.ResponseBody.MaxDecompressedBytes, corrStore,
-		kernel.WithHandleUpstreamFaults(cfg.PolicyEngine.FaultPolicies.HandleUpstreamFaults))
+		kernel.WithHandleUpstreamFaults(cfg.PolicyEngine.FaultPolicies.HandleUpstreamFaults),
+		kernel.WithLLMOpenAIErrors(cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat),
+		kernel.WithHealthRoutes(livenessChecker, readinessChecker))
 
 	// Create listener based on mode (same pattern as gateway-controller)
 	var lis net.Listener
@@ -524,19 +551,7 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 	slog.InfoContext(ctx, "Initializing xDS client",
 		"server", serverAddr)
 
-	xdsConfig := &xdsclient.Config{
-		ServerAddress:         serverAddr,
-		ConnectTimeout:        cfg.PolicyEngine.XDS.ConnectTimeout,
-		RequestTimeout:        cfg.PolicyEngine.XDS.RequestTimeout,
-		InitialReconnectDelay: cfg.PolicyEngine.XDS.InitialReconnectDelay,
-		MaxReconnectDelay:     cfg.PolicyEngine.XDS.MaxReconnectDelay,
-		TLSEnabled:            cfg.PolicyEngine.XDS.TLS.Enabled,
-		TLSCertPath:           cfg.PolicyEngine.XDS.TLS.CertPath,
-		TLSKeyPath:            cfg.PolicyEngine.XDS.TLS.KeyPath,
-		TLSCAPath:             cfg.PolicyEngine.XDS.TLS.CAPath,
-		TLSCiphers:            cfg.PolicyEngine.XDS.TLS.Ciphers,
-		TLSEcdhCurves:         cfg.PolicyEngine.XDS.TLS.EcdhCurves,
-	}
+	xdsConfig := xdsClientConfig(cfg, serverAddr)
 
 	client, err := xdsclient.NewClient(xdsConfig, k, reg, resolvers)
 	if err != nil {
@@ -548,6 +563,60 @@ func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr str
 	}
 
 	return client, nil
+}
+
+// startCounterSync installs the shared counter service and syncs it in the background
+// until ctx is done.
+func startCounterSync(ctx context.Context, cfg *config.Config, serverAddr string) {
+	service := counters.NewService(uuid.NewString(), counters.DefaultIdleTimeout)
+	sdkcounters.Install(service)
+	go newCounterSyncer(cfg, service, serverAddr).Run(ctx)
+}
+
+// newCounterSyncer builds what syncs service: with Redis when [counters.redis] is enabled,
+// otherwise over a stream to the gateway-controller. The stream goes to the xDS server,
+// with its timeouts, reconnect delays and TLS identity.
+func newCounterSyncer(cfg *config.Config, service *counters.Service, serverAddr string) *counters.Syncer {
+	xdsConfig := xdsClientConfig(cfg, serverAddr)
+	syncer := &counters.Syncer{
+		Service:       service,
+		ServerAddress: serverAddr,
+		Credentials: func() (credentials.TransportCredentials, error) {
+			return xdsclient.TransportCredentials(xdsConfig)
+		},
+		Interval:       counters.DefaultSyncInterval,
+		ConnectTimeout: xdsConfig.ConnectTimeout,
+		Timeout:        xdsConfig.RequestTimeout,
+		InitialBackoff: min(xdsConfig.InitialReconnectDelay, config.MaxCountersSyncReconnectDelay),
+		MaxBackoff:     min(xdsConfig.MaxReconnectDelay, config.MaxCountersSyncReconnectDelay),
+		Logger:         slog.Default(),
+	}
+	if redis := cfg.Counters.Redis; redis.Enabled {
+		syncer.RedisRetry = counterstore.DefaultRetry
+		syncer.Redis = func(context.Context) (counters.RedisStore, error) {
+			return counterstore.NewRedis(redis, counterstore.DefaultRetention)
+		}
+	}
+	return syncer
+}
+
+// xdsClientConfig is the connection to the gateway-controller's policy server.
+func xdsClientConfig(cfg *config.Config, serverAddr string) *xdsclient.Config {
+	return &xdsclient.Config{
+		ServerAddress:         serverAddr,
+		ConnectTimeout:        cfg.PolicyEngine.XDS.ConnectTimeout,
+		RequestTimeout:        cfg.PolicyEngine.XDS.RequestTimeout,
+		InitialReconnectDelay: cfg.PolicyEngine.XDS.InitialReconnectDelay,
+		MaxReconnectDelay:     cfg.PolicyEngine.XDS.MaxReconnectDelay,
+		KeepaliveTime:         cfg.PolicyEngine.XDS.KeepaliveTime,
+		KeepaliveTimeout:      cfg.PolicyEngine.XDS.KeepaliveTimeout,
+		TLSEnabled:            cfg.PolicyEngine.XDS.TLS.Enabled,
+		TLSCertPath:           cfg.PolicyEngine.XDS.TLS.CertPath,
+		TLSKeyPath:            cfg.PolicyEngine.XDS.TLS.KeyPath,
+		TLSCAPath:             cfg.PolicyEngine.XDS.TLS.CAPath,
+		TLSCiphers:            cfg.PolicyEngine.XDS.TLS.Ciphers,
+		TLSEcdhCurves:         cfg.PolicyEngine.XDS.TLS.EcdhCurves,
+	}
 }
 
 // initializeFileConfig loads policy chains from a static YAML file

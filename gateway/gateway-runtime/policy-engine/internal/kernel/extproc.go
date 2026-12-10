@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocconfigv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
@@ -40,6 +41,8 @@ import (
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
@@ -54,6 +57,52 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
+
+// responseForLog writes a response for the debug log by names and sizes only. A header's value can be
+// a secret a caller sent or one the gateway holds, a body is the caller's own content, and dynamic
+// metadata holds what policies worked out from both, so none of them is written: a header shows its
+// name, a body its size, and metadata is left out.
+func responseForLog(resp *extprocv3.ProcessingResponse) string {
+	masked := proto.Clone(resp).(*extprocv3.ProcessingResponse)
+	maskForLog(masked.ProtoReflect())
+	return prototext.Format(masked)
+}
+
+// maskForLog walks a message and its sub-messages, whichever phase's response it is.
+func maskForLog(m protoreflect.Message) {
+	if h, ok := m.Interface().(*corev3.HeaderValue); ok {
+		h.Value, h.RawValue = "***", nil
+		return
+	}
+	var bodies, left []protoreflect.FieldDescriptor
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.Name() == "dynamic_metadata":
+			left = append(left, fd)
+		case fd.Name() == "body" && (fd.Kind() == protoreflect.BytesKind || fd.Kind() == protoreflect.StringKind):
+			bodies = append(bodies, fd)
+		case fd.IsList() && fd.Message() != nil:
+			for i := 0; i < v.List().Len(); i++ {
+				maskForLog(v.List().Get(i).Message())
+			}
+		case fd.Message() != nil && !fd.IsMap():
+			maskForLog(v.Message())
+		}
+		return true
+	})
+	for _, fd := range left {
+		m.Clear(fd)
+	}
+	for _, fd := range bodies {
+		size := fmt.Sprintf("<%d bytes>", len(m.Get(fd).String()))
+		if fd.Kind() == protoreflect.BytesKind {
+			size = fmt.Sprintf("<%d bytes>", len(m.Get(fd).Bytes()))
+			m.Set(fd, protoreflect.ValueOfBytes([]byte(size)))
+		} else {
+			m.Set(fd, protoreflect.ValueOfString(size))
+		}
+	}
+}
 
 // ExternalProcessorServer implements the Envoy external processor service
 // T059: ExternalProcessorServer gRPC service struct
@@ -93,6 +142,9 @@ type ExternalProcessorServer struct {
 	// move it.
 	handleUpstreamFaults bool
 
+	// llmOpenAIErrors renders LLM-route errors in the OpenAI envelope. See WithLLMOpenAIErrors.
+	llmOpenAIErrors bool
+
 	// correlationStore carries captured request/response headers and bodies to
 	// the ALS handler, keyed by a per-stream token, instead of round-tripping them
 	// through Envoy dynamic metadata (see storeInProcess and
@@ -100,6 +152,10 @@ type ExternalProcessorServer struct {
 	// Nil when the collector is disabled (Config.IsCollectorEnabled) -- nothing
 	// will ever read the store in that case, so nothing writes to it either.
 	correlationStore *correlation.Store
+
+	// health answers the gateway's own health routes; nil leaves them to the normal
+	// request path.
+	health *healthRoutes
 }
 
 // ServerOption configures an ExternalProcessorServer at construction.
@@ -144,6 +200,16 @@ func WithHandleUpstreamFaults(enabled bool) ServerOption {
 	}
 }
 
+// WithLLMOpenAIErrors renders gateway-produced errors on LlmProvider and LlmProxy routes in the
+// OpenAI envelope, from policy_engine.llm_errors.enable_openai_format. It adds the LLM kinds to
+// the formatter's set, leaving Agent unaffected. The kinds are added once every option has run,
+// so the order relative to WithErrorFormatterKinds does not matter.
+func WithLLMOpenAIErrors(enabled bool) ServerOption {
+	return func(s *ExternalProcessorServer) {
+		s.llmOpenAIErrors = enabled
+	}
+}
+
 // NewExternalProcessorServer creates a new ExternalProcessorServer.
 //
 // It takes no resolver registry: resolvers are prepared per route at xDS ingest, so
@@ -185,11 +251,18 @@ func NewExternalProcessorServer(kernel *Kernel, chainExecutor *executor.ChainExe
 	for _, opt := range opts {
 		opt(srv)
 	}
+	// After the loop, so WithErrorFormatterKinds replacing the set cannot drop the LLM kinds.
+	if srv.llmOpenAIErrors {
+		srv.errorFormatterKinds = srv.errorFormatterKinds.With(faultformat.OpenAIErrorKinds()...)
+	}
 	return srv
 }
 
 // traceContextCarrier builds a W3C trace-context carrier from the downstream
 // HTTP request headers Envoy delivers in a RequestHeaders ProcessingRequest.
+// It is a defensive fallback, used only when the ext_proc stream metadata
+// carries no valid trace context (in practice, when the router's tracing
+// configuration diverges from the policy engine's).
 // Only traceparent/tracestate are copied. Any non-header message (or one with
 // no headers) yields an empty carrier, so a new root trace is started. Header
 // keys arrive lowercased over HTTP/2, but ToLower keeps this robust regardless.
@@ -230,14 +303,19 @@ func traceContextCarrier(req *extprocv3.ProcessingRequest) propagation.MapCarrie
 }
 
 // startRootSpan starts the ext_proc root span for a stream. When tracing is
-// enabled and a request is available, the span is parented on the downstream
-// request's W3C trace context (traceparent/tracestate from its HTTP headers);
-// otherwise it starts a new root. When tracing is disabled the returned span is
-// a no-op and the per-request header extraction is skipped entirely. req is nil
-// on the pre-first-message error path, which likewise starts a plain new root.
+// enabled the span is parented on the W3C trace context carried in the ext_proc
+// gRPC stream metadata (Envoy's ext_proc client span; one stream = one HTTP
+// request), falling back to the downstream request's traceparent/tracestate HTTP
+// headers when the metadata has no valid span context; otherwise it starts a new
+// root. When tracing is disabled the returned span is a no-op and all extraction
+// is skipped. req is nil on the pre-first-message error path, where only the
+// metadata parent is available.
 func (s *ExternalProcessorServer) startRootSpan(ctx context.Context, req *extprocv3.ProcessingRequest) (context.Context, trace.Span) {
-	if s.tracingEnabled && req != nil {
-		ctx = tracing.ExtractTraceContext(ctx, traceContextCarrier(req))
+	if s.tracingEnabled {
+		ctx = tracing.ExtractTraceContextFromMetadata(ctx) // Envoy ext_proc span (preferred)
+		if !trace.SpanContextFromContext(ctx).IsValid() && req != nil {
+			ctx = tracing.ExtractTraceContext(ctx, traceContextCarrier(req)) // client headers fallback
+		}
 	}
 	return s.tracer.Start(ctx, constants.SpanExternalProcessingProcess,
 		trace.WithSpanKind(trace.SpanKindServer),
@@ -251,12 +329,11 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 	metrics.ActiveStreams.Inc()
 	defer metrics.ActiveStreams.Dec()
 
-	// The root span and its context are created lazily on the first message.
-	// The downstream request's W3C trace context (traceparent/tracestate) is
-	// delivered by Envoy inside the RequestHeaders ProcessingRequest body — NOT
-	// as ext_proc gRPC stream metadata — so it cannot be extracted until the
-	// first message arrives. Until then, ctx is the raw stream context and span
-	// is nil. NoOp if tracing is disabled.
+	// The root span and its context are created lazily on the first message,
+	// so the downstream HTTP headers (the fallback trace-context source) are
+	// available. The preferred parent, Envoy's ext_proc span, arrives in the
+	// stream metadata. Until then, ctx is the raw stream context and span is
+	// nil. NoOp if tracing is disabled.
 	ctx := stream.Context()
 	var span trace.Span
 
@@ -300,6 +377,7 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 		}
 	}()
 
+	firstMessage := true
 	for {
 		// Receive request from Envoy
 		req, err := stream.Recv()
@@ -308,10 +386,10 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 		}
 		if err != nil {
 			// Ensure the root span exists even when the stream fails before the
-			// first message ever arrives: there is no request trace context to
-			// parent on yet, so this is the same new root we would otherwise
-			// start below — created here only so a stream-level failure is still
-			// observable.
+			// first message ever arrives, so a stream-level failure is still
+			// observable. No request headers are available yet, so the span is
+			// parented only on the ext_proc stream metadata (Envoy's ext_proc
+			// span) when present, and is otherwise a new root.
 			if span == nil {
 				ctx, span = s.startRootSpan(ctx, nil)
 			}
@@ -331,8 +409,25 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			return status.Errorf(grpccodes.Unknown, "failed to receive request: %v", err)
 		}
 
-		// Start the root span on the first message, parented on the request's
-		// trace context extracted from its HTTP headers (RequestHeaders phase).
+		// The gateway's health routes are answered on the stream's first message, before
+		// any span, request metric or route lookup, so a health probe runs no policy and
+		// leaves nothing in traces, metrics or analytics. With execCtx and span still
+		// nil, every deferred teardown above is a no-op.
+		if firstMessage {
+			firstMessage = false
+			if resp, ok := s.healthRouteResponse(req); ok {
+				if err := stream.Send(resp); err != nil {
+					slog.ErrorContext(ctx, "Error sending health response", "error", err)
+					metrics.StreamErrorsTotal.WithLabelValues("send").Inc()
+					return status.Errorf(grpccodes.Unknown, "failed to send response: %v", err)
+				}
+				return nil
+			}
+		}
+
+		// Start the root span on the first message, parented on Envoy's ext_proc
+		// span from the stream metadata, falling back to the request's HTTP
+		// headers (RequestHeaders phase) when the metadata has no valid context.
 		// Subsequent messages on this stream reuse the same span and context.
 		if span == nil {
 			ctx, span = s.startRootSpan(ctx, req)
@@ -451,7 +546,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		// to the route-level chain — that would silently apply the wrong policies.
 		if outcome == bindFailed {
 			resp, failureOutcome := s.renderResolutionFailure(ctx, denial.resolverName, rm.RouteName, "",
-				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), req.GetRequestHeaders()),
+				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), rm.ErrorFormat, req.GetRequestHeaders()),
 				denial.failure,
 				resolutionFailureAnalytics(extractMetadataFromRouteMetadata(*rm), nil, denial.failure))
 			// Which resolver refused, in which of its phases, and why — bounded
@@ -463,7 +558,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(parentSpan, failureOutcome)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
 			return resp, nil
 		}
@@ -474,7 +569,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			resp := pendingResolutionResponse((*execCtx).pending.prepared.Requirements)
 			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
-				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
 			return resp, nil
 		}
@@ -508,7 +603,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			// chain to select them from, which is the whole reason we are on this branch.
 			sterileBody := []byte(`{"error":"Internal Server Error"}`)
 			body, contentType := s.formatSterileError(ctx,
-				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), req.GetRequestHeaders()),
+				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), rm.ErrorFormat, req.GetRequestHeaders()),
 				policy.FaultDetails{
 					Code:      codeNoPolicyChain,
 					Type:      policy.FaultTypeInternal,
@@ -561,7 +656,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -630,7 +725,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -688,7 +783,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_headers", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -751,7 +846,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, (*execCtx).resolveTerminalOutcome(resp))
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
-			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", prototext.Format(resp))
+			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", responseForLog(resp))
 		}
 		return resp, err
 
@@ -964,10 +1059,12 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	ec := newPolicyExecutionContext(s, routeKey, chain)
 	ec.chainKey = chainKey
 	ec.resolverName = rc.ResolverName
+	ec.errorFormat = routeMetadata.ErrorFormat
 	ec.defaultUpstreamCluster = routeMetadata.DefaultUpstreamCluster
 	ec.upstreamBasePath = routeMetadata.UpstreamBasePath
 	ec.apiContext = routeMetadata.Context
 	ec.upstreamDefinitionPaths = routeMetadata.UpstreamDefinitionPaths
+	ec.upstreamDefinitionURLs = routeMetadata.UpstreamDefinitionURLs
 	ec.defaultUpstream = routeMetadata.DefaultUpstream
 	ec.buildRequestContexts(req.GetRequestHeaders(), routeMetadata)
 
@@ -1110,14 +1207,27 @@ type RouteMetadata struct {
 	TemplateHandle          string
 	ProviderName            string
 	ProjectID               string
+	AgentID                 string
+	EnvironmentID           string
 	DefaultUpstreamCluster  string            // Default cluster for dynamic cluster routing
 	UpstreamBasePath        string            // Base path for the upstream (e.g., /anything)
 	UpstreamDefinitionPaths map[string]string // Maps upstream definition names to their URL base paths
+
+	// UpstreamDefinitionURLs maps upstream definition names to their scheme://authority,
+	// for a route whose policies must see the upstream they redirect a request to — the
+	// model endpoint's. Empty on every other route.
+	UpstreamDefinitionURLs map[string]string
 
 	// DefaultUpstream is this route's own compiled-in upstream (cluster name, URL, base
 	// path) — whichever slot it belongs to (main or sandbox). Always present; surfaced
 	// to the policy engine as the route's single default upstream.
 	DefaultUpstream *policyenginev1.UpstreamInfo
+
+	// ErrorFormat is the error shape the route opted into with error_format — a model
+	// endpoint's inbound format ("openai", "anthropic" or "gemini") on its routes, ""
+	// everywhere else. Ingest keeps only values
+	// faultformat.IsRouteFormat recognises, so a non-empty value is always renderable.
+	ErrorFormat string
 }
 
 // generateRequestID generates a unique request identifier

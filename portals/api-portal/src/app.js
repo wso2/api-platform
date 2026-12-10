@@ -56,6 +56,10 @@ const { registerHealthRoutes } = require('./health/routes');
 const app = express();
 // Do not advertise Express in response headers.
 app.disable('x-powered-by');
+// TLS is often terminated in front of the portal (kgateway in the cloud, where
+// server.https.enabled is false). Trusting that one hop lets req.secure and req.protocol
+// follow its X-Forwarded-Proto, which the session and XSRF cookies' Secure flag rely on.
+app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
@@ -90,13 +94,9 @@ const sessionMiddleware = session({
     name: sessionCookies.SESSION_COOKIE_NAME,
     resave: false,
     saveUninitialized: true,
-    cookie: {
-        secure: config.server.https.enabled && !config.designMode?.enabled,
-        maxAge: 60 * 60 * 1000,
-        // Must match the paths the browser actually requests — a mismatched cookie path
-        // is a silent login loop. See the note above on why the mount matches it.
-        path: constants.ROUTE.BASE_PATH,
-    },
+    // Path must match the paths the browser actually requests — see the note above on
+    // why the mount matches it.
+    cookie: sessionCookies.sessionCookieOptions({ designMode: config.designMode?.enabled }),
 });
 
 // /health and /ready, registered at BOTH the true root and under the prefix, because the
@@ -107,6 +107,11 @@ const sessionMiddleware = session({
 // never touches the session store (a probe every few seconds otherwise churns a row per
 // check) and never writes an audit entry. Design mode has no database, so it registers
 // no database check and always answers healthy.
+//
+// The checks run in the background every cache_ttl, and a probe is answered from the
+// latest result, so a probe never waits on the database (a SELECT 1 can take up to
+// check_timeout). Design mode, with no checks to run, stays on demand. server.js stops
+// the refresher on shutdown, before it closes the database.
 const healthChecker = new HealthChecker({ cacheTtlMs: config.health.cacheTtlMs });
 if (!config.designMode?.enabled) {
     const db = require('./db/driver');
@@ -117,6 +122,7 @@ if (!config.designMode?.enabled) {
         poolStats: db.poolStats,
         settings: dbHealth,
     }), { timeoutMs: dbHealth.checkTimeoutMs });
+    healthChecker.start(config.health.cacheTtlMs);
 }
 registerHealthRoutes(app, {
     checker: healthChecker,
@@ -200,13 +206,8 @@ app.use(constants.ROUTE.BASE_PATH, passport.session());
 const { getSessionCsrfToken } = require('./middlewares/csrfProtection');
 app.use(constants.ROUTE.BASE_PATH, (req, res, next) => {
     if (req.session) {
-        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req), {
-            sameSite: 'lax',
-            secure: config.server.https.enabled && !config.designMode?.enabled,
-            // Same scope as the session cookie above — the double-submit token is only
-            // ever echoed back from pages served under BASE_PATH.
-            path: constants.ROUTE.BASE_PATH,
-        });
+        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req),
+            sessionCookies.csrfCookieOptions(req, { designMode: config.designMode?.enabled }));
     }
     next();
 });
@@ -380,4 +381,7 @@ app.use(async (err, req, res, next) => {
 
 
 module.exports = app;
+// For server.js's shutdown sequence. A property of the app, not app.locals or a
+// setting, as both of those are handed to every template.
+module.exports.healthChecker = healthChecker;
 

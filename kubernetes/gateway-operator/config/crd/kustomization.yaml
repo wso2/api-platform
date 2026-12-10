@@ -6,6 +6,7 @@ resources:
 - bases/gateway.api-platform.wso2.com_apigateways.yaml
 - bases/gateway.api-platform.wso2.com_apikeys.yaml
 - bases/gateway.api-platform.wso2.com_apipolicies.yaml
+- bases/gateway.choreolabs.com_budgets.yaml
 - bases/gateway.api-platform.wso2.com_certificates.yaml
 - bases/gateway.api-platform.wso2.com_llmproviders.yaml
 - bases/gateway.api-platform.wso2.com_llmprovidertemplates.yaml
@@ -20,6 +21,7 @@ resources:
 patches:
 # [WEBHOOK] To enable webhook, uncomment all the sections with [WEBHOOK] prefix.
 # patches here are for enabling the conversion webhook for each CRD
+- path: patches/webhook_in_apigateways.yaml
 #+kubebuilder:scaffold:crdkustomizewebhookpatch
 
 # [CERTMANAGER] To enable cert-manager, uncomment all the sections with [CERTMANAGER] prefix.
@@ -33,5 +35,5 @@ patches:
 # [WEBHOOK] To enable webhook, uncomment the following section
 # the following config is for teaching kustomize how to do kustomization for CRDs.
 
-#configurations:
-#- kustomizeconfig.yaml
+configurations:
+- kustomizeconfig.yaml
