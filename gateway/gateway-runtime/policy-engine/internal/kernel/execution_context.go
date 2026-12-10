@@ -1156,6 +1156,7 @@ func (ec *PolicyExecutionContext) processRequestHeaders(
 	// For bodyless requests Envoy skips the RequestBody ext_proc phase entirely.
 	// Execute body policies inline now so they run on every request, receiving a nil body.
 	if !execResult.ShortCircuited && ec.policyChain.RequiresRequestBody && ec.requestHasNoBody() {
+		ec.noteHeaderBackendChoice(execResult)
 		return ec.processRequestBodyForEmptyRequest(ctx, execResult)
 	}
 
@@ -2622,6 +2623,31 @@ func (ec *PolicyExecutionContext) noteBackendRedirect(info policyenginev1.Upstre
 	}
 	if ec.requestStreamContext != nil {
 		ec.requestStreamContext.Upstream = toRequestUpstream(&info)
+	}
+}
+
+// noteHeaderBackendChoice shows a bodyless request's body policies the Backend its header
+// policies routed it to. Those body policies run inline, before the header phase is translated,
+// so without this they would still see the route's own upstream, while the body policies of a
+// request with a body see the Backend (TranslateRequestHeaderActions). An upstream definition a
+// header policy chose is already shown, by the redirect hook. A Backend that does not resolve
+// changes nothing: a body policy may still choose another target, and translation then fails
+// closed if none does.
+func (ec *PolicyExecutionContext) noteHeaderBackendChoice(result *executor.RequestHeaderExecutionResult) {
+	var directive upstreamRedirectDirective
+	for _, pr := range result.Results {
+		if pr.Skipped || pr.Action == nil {
+			continue
+		}
+		if mods, ok := pr.Action.(policy.UpstreamRequestHeaderModifications); ok {
+			directive.set(mods.UpstreamName, mods.BackendName, mods.BackendClusterName, mods.BackendKey)
+		}
+	}
+	if directive = directive.settle(ec); directive.backend == nil {
+		return
+	}
+	if redirect, ok, err := resolveUpstreamRedirect(ec, directive); err == nil && ok {
+		ec.noteBackendRedirect(redirect.info)
 	}
 }
 

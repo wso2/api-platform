@@ -36,6 +36,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/testutils"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
@@ -1198,4 +1199,66 @@ func TestTemplatedHostAllowed_DistinctRulesNeverShareACacheEntry(t *testing.T) {
 	assert.True(t, templatedHostAllowed(onePattern, "kc-x"), "no hostname contains a newline, so nothing is denied")
 	assert.False(t, templatedHostAllowed(twoPatterns, "kc-x"), "the second list is compiled on its own")
 	assert.NotEqual(t, hostRuleKey(onePattern), hostRuleKey(twoPatterns))
+}
+
+// headerBackendPolicy routes every request to a Backend from its request-headers phase.
+type headerBackendPolicy struct{ backend string }
+
+func (p *headerBackendPolicy) Mode() policy.ProcessingMode {
+	return policy.ProcessingMode{RequestHeaderMode: policy.HeaderModeProcess}
+}
+
+func (p *headerBackendPolicy) OnRequestHeaders(_ context.Context, _ *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
+	return policy.UpstreamRequestHeaderModifications{BackendName: &p.backend}
+}
+
+// A bodyless request's body policies run inline, before the header phase is translated. They
+// must still see the Backend a header policy routed the request to, as a request with a body
+// shows them. A missing Backend changes nothing they see; the request then fails closed.
+func TestBackendRouting_BodylessRequestsBodyPoliciesSeeTheHeaderPhaseBackend(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v2"})
+	original := policyenginev1.UpstreamInfo{ClusterName: "upstream_main_orders", URL: "http://orders:8080/original", BasePath: "/original"}
+
+	for _, tc := range []struct {
+		backend      string
+		wantBasePath string
+		wantStatus   int
+	}{
+		{backend: "tenant-a", wantBasePath: "/v2"},
+		{backend: "tenant-gone", wantBasePath: "/original", wantStatus: 503},
+	} {
+		t.Run(tc.backend, func(t *testing.T) {
+			var seen *policy.UpstreamRequestContext
+			var endOfStream bool
+			bodyPolicy := &testutils.ConfigurableMockPolicy{
+				MockMode: policy.ProcessingMode{RequestBodyMode: policy.BodyModeBuffer},
+				OnReqFn: func(ctx *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
+					seen, endOfStream = ctx.Upstream, ctx.Body != nil && ctx.Body.EndOfStream
+					return policy.UpstreamRequestModifications{}
+				},
+			}
+			server := NewExternalProcessorServer(NewKernel(), newTestExecutor(), config.TracingConfig{}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
+			execCtx := newPolicyExecutionContext(server, "test-route", &registry.PolicyChain{
+				RequiresRequestBody: true,
+				Policies:            []policy.Policy{&headerBackendPolicy{backend: tc.backend}, bodyPolicy},
+				PolicySpecs:         []policy.PolicySpec{{Enabled: true}, {Enabled: true}},
+			})
+			info := original
+			execCtx.defaultUpstream = &info
+			execCtx.defaultUpstreamCluster = original.ClusterName
+			execCtx.buildRequestContexts(getRequestHeaders("", true), RouteMetadata{})
+			require.True(t, execCtx.requestHasNoBody())
+
+			resp, err := execCtx.processRequestHeaders(context.Background())
+			require.NoError(t, err)
+			require.NotNil(t, seen, "the body policy ran inline")
+			assert.True(t, endOfStream, "the inline body phase is the end of the stream")
+			assert.Equal(t, tc.wantBasePath, seen.BasePath)
+			if tc.wantStatus != 0 {
+				assert.EqualValues(t, tc.wantStatus, resp.GetImmediateResponse().GetStatus().GetCode())
+			} else {
+				assert.Nil(t, resp.GetImmediateResponse())
+			}
+		})
+	}
 }

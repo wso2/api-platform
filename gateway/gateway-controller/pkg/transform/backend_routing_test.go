@@ -76,6 +76,26 @@ func TestRestAPITransformer_BackendRoutingMakesTheRouteDivertible(t *testing.T) 
 			"a request no policy diverts goes to the API's own upstream")
 	})
 
+	t.Run("a custom policy whose target comes from the gateway configuration", func(t *testing.T) {
+		param := map[string]interface{}{"type": "string", config.BackendRoutingAnnotation: config.BackendRoutingName}
+		params := map[string]interface{}{"type": "object", "properties": map[string]interface{}{"targetUpstream": param}}
+		system := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"targetUpstream": map[string]interface{}{"type": "string", "wso2/defaultValue": "${config.router.default_target}"}}}
+		definitions := dynamicEndpointV11Definitions()
+		definitions["config-router|v1.0.0"] = models.PolicyDefinition{Name: "config-router", Version: "v1.0.0",
+			Parameters: &params, SystemParameters: &system}
+		withDefault := NewRestAPITransformer(testRouterCfg(), &config.Config{}, definitions)
+
+		rdc, err := withDefault.Transform(makeRestAPIStoredConfig([]api.Policy{{Name: "config-router", Version: "v1",
+			Params: &map[string]interface{}{}}}, nil))
+		require.NoError(t, err)
+		route := rdc.Routes[helloRouteKey]
+		require.NotNil(t, route)
+		assert.True(t, route.Upstream.UseClusterHeader,
+			"the policy engine sets targetUpstream from the gateway configuration, so the route must follow it")
+		assert.Equal(t, route.Upstream.ClusterKey, route.Upstream.DefaultCluster)
+	})
+
 	t.Run("fixed target at operation level", func(t *testing.T) {
 		rdc, err := transformer.Transform(makeRestAPIStoredConfig(nil, []api.Policy{dynamicEndpointPolicy(map[string]interface{}{
 			"targetUpstream": "tenant-a",

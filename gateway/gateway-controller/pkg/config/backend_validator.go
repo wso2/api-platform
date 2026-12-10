@@ -235,6 +235,11 @@ func validateBackendSchemes(endpoints []struct {
 // validateBackendHostnames rejects an endpoint URL with a port but no hostname, such as
 // http://:8080. The shared upstream check accepts it because its host part (":8080") is not
 // empty, but the cluster would get an endpoint with an empty address.
+//
+// It also rejects a URL with user info, such as https://user:pass@orders.example.com. The cluster
+// takes only the host and port, so the gateway would never send those credentials, yet they would
+// be stored and returned by every read of the Backend. A templated URL is refused for this by the
+// template rules.
 func validateBackendHostnames(endpoints []struct {
 	Url    string `json:"url" yaml:"url"`
 	Weight *int   `json:"weight,omitempty" yaml:"weight,omitempty"`
@@ -248,6 +253,10 @@ func validateBackendHostnames(endpoints []struct {
 		if parsed.Hostname() == "" {
 			errs = append(errs, ValidationError{Field: fmt.Sprintf("spec.endpoints[%d].url", i),
 				Message: "Endpoint URL must include a hostname"})
+		}
+		if parsed.User != nil {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("spec.endpoints[%d].url", i),
+				Message: "Endpoint URL must not contain a username or password; the gateway never sends them to the backend"})
 		}
 	}
 	return errs
