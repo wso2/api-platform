@@ -2573,7 +2573,9 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 	// sync are not yet cached, so we fetch them on demand here.
 	c.syncSecretRefsFromYAML(yamlData, deployedEvent.CorrelationID)
 
-	c.ensureLLMProviderTemplateFromYAML(yamlData, deployedEvent.CorrelationID, nil)
+	// The provider's template is not fetched here: the control plane sends
+	// llmprovidertemplate.* events when a template changes, and a full sync
+	// fetches the templates its providers use.
 
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced provider so
 	// the control-plane deploy is an in-place update
