@@ -19,9 +19,13 @@
 package cloudconsole
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,6 +63,7 @@ var portalServePollInterval = 3 * time.Second
 func (s *Steps) registerPortalRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I (?:send a "([A-Z]+)" request for|request) "([^"]*)" from the managed API Portal$`, s.requestFromPortalWithMethod)
 	sc.Step(`^I request "([^"]*)" from the managed API Portal until status (\d+)(?: containing "([^"]*)")?$`, s.requestFromPortalUntilStatus)
+	sc.Step(`^the managed API Portal should send nothing after the headers of its "HEAD" answer for "([^"]*)"$`, s.assertPortalHeadSendsNoBody)
 	sc.Step(`^I request "([^"]*)" from the managed API Portal with a wrong shared key$`, s.requestFromPortalWithWrongSharedKey)
 	sc.Step(`^I follow the front door of the managed API Portal to its view$`, s.followPortalFrontDoor)
 	sc.Step(`^the portal answer should (contain|not contain) "([^"]*)"$`, s.assertPortalAnswerText)
@@ -139,6 +144,88 @@ func (s *Steps) requestFromPortalWith(ctx context.Context, method, path string, 
 		return err
 	}
 	return s.publishPortalAnswer(ctx, resp)
+}
+
+// rawHeadTimeout bounds a raw HEAD exchange with a portal, connection to last byte.
+const rawHeadTimeout = 15 * time.Second
+
+// assertPortalHeadSendsNoBody sends a HEAD of a path of the runner's portal over a connection of its
+// own and reads the raw answer to its end. Go's HTTP client drops whatever follows a HEAD answer's
+// headers, so only the bytes on the wire show a body the portal should not send.
+func (s *Steps) assertPortalHeadSendsNoBody(ctx context.Context, path string) error {
+	portal, err := portalBaseURL(ctx)
+	if err != nil {
+		return err
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return fmt.Errorf("the portal path %q does not parse: %w", path, err)
+	}
+	target := portal.ResolveReference(ref)
+	if err := requireSecureURL(target); err != nil {
+		return fmt.Errorf("the portal request: %w", err)
+	}
+	if !sameOrigin(target, portal) {
+		return fmt.Errorf("the portal request would leave the portal for %s", target.Redacted())
+	}
+	var config *tls.Config
+	if target.Scheme == "https" {
+		config = &tls.Config{ServerName: target.Hostname(), MinVersion: tls.VersionTLS12}
+		if t := portalTLS(target); t != nil && t.InsecureSkipVerify {
+			config.InsecureSkipVerify = true //nolint:gosec // only the approved local data plane's self-signed certificate
+		}
+	}
+	body, err := rawHeadBody(ctx, target, config)
+	if err != nil {
+		return err
+	}
+	if len(body) > 0 {
+		return fmt.Errorf("the portal sent %d bytes after the headers of its HEAD answer for %s", len(body), target.Path)
+	}
+	return nil
+}
+
+// rawHeadBody sends HEAD for target over a new connection, TLS when config is set, and returns what
+// the server sent after the answer's headers before it closed the connection.
+func rawHeadBody(ctx context.Context, target *url.URL, config *tls.Config) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, rawHeadTimeout)
+	defer cancel()
+	port := target.Port()
+	if port == "" {
+		port = map[bool]string{true: "443", false: "80"}[config != nil]
+	}
+	address := net.JoinHostPort(target.Hostname(), port)
+	var conn net.Conn
+	var err error
+	if config != nil {
+		conn, err = (&tls.Dialer{Config: config}).DialContext(ctx, "tcp", address)
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", target.Host, err)
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	request := "HEAD " + target.RequestURI() + " HTTP/1.1\r\nHost: " + target.Host + "\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(conn, request); err != nil {
+		return nil, fmt.Errorf("sending HEAD to %s: %w", target.Host, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(conn, 1<<20))
+	if err != nil && len(raw) == 0 {
+		return nil, fmt.Errorf("reading the HEAD answer from %s: %w", target.Host, err)
+	}
+	headers, body, found := bytes.Cut(raw, []byte("\r\n\r\n"))
+	if !found {
+		return nil, fmt.Errorf("the HEAD answer from %s ended before its headers did", target.Host)
+	}
+	statusLine, _, _ := bytes.Cut(headers, []byte("\r\n"))
+	if fields := strings.Fields(string(statusLine)); len(fields) < 2 || fields[1] != "200" {
+		return nil, fmt.Errorf("the HEAD answer from %s starts %q, want status 200", target.Host, statusLine)
+	}
+	return body, nil
 }
 
 // requestFromPortalWithWrongSharedKey makes a GET that claims to come from the control plane with a

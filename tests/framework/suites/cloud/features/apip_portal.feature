@@ -304,7 +304,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I send a "HEAD" request for "/ready" from the managed API Portal
     Then the cloud API response status code should be 200
     And the response header "Cache-Control" should be "no-store"
-    And the response body should be empty
+    And the managed API Portal should send nothing after the headers of its "HEAD" answer for "/ready"
 
   # The cloud counterpart of on-premises HEALTH-026. A GET of the same path answers first.
   @ID_APIP_PORTAL_075 @layer:core-smoke @type:negative
@@ -371,6 +371,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
   Scenario: A consumer who signed up signs in again with a username and password
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
+    And the runner has signed up its consumer on the managed API Portal
     When I sign in to the managed API Portal as the consumer
     Then the consumer should be signed in to the managed API Portal
 
@@ -1199,10 +1200,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | events      | ["application.*"]      |
     And the consumer creates a synthetic application on the managed API Portal
     Then the portal webhook subscriber "${CTX:enabledSubscriberId}" should have a "application.created" delivery for "${CTX:cloudPortalApplicationID}" that is "DELIVERED"
-    When the portal administrator sends a "GET" request to "/webhook-subscribers/${CTX:disabledSubscriberId}/deliveries" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response should report:
-      | list | [] |
+    And the portal webhook subscriber "${CTX:disabledSubscriberId}" should get no "application.*" delivery within 15 seconds
 
   # The cloud counterpart of on-premises APIP-050's second scenario ("Invalid subscribers are refused,
   # and only an administrator can see or register one"). A managed portal has no publisher role, so
@@ -2578,6 +2576,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | description | Calls the orders APIs xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
     # An application without its required fields is refused and stores nothing
     Given I generate a portal handle stored as "invalidAppId"
+    And the consumer's application "${CTX:invalidAppId}" is registered for cleanup
     When the consumer sends a "POST" request to "/applications" on the managed API Portal with:
       | id | ${CTX:invalidAppId} |
     Then the cloud API response status code should be 400
@@ -2593,6 +2592,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Given I generate a portal handle stored as "takenAppId"
     And I generate a portal handle stored as "unnamedAppId"
     And I generate a portal handle stored as "nameSuffix"
+    And the consumer's application "${CTX:unnamedAppId}" is registered for cleanup
     When the consumer creates an application on the managed API Portal stored as "takenAppId" with:
       | id          | ${CTX:takenAppId}      |
       | displayName | Orders Application    |
@@ -2668,9 +2668,8 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | displayName | Orders Application    |
       | description | Calls the orders APIs |
     Then the cloud API response status code should be 201
-    When the portal administrator sends a "GET" request to "/applications" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response's "list" should not hold an item with "id" "${CTX:ownedAppId}"
+    And the consumer's "/applications" listing should contain "${CTX:ownedAppId}" across all pages
+    And the portal administrator's "/applications" listing should not contain "${CTX:ownedAppId}" across all pages
     When the portal administrator sends a "GET" request to "/applications/${CTX:ownedAppId}" on the managed API Portal
     Then the cloud API response status code should be 404
     When the portal administrator sends a "PUT" request to "/applications/${CTX:ownedAppId}" on the managed API Portal with:
@@ -2839,7 +2838,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | id        | ${CTX:isoKeyId}           |
       | expiresAt | 2035-01-01T05:30:00+05:30 |
     Then the cloud API response status code should be 201
-    And the cloud API response should report "key"
+    And the API key "${CTX:isoKeyId}" should have been issued with a value
     When the consumer sends a "GET" request to "/apis/${CTX:isoApiId}/api-keys" on the managed API Portal
     Then the cloud API response's "list" item with "id" "${CTX:isoKeyId}" should report:
       | status    | ACTIVE                   |
@@ -2852,7 +2851,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | id        | ${CTX:secondsKeyId} |
       | expiresAt | 2051222400          |
     Then the cloud API response status code should be 201
-    And the cloud API response should report "key"
+    And the API key "${CTX:secondsKeyId}" should have been issued with a value
     When the consumer sends a "GET" request to "/apis/${CTX:secondsApiId}/api-keys" on the managed API Portal
     Then the cloud API response's "list" item with "id" "${CTX:secondsKeyId}" should report:
       | status    | ACTIVE                   |
@@ -2865,7 +2864,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | id        | ${CTX:millisKeyId} |
       | expiresAt | 2051222400000      |
     Then the cloud API response status code should be 201
-    And the cloud API response should report "key"
+    And the API key "${CTX:millisKeyId}" should have been issued with a value
     When the consumer sends a "GET" request to "/apis/${CTX:millisApiId}/api-keys" on the managed API Portal
     Then the cloud API response's "list" item with "id" "${CTX:millisKeyId}" should report:
       | status    | ACTIVE                   |
@@ -2878,7 +2877,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | id        | ${CTX:boundaryKeyId}  |
       | expiresAt | 2035-01-01T00:00:00Z |
     Then the cloud API response status code should be 201
-    And the cloud API response should report "key"
+    And the API key "${CTX:boundaryKeyId}" should have been issued with a value
     When the consumer sends a "GET" request to "/apis/${CTX:boundaryApiId}/api-keys" on the managed API Portal
     Then the cloud API response's "list" item with "id" "${CTX:boundaryKeyId}" should report:
       | status    | ACTIVE                   |
@@ -3097,6 +3096,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response status code should be 201
     And the consumer's subscriptions to the portal API "${CTX:apiId}" are registered for cleanup
     And I generate a portal handle stored as "missingApiId"
+    And the consumer's subscriptions to the portal API "${CTX:missingApiId}" are registered for cleanup
     When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
       | artifactId         | ${CTX:apiId}        |
       | subscriptionPlanId | ${CTX:bronzePlanId} |
@@ -3106,6 +3106,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | artifactId         | ${CTX:missingApiId} |
       | subscriptionPlanId | ${CTX:goldPlanId}   |
     Then the cloud API response status code should be 404
+    And the consumer's "/subscriptions" listing should not contain an item for the API "${CTX:missingApiId}" across all pages
     When the consumer sends a "POST" request to "/subscriptions" on the managed API Portal with:
       | artifactId         | ${CTX:apiId}      |
       | subscriptionPlanId | ${CTX:goldPlanId} |
@@ -3534,10 +3535,12 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | consumerSecret | test-secret |
     Then the cloud API response status code should be 200
     And the cloud API response body should contain "mock-token"
+    And the cloud API response body should not contain "test-secret"
     When the consumer sends a "POST" request to "/applications/${CTX:appId}/oauth-keys/${CTX:sandboxMappingId}/generate-token" on the managed API Portal with:
       | consumerSecret | test-secret |
     Then the cloud API response status code should be 200
     And the cloud API response body should contain "mock-token"
+    And the cloud API response body should not contain "test-secret"
     # A token is issued with the scopes the key manager granted
     When the portal administrator creates a resource at "/key-managers" on the managed API Portal stored as "scopesKmId" with:
       | displayName   | Scopes Key Manager                      |
@@ -4007,7 +4010,8 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | subscriptionPlans | [] |
     Then the cloud API response status code should be 200
     When the consumer sends a "GET" request to "/apis/${CTX:plannedApiId}" on the managed API Portal
-    Then the cloud API response body should not contain "${CTX:silverPlanId}"
+    Then the cloud API response status code should be 200
+    And the cloud API response's "subscriptionPlans" should hold 0 items
     When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api/${CTX:plannedApiId}" from the managed API Portal
     Then the cloud API response status code should be 200
     And the portal answer should not contain "aov-plans-wrap"

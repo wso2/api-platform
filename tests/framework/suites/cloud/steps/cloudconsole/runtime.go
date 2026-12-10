@@ -19,12 +19,12 @@
 package cloudconsole
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -235,9 +235,15 @@ func storeResponseField(ctx context.Context, path, key string) error {
 	if err != nil {
 		return err
 	}
+	// Numbers stay as written: a float64 would round an id past 2^53.
+	decoder := json.NewDecoder(bytes.NewReader(response.Body))
+	decoder.UseNumber()
 	var document any
-	if err := json.Unmarshal(response.Body, &document); err != nil {
+	if err := decoder.Decode(&document); err != nil {
 		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	if decoder.More() {
+		return fmt.Errorf("the response is not one JSON value (%s)", response.Describe())
 	}
 	got, present := documentPath(document, path)
 	switch value := got.(type) {
@@ -245,8 +251,8 @@ func storeResponseField(ctx context.Context, path, key string) error {
 		if present && value != "" {
 			return tcontext.Set(ctx, key, value)
 		}
-	case float64:
-		return tcontext.Set(ctx, key, strconv.FormatFloat(value, 'f', -1, 64))
+	case json.Number:
+		return tcontext.Set(ctx, key, value.String())
 	}
 	return fmt.Errorf("the response has no text or number %q to store (%s)", path, response.Describe())
 }
@@ -299,12 +305,15 @@ func (s *Steps) assertResponseField(ctx context.Context, relation, path string) 
 	if _, object := document.(map[string]any); relation == "not report" && !object {
 		return fmt.Errorf("the response is not a JSON object (%s)", response.Describe())
 	}
-	got, present := documentPath(document, path)
+	_, present := documentPath(document, path)
 	switch {
 	case relation == "report" && !present:
 		return fmt.Errorf("the response does not report %s (%s)", path, response.Describe())
 	case relation == "not report" && present:
-		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
+		// The value is what should not be there, such as a credential, so neither it nor the body is
+		// repeated.
+		return fmt.Errorf("the response (HTTP %d) reports %s, want it absent; its value and body are withheld",
+			response.StatusCode, path)
 	case relation != "report" && relation != "not report":
 		return fmt.Errorf("unsupported field relation %q", relation)
 	}

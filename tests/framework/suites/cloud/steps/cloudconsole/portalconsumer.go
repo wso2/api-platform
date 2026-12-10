@@ -1030,9 +1030,17 @@ func (c consumerSession) removeSubscriptions(ctx context.Context, api string) er
 	if api != "" {
 		query.Set("artifactId", api)
 	}
-	items, _, err := listPages(ctx, c.call, "/subscriptions", query)
+	items, found, err := listPages(ctx, c.call, "/subscriptions", query)
+	if err == nil && !found && api != "" {
+		// The portal answers 404 to a filter on an API it does not hold, so a subscription it
+		// stored for one anyway is found in the whole list.
+		items, _, err = listPages(ctx, c.call, "/subscriptions", nil)
+	}
 	failed := []error{err}
 	for _, item := range items {
+		if artifact, _ := item["artifactId"].(string); api != "" && artifact != "" && artifact != api {
+			continue
+		}
 		if id, _ := item["subscriptionId"].(string); id != "" {
 			failed = append(failed, c.remove(ctx, http.MethodDelete, subscriptionPath(id), nil, false))
 		}

@@ -20,6 +20,7 @@ package cloudconsole
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/aes"
@@ -42,6 +43,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -5622,6 +5624,7 @@ func TestSignUpThenSignInKeepsTheConsumersSession(t *testing.T) {
 	require.ErrorContains(t, steps.assertSignInRefused(ctx), "accepted the sign-in")
 	browser, err := scenarioBrowser(ctx)
 	require.NoError(t, err)
+	require.Len(t, browser.setCookies["portal.sid"], 2, "the portal's sign-in and callback each record its cookie")
 	for _, line := range browser.setCookies["portal.sid"] {
 		require.NotContains(t, line.raw, "identity-provider", "only the portal's own cookies are recorded")
 		require.True(t, strings.HasPrefix(line.path, "/api-portal"), line.path)
@@ -5766,9 +5769,6 @@ var stepsWithoutFeature = map[string]bool{
 	`^the synthetic secret should be described by a hash$`:          true,
 	`^a "([^"]*)" request to "([^"]*)" should echo the header "([^"]*)" with the rotated secret value$`: true,
 	`^I create synthetic APIP projects until the organisation refuses one$`:                             true,
-	// The application and self-hosted gateway scenarios of the next milestones run it.
-	`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`: true,
-	`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`:              true,
 }
 
 func TestEveryFeatureStepMatchesExactlyOneDefinition(t *testing.T) {
@@ -7685,8 +7685,10 @@ type fakeConsumerAPI struct {
 	// resources holds what the portal administrator created in the generic collections (views,
 	// labels), keyed "<collection>/<id>".
 	resources map[string]map[string]any
-	// deliveries lists each webhook subscriber's deliveries.
-	deliveries map[string][]any
+	// deliveries lists each webhook subscriber's deliveries. deliveriesRead, when set, runs after
+	// each read of a subscriber's deliveries, under the site's lock.
+	deliveries     map[string][]any
+	deliveriesRead func(subscriber string)
 	// events holds each webhook event the portal administrator can read, by its id; reads count
 	// how often each one was asked for.
 	events     map[string]map[string]any
@@ -7917,6 +7919,9 @@ func (f *fakePortalSite) serveConsumerAPI(w http.ResponseWriter, r *http.Request
 			list = []any{}
 		}
 		writeJSON(w, http.StatusOK, fakePage(r, list))
+		if api.deliveriesRead != nil {
+			api.deliveriesRead(parts[1])
+		}
 	case parts[0] == "webhook-events" && len(parts) == 2 && r.Method == http.MethodGet:
 		if api.eventReads == nil {
 			api.eventReads = map[string]int{}
@@ -12062,6 +12067,11 @@ func TestBodyAssertions(t *testing.T) {
 	require.ErrorContains(t, steps.assertEmptyBody(ctx), "want none")
 	require.NoError(t, steps.assertResponseField(ctx, "not report", "checks.policy_engine"))
 	require.ErrorContains(t, steps.assertResponseField(ctx, "not report", "checks"), "want it absent")
+	publishedResponse(t, steps, ctx, 200, `{"data":{"token":"leaked-credential"}}`)
+	err := steps.assertResponseField(ctx, "not report", "data.token")
+	require.ErrorContains(t, err, "reports data.token, want it absent")
+	require.NotContains(t, err.Error(), "leaked-credential", "a value that should be absent is never repeated")
+	publishedResponse(t, steps, ctx, 200, `{"status":"healthy","checks":{}}`)
 	require.NoError(t, steps.assertResponseField(ctx, "report", "checks"))
 	require.NoError(t, steps.assertResponseField(ctx, "report", "status"))
 	require.ErrorContains(t, steps.assertResponseField(ctx, "report", "checks.policy_engine"), "does not report checks.policy_engine")
@@ -12397,6 +12407,13 @@ func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
 	}
 	publishedResponse(t, steps, ctx, http.StatusOK, `not json`)
 	require.ErrorContains(t, steps.storeResponseValue(ctx, "field", "id", "k"), "not JSON")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"id":9007199254740993,"ratio":1.50}`)
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "id", "bigId"))
+	require.Equal(t, "9007199254740993", optionalValue(ctx, "bigId"), "an integer past 2^53 is stored as written")
+	require.NoError(t, steps.storeResponseValue(ctx, "field", "ratio", "ratio"))
+	require.Equal(t, "1.50", optionalValue(ctx, "ratio"))
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"id":"a"}{"id":"b"}`)
+	require.ErrorContains(t, steps.storeResponseValue(ctx, "field", "id", "k"), "not one JSON value")
 }
 
 func TestValidWebhookSignature(t *testing.T) {
@@ -12466,14 +12483,17 @@ func TestNoPortalDeliveryIsWatchedForItsWholeWindow(t *testing.T) {
 	site.consumer.deliveries = map[string][]any{"sub-1": {map[string]any{"deliveryId": "d-1", "eventType": "apikey.generated"}}}
 	require.NoError(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.*", 1), "a delivery of another family is no failure")
 
-	// A misrouted delivery recorded after the watch starts still fails it.
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		site.mu.Lock()
-		site.consumer.deliveries["sub-1"] = append(site.consumer.deliveries["sub-1"],
-			map[string]any{"deliveryId": "d-2", "eventType": "application.created"})
-		site.mu.Unlock()
-	}()
+	// A misrouted delivery recorded after the watch's first read still fails it: the portal records
+	// it once the first page has been served without it.
+	reads := 0
+	site.mu.Lock()
+	site.consumer.deliveriesRead = func(subscriber string) {
+		if reads++; reads == 1 {
+			site.consumer.deliveries[subscriber] = append(site.consumer.deliveries[subscriber],
+				map[string]any{"deliveryId": "d-2", "eventType": "application.created"})
+		}
+	}
+	site.mu.Unlock()
 	require.ErrorContains(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.*", 2), `"application.created" delivery (d-2)`)
 	require.ErrorContains(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.created", 1), "did not ask for")
 	require.NoError(t, steps.assertNoPortalDelivery(ctx, "sub-1", "application.updated", 1), "an exact type matches only itself")
@@ -13826,4 +13846,114 @@ func TestPortalSessionsAreReusedOnlyWhileThePortalTakesThem(t *testing.T) {
 	require.False(t, reused, "a scenario that tests its sign-in signs in afresh")
 	require.Nil(t, reusableAdminSession(ctx))
 	require.Empty(t, probes, "and the portal is not even asked")
+}
+
+func TestRawHeadBodyReadsWhatFollowsTheHeaders(t *testing.T) {
+	serve := func(answer string) *url.URL {
+		t.Helper()
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_, _ = io.WriteString(conn, answer)
+		}()
+		return &url.URL{Scheme: "http", Host: listener.Addr().String(), Path: "/ready"}
+	}
+	headers := "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\n"
+
+	body, err := rawHeadBody(context.Background(), serve(headers), nil)
+	require.NoError(t, err)
+	require.Empty(t, body, "an answer that ends with its headers has no body")
+
+	body, err = rawHeadBody(context.Background(), serve(headers+"ok"), nil)
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(body), "bytes after a HEAD answer's headers are what the HTTP client hides")
+
+	_, err = rawHeadBody(context.Background(), serve("HTTP/1.1 503 Service Unavailable\r\n\r\n"), nil)
+	require.ErrorContains(t, err, "want status 200")
+}
+
+// An unconfirmed consumer is replaced only when the identity provider refuses its sign-in; a
+// sign-in that fails on the way keeps the saved credentials for the next attempt.
+func TestUnconfirmedConsumerIsKeptWhenItsSignInFailsOnTheWay(t *testing.T) {
+	site := newFakePortalSite(t)
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalConsumer, "syn-consumer-kept"))
+	require.NoError(t, tcontext.Set(ctx, keyPortalConsumerPassword, "Syn-kept-Pw9!"))
+	site.idp.Close()
+
+	require.Error(t, steps.signInRunnerConsumerAfresh(ctx))
+	username, password, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "syn-consumer-kept", username, "a failed attempt does not sign a new consumer up")
+	require.Equal(t, "Syn-kept-Pw9!", password)
+	require.Empty(t, optionalValue(ctx, keyPortalConsumerConfirmed))
+}
+
+func TestUnconfirmedConsumerIsReplacedWhenItsSignInIsRefused(t *testing.T) {
+	site := newFakePortalSite(t)
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalConsumer, "syn-consumer-never-created"))
+	require.NoError(t, tcontext.Set(ctx, keyPortalConsumerPassword, "Syn-lost-Pw9!"))
+
+	require.NoError(t, steps.signInRunnerConsumerAfresh(ctx))
+	username, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, "syn-consumer-never-created", username, "a refused account is replaced by a new sign-up")
+	require.NotEmpty(t, optionalValue(ctx, keyPortalConsumerConfirmed))
+}
+
+// ensureRunnerConsumer leaves the scenario's own sign-in to sign in with a password: it signs a
+// consumer up only when the runner has none, and does nothing once one is confirmed.
+func TestEnsureRunnerConsumerSignsUpOnlyOnce(t *testing.T) {
+	site := newFakePortalSite(t)
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, steps.ensureRunnerConsumer(ctx))
+	first, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	flows := len(site.flows)
+	require.NoError(t, steps.ensureRunnerConsumer(ctx))
+	require.Len(t, site.flows, flows, "a confirmed consumer is not signed in again")
+
+	require.NoError(t, steps.signInRunnerConsumerAfresh(ctx))
+	again, _, err := consumerCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, first, again)
+	require.Equal(t, []any{nil, flowActionSubmit}, flowActions(site.flows[flows:]), "the sign-in after it is a password sign-in")
+}
+
+func TestAPIKeyIssuedNeedsAValue(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	answer := func(body string) *httpx.Response { return &httpx.Response{Body: []byte(body)} }
+	require.NoError(t, rememberAPIKeyValue(ctx, answer(`{"id":"k-null","key":null}`), nil))
+	require.NoError(t, rememberAPIKeyValue(ctx, answer(`{"id":"k-empty","key":""}`), nil))
+	require.NoError(t, rememberAPIKeyValue(ctx, answer(`{"id":"k-issued","key":"value-1"}`), nil))
+	steps := &Steps{}
+	require.ErrorContains(t, steps.assertAPIKeyIssued(ctx, "k-null"), "not issued with a value")
+	require.ErrorContains(t, steps.assertAPIKeyIssued(ctx, "k-empty"), "not issued with a value")
+	require.NoError(t, steps.assertAPIKeyIssued(ctx, "k-issued"))
+}
+
+// A subscription the portal stored for an API it does not hold is found by the whole listing, both
+// by the step that checks for one and by cleanup, since a filter on that API answers 404.
+func TestSubscriptionToAMissingAPIIsFoundAndRemoved(t *testing.T) {
+	site, steps, ctx, registry := consumerSteps(t)
+	require.NoError(t, steps.createConsumerApplication(ctx))
+	require.NoError(t, steps.registerPortalAPISubscriptions(ctx, "api-missing"))
+	require.NoError(t, steps.assertPortalListing(ctx, "consumer", "/subscriptions", "not contain", "an item for the API ", "api-missing"))
+
+	site.consumer.subs["sub-orphan"] = map[string]any{"subscriptionId": "sub-orphan", "artifactId": "api-missing", "status": "ACTIVE"}
+	site.consumer.subs["sub-kept"] = map[string]any{"subscriptionId": "sub-kept", "artifactId": "api-1", "status": "ACTIVE"}
+	require.ErrorContains(t, steps.assertPortalListing(ctx, "consumer", "/subscriptions", "not contain", "an item for the API ", "api-missing"),
+		"should not contain an item with artifactId")
+
+	require.NoError(t, registry.Sweep(ctx))
+	require.NotContains(t, site.consumer.subs, "sub-orphan", "cleanup finds the orphan in the whole listing")
+	require.Contains(t, site.consumer.subs, "sub-kept", "another API's subscription is left alone")
 }
