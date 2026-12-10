@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -357,6 +358,10 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 		if key == analytics.CorrelationTokenKey {
 			continue
 		}
+		// Likewise reserved: set below from the engine's own pre-policy capture.
+		if key == analytics.ClientRequestIDKey || key == analytics.ClientPathKey {
+			continue
+		}
 		correlated := isCorrelatedField(key)
 		if inProcess && !ignored && correlated && storeInProcess(execCtx, key, value) {
 			continue
@@ -407,6 +412,21 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 		// operation was not determined".
 		if sharedCtx.ResolvedOperation != "" {
 			fields[ResolvedOperationKey] = structpb.NewStringValue(sharedCtx.ResolvedOperation)
+		}
+	}
+
+	// The request ID as it arrived, before any policy could remove x-request-id. Read
+	// from the engine's own copy (execCtx.requestID), not SharedContext.RequestID,
+	// which is an exported field every policy can reassign.
+	if execCtx != nil && execCtx.requestID != "" {
+		fields[analytics.ClientRequestIDKey] = structpb.NewStringValue(execCtx.requestID)
+	}
+
+	// The path as the client sent it. The query string is dropped so query-string
+	// credentials never reach the traffic log.
+	if execCtx != nil {
+		if clientPath, _, _ := strings.Cut(execCtx.clientPath, "?"); clientPath != "" {
+			fields[analytics.ClientPathKey] = structpb.NewStringValue(clientPath)
 		}
 	}
 

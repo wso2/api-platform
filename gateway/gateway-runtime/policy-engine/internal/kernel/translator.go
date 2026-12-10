@@ -1655,6 +1655,8 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 			// Prevent policies from overwriting reserved keys managed by the engine.
 			delete(metaStruct.Fields, "analytics_data")
 			delete(metaStruct.Fields, analytics.CorrelationTokenKey)
+			delete(metaStruct.Fields, analytics.ClientRequestIDKey)
+			delete(metaStruct.Fields, analytics.ClientPathKey)
 			delete(metaStruct.Fields, "path")
 			delete(metaStruct.Fields, "method")
 			delete(metaStruct.Fields, "host")
