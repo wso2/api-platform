@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/faultformat"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/genai"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
@@ -68,6 +70,9 @@ type ExternalProcessorServer struct {
 	// the tracer is a no-op anyway, so building the carrier and running the
 	// propagator would be wasted work on the request hot path — skip it.
 	tracingEnabled bool
+	// genai configures the GenAI client spans; its zero value, with tracing off,
+	// records none.
+	genai config.GenAITracingConfig
 
 	// Per-direction caps on decompressed bytes buffered per body (buffered mode)
 	// or per chunk (streaming), from policy_engine.request_body/.response_body config.
@@ -199,6 +204,9 @@ func NewExternalProcessorServer(kernel *Kernel, chainExecutor *executor.ChainExe
 		errorFormatterKinds:          faultformat.SupportedKinds(),
 		correlationStore:             corrStore,
 	}
+	if tracingConfig.Enabled {
+		srv.genai = tracingConfig.GenAI
+	}
 	for _, opt := range opts {
 		opt(srv)
 	}
@@ -317,6 +325,15 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			span.End()
 		}
 	}()
+	// Ends the GenAI client span and any streamed body still open when the stream
+	// closes first (a cancel, an error or an immediate response), before the root
+	// span ends.
+	defer func() {
+		if execCtx != nil {
+			execCtx.endGenAISpan()
+			execCtx.endStreamTraces()
+		}
+	}()
 	defer func() {
 		if execCtx != nil {
 			tracing.RecordHTTPOutcome(span, execCtx.terminal)
@@ -329,9 +346,17 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 	}()
 
 	firstMessage := true
+	// When the last response went back to Envoy. Between that and the next Recv the
+	// engine is idle while Envoy works — forwarding upstream, collecting the body —
+	// and that interval is recorded after the fact as an await span. Zero until the
+	// first Send, and stays zero when tracing is disabled.
+	var lastSentAt time.Time
+	var lastKind reflect.Type
+
 	for {
 		// Receive request from Envoy
 		req, err := stream.Recv()
+		recvAt := time.Now()
 		if err == io.EOF {
 			return nil
 		}
@@ -384,14 +409,27 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			ctx, span = s.startRootSpan(ctx, req)
 		}
 
+		kind := reflect.TypeOf(req.GetRequest())
+		if !lastSentAt.IsZero() && kind != lastKind {
+			_, waitSpan := s.tracer.Start(ctx, constants.SpanAwaitNextMessage,
+				trace.WithSpanKind(trace.SpanKindInternal),
+				trace.WithTimestamp(lastSentAt))
+			waitSpan.End(trace.WithTimestamp(recvAt))
+		}
+		lastKind = kind
+
 		// Handle the request based on phase
 		resp, err := s.handleProcessingPhase(ctx, req, &execCtx, span)
 		if err != nil {
 			slog.ErrorContext(ctx, "Error processing request", "error", err)
 			return err
 		}
-		if execCtx != nil && endsResponse(req, resp) {
-			execCtx.responseFinished = true
+		if execCtx != nil {
+			execCtx.startGenAISpan(req, resp)
+			if endsResponse(req, resp) {
+				execCtx.responseFinished = true
+				execCtx.endGenAISpan()
+			}
 		}
 
 		// Send response back to Envoy
@@ -406,6 +444,9 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 		}
 		if execCtx != nil && execCtx.correlationToken != "" {
 			execCtx.correlationTokenSent = true
+		}
+		if s.tracingEnabled {
+			lastSentAt = time.Now()
 		}
 	}
 }
@@ -467,12 +508,20 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		startTime := time.Now()
 
 		// Create span for request headers processing - NoOp if tracing disabled
-		_, span := s.tracer.Start(ctx, constants.SpanProcessRequestHeaders,
+		ctx, span := s.tracer.Start(ctx, constants.SpanProcessRequestHeaders,
 			trace.WithSpanKind(trace.SpanKindInternal))
 		defer span.End()
 
-		// Initialize execution context for this request
-		rm, outcome, denial := s.initializeExecutionContext(ctx, req, execCtx)
+		// Initialize execution context for this request. Spanned separately: route
+		// lookup, chain binding and context construction run before any policy does
+		// and were the unattributed majority of this phase.
+		bindCtx, bindSpan := s.tracer.Start(ctx, constants.SpanBindRoute,
+			trace.WithSpanKind(trace.SpanKindInternal))
+		rm, outcome, denial := s.initializeExecutionContext(bindCtx, req, execCtx)
+		bindSpan.End()
+		if *execCtx != nil {
+			(*execCtx).rootSpan = parentSpan
+		}
 		if parentSpan.IsRecording() {
 			parentSpan.SetAttributes(
 				attribute.String(constants.AttrRouteName, rm.RouteName),
@@ -481,6 +530,11 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 				attribute.String(constants.AttrAPIContext, rm.Context),
 				attribute.String(constants.AttrOperationPath, rm.OperationPath),
 			)
+			// An LLM proxy route records no inference span (its provider route does), so
+			// its root names the proxy the call went through.
+			if policy.APIKind(rm.APIKind) == policy.APIKindLlmProxy {
+				parentSpan.SetAttributes(attribute.String(genai.AttrAIProxy, rm.APIName))
+			}
 			// A deferred route has no chain yet, so only the resolver is known here;
 			// the chain key is stamped from the request-body branch once binding
 			// actually happens (recordResolutionAttributes).
@@ -614,10 +668,14 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 	case *extprocv3.ProcessingRequest_RequestBody:
 		startTime := time.Now()
 
-		// Create span for request body processing - NoOp if tracing disabled
-		_, span := s.tracer.Start(ctx, constants.SpanProcessRequestBody,
-			trace.WithSpanKind(trace.SpanKindInternal))
-		defer span.End()
+		// Create span for request body processing - NoOp if tracing disabled. Every
+		// message of a streamed body shares one span (#3736).
+		var stream *bodyStreamTrace
+		if *execCtx != nil && (*execCtx).requestStream.active((*execCtx).isStreamingRequest) {
+			stream = &(*execCtx).requestStream
+		}
+		ctx, span, endSpan := s.startBodyPhaseSpan(ctx, constants.SpanProcessRequestBody, stream)
+		defer endSpan()
 
 		if *execCtx == nil {
 			slog.WarnContext(ctx, "Request body received before request headers")
@@ -678,13 +736,16 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
 			slog.DebugContext(ctx, "ext_proc response", "phase", "request_body", "resp", prototext.Format(resp))
 		}
+		if stream != nil && (req.GetRequestBody().GetEndOfStream() || err != nil || resp.GetImmediateResponse() != nil) {
+			stream.end()
+		}
 		return resp, err
 
 	case *extprocv3.ProcessingRequest_ResponseHeaders:
 		startTime := time.Now()
 
 		// Create span for response headers processing - NoOp if tracing disabled
-		_, span := s.tracer.Start(ctx, constants.SpanProcessResponseHeaders,
+		ctx, span := s.tracer.Start(ctx, constants.SpanProcessResponseHeaders,
 			trace.WithSpanKind(trace.SpanKindInternal))
 		defer span.End()
 
@@ -741,10 +802,14 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 	case *extprocv3.ProcessingRequest_ResponseBody:
 		startTime := time.Now()
 
-		// Create span for response body processing - NoOp if tracing disabled
-		_, span := s.tracer.Start(ctx, constants.SpanProcessResponseBody,
-			trace.WithSpanKind(trace.SpanKindInternal))
-		defer span.End()
+		// Create span for response body processing - NoOp if tracing disabled. Every
+		// message of a streamed body shares one span (#3736).
+		var stream *bodyStreamTrace
+		if *execCtx != nil && (*execCtx).responseStream.active((*execCtx).isStreamingResponse) {
+			stream = &(*execCtx).responseStream
+		}
+		ctx, span, endSpan := s.startBodyPhaseSpan(ctx, constants.SpanProcessResponseBody, stream)
+		defer endSpan()
 
 		if *execCtx == nil {
 			slog.WarnContext(ctx, "Response body received without execution context")
@@ -798,6 +863,9 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 		if slog.Default().Enabled(ctx, slog.LevelDebug) {
 			slog.DebugContext(ctx, "ext_proc response", "phase", "response_body", "resp", prototext.Format(resp))
+		}
+		if stream != nil && (req.GetResponseBody().GetEndOfStream() || err != nil || resp.GetImmediateResponse() != nil) {
+			stream.end()
 		}
 		return resp, err
 
@@ -1017,6 +1085,7 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	ec.upstreamDefinitionPaths = routeMetadata.UpstreamDefinitionPaths
 	ec.upstreamDefinitionURLs = routeMetadata.UpstreamDefinitionURLs
 	ec.defaultUpstream = routeMetadata.DefaultUpstream
+	ec.genai.kind = s.genaiKindFor(policy.APIKind(routeMetadata.APIKind))
 	ec.buildRequestContexts(req.GetRequestHeaders(), routeMetadata)
 
 	// req.Attributes lives on the ProcessingRequest, not the HttpHeaders message

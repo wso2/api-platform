@@ -89,6 +89,29 @@ spec:
             kinds are unchanged, and so is a model endpoint that names its own
             error_format.
 
+        - keys:
+            - key: tracing.genai.enabled
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour. Left on, a gateway with tracing
+            enabled also exports GenAI, MCP and A2A client spans, and the policy engine
+            reads the request and response bodies of LLM provider and MCP routes even
+            when no policy needs them.
+
+              [tracing.genai]
+              enabled = false
+
+            Helm: set gateway.config.tracing.genai.enabled to false. The chart renders
+            [tracing.genai] itself, so the block above must not go in gateway.config_toml.
+          detail: >
+            New in this release and on by default. It applies only when tracing.enabled
+            is true, which is off by default, so a gateway without tracing sees nothing.
+            With tracing on, traces gain spans following the OpenTelemetry GenAI
+            semantic conventions, carrying model, token usage and tool names but no
+            prompt or completion content (see tracing.genai.capture_content), and the
+            engine handles LLM and MCP bodies to count tokens.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -156,6 +179,25 @@ spec:
           action: >
             none - it limits model endpoints only, which are new; 0 takes
             router.http_listener.per_connection_buffer_limit_bytes.
+        - keys:
+            - key: tracing.protocol
+              type: string
+              default: '"grpc"'
+          action: >
+            none - "grpc" is the OTLP transport already in use. Set "http" to export
+            OTLP/HTTP protobuf instead, and point tracing.endpoint at the collector's
+            HTTP port (4318).
+        - keys:
+            - key: tracing.genai.capture_content
+              type: boolean
+              default: false
+            - key: tracing.genai.max_content_bytes
+              type: int
+              default: 16384
+          action: |
+            none - content capture is off. Turning it on records prompts, completions
+            and tool arguments and results on the GenAI spans, each truncated to
+            max_content_bytes; they can hold personal or confidential data.
 
     # Keys that moved to a new name.
     renamed:

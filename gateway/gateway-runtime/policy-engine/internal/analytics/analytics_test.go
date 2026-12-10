@@ -1682,6 +1682,46 @@ func TestPrepareAnalyticEvent_DestinationDropsQueryString(t *testing.T) {
 	}
 }
 
+// The trace context the ext_proc handler stamped reaches the event (#3738).
+func TestPrepareAnalyticEvent_TraceContext(t *testing.T) {
+	analytics := NewAnalytics(&config.Config{})
+
+	event := analytics.prepareAnalyticEvent(createLogEntryWithMetadata(map[string]string{
+		APINameKey: "TestAPI",
+		TraceIDKey: "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanIDKey:  "00f067aa0ba902b7",
+	}))
+	require.NotNil(t, event)
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", event.MetaInfo.TraceID)
+	assert.Equal(t, "00f067aa0ba902b7", event.MetaInfo.SpanID)
+
+	untraced := analytics.prepareAnalyticEvent(createLogEntryWithMetadata(map[string]string{APINameKey: "TestAPI"}))
+	require.NotNil(t, untraced)
+	assert.Empty(t, untraced.MetaInfo.TraceID)
+
+	// A policy's top-level metadata cannot set or override them: only the engine writes
+	// analytics_data.
+	entry := createLogEntryWithMetadata(map[string]string{
+		APINameKey: "TestAPI",
+		TraceIDKey: "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanIDKey:  "00f067aa0ba902b7",
+	})
+	fields := entry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName].Fields
+	fields[TraceIDKey] = structpb.NewStringValue("0af7651916cd43dd8448eb211c80319c")
+	fields[SpanIDKey] = structpb.NewStringValue("b7ad6b7169203331")
+	event = analytics.prepareAnalyticEvent(entry)
+	require.NotNil(t, event)
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", event.MetaInfo.TraceID)
+	assert.Equal(t, "00f067aa0ba902b7", event.MetaInfo.SpanID)
+
+	spoofed := createLogEntryWithMetadata(map[string]string{APINameKey: "TestAPI"})
+	fields = spoofed.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName].Fields
+	fields[TraceIDKey] = structpb.NewStringValue("0af7651916cd43dd8448eb211c80319c")
+	event = analytics.prepareAnalyticEvent(spoofed)
+	require.NotNil(t, event)
+	assert.Empty(t, event.MetaInfo.TraceID)
+}
+
 func TestPrepareAnalyticEvent_WithModelGatewayProperties(t *testing.T) {
 	analytics := NewAnalytics(&config.Config{})
 
