@@ -56,9 +56,12 @@ const STORED_LIMIT_TYPES = Object.freeze({ ...LEGACY_LIMIT_TYPES, [TYPE.TOKEN_CO
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isBuiltInId = (id) => Object.values(BUILT_IN_IDS).includes(id);
 
-/** Names a window by its length, so 60 MINUTE and 1 HOUR match. Months match only months. */
+/**
+ * Names a window by its length, so 60 MINUTE and 1 HOUR match. Months match only months. The length
+ * is multiplied exactly (BigInt), so lengths past Number's exact range still compare by their real length.
+ */
 function windowKey(amount, unit) {
-    return unit in WINDOW_MINUTES ? `m${WINDOW_MINUTES[unit] * amount}` : `M${amount}`;
+    return unit in WINDOW_MINUTES ? `m${BigInt(WINDOW_MINUTES[unit]) * BigInt(amount)}` : `M${amount}`;
 }
 
 function checkKnownKeys(field, obj, allowed) {
