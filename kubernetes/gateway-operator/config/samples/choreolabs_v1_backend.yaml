@@ -2,12 +2,12 @@
 # A gateway-wide Backend. The operator sends it to /api/management/v1/backends on every gateway
 # whose APIGateway selects this namespace and these labels (POST, or PUT on update); deleting the
 # CR deletes the Backend through the finalizer. The gateway refuses the delete (409) while a
-# deployed API names the Backend as its fixed targetUpstream, so the CR stays terminating until
-# that API stops naming it.
+# deployed API names the Backend, so the CR stays terminating until that API stops naming it.
 #
-# APIs route to it with the dynamic-endpoint policy (v1.1): by name (targetUpstream: orders-eu) or
-# per request (backendExpression), limited by availableBackends, which lists names and name
-# patterns (orders-*). The labels select the gateways; routing doesn't read them.
+# APIs route to it by name: as their own upstream (spec.upstream.main.ref: orders-eu) or with the
+# dynamic-endpoint policy (targetUpstream: orders-eu). A RestApi whose upstream names it is refused
+# until the Backend is on the gateway, and is deployed again once it is Programmed. The labels
+# select the gateways; routing doesn't read them.
 apiVersion: gateway.choreolabs.com/v1
 kind: Backend
 metadata:
