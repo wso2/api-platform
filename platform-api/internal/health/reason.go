@@ -36,6 +36,15 @@ type Reason string
 // Error returns the reason text.
 func (r Reason) Error() string { return string(r) }
 
+// errNotYetChecked is every check's reason until the background refresher's first run
+// ends.
+const errNotYetChecked = Reason("not yet checked")
+
+// errHealthStalled is every check's reason once the background refresher's latest result
+// is older than the refresher can let it grow while it keeps running, as when its
+// goroutine has stopped.
+const errHealthStalled = Reason("health check stalled")
+
 // safeReason maps a check error to text that may leave the process: the check's own
 // Reason, a timeout message, or a generic failure. The raw error text is never returned,
 // since it can carry connection strings, hostnames or credentials.

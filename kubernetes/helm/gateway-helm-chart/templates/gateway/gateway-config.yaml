@@ -206,6 +206,22 @@ data:
     {{- end }}
     {{- end }}
 
+    {{- with $gc.models }}
+    {{- with .endpoint }}
+
+    [controller.models.endpoint]
+    {{- if hasKey . "provision" }}
+    provision = {{ .provision }}
+    {{- end }}
+    {{- if .context }}
+    context = {{ .context | quote }}
+    {{- end }}
+    {{- if hasKey . "max_request_body_bytes" }}
+    max_request_body_bytes = {{ .max_request_body_bytes | int64 }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+
     [controller.controlplane]
     host = {{ .Values.gateway.controller.controlPlane.host | default "" | quote }}
     {{- if eq $cpTokenSecret.source "env" }}
