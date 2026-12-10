@@ -3186,7 +3186,7 @@ func (g *Gateway) mutateResourceAt(
 		// policy engine's too, and an inactive budget never reaches the policy engine.
 		// Dump steps read the first gateway, so another replica's resources set none.
 	} else if method == http.MethodDelete {
-		expectInDump(ctx, resolvedID, false)
+		expectDeletedInDump(ctx, collection, resolvedID)
 	} else if expandedBody != "" {
 		if h := handleFromDefinition(expandedBody); h != "" {
 			expectInDump(ctx, h, true)
@@ -3351,6 +3351,41 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 		}
 	}
 	expectations[handle] = present
+	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectDeletedInDump records what the config dump must show after handle is deleted from
+// collection.
+//
+// A Backend's name can stay in the dump after a delete: an API whose own upstream definition has
+// that name still shows it, and a refused delete (409 while an API names the Backend) leaves the
+// Backend in place. Waiting for the name to vanish would then time out, so for a Backend the
+// expectation is dropped instead.
+func expectDeletedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		forgetInDump(ctx, handle)
+		return
+	}
+	expectInDump(ctx, handle, false)
+}
+
+// forgetInDump drops what the config dump was expected to show for handle.
+func forgetInDump(ctx context.Context, handle string) {
+	handle = strings.TrimSpace(handle)
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	if handle == "" || !ok {
+		return
+	}
+	existing, _ := v.(map[string]bool)
+	if _, tracked := existing[handle]; !tracked {
+		return
+	}
+	expectations := make(map[string]bool, len(existing))
+	for k, val := range existing {
+		if k != handle {
+			expectations[k] = val
+		}
+	}
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
 }
 

@@ -4576,3 +4576,21 @@ func TestJSONFieldIs(t *testing.T) {
 	require.False(t, jsonFieldIs([]byte(`not json`), "count", "2"))
 	require.False(t, jsonFieldIs([]byte(`[1,2]`), "count", "2"), "an array is not an object body")
 }
+
+// A Backend's name can stay in the config dump after the Backend is deleted, so its delete drops
+// the expectation instead of waiting for the name to vanish. Other deletes still wait for that.
+func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectInDump(ctx, "orders-eu", true)
+	expectInDump(ctx, "orders-mcp", true)
+	expectDeletedInDump(ctx, collBackends, "orders-eu")
+	expectDeletedInDump(ctx, collMCPProxies, "orders-mcp")
+	expectDeletedInDump(ctx, collBackends, "never-created")
+
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-mcp": false}, v)
+}
