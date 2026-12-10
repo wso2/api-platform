@@ -74,3 +74,41 @@ describe('realPort background change fields', () => {
     expect(portal.lastChangeError).toBeUndefined();
   });
 });
+
+describe('realPort last operation', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps the last operation', async () => {
+    serve({
+      ...base,
+      status: 'failed',
+      lastOperation: { type: 'update', action: 'selfSignup', state: 'failed', reason: ' Not run. ', at: '2026-12-09T11:21:30Z' },
+    });
+
+    const portal = await createRealPortalPort('/api', 'acme').get('devs');
+
+    expect(portal.lastOperation).toEqual({
+      type: 'update', action: 'selfSignup', state: 'failed', reason: 'Not run.', at: '2026-12-09T11:21:30Z',
+    });
+  });
+
+  it('keeps an update whose action it does not know, and drops the action of a create or delete', async () => {
+    serve({ ...base, lastOperation: { type: 'update', action: 'renameHost', state: 'inProgress', at: 'x' } });
+    expect((await createRealPortalPort('/api', 'acme').get('devs')).lastOperation).toEqual({
+      type: 'update', action: undefined, state: 'inProgress', reason: undefined, at: 'x',
+    });
+
+    serve({ ...base, status: 'failed', lastOperation: { type: 'delete', action: 'edit', state: 'failed' } });
+    expect((await createRealPortalPort('/api', 'acme').get('devs')).lastOperation?.action).toBeUndefined();
+  });
+
+  it('reads an unknown type or state as no operation', async () => {
+    serve({ ...base, lastOperation: { type: 'migrate', state: 'failed' } });
+    expect((await createRealPortalPort('/api', 'acme').get('devs')).lastOperation).toBeUndefined();
+
+    serve({ ...base, lastOperation: { type: 'create', state: 'paused' } });
+    expect((await createRealPortalPort('/api', 'acme').get('devs')).lastOperation).toBeUndefined();
+  });
+});

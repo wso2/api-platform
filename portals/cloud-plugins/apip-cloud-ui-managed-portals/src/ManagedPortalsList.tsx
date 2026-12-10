@@ -45,7 +45,15 @@ import { PORTAL_DELETE_CLICK, PORTAL_OPEN, type PortalAddEntryPoint } from "./fe
 import { useManagedPortalList } from "./hooks";
 import { NO_PERMISSION_TOOLTIP } from "./permissions";
 import type { ManagedPortal } from "./types";
-import { changeFailed, describeChange, isBeingChanged } from "./utils/change";
+import {
+  changeFailed,
+  DELETE_FAILED_MESSAGE,
+  deleteFailed,
+  describeChange,
+  failureMessage,
+  isBeingChanged,
+  operationOf,
+} from "./utils/change";
 import { PortalPublishAnimation } from "./PortalPublishAnimation";
 import { usePortalFeature } from "./portContext";
 import UnexpectedErrorState from "./components/UnexpectedErrorState";
@@ -321,6 +329,10 @@ export default function ManagedPortalsList({
                     const isChanging = isBeingChanged(portal);
                     // A failed change is repeated from the edit form, so the portal stays editable.
                     const isChangeFailed = changeFailed(portal);
+                    // A failed deletion is finished by deleting again, not by editing.
+                    const isDeleteFailed = deleteFailed(portal);
+                    // Why a failed portal failed, for the user.
+                    const failure = failureMessage(portal);
                     const canEdit = status === "active" || isChangeFailed;
                     return (
                       <Card
@@ -388,9 +400,9 @@ export default function ManagedPortalsList({
                               >
                                 {portal.description || ""}
                               </Typography>
-                              {isChangeFailed && portal.lastChangeError && (
+                              {failure && (
                                 <Typography variant="caption" color="error">
-                                  {portal.lastChangeError.message}
+                                  {failure}
                                 </Typography>
                               )}
                             </Stack>
@@ -404,6 +416,8 @@ export default function ManagedPortalsList({
                                       : "Editing is available once provisioning completes."
                                     : isDeleting
                                       ? "The portal is being deleted."
+                                      : isDeleteFailed
+                                        ? DELETE_FAILED_MESSAGE
                                       : isChangeFailed
                                         ? "Edit portal to repeat the change"
                                       : status === "failed"
@@ -506,10 +520,12 @@ export default function ManagedPortalsList({
                               >
                                 {isPending
                                   ? isChanging
-                                    ? describeChange(portal.change)
+                                    ? describeChange(operationOf(portal))
                                     : "Creating portal..."
                                   : isDeleting
                                     ? "Deleting portal..."
+                                    : isDeleteFailed
+                                    ? "Deletion failed"
                                     : isChangeFailed
                                     ? "Update failed"
                                     : status === "failed"

@@ -78,7 +78,7 @@ describe('ManagedPortalsList background changes', () => {
       { ...portal, status: 'pending', change: { op: 'loginEnvironment', loginEnvironment: 'staging' } },
     ]);
 
-    expect(await screen.findByText('Moving sign-in to staging...')).toBeTruthy();
+    expect(await screen.findByText('Changing the sign-in environment...')).toBeTruthy();
     expect(screen.queryByText('Creating portal...')).toBeNull();
   });
 
@@ -178,4 +178,70 @@ describe('ManagedPortalsList change outcome', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(notify).not.toHaveBeenCalled();
   }, 10000);
+});
+
+describe('ManagedPortalsList last operation', () => {
+  it('shows a failed deletion as such, without the cloud reason, and not editable', async () => {
+    renderPortals([{ ...portal, status: 'failed', lastOperation: { type: 'delete', state: 'failed' } }]);
+
+    expect(await screen.findByText('Deletion failed')).toBeTruthy();
+    expect(screen.getByText('The portal could not be fully deleted. Delete it again to finish.')).toBeTruthy();
+    expect(screen.queryByText('Creation failed')).toBeNull();
+    expect(screen.queryByText('Update failed')).toBeNull();
+    expect(isDisabled(screen.getByRole('button', { name: 'Edit Developers' }))).toBe(true);
+    expect(isDisabled(screen.getByRole('button', { name: 'Delete Developers' }))).toBe(false);
+  });
+
+  it('reads a failed deletion from lastOperation even when an older change error is still sent', async () => {
+    renderPortals([
+      {
+        ...portal,
+        status: 'failed',
+        lastOperation: { type: 'delete', state: 'failed' },
+        lastChangeError: { op: 'selfSignup', selfSignup: false, message: 'The sign-up change could not be run.' },
+      },
+    ]);
+
+    expect(await screen.findByText('Deletion failed')).toBeTruthy();
+    expect(screen.queryByText('The sign-up change could not be run.')).toBeNull();
+  });
+
+  it('shows a failed creation with the cloud reason', async () => {
+    renderPortals([
+      {
+        ...portal,
+        status: 'failed',
+        lastOperation: { type: 'create', state: 'failed', reason: 'Sign-in for environment "qa" is not ready yet.' },
+      },
+    ]);
+
+    expect(await screen.findByText('Creation failed')).toBeTruthy();
+    expect(screen.getByText('Sign-in for environment "qa" is not ready yet.')).toBeTruthy();
+  });
+
+  it('shows a failed change with its reason, editable', async () => {
+    renderPortals([
+      {
+        ...portal,
+        status: 'failed',
+        lastOperation: { type: 'update', action: 'rotateKey', state: 'failed', reason: 'Rotate the key again.' },
+      },
+    ]);
+
+    expect(await screen.findByText('Update failed')).toBeTruthy();
+    expect(screen.getByText('Rotate the key again.')).toBeTruthy();
+    expect(isDisabled(screen.getByRole('button', { name: 'Edit Developers' }))).toBe(false);
+  });
+
+  it('names a running change generically', async () => {
+    renderPortals([{ ...portal, status: 'pending', lastOperation: { type: 'update', action: 'selfSignup', state: 'inProgress' } }]);
+
+    expect(await screen.findByText('Changing sign-up...')).toBeTruthy();
+  });
+
+  it('still reads a failed portal with no operation as a failed creation', async () => {
+    renderPortals([{ ...portal, status: 'failed' }]);
+
+    expect(await screen.findByText('Creation failed')).toBeTruthy();
+  });
 });
