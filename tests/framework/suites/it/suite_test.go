@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -152,16 +152,12 @@ func TestEveryBlockSweepsEveryEngine(t *testing.T) {
 // definition block sweeps platform-api's engines instead: its subject is the control plane's
 // store, and the gateway only serves what was imported. So does the custom policy block: the
 // gateway reads the policy definitions from files, and the sync rules are the control plane's.
-// The subscription plan upgrade block also sweeps platform-api's database servers: its subject is
-// how the control plane reads plans an earlier release stored, and the gateway only enforces what
-// it is sent.
 var singleEngineBlocks = map[string]components.DBType{
 	"platform-api-gateway-api-portal":                 components.Postgres,
 	"multigateway":                                    components.SQLite,
 	"tenant-isolation":                                components.SQLite,
 	"rest-api-definition":                             components.SQLite,
 	"gateway-custom-policies":                         components.SQLite,
-	"subscription-plan-upgrade":                       components.SQLite,
 	"gateway-mtls-ha":                                 components.Postgres,
 	"gateway-mtls-hostnames-required":                 components.SQLite,
 	"gateway-mtls-hostnames-all-connections":          components.SQLite,

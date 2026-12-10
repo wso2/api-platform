@@ -8279,6 +8279,7 @@ export interface components {
             /** @description Who made that most recent change. */
             readonly updatedBy?: string;
         };
+        /** @description The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to. */
         SubscriptionPlanIdList: string[];
         DocIdList: string[];
         /** @description A subscription plan or document selected by a publication, as it was when last saved or published. */
