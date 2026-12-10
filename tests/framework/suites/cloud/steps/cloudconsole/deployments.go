@@ -59,6 +59,9 @@ func testbenchURL(env, fallback string) (string, error) {
 		return "", fmt.Errorf("%s must be an https URL with a host, or http on a .localhost host with %s on",
 			env, cloudLocalDataPlaneEnv)
 	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s is a base URL that paths are added to, so it takes no query or fragment", env)
+	}
 	return strings.TrimRight(value, "/"), nil
 }
 

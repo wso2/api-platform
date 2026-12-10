@@ -77,6 +77,8 @@ let intervalHandle = null;
 // (each delivery can wait up to its subscriber's timeout) isn't overlapped by the
 // next tick competing for the same rows.
 let batchInProgress = false;
+// The batch in progress, for stop() to wait on.
+let currentBatch = null;
 
 /**
  * POST a single delivery to the subscriber's target URL.
@@ -278,9 +280,7 @@ function start() {
     const wdelivery = config.webhooks && config.webhooks.delivery;
     const pollMs = (wdelivery && wdelivery.pollIntervalMs) || 2000;
 
-    async function tick() {
-        if (batchInProgress) return;
-        batchInProgress = true;
+    async function runTick() {
         try {
             // See db.runDetached()'s doc comment (src/db/driver.js) and
             // webhooks/dispatcher.js's identical use: this poll loop only fires
@@ -295,16 +295,28 @@ function start() {
         }
     }
 
+    function tick() {
+        // No new batch once stop() has run.
+        if (!running || batchInProgress) return;
+        batchInProgress = true;
+        currentBatch = runTick();
+    }
+
     intervalHandle = setInterval(tick, pollMs);
     logger.info('Delivery worker started', { pollIntervalMs: pollMs });
 }
 
+/**
+ * Stops polling. Resolves once the batch in progress, if any, has finished, so that
+ * nothing is left querying the database when the caller goes on to close it.
+ */
 function stop() {
     running = false;
     if (intervalHandle) {
         clearInterval(intervalHandle);
         intervalHandle = null;
     }
+    return currentBatch || Promise.resolve();
 }
 
 module.exports = { start, stop, deliveryHttpsAgent, post };

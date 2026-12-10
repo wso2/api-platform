@@ -74,7 +74,7 @@ var publicationSubjects = map[string]publicationSubject{
 const subjectPattern = `(synthetic REST API|synthetic GraphQL API)`
 
 // draftListKeys are the draft fields a values table sets as JSON arrays.
-var draftListKeys = map[string]bool{"subscriptionPlanIds": true, "docIds": true, "tags": true}
+var draftListKeys = map[string]bool{"subscriptionPlanIds": true, "docIds": true, "tags": true, "labels": true}
 
 // draftTextKeys are the draft fields a values table sets as text.
 var draftTextKeys = map[string]bool{"displayName": true, "version": true, "description": true, "agentVisibility": true}
@@ -129,8 +129,17 @@ func (s *Steps) findActiveAPIPortal(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("decoding managed API Portals: %w", err)
 	}
-	id, err := activeAPIPortalID(items, strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv)))
+	// The portal the starter prepared for the run is checked again, and no other: one that has left
+	// the active state since fails the step rather than letting another portal be chosen.
+	pin := optionalValue(ctx, keyPreparedPortalID)
+	if pin == "" {
+		pin = strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv))
+	}
+	id, err := activeAPIPortalID(items, pin)
 	if err != nil {
+		if prepared := optionalValue(ctx, keyPreparedPortalID); prepared != "" {
+			return fmt.Errorf("the managed API Portal the run prepared, %q, is no longer usable: %w", prepared, err)
+		}
 		return err
 	}
 	tcontext.Remove(ctx, keyAPIPortalURL)

@@ -174,7 +174,7 @@ All configurable values are documented in `values.yaml`. Component blocks are fu
 - `gateway.<component>.service.expose.*` – per-port toggles for publishing admin/debug ports on the Service. **All default to `false`** so admin surfaces stay pod-internal (reach them with `kubectl port-forward`). Available toggles: `controller.service.expose.admin` (controller admin, 9092), `gatewayRuntime.service.expose.routerAdmin` (Router/Envoy admin, 9901 — includes mutating endpoints, leave off unless trusted), `gatewayRuntime.service.expose.policyEngineAdmin` (policy-engine admin, 9002). Probes are unaffected; they target container ports directly. Note: the controller admin port is no longer exposed by default — set `expose.admin=true` to restore prior behavior. The runtime port key was renamed `envoyAdmin` → `routerAdmin`.
 - The sensitive `/config_dump` route on the controller and policy-engine admin servers is **off by default** (returns 404), independent of the `expose.*` Service toggles above — set `gateway.config.controller.admin_server.config_dump.enabled=true` / `gateway.config.policy_engine.admin.config_dump.enabled=true` to turn it on. `/health` and other admin routes are unaffected, so liveness/readiness probes keep working either way. Envoy's admin interface (port 9901) is likewise off by default at the process level — nothing is even listening on it unless `gateway.gatewayRuntime.deployment.env.routerAdminEnabled=true`, and even then it binds loopback-only inside the pod. Enabling it also restores the graceful-drain-on-SIGTERM behavior. The Kubernetes probes do not depend on it.
 - Probes are on by default and tuned so a dependency outage takes pods out of service without restarting them. Readiness: period 5 s × failureThreshold 3 (~15 s). Liveness: period 10 s × failureThreshold 12 (~2 min). The controller probes its management API: `/api/management/v1/health` for liveness and startup, `/api/management/v1/ready` for readiness. They answer 503 while the database is down or while the controller stops. The chart sets each probe's port and scheme from `gateway.config.controller.server.tls.enabled` (`rest` over HTTP, or `rest-tls` over HTTPS); a probe that sets its own `port` is rendered as given. The management listener opens only once startup has finished, so the probes see a refused connection until then; the startup probe allows 6 minutes, above `gateway.config.controller.health.database.startup_wait` (5m). These paths need a controller image that serves them; with an older image, probe `/api/admin/v1/health` on `port: admin` instead. The runtime probes the gateway health routes on the traffic listener (`/_gateway-health/healthy` for liveness, `/_gateway-health/ready` for readiness), answered by the policy engine; liveness depends on no dependency check, so once a runtime has its configuration a controller outage takes it out of the Service without restarting it. Its startup probe uses `/healthy` and allows 5 minutes; the traffic listener arrives with the first configuration from the controller, so a runtime that never receives one is restarted when the startup probe gives up. Set any `startupProbe` to `null` to disable it.
-- `gateway.config.controller.health` / `gateway.config.policy_engine.health` – health check settings. `cache_ttl` sits at the top of each; each check has its own sub-map: `gateway.config.controller.health.database` (`check_timeout`, `startup_wait`, `failure_window`, `failure_ratio`, `min_attempts`, `idle_period`, `pool_saturation`, `pool_wait_limit`), `gateway.config.policy_engine.health.xds_connection.grace` (how long the controller link may be down before readiness fails) and `gateway.config.policy_engine.health.python_executor.check_timeout`. An unknown key in these maps is rejected at startup. Health events go to stdout: one line when a check starts failing and one when it recovers.
+- `gateway.config.controller.health` / `gateway.config.policy_engine.health` – health check settings. `cache_ttl` sits at the top of each; for the controller it is how often the checks run in the background: a probe is answered from the latest result and never waits on the database, and a result older than `2 x cache_ttl + check_timeout` is reported as stalled (503); each check has its own sub-map: `gateway.config.controller.health.database` (`check_timeout`, `startup_wait`, `failure_window`, `failure_ratio`, `min_attempts`, `idle_period`, `pool_saturation`, `pool_wait_limit`), `gateway.config.policy_engine.health.xds_connection.grace` (how long the controller link may be down before readiness fails) and `gateway.config.policy_engine.health.python_executor.check_timeout`. An unknown key in these maps is rejected at startup. Health events go to stdout: one line when a check starts failing and one when it recovers.
 - `gateway.config.controller.health.allowed_clients` / `gateway.config.router.health.allowed_clients` – the IPs or CIDRs allowed to call the controller's admin health and ready endpoints and the runtime's gateway health routes; when the list is set, other clients get 403. The default is `["*"]`, which allows every client, so kubelet probes pass even with an older config that has no setting. An empty list also allows every client. Only the connection's peer address counts, never forwarding headers. If you narrow it, keep the cluster's pod and node ranges (kubelet probes come from node addresses), and add external load balancers, or clients whose address is preserved (`externalTrafficPolicy: Local`), that call the runtime's readiness route.
 - `gateway.controller.persistence` / `gateway.configMap` – PVC sizing/claims (plus PVC `labels`/`annotations`, e.g. `helm.sh/resource-policy: keep`) and component configuration payloads.
 - `commonLabels` / `commonAnnotations` – applied to every resource the chart renders; per-resource labels/annotations win on key conflicts, except `app.kubernetes.io/component`, which the chart always sets on component resources (the gateway operator finds Services and Deployments by it).
@@ -232,6 +232,15 @@ there as well.
 | Control-plane token | `gateway.controller.controlPlane.token.{source,secretName,key,mountPath}` | `/secrets/gateway-controller/controlplane` |
 | PostgreSQL password | `gateway.controller.postgres.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/postgres` |
 | SQL Server password | `gateway.controller.sqlserver.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/sqlserver` |
+| Redis password (shared counters, when `gateway.config.counters.redis.enabled`) | `gateway.controller.redis.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/redis` |
+
+The gateway runtime connects to the same Redis, so it gets the Redis password too: as the same env
+var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. In that case
+`config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
+for the controller.
+
+All gateways of one organization must use the same Redis: a budget's limit is enforced on the
+totals in Redis, so separate Redis servers would each allow the whole limit.
 
 ```bash
 helm install gateway . \
@@ -250,8 +259,10 @@ helm install gateway . \
 A database password is only mounted when its database is in use: the PostgreSQL settings take
 effect with `storage.type=postgres`, the SQL Server settings with `storage.type=sqlserver`.
 
-- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`); a literal
-  `token.value` cannot be mounted, so it is rejected with `source=file`.
+- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`), except for
+  Redis: leaving `gateway.controller.redis.passwordSecretRef.name` empty renders no password,
+  which suits an unauthenticated Redis. A literal `token.value` cannot be mounted, so it is
+  rejected with `source=file`.
 - `mountPath` must be inside a directory the controller's `{{ file }}` token may read:
   `/secrets/gateway-controller` or `/etc/gateway-controller`, or a directory listed in
   `APIP_CONFIG_FILE_SOURCE_ALLOWLIST` (set it through `gateway.controller.deployment.extraEnv`).
@@ -269,7 +280,8 @@ effect with `storage.type=postgres`, the SQL Server settings with `storage.type=
   `/`, `?`, `#`, `%`) must be stored URL-encoded in the Secret, or use the individual connection
   fields (`host`, `user`, ...) instead of a DSN. The same applies to the `{{ env }}` token.
 - Like the env var, the file is read once at startup: restart the controller after rotating the
-  Secret.
+  Secret. The gateway runtime reads the Redis password at startup too, so after rotating that
+  Secret restart both the controller and the runtime Deployments.
 
 #### The management API admin credential
 

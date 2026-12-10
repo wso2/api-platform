@@ -157,6 +157,64 @@ spec:
             none - it limits model endpoints only, which are new; 0 takes
             router.http_listener.per_connection_buffer_limit_bytes.
         - keys:
+            - key: ai_cost.tracking.enabled
+              type: boolean
+              default: false
+            - key: ai_cost.budgets.enabled
+              type: boolean
+              default: false
+          action: |
+            none - both off: LLM routes stay as configured and nothing is counted. To
+            turn on cost tracking, budgets or both:
+
+              [ai_cost.tracking]
+              enabled = true
+
+              [ai_cost.budgets]
+              enabled = true
+
+            The gateway-controller then reads the LLM pricing file too, to post it to the
+            control plane: mount it there as well as in the gateway runtime.
+
+            Helm: gateway.config.ai_cost. The chart mounts the pricing file
+            into both.
+        - keys:
+            - key: counters.redis.enabled
+              type: boolean
+              default: false
+            - key: counters.redis.address
+              type: string
+              default: '"localhost:6379"'
+            - key: counters.redis.username
+              type: string
+              default: '""'
+            - key: counters.redis.password
+              type: string
+              default: '""'
+            - key: counters.redis.db
+              type: int
+              default: 0
+            - key: counters.redis.key_prefix
+              type: string
+              default: '"{apip}:"'
+            - key: counters.redis.tls
+              type: boolean
+              default: false
+          action: |
+            none - Redis is off: counters live in the gateway-controller's memory, shared
+            by its own policy engines and lost when it restarts. To keep them and share
+            them between gateways:
+
+              [counters.redis]
+              enabled = true
+              address = "redis:6379"
+
+            Keep Redis persistence on and eviction off, and give the gateways of each
+            organization their own Redis or key_prefix.
+
+            Helm: gateway.config.counters.redis, with the password from
+            gateway.controller.redis.passwordSecretRef.
+        - keys:
             - key: controller.audit.enabled
               type: boolean
               default: false

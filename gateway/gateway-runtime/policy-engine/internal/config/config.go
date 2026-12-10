@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/api-platform/common/collector"
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 const (
@@ -111,6 +112,7 @@ type Config struct {
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
 	Signing              SigningConfig          `koanf:"signing"`
+	Counters             CountersConfig         `koanf:"counters"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -1039,6 +1041,16 @@ type ConfigModeConfig struct {
 	Mode string `koanf:"mode"`
 }
 
+// CountersConfig is the shared [counters] section, as the policy engine reads it: the
+// shared counters any policy can use (sdk/core/counters), synced once one is used, with
+// Redis when it is set up and otherwise through the gateway-controller. Budgets keep their
+// spend in them.
+type CountersConfig struct {
+	// Redis is the Redis (or Valkey) the engine and the gateway-controller share; the
+	// same settings as the controller's.
+	Redis counterstore.Config `koanf:"redis"`
+}
+
 // XDSConfig holds xDS client configuration
 type XDSConfig struct {
 	// ConnectTimeout is the timeout for establishing initial connection
@@ -1493,6 +1505,9 @@ func defaultConfig() *Config {
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
 		},
+		Counters: CountersConfig{
+			Redis: counterstore.DefaultConfig(),
+		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1783,6 +1798,12 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// MaxCountersSyncReconnectDelay bounds the counter stream's reconnect delay, whatever
+// policy_engine.xds.max_reconnect_delay is: the gateway-controller remembers an applied
+// report for 10 minutes so a resent one is not counted twice, and a resend must arrive well
+// within that.
+const MaxCountersSyncReconnectDelay = 5 * time.Minute
+
 // MinXDSKeepaliveTime is gateway-controller's xDS keepalive
 // EnforcementPolicy.MinTime. A client pinging more often than this is sent
 // GOAWAY "too_many_pings" and loses its connection.
@@ -1812,6 +1833,10 @@ func (c *Config) validateXDSConfig() error {
 
 	if c.PolicyEngine.XDS.KeepaliveTimeout <= 0 {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
+	}
+
+	if err := counterstore.ValidateSettings(c.Counters.Redis); err != nil {
+		return err
 	}
 
 	if c.PolicyEngine.XDS.TLS.Enabled {

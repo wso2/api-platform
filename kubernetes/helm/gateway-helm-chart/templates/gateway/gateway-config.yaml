@@ -14,6 +14,7 @@
 {{- $cpTokenSecret := include "gateway-operator.controllerSecret" (dict "root" . "which" "token") | fromYaml -}}
 {{- $pgSecret := include "gateway-operator.controllerSecret" (dict "root" . "which" "postgres") | fromYaml -}}
 {{- $sqlSecret := include "gateway-operator.controllerSecret" (dict "root" . "which" "sqlserver") | fromYaml -}}
+{{- $redisSecret := include "gateway-operator.controllerSecret" (dict "root" . "which" "redis") | fromYaml -}}
 {{- $secretMounts := (include "gateway-operator.controllerSecretMounts" . | fromYaml).mounts -}}
 {{- /* Basic-auth users with a file-mounted password move the whole [controller.auth.basic]
        block into controller-secrets.toml. See gateway-operator.basicAuthInSecretsFile. */ -}}
@@ -203,6 +204,22 @@ data:
     [controller.llm]
     {{- if $gc.llm.template_definitions_path }}
     template_definitions_path = {{ $gc.llm.template_definitions_path | quote }}
+    {{- end }}
+    {{- end }}
+
+    {{- with $gc.models }}
+    {{- with .endpoint }}
+
+    [controller.models.endpoint]
+    {{- if hasKey . "provision" }}
+    provision = {{ .provision }}
+    {{- end }}
+    {{- if .context }}
+    context = {{ .context | quote }}
+    {{- end }}
+    {{- if hasKey . "max_request_body_bytes" }}
+    max_request_body_bytes = {{ .max_request_body_bytes | int64 }}
+    {{- end }}
     {{- end }}
     {{- end }}
 
@@ -994,6 +1011,34 @@ data:
     append_resource_path_to_backend = {{ .Values.gateway.config.mcp.append_resource_path_to_backend }}
     {{- end }}
 
+    {{- with .Values.gateway.config.ai_cost }}
+
+    [ai_cost.tracking]
+    enabled = {{ (default (dict) .tracking).enabled | default false }}
+
+    [ai_cost.budgets]
+    enabled = {{ (default (dict) .budgets).enabled | default false }}
+    {{- end }}
+
+    {{- with .Values.gateway.config.counters }}
+    {{- with .redis }}
+
+    [counters.redis]
+    enabled = {{ .enabled | default false }}
+    address = {{ .address | default "localhost:6379" | quote }}
+    username = {{ .username | default "" | quote }}
+    {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
+    password = {{ $redisSecret.token }}
+    {{- else if $redisSecret.inUse }}
+    # The gateway runtime's mount; controller-secrets.toml replaces it for the controller.
+    password = '{{ "{{" }} file "/secrets/gateway-runtime/redis/{{ $redisSecret.key }}" {{ "}}" }}'
+    {{- end }}
+    db = {{ .db | default 0 | int }}
+    key_prefix = {{ .key_prefix | default "{apip}:" | quote }}
+    tls = {{ .tls | default false }}
+    {{- end }}
+    {{- end }}
+
     {{- with .Values.gateway.config.signing }}
     [signing]
     {{- if hasKey . "jwks_endpoint_enabled" }}
@@ -1033,6 +1078,11 @@ data:
     {{- else }}
     password = {{ $sqlSecret.token }}
     {{- end }}
+    {{- end }}
+    {{- if and $redisSecret.inUse (eq $redisSecret.source "file") }}
+
+    [counters.redis]
+    password = {{ $redisSecret.token }}
     {{- end }}
     {{- if $basicAuthInSecretsFile }}
 {{ include "gateway-operator.basicAuthToml" . | nindent 4 }}

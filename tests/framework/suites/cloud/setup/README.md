@@ -12,6 +12,22 @@ run honest about it:
 
 `cmd/cloudsetup` runs both by hand, outside a suite run.
 
+## One run per organisation at a time
+
+Runs against the same organisation must not overlap. The starter and the scenarios share the
+organisation's portal and its administrator, and some of what a scenario checks is the portal's
+alone, not the scenario's:
+
+- the starter makes the portal administrator again, with a new password, so an earlier run still
+  holding the old one can no longer sign in, even to clean up;
+- the portal sends every event to every matching webhook subscriber, and the sweep removes
+  subscribers by age, so another run's subscribers can fail or vanish under a scenario;
+- the organisation-settings scenario changes the portal's organisation and restores it after,
+  which another run could change in between.
+
+Nothing enforces this yet. The scheduled cloud job and a manual run on the same organisation need to
+be kept apart by hand.
+
 ## What the starter checks
 
 The starter does not read a list of runners. A scenario's steps say what it needs: each step that
@@ -73,6 +89,7 @@ run.
 | `pipeline-project@<project>` | the project is bound to a deployment pipeline named with the prefix `apip-test-` that the platform lists, with at least one promotion path | not built: skipped, and the run **fails** | the scenarios that start with `I find the pipeline-bound APIP project` |
 | `pipeline-chain-2@<project>`, `pipeline-chain-3@<project>` | that pipeline holds a promotion chain of 2 (3) environments the suite may select, each with an active regular gateway | not built: skipped, and the run **fails** | the promotion scenarios of `apip-test-project-2` (the chain of 3 is `ID_APIP_PROMOTION_006`), `ID_APIP_DEPLOY_011` of `apip-test-project-1`, `ID_APIP_PROJECT_009` |
 | `api-portal` | the suite's managed API Portal is active: the one `CLOUD_API_PORTAL_ID` names, or else the organisation's only portal that no scenario created and that is not being deleted. A pending suite portal is waited for until it is active. With several such portals and no pin, or with the suite's portal failed or in a state the suite does not know, it is not met: the suite never falls back to another portal, such as one kept for monitors | not built while `starterCreatesPortal` is `false` (the cloud intermittently fails to build one): skipped and the run **fails**, so provide an active portal for these scenarios. Built and waited for until it is `active` once the constant is `true` | the scenarios that start with `I find an active managed API Portal` (the portal feature) |
+| `portal-admin` | the starter made the portal administrator when it prepared `api-portal` (it needs `CLOUD_IAM_ACCESS_TOKEN`, see below) | without an Identity Platform token: skipped, and the run does not fail. With one, a failure to make the administrator: skipped, and the run **fails** | the scenarios that sign in with `I sign in to the managed API Portal as the portal administrator`; the starter hands each of them the administrator's sign-in, never published or reported |
 
 The starter never creates an environment or a deployment pipeline, and never changes a project's
 pipeline: the WSO2 Cloud console manages them. A scenario never creates them either. The starter
@@ -184,6 +201,18 @@ with a suffix of **this run**:
 | secrets, service accounts, self-hosted gateways, managed gateways, projects | the run's entries |
 
 Whatever the finalizer removes is a leak the per-scenario cleanup missed and is logged as one.
+
+A run that is killed never reaches its finalizer, and no later run carries its suffix. So after
+the finalizer, each run also removes what **earlier** runs left, once it is older than 2 hours and
+so no running run's:
+
+| Collection | What the stale sweep removes |
+|---|---|
+| managed gateways | a gateway a scenario requested (`sg-`, with the suite's description), never an environment's default |
+| REST APIs and GraphQL APIs | an API a scenario created (`syn-api-`, `syn-graphql-`), in `apip-test-project-1` and `apip-test-project-2`, after its listings in the active portals; an API whose listings cannot all be removed stays |
+
+Each sweep has a budget of its own. What it cannot remove is reported and does not fail the run; a
+later run tries again.
 
 The finalizer **never** deletes:
 
