@@ -806,27 +806,28 @@ func (r *PublicationRepo) RemovePlansFromDraftsExcept(artifactUUID, orgUUID stri
 // changeDraftSelections runs a change to the artifact's draft plan selections and, when it changed any,
 // advances those drafts' updated_at in the same transaction, so a publish that read a draft before the
 // change is refused instead of promoting its older selection.
+//
+// The draft rows are updated before their mapping rows, the order SaveDraftDetails uses, so the two
+// can't deadlock. When nothing changed, the transaction is rolled back and updated_at stays.
 func (r *PublicationRepo) changeDraftSelections(artifactUUID, orgUUID, query string, args []any) (int64, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(r.db.Rebind(`
+		UPDATE api_publications SET updated_at = ?
+		WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1
+	`), time.Now().UTC(), orgUUID, artifactUUID); err != nil {
+		return 0, err
+	}
 	result, err := tx.Exec(r.db.Rebind(query), args...)
 	if err != nil {
 		return 0, err
 	}
 	n, err := result.RowsAffected()
-	if err != nil {
+	if err != nil || n == 0 {
 		return 0, err
-	}
-	if n > 0 {
-		if _, err := tx.Exec(r.db.Rebind(`
-			UPDATE api_publications SET updated_at = ?
-			WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1
-		`), time.Now().UTC(), orgUUID, artifactUUID); err != nil {
-			return 0, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
