@@ -97,10 +97,6 @@ func imageForModule(info *debug.BuildInfo) string {
 // reaches it over the docker network.
 var OIDCIssuer = "https://" + shared.IdentityProviderHost + ":" + strconv.Itoa(oidc.Port) + "/oauth2/token"
 
-// TemplatedHosts are the extra testbench host names a templated Backend's key expands to in a
-// test: env-{env}.testbench with the keys dev and prod.
-var TemplatedHosts = []string{"env-dev.testbench", "env-prod.testbench"}
-
 // Testbench is every mock service the suites need, in ONE container.
 //
 // It replaces a set of separately built images — one per mock, each its own Go module — with a
@@ -121,10 +117,6 @@ func Testbench() *components.Definition {
 		Name:  "testbench",
 		Image: shared.Image(EnvImageTestbench, defaultImage()),
 		Alias: "testbench",
-		// Hosts a templated Backend (http://env-{env}.testbench:<port>) reaches per request
-		// key. They name the same container: the echoed Host header tells them apart. These
-		// are not per-service aliases; the port still identifies the service.
-		ExtraAliases: TemplatedHosts,
 		Endpoints: []components.Endpoint{
 			{Name: "backend", Port: backend.Port, Scheme: "http", AwaitListening: true},
 			{Name: "jwks", Port: jwks.Port, Scheme: "http", AwaitListening: true},

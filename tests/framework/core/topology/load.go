@@ -718,12 +718,6 @@ func resolveBlock(
 				name, c.Name, replicas)
 			continue
 		}
-		// Extra aliases name one container; replicas would each claim them.
-		if replicas > 1 && len(def.ExtraAliases) > 0 {
-			errs.addf("block %q: component %q has extra aliases and cannot have replicas (%d requested)",
-				name, c.Name, replicas)
-			continue
-		}
 		// Wiring that names replicas is checked against the replicas this block runs.
 		if bounded, ok := wiring.(interface{ ValidateReplicas(int) error }); ok {
 			if err := bounded.ValidateReplicas(replicas); err != nil {

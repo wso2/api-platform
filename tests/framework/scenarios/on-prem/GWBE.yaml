@@ -1,9 +1,13 @@
 # Scenario list: Gateway Global Backends (GWBE).
 #
 # A Backend (kind: Backend, apiVersion gateway.choreolabs.com/v1) is a backend defined once for
-# the whole gateway through the management API (/backends). APIs route to it with the
-# dynamic-endpoint policy, by a fixed targetUpstream or by a backendExpression. Backends are
-# local to each gateway; the control plane and the console do not manage them.
+# the whole gateway through the management API (/backends). APIs route to it by naming it as
+# their own upstream (upstream.main.ref or upstream.sandbox.ref) or in the dynamic-endpoint
+# policy's targetUpstream. Backends are local to each gateway; the control plane and the console
+# do not manage them.
+#
+# GWBE-007 and GWBE-011 are retired: they covered choosing a Backend per request by expression,
+# which is not a built-in policy.
 #
 # One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
 # as a tag. Each layer (ui, it) records how it covers the ID:
@@ -71,7 +75,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A Backend a deployed API names as its fixed target cannot be deleted until the API is gone"
   - id: GWBE-006
-    title: "Deploy an API whose own upstream definition has the same name as a Backend and whose targetUpstream names it; requests reach the API's upstream definition, and the Backend can be deleted with 200 without changing that routing."
+    title: "Deploy an API whose own upstream definition has the same name as a Backend and whose targetUpstream names it, and a control API whose targetUpstream names the Backend; requests to the first reach its upstream definition and requests to the control API reach the Backend; deleting the Backend gets 409 naming only the control API, and after the control API is deleted the Backend is deleted with 200 without changing the first API's routing."
     priority: P0
     ui:
       status: exempt
@@ -81,19 +85,8 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "An API's own upstream definition takes precedence over a Backend of the same name"
-  - id: GWBE-007
-    title: "Deploy an API that routes by a backendExpression over a request header, limited by availableBackends to a name pattern (<prefix>-*); a request without the header gets 503 with the generic message (onNoMatch defaults to reject), as does a header naming a Backend that does not exist yet; once a Backend whose name matches the pattern is created, the same request reaches it with no API change and without the routing header; a Backend whose name the pattern does not match gets 503."
-    priority: P0
-    ui:
-      status: exempt
-      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/gateway/core/backend_management.feature
-          scenario: "An API routes by backendExpression to a Backend added after it was deployed"
   - id: GWBE-008
-    title: "Create a templated Backend whose single endpoint is http://env-{env}.testbench:3000 (a template with its placeholder outside the first host label, or next to another endpoint, gets 400) and an API whose dynamic-endpoint targetUpstream names it with a backendKeyExpression over the env header; env DEV and prod reach env-dev.testbench and env-prod.testbench under the Backend's base path, a host header the client sends is ignored, a key with no DNS name gets the router's 503, and a dotted key or no key gets the gateway's 503 with the generic message."
+    title: "Create a templated Backend whose single endpoint is http://env-{env}.testbench:3000 (a template with its placeholder outside the first host label, or next to another endpoint, gets 400); an API whose upstream.main.ref names it deploys with a BACKEND_TEMPLATED warning for spec.upstream.main.ref, and an API whose dynamic-endpoint targetUpstream names it deploys; requests to both get the gateway's 503 with the generic message and an x-error-id, because neither supplies the key the host needs."
     priority: P0
     ui:
       status: exempt
@@ -102,9 +95,9 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/backend_management.feature
-          scenario: "A templated Backend reaches the host each request's key expands to"
+          scenario: "A templated Backend is checked when saved, and an API that names it without a key gets 503"
   - id: GWBE-009
-    title: "With network access control refusing private networks, hosts under blocked.example and the host env-admin.testbench, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url; a fixed Backend http://env-dev.testbench:3000 gets 400 naming spec.endpoints[0].url, because that name resolves only to a private address; a templated Backend env-{key}.testbench is saved, a request whose key expands it to env-admin.testbench gets the gateway's 503 with the generic message and an error_id before any DNS lookup, a request whose key expands it to env-missing.testbench, which doesn't resolve, gets the router's 503 DNS resolution failure with no address counted as dropped, and a request whose key expands it to env-dev.testbench gets the same 503 without reaching the backend, with the router counting the private address its DNS cache dropped (dns_address_filter_out); on a gateway that allows private networks, the same Backend, API and request reach env-dev.testbench with 200."
+    title: "With network access control refusing private networks and hosts under blocked.example, a templated Backend in blocked.example gets 400 naming spec.endpoints[0].url, a fixed Backend http://testbench:3000 gets 400 naming spec.endpoints[0].url because that name resolves only to a private address, and a templated Backend http://env-{key}.testbench:3000 is saved with 201."
     priority: P0
     ui:
       status: exempt
@@ -113,11 +106,9 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/backend_templated_access_control.feature
-          scenario: "A templated Backend is refused by host when saved and by address when a request resolves it"
-        - feature: suites/it/features/gateway/core/backend_management.feature
-          scenario: "Where private networks are allowed, the same templated Backend request reaches the host its key expands to"
+          scenario: "A Backend is refused when saved for a host or address access control refuses"
   - id: GWBE-010
-    title: "Deploy an API whose upstream.main.ref names a Backend that does not exist; the deploy succeeds with a BACKEND_NOT_FOUND warning for spec.upstream.main.ref and requests get 503 with the generic message; once a Backend with no base path is created, requests reach it with the API-relative path; deleting the Backend gets 409 naming the API and spec.upstream.main.ref, and after the API is deleted the Backend is deleted with 200."
+    title: "Deploy an API whose upstream.main.ref names a Backend that does not exist; 400 naming spec.upstream.main.ref and the missing Backend, and no API is created; once a Backend with no base path is created, the same API deploys and its requests reach the Backend with the API-relative path; deleting the Backend gets 409 naming the API and spec.upstream.main.ref, and after the API is deleted the Backend is deleted with 200."
     priority: P0
     ui:
       status: exempt
@@ -126,20 +117,9 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/backend_management.feature
-          scenario: "An API whose own upstream refers to a Backend routes to it, and holds it"
-  - id: GWBE-011
-    title: "With network access control refusing the host env-admin.testbench, an API whose dynamic-endpoint backendExpression chooses the templated Backend env-{key}.testbench: a request whose key expands it to env-missing.testbench is routed to it and gets the router's 503 DNS resolution failure; a request whose key expands it to env-admin.testbench gets the policy's 503 with the generic message, no error_id in the body and no x-error-id header, the same answer as a Backend name the API doesn't allow."
-    priority: P1
-    ui:
-      status: exempt
-      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/gateway/core/backend_templated_access_control.feature
-          scenario: "A templated Backend chosen by backendExpression gets the policy's answer for a key whose host is refused"
+          scenario: "An API whose own upstream refers to a Backend is refused until the Backend exists, then routes to it and holds it"
   - id: GWBE-012
-    title: "Deploy an API that reaches a Backend with no base path by upstream.main.ref, by dynamic-endpoint's targetUpstream, or by its backendExpression; a GET for the API's context with nothing after it and the query limit=10 gets 200, and the Backend receives the path / and the query limit=10."
+    title: "Deploy an API that reaches a Backend with no base path by upstream.main.ref, or by dynamic-endpoint's targetUpstream; a GET for the API's context with nothing after it and the query limit=10 gets 200, and the Backend receives the path / and the query limit=10."
     priority: P1
     ui:
       status: exempt

@@ -73,19 +73,6 @@ func (d *Definition) Validate() error {
 	if strings.TrimSpace(d.Alias) == "" {
 		errs.addf("%s: alias is required", d)
 	}
-	seenAliases := map[string]bool{}
-	for _, extra := range d.ExtraAliases {
-		if strings.TrimSpace(extra) == "" || extra == d.Alias {
-			errs.addf("%s: an extra alias must be non-empty and differ from the alias", d)
-		}
-		if seenAliases[extra] {
-			errs.addf("%s: extra alias %q is listed more than once", d, extra)
-		}
-		seenAliases[extra] = true
-	}
-	if len(d.ExtraAliases) > 0 && (d.IsCompose() || d.IsExternal()) {
-		errs.addf("%s: extra aliases apply only to a single-image component", d)
-	}
 
 	if d.IsExternal() {
 		errs.add(d.validateExternal())
