@@ -506,7 +506,11 @@ func (r *SubscriptionPlanRepo) loadLegacyLimits(byUUID map[string]*model.Subscri
 func sortWindows(windows []model.ConditionWindow) {
 	minutes := map[string]int{"MINUTE": 1, "HOUR": 60, "DAY": 24 * 60, "MONTH": 31 * 24 * 60}
 	slices.SortStableFunc(windows, func(a, b model.ConditionWindow) int {
-		return minutes[a.TimeUnit]*a.TimeAmount - minutes[b.TimeUnit]*b.TimeAmount
+		if d := minutes[a.TimeUnit]*a.TimeAmount - minutes[b.TimeUnit]*b.TimeAmount; d != 0 {
+			return d
+		}
+		// Equal lengths (62 DAY and 2 MONTH) are ordered by unit, so the order doesn't depend on the input.
+		return strings.Compare(a.TimeUnit, b.TimeUnit)
 	})
 }
 

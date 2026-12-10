@@ -211,4 +211,32 @@ func TestSubscriptionPlanRepo_ExistsByNameAndOrg(t *testing.T) {
 	if got, err := repo.ExistsByNameAndOrg("Platinum", "org-1", ""); err != nil || !got {
 		t.Errorf("ExistsByNameAndOrg(%q) for a stored %q = %v, %v; want true", "Platinum", padded.Name, got, err)
 	}
+
+	// A stored name padded with tabs and line breaks matches too, on every database: the names are
+	// compared in Go with strings.TrimSpace on both sides.
+	tabbed := newPlan("tabbed")
+	tabbed.Name = "\tDiamond\n"
+	if err := repo.Create(tabbed); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, name := range []string{"Diamond", " Diamond\t"} {
+		if got, err := repo.ExistsByNameAndOrg(name, "org-1", ""); err != nil || !got {
+			t.Errorf("ExistsByNameAndOrg(%q) for a stored %q = %v, %v; want true", name, tabbed.Name, got, err)
+		}
+	}
+	if got, err := repo.ExistsByNameAndOrg("Diamond", "org-1", tabbed.UUID); err != nil || got {
+		t.Errorf("ExistsByNameAndOrg excluding the plan itself = %v, %v; want false", got, err)
+	}
+}
+
+// Windows of equal length are put in one order whatever order they come in, so the single legacy
+// limit is the same on save and on read.
+func TestSortWindows_EqualLengthsHaveOneOrder(t *testing.T) {
+	a := []model.ConditionWindow{{Count: 500, TimeAmount: 62, TimeUnit: "DAY"}, {Count: 20, TimeAmount: 2, TimeUnit: "MONTH"}}
+	b := []model.ConditionWindow{a[1], a[0]}
+	sortWindows(a)
+	sortWindows(b)
+	if a[0] != b[0] || a[1] != b[1] {
+		t.Fatalf("equal-length windows sorted by input order: %v vs %v", a, b)
+	}
 }
