@@ -831,13 +831,10 @@ func (c *Client) pushGatewayArtifacts() {
 		return
 	}
 
-	// The query returns metadata only; load each full config to push. A kind the
-	// control plane cannot import yet is left out rather than pushed.
+	// The query returns metadata only; load each full config to push. A control plane
+	// that cannot import a kind fails that item alone, so every kind is pushed.
 	full := make([]*models.StoredConfig, 0, len(configs))
 	for _, meta := range configs {
-		if !models.IsControlPlaneSyncedKind(meta.Kind) {
-			continue
-		}
 		cfg, err := c.db.GetConfig(meta.UUID)
 		if err != nil || cfg == nil {
 			c.logger.Warn("Failed to load full config for control plane push",

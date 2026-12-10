@@ -499,7 +499,12 @@ func (s *LLMDeploymentService) CreateModelEndpoint(params LLMDeploymentParams) (
 			return nil, fmt.Errorf("%w: model endpoint '%s' already exists", storage.ErrConflict, probe.Metadata.Name)
 		}
 	}
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // UpdateModelEndpoint updates the model endpoint with the given handle. A
@@ -526,7 +531,12 @@ func (s *LLMDeploymentService) UpdateModelEndpoint(handle string, params LLMDepl
 	}
 	params.ID = existing.UUID
 	params.IsUpdate = true
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // GetModelEndpointByHandle returns the model endpoint with the given handle.

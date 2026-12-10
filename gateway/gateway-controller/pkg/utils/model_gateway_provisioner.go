@@ -166,6 +166,8 @@ func (s *LLMDeploymentService) ProvisionModelEndpoint(logger *slog.Logger) error
 			}
 			return fmt.Errorf("failed to provision the default model endpoint: %w", err)
 		}
+		// The control plane learns of it now if connected, else on the next (re)connect push.
+		s.pushDeployableArtifact(result, "", logger)
 		logger.Info("Default model endpoint provisioned",
 			slog.String("handle", result.StoredConfig.Handle),
 			slog.String("uuid", result.StoredConfig.UUID),
@@ -183,9 +185,11 @@ func (s *LLMDeploymentService) ProvisionModelEndpoint(logger *slog.Logger) error
 	}
 	stored.Spec.Context = &configured
 	// Moved as it stands: an endpoint an operator undeployed stays undeployed.
-	if _, err := s.deployDefaultModelEndpoint(stored, existing.UUID, existing.DesiredState, logger); err != nil {
+	moved, err := s.deployDefaultModelEndpoint(stored, existing.UUID, existing.DesiredState, logger)
+	if err != nil {
 		return fmt.Errorf("failed to move the default model endpoint to context '%s': %w", configured, err)
 	}
+	s.pushDeployableArtifact(moved, "", logger)
 	logger.Info("Default model endpoint moved to the configured context", slog.String("context", configured))
 	return nil
 }

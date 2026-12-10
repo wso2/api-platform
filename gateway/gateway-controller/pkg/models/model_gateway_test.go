@@ -58,7 +58,4 @@ func TestModelEndpointHelpers(t *testing.T) {
 	if ModelEndpointProviderName("openai") == ModelEndpointProviderName("partners") {
 		t.Fatal("each endpoint has its own provider name")
 	}
-	if IsControlPlaneSyncedKind(KindModel) || IsControlPlaneSyncedKind(KindModelEndpoint) || !IsControlPlaneSyncedKind(KindLlmProxy) {
-		t.Fatal("IsControlPlaneSyncedKind")
-	}
 }

@@ -175,6 +175,9 @@ func (s *APIServer) DeleteModelEndpoint(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	// The control plane keeps a gateway-created one and marks it undeployed here.
+	s.pushArtifactUndeploy(cfg, log)
+
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "Model endpoint deleted successfully",

@@ -355,6 +355,8 @@ func (s *APIUtilsService) FetchAPIKeysByKind(artifactKind, issuer string) ([]mod
 		path = "/graphql-apis/api-keys"
 	case models.KindModel:
 		path = "/models/api-keys"
+	case models.KindModelEndpoint:
+		path = "/model-endpoints/api-keys"
 	default:
 		return nil, fmt.Errorf("unsupported artifact kind for API key fetch: %s", artifactKind)
 	}
@@ -1230,17 +1232,20 @@ type ImportArtifactResponse struct {
 
 // artifactPushOrder is the dependency order in which artifacts are pushed to (and created in)
 // the control plane: a kind must come after the kinds it references — LLM providers reference
-// templates, and LLM proxies reference providers. Mirrors the control plane's create ordering.
+// templates, model endpoints reference providers in their transformers, Models reference providers
+// and endpoints, and LLM proxies reference providers. Mirrors the control plane's create ordering.
 // Unknown kinds sort last (stable), which is safe as they have no cross-kind dependencies.
 var artifactPushOrder = map[string]int{
 	models.KindLlmProviderTemplate: 0,
 	models.KindLlmProvider:         1,
-	models.KindLlmProxy:            2,
-	models.KindMcp:                 3,
-	models.KindRestApi:             4,
-	models.KindWebSubApi:           5,
-	models.KindWebBrokerApi:        6,
-	models.KindAgent:               7,
+	models.KindModelEndpoint:       2,
+	models.KindModel:               3,
+	models.KindLlmProxy:            4,
+	models.KindMcp:                 5,
+	models.KindRestApi:             6,
+	models.KindWebSubApi:           7,
+	models.KindWebBrokerApi:        8,
+	models.KindAgent:               9,
 }
 
 // artifactPushRank returns the push-order rank for a kind; unknown kinds sort last.
@@ -1254,7 +1259,11 @@ func artifactPushRank(kind string) int {
 // isOrgLevelKind reports whether the artifact kind is organization-level and thus
 // does not belong to a project (the control plane ignores the project for these).
 func isOrgLevelKind(kind string) bool {
-	return kind == models.KindLlmProvider || kind == models.KindLlmProviderTemplate
+	switch kind {
+	case models.KindLlmProvider, models.KindLlmProviderTemplate, models.KindModel, models.KindModelEndpoint:
+		return true
+	}
+	return false
 }
 
 // projectIsOptional reports whether an artifact of the kind may be pushed without a project.

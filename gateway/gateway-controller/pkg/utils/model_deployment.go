@@ -343,7 +343,12 @@ func (s *LLMDeploymentService) validateModelNameUnique(currentID, modelName stri
 
 // CreateModel creates a Model.
 func (s *LLMDeploymentService) CreateModel(params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	return s.DeployModelConfiguration(params)
+	result, err := s.DeployModelConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // UpdateModel updates the Model with the given handle. A deploymentState of
@@ -370,7 +375,12 @@ func (s *LLMDeploymentService) UpdateModel(handle string, params LLMDeploymentPa
 	}
 	params.ID = existing.UUID
 	params.IsUpdate = true
-	return s.DeployModelConfiguration(params)
+	result, err := s.DeployModelConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // GetModelByHandle returns the Model with the given handle.

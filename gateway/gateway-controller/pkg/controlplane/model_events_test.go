@@ -524,10 +524,11 @@ func TestHandleAPIKeyCreatedEvent_StoresKeyForControlPlaneModel(t *testing.T) {
 	}
 }
 
-func TestAPIKeyBulkSync_IncludesModelsButNotEndpoints(t *testing.T) {
-	assert.True(t, isAPIKeyBulkSyncKind(models.KindModel))
-	assert.False(t, isAPIKeyBulkSyncKind(models.KindModelEndpoint))
-	assert.False(t, onPremSupportedAPIKeyKinds[models.KindModel])
+// Clients authenticate at the model endpoint they call, so its keys are synced and a Model's are not.
+func TestAPIKeyBulkSync_IncludesEndpointsButNotModels(t *testing.T) {
+	assert.True(t, isAPIKeyBulkSyncKind(models.KindModelEndpoint))
+	assert.False(t, isAPIKeyBulkSyncKind(models.KindModel))
+	assert.False(t, onPremSupportedAPIKeyKinds[models.KindModelEndpoint])
 
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -537,9 +538,9 @@ func TestAPIKeyBulkSync_IncludesModelsButNotEndpoints(t *testing.T) {
 	t.Cleanup(srv.Close)
 	svc := utils.NewAPIUtilsService(utils.PlatformAPIConfig{BaseURL: srv.URL, Token: modelEvtToken},
 		srv.Client(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	_, err := svc.FetchAPIKeysByKind(models.KindModel, "")
+	_, err := svc.FetchAPIKeysByKind(models.KindModelEndpoint, "")
 	require.NoError(t, err)
-	assert.Equal(t, "/models/api-keys", gotPath)
+	assert.Equal(t, "/model-endpoints/api-keys", gotPath)
 }
 
 // --- dispatch and full sync ---------------------------------------------------

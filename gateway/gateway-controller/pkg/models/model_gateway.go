@@ -124,14 +124,6 @@ func IsLLMProviderExposed(spec api.LLMProviderConfigData) bool {
 	return LLMProviderExposure(spec) == LLMProviderExposureRoute
 }
 
-// IsControlPlaneSyncedKind reports whether a gateway-created artifact of this kind
-// is pushed to the control plane. Models and model endpoints are not, until the
-// control plane can import them: a control plane that cannot would store them as
-// something else, or refuse the whole push.
-func IsControlPlaneSyncedKind(kind string) bool {
-	return kind != KindModel && kind != KindModelEndpoint
-}
-
 // ModelEndpointHandles returns the distinct endpoint handles a Model names, in
 // the order it names them.
 func ModelEndpointHandles(spec api.ModelConfigData) []string {
