@@ -895,6 +895,11 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 			applyUpstreamRedirect(execCtx, headerOps, dynamicMetadata, &mutations.Path, redirect)
 			execCtx.routing = directive
 			applied = true
+			if directive.backend != nil {
+				// The request now goes to the Backend, so a body-phase policy sees its upstream,
+				// as it sees an upstream definition a header policy redirects to.
+				execCtx.noteBackendRedirect(redirect.info)
+			}
 		}
 	}
 	if !applied {
