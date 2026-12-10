@@ -2642,19 +2642,19 @@ paths:
       summary: Create a global backend
       description: >
         Add a gateway-wide Backend. The gateway turns it into an Envoy cluster,
-        `backend_<name>_<revision>`. An API reaches the Backend without being edited or
-        redeployed when the dynamic-endpoint policy's `targetUpstream` names it, when the
-        policy's `backendExpression` returns its name and `availableBackends` allows that
-        name, or, for a REST API, when its `upstream.main.ref` or `upstream.sandbox.ref`
-        names it. An API's own upstream definition comes first: when the API has one of
-        the same name, its upstream and `targetUpstream` name that definition, so creating
-        the Backend doesn't change where the API sends its requests. A templated Backend,
-        whose endpoint host has a placeholder, is reached only through the policy, and
-        only when the policy's `backendKeyExpression` supplies a valid key for the request.
-        A REST API whose upstream names a templated Backend deploys with a
-        `BACKEND_TEMPLATED` warning, and the requests it routes to that Backend as its
-        upstream get 503. Each change to the Backend's endpoints, weights, base path, TLS
-        settings or timeout is a new revision with its own cluster.
+        `backend_<name>_<revision>`. A REST API routes to the Backend when its
+        `upstream.main.ref` or `upstream.sandbox.ref` names it, and an API routes to it
+        through the dynamic-endpoint policy when `targetUpstream` names it. A REST API
+        whose upstream names a Backend that doesn't exist is refused (400), so create the
+        Backend first; changing it later needs no change to those APIs. An API's own
+        upstream definition comes first: when the API has one of the same name, its
+        upstream and `targetUpstream` name that definition, so creating the Backend
+        doesn't change where the API sends its requests. A templated Backend, whose
+        endpoint host has a placeholder, is reached only through a custom policy that
+        supplies a valid key for the request. A REST API whose upstream names a templated
+        Backend deploys with a `BACKEND_TEMPLATED` warning, and the requests it routes to
+        that Backend as its upstream get 503. Each change to the Backend's endpoints,
+        weights, base path, TLS settings or timeout is a new revision with its own cluster.
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
@@ -2845,9 +2845,9 @@ paths:
         deployed API names the Backend as a fixed target, in dynamic-endpoint's
         targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and
         has no upstream definition of that name. Once the policy engine applies the
-        withdrawal of the Backend's record, a request whose backendExpression names the
-        deleted Backend no longer reaches its endpoints: dynamic-endpoint's onNoMatch
-        decides, and by default (reject) the request gets 503. If sending the withdrawal
+        withdrawal of the Backend's record, a request that a custom policy routes to the
+        deleted Backend by a name it chooses per request no longer reaches its endpoints,
+        and gets 503 unless the policy routes it elsewhere. If sending the withdrawal
         fails, the delete still succeeds, and the Backend's record and cluster stay in
         service until a later Backend change withdraws them.
       operationId: deleteBackend
@@ -5655,7 +5655,6 @@ components:
             - TLS_VERIFY_HOSTNAME_DISABLED
             - TLS_IDENTITY_EXPIRED
             - TLS_NO_TRUST_SOURCE
-            - BACKEND_NOT_FOUND
             - BACKEND_TEMPLATED
           example: TLS_VERIFY_HOSTNAME_DISABLED
         field:
@@ -6206,8 +6205,8 @@ components:
         A gateway-wide backend. It carries the fields of an upstreamDefinitions entry,
         with its target URLs under `endpoints`. metadata.name names it: 3 to 40
         characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with
-        single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends,
-        and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional,
+        single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref,
+        and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional,
         for organizing Backends; routing does not read them.
       properties:
         displayName:
@@ -6233,8 +6232,8 @@ components:
             endpoints of a Backend must use the same scheme, all http:// or all https://,
             with or without `tls`; a Backend carrying `tls` must use https://. A templated
             Backend has a single endpoint whose host contains one placeholder, such as `{env}`,
-            which each request fills with the key a policy computes (dynamic-endpoint
-            `backendKeyExpression`).
+            which each request fills with the key a custom policy computes; the
+            dynamic-endpoint policy supplies no key.
           minItems: 1
           items:
             type: object
@@ -6327,10 +6326,11 @@ components:
           description: >
             Reference to a predefined upstreamDefinition. In a RestApi, a name that is not
             one of the API's upstreamDefinitions refers to the gateway-wide Backend of that
-            name: requests go to the Backend's current endpoints. They get 503 while the
-            Backend does not exist, and when it is templated, because only the
-            dynamic-endpoint policy supplies a templated Backend's key. A Backend that a
-            deployed API's upstream refers to cannot be deleted (409).
+            name, which must exist; otherwise the API is refused (400). Requests go to the
+            Backend's current endpoints. A templated Backend's key comes only from a
+            policy, so an API whose upstream names one deploys with a BACKEND_TEMPLATED
+            warning and its requests get 503. A Backend that a deployed API's upstream
+            refers to cannot be deleted (409).
         hostRewrite:
           type: string
           enum:

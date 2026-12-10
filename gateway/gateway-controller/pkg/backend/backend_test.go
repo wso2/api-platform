@@ -238,13 +238,19 @@ type fixture struct {
 	readDeployed DeployedRestAPIs
 }
 
+// dynamicEndpointDefinitions holds dynamic-endpoint, which names a fixed target only, and a custom
+// policy (dynamic-backend-router) that also chooses the Backend per request by expression.
 func dynamicEndpointDefinitions() map[string]models.PolicyDefinition {
-	params := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+	fixed := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"targetUpstream": map[string]interface{}{"type": "string", config.BackendRoutingAnnotation: config.BackendRoutingName},
+	}}
+	custom := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
 		"targetUpstream":    map[string]interface{}{"type": "string", config.BackendRoutingAnnotation: config.BackendRoutingName},
 		"backendExpression": map[string]interface{}{"type": "string", config.BackendRoutingAnnotation: config.BackendRoutingExpression},
 	}}
 	return map[string]models.PolicyDefinition{
-		"dynamic-endpoint|v1.1.0": {Name: "dynamic-endpoint", Version: "v1.1.0", Parameters: &params},
+		"dynamic-endpoint|v1.1.0":       {Name: "dynamic-endpoint", Version: "v1.1.0", Parameters: &fixed},
+		"dynamic-backend-router|v1.0.0": {Name: "dynamic-backend-router", Version: "v1.0.0", Parameters: &custom},
 	}
 }
 
@@ -403,7 +409,7 @@ func TestService_DeleteIsRefusedWhileADeployedAPINamesTheBackendAsItsFixedTarget
 	header := map[string]interface{}{"backendExpression": "request.Headers['x-backend'][0]"}
 	f.deployed = []*models.StoredConfig{
 		restAPIWithPolicies("orders-v1.0", nil, []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &fixed}}),
-		restAPIWithPolicies("catalog-v1.0", []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &header}}, nil),
+		restAPIWithPolicies("catalog-v1.0", []api.Policy{{Name: "dynamic-backend-router", Version: "v1", Params: &header}}, nil),
 	}
 
 	_, err = f.svc.Delete("tenant-a", "corr-2")
@@ -1342,8 +1348,8 @@ func TestResource_PublishesATemplatedBackendsTemplate(t *testing.T) {
 	assert.False(t, present)
 }
 
-// An API whose own upstream refers to a Backend deploys either way; the response warns when the
-// Backend can't serve it yet.
+// An API whose own upstream refers to a templated Backend deploys, and the response warns that the
+// Backend can't serve it. A missing Backend is refused at validation, so it gets no warning here.
 func TestService_UpstreamWarnings(t *testing.T) {
 	f := newFixture(t)
 	_, err := f.svc.Create(yamlReq(tenantA))
@@ -1378,12 +1384,15 @@ spec:
 	assert.Empty(t, f.svc.UpstreamWarnings(spec("catalog", nil, "catalog")), "the API's own definition")
 
 	warnings := f.svc.UpstreamWarnings(spec("catalog", api.Ptr("env-router")))
-	require.Len(t, warnings, 2)
-	assert.Equal(t, WarningBackendNotFound, warnings[0].Code)
+	require.Len(t, warnings, 1, "a missing Backend (an undeployed API's) is not warned about")
+	assert.Equal(t, WarningBackendTemplated, warnings[0].Code)
+	assert.Equal(t, "spec.upstream.sandbox.ref", warnings[0].Field)
+	assert.Contains(t, warnings[0].Message, "only a policy can supply the key")
+
+	warnings = f.svc.UpstreamWarnings(spec("env-router", nil))
+	require.Len(t, warnings, 1)
+	assert.Equal(t, WarningBackendTemplated, warnings[0].Code)
 	assert.Equal(t, "spec.upstream.main.ref", warnings[0].Field)
-	assert.Contains(t, warnings[0].Message, "requests get 503 until it is created")
-	assert.Equal(t, WarningBackendTemplated, warnings[1].Code)
-	assert.Equal(t, "spec.upstream.sandbox.ref", warnings[1].Field)
 
 	url := api.APIConfigData{}
 	url.Upstream.Main = api.Upstream{Url: api.Ptr("http://catalog:8080")}

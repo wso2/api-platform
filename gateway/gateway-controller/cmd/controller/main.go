@@ -749,6 +749,19 @@ func main() {
 	validator.SetPolicyValidator(policyValidator)
 	upstreamTLSValidator := config.NewUpstreamTLSValidator(db, cfg.Router.Upstream.TLS.DisableSslVerification)
 	validator.SetUpstreamTLSValidator(upstreamTLSValidator)
+	// An upstream ref may name a gateway-wide Backend, which must exist. The database is read
+	// rather than this replica's store, so every replica decides the same way.
+	if backendsSupported {
+		validator.SetBackendLookup(func(name string) (bool, error) {
+			if _, err := backendDB.GetBackendByHandle(name); err != nil {
+				if storage.IsNotFoundError(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			return true, nil
+		})
+	}
 	// GraphQLApi has no dedicated deployment-service constructor to pass this through
 	// (see graphql_deployment.go's KindConfigValidator registration model), so it is
 	// wired via a package-level setter instead of a constructor argument.

@@ -128,10 +128,8 @@ Feature: Sandbox routing
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext3}/v1.0/whoami" until status 404
 
-  # A gateway up to 1.2.0 refuses a ref that names no upstream definition. A later gateway refers it
-  # to a gateway-wide Backend: the deploy succeeds with a warning (the next scenario).
-  @SVR-025 @upstream-ref-refusal-1.2.0
-  Scenario: Deploy API with missing main ref definition should fail on a 1.2.0 gateway
+  @SVR-025
+  Scenario: Deploy API with missing main ref definition should fail
     Given I generate a unique value from "sandbox-routing-4" and store it as "apiName4"
     And I generate a unique API context from "/sandbox-routing-4" and store it as "apiContext4"
     When I create API from "resources/templates/rest-api.yaml" with values:
@@ -144,38 +142,6 @@ Feature: Sandbox routing
     And the response body should contain "Referenced upstream definition 'non-existent-upstream' not found"
     And I send a "GET" request to the "gateway-controller" service at "/rest-apis/${CTX:apiName4}"
     Then the response status code should be 404
-
-  @SVR-025 @upstream-ref-backend-current
-  Scenario: Deploy API whose main ref names no upstream definition refers to a gateway-wide Backend
-    Given I generate a unique value from "sandbox-routing-4b" and store it as "apiName4b"
-    And I generate a unique API context from "/sandbox-routing-4b" and store it as "apiContext4b"
-    And I generate a unique resource name from "missing-main" and store it as "missingRef4b"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion | ${CTX:gatewaySpecVersion} |
-      | name | ${CTX:apiName4b} |
-      | spec | {"displayName":"Env-Routing-Missing-Ref-API","version":"v1.0","context":"${CTX:apiContext4b}/$version","upstream":{"main":{"ref":"${CTX:missingRef4b}"}},"operations":[{"method":"GET","path":"/whoami"}]} |
-    Then the response should be successful
-    And the response should include a warning with code "BACKEND_NOT_FOUND" for field "spec.upstream.main.ref"
-    # No Backend of that name exists, so the deployed route fails closed with the gateway's generic 503.
-    And I send a "GET" request to "${CTX:apiContext4b}/v1.0/whoami" until status 503 and the response body contains "The request could not be processed." with body:
-      """
-      """
-
-    # Creating a Backend of that name routes the same request to it, with no change to the API.
-    When I send a "POST" request to the "gateway-controller" service at "/backends" with body:
-      """
-      {"apiVersion":"gateway.choreolabs.com/v1","kind":"Backend","metadata":{"name":"${CTX:missingRef4b}"},"spec":{"endpoints":[{"url":"http://testbench:3000"}]}}
-      """
-    Then the response status code should be 201
-    And I send a "GET" request to "${CTX:apiContext4b}/v1.0/whoami" until status 200
-    And the JSON response field "path" should be "/whoami"
-
-    Given I authenticate using basic auth as "admin"
-    When I delete the API "${CTX:apiName4b}"
-    Then the response should be successful
-    # The Backend can be deleted once no API names it.
-    When I send a "DELETE" request to the "gateway-controller" service at "/backends/${CTX:missingRef4b}"
-    Then the response status code should be 200
 
   @SVR-026
   Scenario: Deploy API with invalid URL in upstreamDefinitions should fail
@@ -384,8 +350,8 @@ Feature: Sandbox routing
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext12}/v1.0/us/seattle" until status 404
 
-  @SVR-025 @upstream-ref-refusal-1.2.0
-  Scenario: Deploy should fail when sandbox ref is missing while main is valid on a 1.2.0 gateway
+  @SVR-025
+  Scenario: Deploy should fail when sandbox ref is missing while main is valid
     Given I generate a unique value from "sandbox-routing-14" and store it as "apiName14"
     And I generate a unique API context from "/sandbox-routing-14" and store it as "apiContext14"
     When I create API from "resources/templates/rest-api.yaml" with values:
@@ -398,52 +364,6 @@ Feature: Sandbox routing
     And the response body should contain "Referenced upstream definition 'missing-sandbox-upstream' not found"
     And I send a "GET" request to the "gateway-controller" service at "/rest-apis/${CTX:apiName14}"
     Then the response status code should be 404
-
-  @SVR-025 @upstream-ref-backend-current
-  Scenario: A sandbox ref that names no upstream definition refers to a gateway-wide Backend while main still routes
-    Given I generate a unique value from "sandbox-routing-14b" and store it as "apiName14b"
-    And I generate a unique API context from "/sandbox-routing-14b" and store it as "apiContext14b"
-    And I generate a unique resource name from "sandbox-routing-14b-mainHost" and store it as "mainHost14b"
-    And I generate a unique resource name from "sandbox-routing-14b-sandboxHost" and store it as "sandboxHost14b"
-    And I generate a unique resource name from "missing-sandbox" and store it as "missingRef14b"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion | ${CTX:gatewaySpecVersion} |
-      | name | ${CTX:apiName14b} |
-      | spec | {"displayName":"Env-Routing-Missing-Sandbox-Ref-API","version":"v1.0","context":"${CTX:apiContext14b}/$version","vhosts":{"main":"${CTX:mainHost14b}","sandbox":"${CTX:sandboxHost14b}"},"upstream":{"main":{"url":"http://testbench:3000"},"sandbox":{"ref":"${CTX:missingRef14b}"}},"operations":[{"method":"GET","path":"/whoami"}]} |
-    Then the response should be successful
-    And the response should include a warning with code "BACKEND_NOT_FOUND" for field "spec.upstream.sandbox.ref"
-    And I set request host to "${CTX:mainHost14b}"
-    And I send a "GET" request to "${CTX:apiContext14b}/v1.0/whoami" until status 200
-    And the JSON response field "path" should be "/whoami"
-
-    # The sandbox route names a Backend that doesn't exist, so it fails closed with the generic 503.
-    # The sandbox upstream is delivered separately from the main route, so poll for that answer.
-    When I clear all headers
-    And I set request host to "${CTX:sandboxHost14b}"
-    And I send a "GET" request to "${CTX:apiContext14b}/v1.0/whoami" until status 503 and the response body contains "The request could not be processed." with body:
-      """
-      """
-
-    # Creating a Backend of that name routes the same sandbox request to it, with no change to the API.
-    When I clear all headers
-    And I authenticate using basic auth as "admin"
-    And I send a "POST" request to the "gateway-controller" service at "/backends" with body:
-      """
-      {"apiVersion":"gateway.choreolabs.com/v1","kind":"Backend","metadata":{"name":"${CTX:missingRef14b}"},"spec":{"basePath":"/sandbox","endpoints":[{"url":"http://testbench:3000"}]}}
-      """
-    Then the response status code should be 201
-    When I clear all headers
-    And I set request host to "${CTX:sandboxHost14b}"
-    And I send a "GET" request to "${CTX:apiContext14b}/v1.0/whoami" until status 200
-    And the JSON response field "path" should be "/sandbox/whoami"
-
-    When I clear all headers
-    And I authenticate using basic auth as "admin"
-    And I delete the API "${CTX:apiName14b}"
-    Then the response should be successful
-    # The Backend can be deleted once no API names it.
-    When I send a "DELETE" request to the "gateway-controller" service at "/backends/${CTX:missingRef14b}"
-    Then the response status code should be 200
 
   @SVR-025
   Scenario: Deploy should fail for duplicate upstream definition names used by refs
