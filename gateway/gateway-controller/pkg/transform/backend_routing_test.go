@@ -42,9 +42,17 @@ func dynamicEndpointV11Definitions() map[string]models.PolicyDefinition {
 		"type":       "object",
 		"properties": map[string]interface{}{"targetUpstream": map[string]interface{}{"type": "string"}},
 	}
+	fixed := map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"targetUpstream": map[string]interface{}{"type": "string", config.BackendRoutingAnnotation: config.BackendRoutingName},
+		},
+	}
+	// dynamic-endpoint names a fixed target only; a custom policy may also choose by expression.
 	return map[string]models.PolicyDefinition{
-		"dynamic-endpoint|v1.1.0": {Name: "dynamic-endpoint", Version: "v1.1.0", Parameters: &params},
-		"dynamic-endpoint|v0.9.0": {Name: "dynamic-endpoint", Version: "v0.9.0", Parameters: &unannotated},
+		"dynamic-endpoint|v1.1.0":       {Name: "dynamic-endpoint", Version: "v1.1.0", Parameters: &fixed},
+		"dynamic-endpoint|v0.9.0":       {Name: "dynamic-endpoint", Version: "v0.9.0", Parameters: &unannotated},
+		"dynamic-backend-router|v1.0.0": {Name: "dynamic-backend-router", Version: "v1.0.0", Parameters: &params},
 	}
 }
 
@@ -57,11 +65,9 @@ const helloRouteKey = "GET|/test/hello|main.local"
 func TestRestAPITransformer_BackendRoutingMakesTheRouteDivertible(t *testing.T) {
 	transformer := NewRestAPITransformer(testRouterCfg(), &config.Config{}, dynamicEndpointV11Definitions())
 
-	t.Run("expression mode at API level", func(t *testing.T) {
-		rdc, err := transformer.Transform(makeRestAPIStoredConfig([]api.Policy{dynamicEndpointPolicy(map[string]interface{}{
-			"backendExpression": "x-backend",
-			"availableBackends": []interface{}{"orders-*"},
-		})}, nil))
+	t.Run("a custom policy's expression at API level", func(t *testing.T) {
+		rdc, err := transformer.Transform(makeRestAPIStoredConfig([]api.Policy{{Name: "dynamic-backend-router", Version: "v1",
+			Params: &map[string]interface{}{"backendExpression": "x-backend"}}}, nil))
 		require.NoError(t, err)
 		route := rdc.Routes[helloRouteKey]
 		require.NotNil(t, route)

@@ -274,34 +274,46 @@ func dynamicEndpointDefinition(version string, annotated bool) models.PolicyDefi
 	}
 	if annotated {
 		props["targetUpstream"] = map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingName}
-		props["backendExpression"] = map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingExpression}
 	}
 	params := map[string]interface{}{"type": "object", "properties": props}
 	return models.PolicyDefinition{Name: "dynamic-endpoint", Version: version, Parameters: &params}
 }
 
+// customRouterDefinition is a custom policy that also chooses the Backend per request by
+// expression, as #414's dynamic-backend-router does.
+func customRouterDefinition() models.PolicyDefinition {
+	params := map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		"targetUpstream":    map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingName},
+		"backendExpression": map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingExpression},
+	}}
+	return models.PolicyDefinition{Name: "dynamic-backend-router", Version: "v1.0.0", Parameters: &params}
+}
+
 func TestBackendRoutingIndex(t *testing.T) {
 	idx := BuildBackendRoutingIndex(map[string]models.PolicyDefinition{
-		"dynamic-endpoint|v1.1.0": dynamicEndpointDefinition("v1.1.0", true),
-		"dynamic-endpoint|v0.9.0": dynamicEndpointDefinition("v0.9.0", false),
-		"set-headers|v1.0.0":      {Name: "set-headers", Version: "v1.0.0"},
+		"dynamic-endpoint|v1.1.0":       dynamicEndpointDefinition("v1.1.0", true),
+		"dynamic-endpoint|v0.9.0":       dynamicEndpointDefinition("v0.9.0", false),
+		"dynamic-backend-router|v1.0.0": customRouterDefinition(),
+		"set-headers|v1.0.0":            {Name: "set-headers", Version: "v1.0.0"},
 	})
 
-	assert.True(t, idx.RoutesToBackends("dynamic-endpoint", "v1", map[string]interface{}{"backendExpression": "request.Headers['x-backend'][0]"}))
 	assert.True(t, idx.RoutesToBackends("dynamic-endpoint", "v1.1.0", map[string]interface{}{"targetUpstream": "tenant-a"}),
 		"targetUpstream may name a Backend")
 	assert.False(t, idx.RoutesToBackends("dynamic-endpoint", "v0", map[string]interface{}{"targetUpstream": "alt"}),
 		"a version that does not annotate targetUpstream keeps today's route shape")
-	assert.False(t, idx.RoutesToBackends("dynamic-endpoint", "v1", map[string]interface{}{"backendExpression": "  "}))
-	assert.False(t, idx.RoutesToBackends("dynamic-endpoint", "v0", map[string]interface{}{"backendExpression": "x"}),
-		"a version without the annotation never diverts")
+	assert.False(t, idx.RoutesToBackends("dynamic-endpoint", "v1", map[string]interface{}{"backendExpression": "x"}),
+		"a parameter the definition doesn't annotate never diverts")
+
+	assert.True(t, idx.RoutesToBackends("dynamic-backend-router", "v1", map[string]interface{}{"backendExpression": "request.Headers['x-backend'][0]"}),
+		"any policy's annotated expression parameter diverts the route; no policy name is special")
+	assert.False(t, idx.RoutesToBackends("dynamic-backend-router", "v1", map[string]interface{}{"backendExpression": "  "}))
 	assert.False(t, idx.RoutesToBackends("set-headers", "v1", map[string]interface{}{"backendExpression": "x"}))
 
-	refs := idx.StaticBackendRefs("dynamic-endpoint", "v1", map[string]interface{}{
+	refs := idx.StaticBackendRefs("dynamic-backend-router", "v1", map[string]interface{}{
 		"targetUpstream": " tenant-a ", "backendExpression": "request.Headers['x-backend'][0]"})
 	require.Len(t, refs, 1)
 	assert.Equal(t, StaticBackendRef{Param: "targetUpstream", Backend: "tenant-a"}, refs[0])
-	assert.Empty(t, idx.StaticBackendRefs("dynamic-endpoint", "v1", map[string]interface{}{"backendExpression": "x"}))
+	assert.Empty(t, idx.StaticBackendRefs("dynamic-backend-router", "v1", map[string]interface{}{"backendExpression": "x"}))
 }
 
 // A templated endpoint passes the template rules and then the checks every endpoint URL gets,

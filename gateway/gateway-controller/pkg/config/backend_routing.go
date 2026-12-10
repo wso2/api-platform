@@ -38,7 +38,7 @@ const (
 	// dynamic-endpoint's targetUpstream).
 	BackendRoutingName = "name"
 	// BackendRoutingExpression annotates a parameter holding an expression evaluated per request
-	// to name the Backend (e.g. dynamic-endpoint's backendExpression).
+	// to name the Backend (e.g. a custom policy's backendExpression).
 	BackendRoutingExpression = "expression"
 )
 
