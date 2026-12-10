@@ -51,9 +51,10 @@ func (g *Gateway) storedPlanConditions(ctx context.Context, planName string) (_ 
 		return sql.NullString{}, err
 	}
 	defer func() {
-		// For SQLite this also removes the snapshot copy: report a failure unless the read already failed.
-		if closeErr := closeDB(); closeErr != nil && err == nil {
-			err = fmt.Errorf("closing the gateway database snapshot: %w", closeErr)
+		// For SQLite this also removes the snapshot copy. A failure is always reported, joined to the
+		// read's own error when there is one.
+		if closeErr := closeDB(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("closing the platform-gateway database snapshot opened to read plan %q: %w", planName, closeErr))
 		}
 	}()
 	p1, _ := sqlPlaceholders(store.Type)

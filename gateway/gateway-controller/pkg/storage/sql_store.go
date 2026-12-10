@@ -3785,6 +3785,22 @@ func (s *sqlStore) DeleteSubscriptionsForAPINotIn(apiID string, ids []string) er
 	return nil
 }
 
+// DeleteSubscriptionsOfRemovedArtifact removes the subscriptions keyed by apiID unless the artifact
+// artifactUUID exists on this gateway. The check and the delete are one statement, so there is no gap
+// between them: a same-ID redeployment committed first keeps its subscriptions, and subscriptions
+// committed after the statement starts aren't seen by it.
+func (s *sqlStore) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	if apiID == "" || artifactUUID == "" {
+		return fmt.Errorf("apiID and artifactUUID are required for DeleteSubscriptionsOfRemovedArtifact")
+	}
+	query := `DELETE FROM subscriptions WHERE gateway_id = ? AND api_id = ?
+		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE uuid = ? AND gateway_id = ?)`
+	if _, err := s.exec(query, s.gatewayId, apiID, artifactUUID, s.gatewayId); err != nil {
+		return fmt.Errorf("failed to delete the subscriptions of a removed artifact: %w", err)
+	}
+	return nil
+}
+
 // SaveSecret persists a new encrypted secret
 func (s *sqlStore) SaveSecret(secret *models.Secret) error {
 	startTime := time.Now()

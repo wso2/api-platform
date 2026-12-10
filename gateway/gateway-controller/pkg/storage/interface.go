@@ -338,6 +338,10 @@ type Storage interface {
 	// DeleteSubscriptionsForAPINotIn removes subscriptions for the given API whose IDs are not in the set.
 	// Used for bulk-sync reconciliation when subscriptions were deleted on the control plane during downtime.
 	DeleteSubscriptionsForAPINotIn(apiID string, ids []string) error
+	// DeleteSubscriptionsOfRemovedArtifact removes the subscriptions keyed by apiID unless the artifact
+	// artifactUUID exists on this gateway, in one statement, so a redeployment and its subscriptions
+	// committed before or during the delete are kept.
+	DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error
 	// ReplaceApplicationAPIKeyMappings atomically replaces all API key mappings for an application.
 	//
 	// Existing mappings are removed and the supplied mapping set is inserted.

@@ -340,16 +340,10 @@ func extractAPINameVersion(cfg *models.StoredConfig) (string, string) {
 // and refreshes the subscription xDS so the policy engine drops their tokens. A subscription that
 // arrived before the artifact was known here is keyed by the control-plane ID, so that is cleared too.
 // A failed delete doesn't stop the other one or the refresh, so whatever was deleted loses its tokens.
-// The database is written before its event is published, so an artifact the database holds again was
-// redeployed after this deletion: its subscriptions are the new deployment's and stay.
+// Each delete runs only while the artifact is absent, in the same statement: an artifact redeployed with
+// the same ID before or while this deletion is processed keeps its subscriptions.
 func (l *EventListener) deleteSubscriptionsOf(cfg *models.StoredConfig, entityID, eventID string) {
 	if l.db == nil {
-		return
-	}
-	if current, err := l.db.GetConfig(entityID); err == nil && current != nil {
-		l.logger.Info("Keeping subscriptions: the artifact was redeployed after this deletion",
-			slog.String("api_id", entityID), slog.String("event_id", eventID))
-		l.refreshSubscriptions(entityID, eventID)
 		return
 	}
 	ids := []string{entityID}
@@ -357,7 +351,7 @@ func (l *EventListener) deleteSubscriptionsOf(cfg *models.StoredConfig, entityID
 		ids = append(ids, cfg.CPArtifactID)
 	}
 	for _, id := range ids {
-		if err := l.db.DeleteSubscriptionsForAPINotIn(id, nil); err != nil {
+		if err := l.db.DeleteSubscriptionsOfRemovedArtifact(id, entityID); err != nil {
 			l.logger.Warn("Failed to delete subscriptions from database after API deletion",
 				slog.String("api_id", id),
 				slog.Any("error", err))

@@ -787,3 +787,7 @@ func TestSnapshotManager_LongerWindowPlan(t *testing.T) {
 	require.Len(t, subs[0].Conditions, 1)
 	assert.JSONEq(t, `{"limits":[{"count":1000,"timeAmount":2,"timeUnit":"HOUR"}],"onExceed":"reject"}`, string(subs[0].Conditions[0].Params))
 }
+
+func (m *MockStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	return nil
+}
