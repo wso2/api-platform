@@ -224,7 +224,14 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnResponse(
 	// formatting off below. No entry ends the chain, so this sets no ShortCircuited flag.
 	ec.noteAuthoredBody(out.results)
 
-	ec.appendFormattedFaultBody(ctx, execResult, status)
+	// An entry may have changed the status the client receives. That status decides whether
+	// this is still an error to render, and is the one it is rendered for: an error type that
+	// disagrees with the status beside it is a contradiction an SDK cannot resolve.
+	sent := status
+	if faultCtx.ResponseStatus > 0 {
+		sent = faultCtx.ResponseStatus
+	}
+	ec.appendFormattedFaultBody(ctx, execResult, sent)
 	return true
 }
 
@@ -234,6 +241,8 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnResponse(
 // It appends rather than mutating responseBodyCtx because the translator derives the
 // outgoing ext_proc mutation from execResult.Results — a context-only change would be
 // visible to later policies but never reach the client.
+//
+// status is the one the client receives, after any fault entry changed it.
 func (ec *PolicyExecutionContext) appendFormattedFaultBody(
 	ctx context.Context,
 	execResult *executor.ResponseExecutionResult,
@@ -254,6 +263,13 @@ func (ec *PolicyExecutionContext) appendFormattedFaultBody(
 	ec.noteProducerAuthoredBody(execResult.Results)
 	ec.noteUpstreamAuthoredBody()
 
+	// Only a body a policy wrote is kept. A router or upstream failure an entry answered with a
+	// success status has no such body, and what is there instead is the proxy's own text.
+	if ec.llmSuccessKept(status) && policyWroteBody(execResult.Results) {
+		slog.DebugContext(ctx, "Error formatting skipped",
+			"request_id", ec.requestID, "route_key", ec.routeKey, "reason", "success status on an LLM route")
+		return false
+	}
 	decision := faultformat.ShouldFormat(errorFormatRegistry,
 		ec.faultFormatInput(ec.errorResponseForFormatting(), status,
 			ec.faultDeclared != nil && !ec.isEngineFailure()))
@@ -1147,4 +1163,14 @@ func headersFromView(headers *policy.Headers) map[string]string {
 		}
 	}
 	return out
+}
+
+// policyWroteBody reports whether a policy action that the translator applies wrote a body.
+func policyWroteBody(results []executor.ResponsePolicyResult) bool {
+	for _, r := range results {
+		if !r.Skipped && r.Error == nil && faultformat.AuthoredBody(r.Action) != nil {
+			return true
+		}
+	}
+	return false
 }
