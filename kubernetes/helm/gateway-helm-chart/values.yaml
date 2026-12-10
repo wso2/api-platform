@@ -820,6 +820,13 @@ gateway:
       podAnnotations: {}
       podLabels: {}
       priorityClassName: ""
+      # The probes call the admin server's health endpoint, which every controller
+      # image serves. Controller images that include the management API health
+      # endpoint also answer it without credentials on the management API port; to
+      # probe it instead (for example with the admin server disabled), set each
+      # probe's httpGet to:
+      #   path: /api/management/v1/health
+      #   port: rest
       livenessProbe:
         httpGet:
           # Admin API is served under /api/admin/v1 (see gateway-controller admin OpenAPI spec).
