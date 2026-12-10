@@ -29,6 +29,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
+// ensureLLMProviderTemplateFromYAML refreshes the template an LLM provider YAML references before the provider is
+// applied. refreshed, when not nil, holds the handles already refreshed in this batch so each is fetched once.
 func (c *Client) ensureLLMProviderTemplateFromYAML(yamlData []byte, correlationID string, refreshed map[string]struct{}) {
 	if c.apiUtilsService == nil || c.llmDeploymentService == nil {
 		return
@@ -43,6 +45,16 @@ func (c *Client) ensureLLMProviderTemplateFromYAML(yamlData []byte, correlationI
 			return
 		}
 		refreshed[handle] = struct{}{}
+	}
+
+	c.refreshLLMProviderTemplate(handle, correlationID)
+}
+
+// refreshLLMProviderTemplate fetches the template with this handle from the control plane and applies it, unless the
+// gateway holds a template of that handle from another origin
+func (c *Client) refreshLLMProviderTemplate(handle, correlationID string) {
+	if c.apiUtilsService == nil || c.llmDeploymentService == nil {
+		return
 	}
 
 	existing, err := c.llmDeploymentService.GetLLMProviderTemplateByHandle(handle)
@@ -134,6 +146,9 @@ func (c *Client) ensureLLMProviderTemplateFromYAML(yamlData []byte, correlationI
 			slog.String("correlation_id", correlationID),
 			slog.String("template_event_id", templateEventID),
 		)
+		if result == utils.ControlPlaneTemplateUpdated {
+			c.reapplyLLMArtifactsUsingTemplate(handle, correlationID)
+		}
 	default:
 		c.logger.Debug("LLM provider template from the control plane needed no change",
 			slog.String("template_handle", handle),
@@ -155,4 +170,25 @@ func llmProviderTemplateHandle(yamlData []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(provider.Spec.Template)
+}
+
+// reapplyLLMArtifactsUsingTemplate re-applies the LLM providers and proxies built from a template that just changed.
+func (c *Client) reapplyLLMArtifactsUsingTemplate(handle, correlationID string) {
+	reapplied, err := c.llmDeploymentService.ReapplyLLMArtifactsUsingTemplate(handle, correlationID, c.logger)
+	if err != nil {
+		c.logger.Error("Failed to re-apply the LLM artifacts built from a changed template; redeploy them to pick it up",
+			slog.String("template_handle", handle),
+			slog.String("correlation_id", correlationID),
+			slog.Int("reapplied", reapplied),
+			slog.Any("error", err),
+		)
+		return
+	}
+	if reapplied > 0 {
+		c.logger.Info("Re-applied the LLM artifacts built from a changed template",
+			slog.String("template_handle", handle),
+			slog.Int("reapplied", reapplied),
+			slog.String("correlation_id", correlationID),
+		)
+	}
 }
