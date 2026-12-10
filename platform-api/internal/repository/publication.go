@@ -775,6 +775,34 @@ func (r *PublicationRepo) RemovePlansFromDrafts(artifactUUID, orgUUID string, pl
 	return result.RowsAffected()
 }
 
+// RemovePlansFromDraftsExcept takes every plan but those named by keepHandles out of every publication draft
+// of the artifact, on every API Portal. An API with no plan list lets its drafts select any plan; once it lists
+// plans, a draft offers only those. The live listings keep theirs until they are next published. Returns how
+// many draft selections were removed.
+func (r *PublicationRepo) RemovePlansFromDraftsExcept(artifactUUID, orgUUID string, keepHandles []string) (int64, error) {
+	if len(keepHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		DELETE FROM api_publication_plan_mappings
+		WHERE organization_uuid = ?
+			AND publication_uuid IN (
+				SELECT uuid FROM api_publications
+				WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1)
+			AND subscription_plan_uuid NOT IN (
+				SELECT uuid FROM subscription_plans
+				WHERE organization_uuid = ? AND handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keepHandles)), ",") + `))`
+	args := []any{orgUUID, orgUUID, artifactUUID, orgUUID}
+	for _, h := range keepHandles {
+		args = append(args, h)
+	}
+	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to remove unlisted plans from the publication drafts: %w", err)
+	}
+	return result.RowsAffected()
+}
+
 // AddPlansToDrafts selects the plans named by planHandles in the artifact's first publication drafts (a draft
 // for an API Portal the artifact isn't published to) that don't select them yet: a plan newly attached to an
 // API starts selected there, as the API's plans do in a new first draft. A draft of a published listing starts

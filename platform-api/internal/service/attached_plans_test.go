@@ -176,8 +176,13 @@ func TestLogAttachedPlanChanges_LogsOnlyWhatChanged(t *testing.T) {
 
 // fakeDraftPlans records the plans it is asked to take out of, or select in, the drafts.
 type fakeDraftPlans struct {
-	removed, added [][]string
-	err            error
+	removed, added, kept [][]string
+	err                  error
+}
+
+func (f *fakeDraftPlans) RemovePlansFromDraftsExcept(_, _ string, keep []string) (int64, error) {
+	f.kept = append(f.kept, keep)
+	return 1, f.err
 }
 
 func (f *fakeDraftPlans) RemovePlansFromDrafts(_, _ string, handles []string) (int64, error) {
@@ -212,11 +217,21 @@ func TestSyncDraftsWithAttachedPlans(t *testing.T) {
 		t.Fatalf("added %v, want [platinum]", f.added)
 	}
 
+	// An API with no plan list gets one: its drafts keep only the listed plans.
+	f = &fakeDraftPlans{}
+	syncDraftsWithAttachedPlans(f, slogger, "org", "api", "actor", nil, plans("gold"))
+	if len(f.kept) != 1 || strings.Join(f.kept[0], ",") != "gold" {
+		t.Fatalf("kept %v, want [gold]", f.kept)
+	}
+	if len(f.added) != 1 || strings.Join(f.added[0], ",") != "gold" {
+		t.Fatalf("added %v, want [gold]", f.added)
+	}
+
 	// Nothing attached or detached: the drafts aren't touched.
 	f = &fakeDraftPlans{}
 	syncDraftsWithAttachedPlans(f, slogger, "org", "api", "actor", plans("gold"), plans("gold"))
-	if len(f.removed) != 0 || len(f.added) != 0 {
-		t.Fatalf("touched the drafts: removed %v, added %v", f.removed, f.added)
+	if len(f.removed) != 0 || len(f.added) != 0 || len(f.kept) != 0 {
+		t.Fatalf("touched the drafts: removed %v, added %v, kept %v", f.removed, f.added, f.kept)
 	}
 
 	// A failure is logged.
