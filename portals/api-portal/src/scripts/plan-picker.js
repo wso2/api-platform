@@ -110,7 +110,9 @@
     returnFocus = opener;
     var plans = readPlans(opener);
     var current = opener.dataset.current || '';
-    var currentPaid = plans.some(function (p) { return p.id === current && p.paid; });
+    // The current plan may be deprecated or withdrawn, and so not listed: the page says whether it is paid.
+    var currentPaid = opener.dataset.currentPaid === 'true'
+      || plans.some(function (p) { return p.id === current && p.paid; });
     var switching = Boolean(current);
     var selected = null;
 

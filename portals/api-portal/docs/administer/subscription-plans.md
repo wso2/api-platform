@@ -96,7 +96,7 @@ spec:
 The portal checks conditions with the same rules as the Platform API:
 
 - A plan has at most 20 conditions.
-- It has at most one of each built-in type. Each built-in type has a fixed `id`: `requests`, `events`, `tool-calls` or `tokens`.
+- It has at most one of each built-in type. Each built-in type has a fixed `id`: `requests`, `tool-calls` or `tokens`.
 - A built-in condition has 1 to 10 limits. Each limit is a `count` per `timeAmount` `timeUnit`, where the unit is `MINUTE`, `HOUR`, `DAY` or `MONTH`. No two limits can cover the same length of time, so 60 `MINUTE` and 1 `HOUR` clash.
 - `onExceed` is `reject` (the default) or `allow`.
 - `tokenType` is `total` (the default), `prompt` or `completion`. It applies to token conditions only.

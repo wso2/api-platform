@@ -124,6 +124,7 @@
     val.value = value === undefined ? '' : (typeof value === 'string' ? value : JSON.stringify(value));
     // The saved value, so an untouched one is sent back as it was ("00123" stays a string).
     if (value !== undefined) {
+      row.dataset.savedKey = key;
       row.dataset.savedText = val.value;
       row.dataset.savedValue = JSON.stringify(value);
     }
@@ -409,17 +410,24 @@
         seen[id] = true;
         // No prototype: a key such as __proto__ is kept as a value of its own.
         var params = Object.create(null);
-        el.querySelectorAll('.pln-pair').forEach(function (row) {
-          var k = row.querySelector('.pln-pair-key').value.trim();
-          var val = row.querySelector('.pln-pair-value').value.trim();
-          if (!k && !val) return;
-          if (!k) throw new Error('Each value of the condition ' + id + ' needs a key.');
-          if (k === POLICY_KEY) throw new Error('The key ' + POLICY_KEY + ' is reserved for the custom policy; use another key in ' + id + '.');
-          if (Object.prototype.hasOwnProperty.call(params, k)) throw new Error('The condition ' + id + ' has the key ' + k + ' twice.');
-          params[k] = row.dataset.savedText === val ? JSON.parse(row.dataset.savedValue) : parseValue(val);
-        });
         var pName = el.querySelector('.pln-policy-name').value.trim();
         var pVersion = el.querySelector('.pln-policy-version').value.trim();
+        el.querySelectorAll('.pln-pair').forEach(function (row) {
+          var k = row.querySelector('.pln-pair-key').value.trim();
+          var raw = row.querySelector('.pln-pair-value').value;
+          var val = raw.trim();
+          // A saved pair left as it was goes back as it was saved, spaces and type included.
+          var untouched = row.dataset.savedText !== undefined && row.dataset.savedKey === k
+            && raw === row.dataset.savedText;
+          if (!k && !val) return;
+          if (!k) throw new Error('Each value of the condition ' + id + ' needs a key.');
+          // A saved policy value that isn't a named policy is kept while the policy fields are empty.
+          if (k === POLICY_KEY && !(untouched && !pName && !pVersion)) {
+            throw new Error('The key ' + POLICY_KEY + ' is reserved for the custom policy; use another key in ' + id + '.');
+          }
+          if (Object.prototype.hasOwnProperty.call(params, k)) throw new Error('The condition ' + id + ' has the key ' + k + ' twice.');
+          params[k] = untouched ? JSON.parse(row.dataset.savedValue) : parseValue(val);
+        });
         if (pName || pVersion) {
           if (!POLICY_NAME.test(pName)) throw new Error('Enter the policy name, for example region-guard.');
           if (pVersion && !POLICY_VERSION.test(pVersion)) throw new Error('Enter a version such as v1.');
@@ -1125,7 +1133,16 @@
     try { return JSON.parse(document.getElementById('cfg-plans-data').textContent) || []; } catch (e) { return []; }
   }
 
+  // The conditions of the plan being edited as the form reads them when it opens, so a save that
+  // leaves them as they were can leave them out (a legacy plan may hold more than the ten limits a
+  // save can send). Null for a new plan.
+  var openedConditions = null;
+  // Whether a save is in flight: the form stays open until it settles, and the page reloads with
+  // the saved plan, so leaving for another plan meanwhile would lose that one's draft.
+  var savingPlan = false;
+
   function showPlanForm(saved) {
+    if (savingPlan) return;
     conditionsLocked = false;
     plan = saved || null;
     editPlanId = plan ? plan.planId : null;
@@ -1148,6 +1165,10 @@
     syncPlanSave();
     refresh();
     lockSubscribedPlan(!!plan && plan.subscriptionCount > 0);
+    openedConditions = null;
+    if (plan) {
+      try { openedConditions = JSON.stringify(readConditions()); } catch (e) { openedConditions = null; }
+    }
     listView.style.display = 'none';
     formView.style.display = 'block';
     // The panel scrolls, so returning from a long list would otherwise open the form halfway down.
@@ -1196,6 +1217,7 @@
   }
 
   function showPlanList() {
+    if (savingPlan) return;
     closeMenu();
     formView.style.display = 'none';
     listView.style.display = 'block';
@@ -1265,6 +1287,10 @@
     // renamed).
     if (editPlanId) body.id = editPlanId;
     else if (newPlanId) body.id = newPlanId;
+    // Conditions left as they were are not sent, so the server keeps them as stored.
+    if (editPlanId && openedConditions !== null && JSON.stringify(conditions) === openedConditions) {
+      delete body.conditions;
+    }
     // A paid plan is created in one request with its pricing: both are saved, or neither is.
     if (pricing) body.pricing = pricing;
 
@@ -1278,6 +1304,7 @@
       return detail && message.indexOf(detail) === -1 ? detail : message;
     }
 
+    savingPlan = true;
     await withButtonBusy(this, editPlanId ? 'Saving…' : 'Adding…', async function() {
       try {
         var res = await fetch(window.apiPortalApi.root('/subscription-plans'), {
@@ -1291,7 +1318,7 @@
         window.location.hash = 'cfg-plans';
         window.location.reload();
       } catch(e) { await showAlert('The portal could not be reached. Check your connection and try again.', 'error'); }
-    });
+    }).finally(function () { savingPlan = false; });
   });
 
   function refresh() {

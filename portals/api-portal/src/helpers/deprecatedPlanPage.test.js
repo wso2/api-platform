@@ -84,6 +84,12 @@ for (const kind of ['api', 'mcp']) {
         assert.match(html, /data-view-subscription="gold"/);
     });
 
+    test(`${kind} page: Switch plan knows the subscriber's deprecated plan is paid, though it doesn't list it`, () => {
+        const paidGold = { ...gold, paid: true };
+        assert.match(render(banner, page([free, paidGold], goldSub)), /data-current-paid="true"/);
+        assert.match(render(banner, page([free, gold], goldSub)), /data-current-paid=""/);
+    });
+
     test(`${kind} page: when every plan the API offers is deprecated, a subscriber keeps View subscription but not Switch plan`, () => {
         const html = render(banner, page([gold], goldSub));
         assert.equal(pickerPlans(html), null);

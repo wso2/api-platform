@@ -49,7 +49,8 @@
         data-api-id="{{apiMetadata.id}}" data-org-id="{{@root.orgId}}"
         data-api-name="{{or apiMetadata.title apiMetadata.name}}"
         data-plans="{{jsonAttr (pickerPlans subscriptionPlans)}}"
-        data-current="{{currentPlanId subscriptions}}">
+        data-current="{{currentPlanId subscriptions}}"
+        data-current-paid="{{#if (currentPlanPaid subscriptionPlans subscriptions)}}true{{/if}}">
             {{#if subscriptions.length}}
         <i class="bi bi-arrow-left-right"></i> Switch plan
             {{else}}

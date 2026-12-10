@@ -172,6 +172,12 @@ const helpers = {
     pickerPlans: (plans) => (Array.isArray(plans) ? plans : [])
         .filter(p => p && p.id && !p.deprecated && !p.withdrawn)
         .map(p => ({ id: p.id, displayName: p.displayName || p.id, description: p.description || '', paid: !!p.paid })),
+    // Whether the user's current plan on this API is paid, deprecated and withdrawn plans included: the
+    // Switch plan dialog has to know even when that plan is not among those it lists.
+    currentPlanPaid: (plans, subs) => {
+        const current = Array.isArray(subs) && subs.length ? (subs[0].policyName || subs[0].subscriptionPlanName) : '';
+        return Boolean(current) && (Array.isArray(plans) ? plans : []).some(p => p && p.id === current && p.paid);
+    },
     // Whether any of the plans can be subscribed to: a deprecated or withdrawn plan can't.
     hasOfferedPlans: (plans) => Array.isArray(plans) && plans.some(p => p && p.id && !p.deprecated && !p.withdrawn),
     currentYear: () => new Date().getFullYear(),

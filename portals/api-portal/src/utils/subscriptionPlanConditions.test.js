@@ -286,3 +286,21 @@ test('a plan with only custom conditions is not shown as unlimited', () => {
         [{ text: 'Additional conditions apply' }]);
     assert.deepEqual(limitLines([]), []);
 });
+
+test('limits from an older client with a unit the portal does not support are refused, not saved as unlimited', () => {
+    const limits = [{ limit_type: 'REQUEST_COUNT', limit_count: 100, time_unit: 'SECOND', time_amount: 1 }];
+    assert.throws(() => conditionsFromLimits([], limits, { strict: true }),
+        (e) => e instanceof ValidationError && /SECOND is not supported/.test(e.message));
+    // Stored rows are read tolerantly: the unsupported limit is left out.
+    assert.deepEqual(conditionsFromLimits([], limits), []);
+});
+
+test('custom params that expand past the size limit through reused YAML aliases are refused without copying them out', () => {
+    // Each level refers to the one below twice, as `&a [*b, *b]` does: 2^40 paths from a small tree.
+    let node = { v: 1 };
+    for (let i = 0; i < 40; i++) node = { l: node, r: node };
+    const started = Date.now();
+    assert.throws(() => normalizeConditions([{ id: 'nested', type: 'custom', params: { node } }]),
+        (e) => e instanceof ValidationError && /at most 4096 bytes/.test(e.message));
+    assert.ok(Date.now() - started < 1000, 'refused before the expansion');
+});

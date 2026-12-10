@@ -86,6 +86,21 @@
       setMoreCount(more);
     }
     box.classList.remove('is-measuring');
+    // The first chip always stays, and is cut when it alone is wider than the column: its full value is
+    // then given on hover and to a keyboard or screen reader user.
+    var first = chips[0];
+    var value = first && first.querySelector('.cfg-cond-chip-value');
+    if (!first) return;
+    if (value && value.scrollWidth > value.clientWidth) {
+      var full = [first.dataset.tipTitle, first.dataset.tipDetails].filter(Boolean).join(': ');
+      first.title = full;
+      first.tabIndex = 0;
+      first.setAttribute('aria-label', full);
+    } else {
+      first.removeAttribute('title');
+      first.removeAttribute('tabindex');
+      first.removeAttribute('aria-label');
+    }
   }
   function fitAllChips() { document.querySelectorAll('.cfg-plans-table .cfg-cond-chips').forEach(fitChips); }
   var fitTimer;

@@ -128,12 +128,27 @@ function normalizeLimitParams(field, type, params) {
     return out;
 }
 
-/** Sorts object keys at every level, so equal params are written as equal JSON. */
-function sortKeys(value) {
-    if (Array.isArray(value)) return value.map(sortKeys);
-    if (!isObject(value)) return value;
-    return Object.fromEntries(Object.keys(value).sort().map((k) => [k, sortKeys(value[k])]));
+/**
+ * Sorts object keys at every level, so equal params are written as equal JSON. Every value written
+ * takes at least one byte of JSON, so a walk past `maxNodes` values is over the size limit: it stops
+ * there and returns null, before a value reached many times (a reused YAML alias) is copied out.
+ */
+function sortKeys(value, maxNodes = Infinity) {
+    let nodes = 0;
+    const walk = (v) => {
+        if (++nodes > maxNodes) throw sortKeys.TOO_LARGE;
+        if (Array.isArray(v)) return v.map(walk);
+        if (!isObject(v)) return v;
+        return Object.fromEntries(Object.keys(v).sort().map((k) => [k, walk(v[k])]));
+    };
+    try {
+        return walk(value);
+    } catch (e) {
+        if (e === sortKeys.TOO_LARGE) return null;
+        throw e;
+    }
 }
+sortKeys.TOO_LARGE = Symbol('too large');
 
 function normalizeCustomParams(field, params) {
     if (params === undefined || params === null) {
@@ -145,8 +160,8 @@ function normalizeCustomParams(field, params) {
     if (Object.keys(params).some((k) => k.trim() === '')) {
         throw new ValidationError(`${field}: params has an empty key`);
     }
-    const out = sortKeys(params);
-    if (Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_CUSTOM_PARAMS_BYTES) {
+    const out = sortKeys(params, MAX_CUSTOM_PARAMS_BYTES);
+    if (out === null || Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_CUSTOM_PARAMS_BYTES) {
         throw new ValidationError(`${field}: params must be at most ${MAX_CUSTOM_PARAMS_BYTES} bytes`);
     }
     return out;
@@ -217,7 +232,13 @@ function windowsFromLimits(limits, type = TYPE.REQUEST_COUNT, { strict = false }
         if (limitType !== STORED_LIMIT_TYPES[type] || !Number.isInteger(count) || count < 1) continue;
         // A stored limit with no unit came from the YAML shorthand (requestCount), which is per minute.
         const unit = String(l.time_unit ?? l.timeUnit ?? '').trim().toUpperCase() || 'MINUTE';
-        if (!TIME_UNITS.includes(unit)) continue;
+        if (!TIME_UNITS.includes(unit)) {
+            // A client's update is refused rather than storing the plan without this quota.
+            if (strict) {
+                throw new ValidationError(`limits: timeUnit must be ${TIME_UNITS.join(', ')}; ${unit} is not supported`);
+            }
+            continue;
+        }
         const amount = Math.max(1, Number(l.time_amount ?? l.timeAmount) || 1);
         const key = windowKey(amount, unit);
         // Two limits over the same length: the stricter one is kept.
