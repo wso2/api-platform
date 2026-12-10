@@ -21,6 +21,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,6 +132,23 @@ func TestBackendValidator_RejectsMixedSchemes(t *testing.T) {
 	e := validBackend()
 	e.Spec.Endpoints = []backendEndpoint{{Url: "https://a:443"}, {Url: "http://b:80"}}
 	assert.Contains(t, fields(NewBackendValidator(nil).Validate(e)), "spec.endpoints")
+}
+
+// An endpoint URL with a port but no hostname would give the cluster an endpoint with an empty
+// address, so it is refused before it is stored. Ordinary hostnames and bracketed IPv6 addresses
+// stay valid.
+func TestBackendValidator_RequiresAHostname(t *testing.T) {
+	e := validBackend()
+	e.Spec.Endpoints = []backendEndpoint{{Url: "http://:8080"}, {Url: "http://orders:8080"}}
+	errs := NewBackendValidator(nil).Validate(e)
+	assert.Equal(t, []string{"spec.endpoints[0].url"}, fields(errs))
+	assert.Contains(t, errs[0].Message, "must include a hostname")
+
+	for _, u := range []string{"http://orders:8080", "http://[::1]:8080", "https://[2001:db8::1]"} {
+		e := validBackend()
+		e.Spec.Endpoints = []backendEndpoint{{Url: u}}
+		assert.Empty(t, NewBackendValidator(nil).Validate(e), u)
+	}
 }
 
 func TestBackendValidator_EnvelopeAndLabels(t *testing.T) {
@@ -350,4 +368,42 @@ func TestBackendValidator_TemplatedEndpoint(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.Equal(t, "spec.endpoints", errs[0].Field)
 	assert.Contains(t, errs[0].Message, "only endpoint")
+}
+
+// A DNS-cache setting outside its range is refused when the configuration loads. A value too
+// large for Envoy's uint32 must not wrap around into range (4294967297 would become 1).
+func TestLoadConfig_BackendDNSCacheRange(t *testing.T) {
+	load := func(t *testing.T, setting string) (*Config, error) {
+		t.Helper()
+		path := writeTOML(t, t.TempDir(), "config.toml", "[router.upstream.backend_dns_cache]\n"+setting+"\n")
+		return LoadConfig(path)
+	}
+
+	for _, setting := range []string{
+		"max_hosts = 4294967297",
+		"max_hosts = 65537",
+		"max_hosts = -1",
+		"host_ttl_ms = 4294968296",
+		"host_ttl_ms = 3600001",
+		"host_ttl_ms = 999",
+		"host_ttl_ms = -1000",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			_, err := load(t, setting)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "router.upstream.backend_dns_cache.")
+		})
+	}
+
+	cfg, err := load(t, "max_hosts = 4096\nhost_ttl_ms = 60000")
+	require.NoError(t, err)
+	dnsCache := cfg.Router.Upstream.BackendDNSCache
+	assert.Equal(t, uint32(4096), dnsCache.EffectiveMaxHosts())
+	assert.Equal(t, time.Minute, dnsCache.EffectiveHostTTL())
+
+	cfg, err = load(t, "max_hosts = 0\nhost_ttl_ms = 0")
+	require.NoError(t, err, "0 keeps the default")
+	dnsCache = cfg.Router.Upstream.BackendDNSCache
+	assert.Equal(t, uint32(1024), dnsCache.EffectiveMaxHosts())
+	assert.Equal(t, 5*time.Minute, dnsCache.EffectiveHostTTL())
 }

@@ -483,6 +483,63 @@ func TestService_DeleteIsRefusedWhileAnAPIDeployedAsARestAPINamesTheBackend(t *t
 	assert.Contains(t, inUse.Error(), "assistant-proxy (LlmProxy)")
 }
 
+// agentWithPolicies is a deployed Agent with the given upstream definitions, whose API-level,
+// first-operation and public-card policies are the given ones.
+func agentWithPolicies(handle string, definitions []string, apiPolicies, opPolicies, cardPolicies []api.Policy) *models.StoredConfig {
+	spec := api.AgentConfigData{}
+	if definitions != nil {
+		defs := make([]api.UpstreamDefinition, 0, len(definitions))
+		for _, d := range definitions {
+			defs = append(defs, api.UpstreamDefinition{Name: d})
+		}
+		spec.UpstreamDefinitions = &defs
+	}
+	if apiPolicies != nil {
+		spec.A2a.OperationConfigs.Policies = &apiPolicies
+	}
+	if opPolicies != nil {
+		spec.A2a.OperationConfigs.Operations = &[]api.A2AOperationConfig{{Name: "message/send", Policies: &opPolicies}}
+	}
+	if cardPolicies != nil {
+		spec.A2a.AgentCard = &api.A2AAgentCard{Public: &api.A2APublicAgentCard{Policies: &cardPolicies}}
+	}
+	return &models.StoredConfig{
+		UUID: handle, Handle: handle, Kind: models.KindAgent, DesiredState: models.StateDeployed,
+		Configuration: api.AgentConfiguration{Spec: spec},
+	}
+}
+
+// An Agent with upstream definitions routes by cluster header, so a policy that names a Backend
+// as its fixed target routes there and holds it, wherever the Agent declares the policy. An Agent
+// without upstream definitions never routes by that header, and one with a definition of the
+// Backend's name routes to the definition: neither holds the Backend.
+func TestService_DeleteIsRefusedWhileAnAgentsPolicyNamesTheBackend(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	fixed := []api.Policy{{Name: "dynamic-endpoint", Version: "v1", Params: &map[string]interface{}{"targetUpstream": "tenant-a"}}}
+	f.deployed = []*models.StoredConfig{
+		agentWithPolicies("planner-agent", []string{"primary"}, fixed, fixed, fixed),
+		agentWithPolicies("direct-agent", nil, fixed, nil, nil),
+		agentWithPolicies("shadowing-agent", []string{"primary", "tenant-a"}, fixed, nil, nil),
+	}
+
+	_, err = f.svc.Delete("tenant-a", "corr-8")
+	var inUse *InUseError
+	require.True(t, errors.As(err, &inUse), "got %v", err)
+	assert.ElementsMatch(t, []Reference{
+		{Kind: models.KindAgent, APIHandle: "planner-agent", FieldPath: "spec.a2a.operationConfigs.policies[0].params.targetUpstream"},
+		{Kind: models.KindAgent, APIHandle: "planner-agent", FieldPath: "spec.a2a.operationConfigs.operations[0].policies[0].params.targetUpstream"},
+		{Kind: models.KindAgent, APIHandle: "planner-agent", FieldPath: "spec.a2a.agentCard.public.policies[0].params.targetUpstream"},
+	}, inUse.References)
+	assert.Contains(t, inUse.Error(), "planner-agent (Agent)")
+
+	f.deployed = f.deployed[1:]
+	_, err = f.svc.Delete("tenant-a", "corr-9")
+	require.NoError(t, err, "neither remaining Agent can route to the Backend")
+}
+
 // An LLM proxy is stored in its own form: its global policies become the REST API's policies only
 // when it is converted. The guard reads it through the conversion startup applies, so a proxy whose
 // global dynamic-endpoint policy names the Backend as its fixed target holds it.
@@ -704,11 +761,20 @@ func TestDeployedRestAPIsFrom_ReadsEveryKindDeployedAsARestAPI(t *testing.T) {
 		c.Configuration = api.RestAPI{}
 		return nil
 	}
+	agent := agentWithPolicies("planner-agent", []string{"primary"}, nil, nil, nil)
+	agent.DisplayName, agent.Version = "planner-agent", "v1.0"
+	require.NoError(t, store.Add(agent))
+
 	got, err := DeployedRestAPIsFrom(nil, store, nil, hydrate)()
 	require.NoError(t, err)
-	require.Len(t, got, 2)
-	assert.Equal(t, []string{"Mcp/weather-mcp"}, hydrated, "a RestApi is already in that form")
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"Mcp/weather-mcp"}, hydrated, "a RestApi and an Agent are read in their own form")
 	for _, c := range got {
+		if c.Kind == models.KindAgent {
+			_, ok := c.Configuration.(api.AgentConfiguration)
+			assert.True(t, ok, "%s is read as an Agent", c.Handle)
+			continue
+		}
 		_, ok := c.Configuration.(api.RestAPI)
 		assert.True(t, ok, "%s is read as a REST API", c.Handle)
 	}
@@ -1438,11 +1504,23 @@ func (r *recorder) lastResource(t *testing.T, id string) map[string]interface{} 
 	return res.Resource
 }
 
-// Every operation publishes its own event ID, even without a correlation ID, so an event store
+// Every operation publishes its own event ID, with or without a correlation ID, so an event store
 // that keeps one event per ID never drops a second update to the same Backend.
-func TestService_EachOperationWithoutACorrelationIDGetsItsOwnEventID(t *testing.T) {
+func TestService_EachOperationGetsItsOwnEventID(t *testing.T) {
+	t.Run("without a correlation ID", func(t *testing.T) {
+		assertDistinctEventIDs(t, "")
+	})
+	t.Run("with a correlation ID the client reuses", func(t *testing.T) {
+		assertDistinctEventIDs(t, "corr-reused")
+	})
+}
+
+func assertDistinctEventIDs(t *testing.T, correlationID string) {
+	t.Helper()
 	f := newFixture(t)
-	req := func(body string) Request { return Request{Body: []byte(body), ContentType: "application/yaml"} }
+	req := func(body string) Request {
+		return Request{Body: []byte(body), ContentType: "application/yaml", CorrelationID: correlationID}
+	}
 	_, err := f.svc.Create(req(tenantA))
 	require.NoError(t, err)
 	_, err = f.svc.Update("tenant-a", req(strings.Replace(tenantA, "basePath: /v1", "basePath: /v2", 1)))

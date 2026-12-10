@@ -193,6 +193,11 @@ func (v *BackendValidator) Validate(backend *api.BackendRequest) []ValidationErr
 		errs = append(errs, e)
 	}
 	errs = append(errs, validateBackendSchemes(checked.Spec.Endpoints)...)
+	for _, e := range validateBackendHostnames(checked.Spec.Endpoints) {
+		if !templatedURLs[e.Field] {
+			errs = append(errs, e)
+		}
+	}
 	if v.tlsValidator != nil {
 		for _, e := range v.tlsValidator.validateUpstreamDefinitionsTLS(&def) {
 			errs = append(errs, repointBackendField(e))
@@ -225,6 +230,27 @@ func validateBackendSchemes(endpoints []struct {
 			Message: "All endpoints of a Backend must use the same scheme; it mixes https and http"}}
 	}
 	return nil
+}
+
+// validateBackendHostnames rejects an endpoint URL with a port but no hostname, such as
+// http://:8080. The shared upstream check accepts it because its host part (":8080") is not
+// empty, but the cluster would get an endpoint with an empty address.
+func validateBackendHostnames(endpoints []struct {
+	Url    string `json:"url" yaml:"url"`
+	Weight *int   `json:"weight,omitempty" yaml:"weight,omitempty"`
+}) []ValidationError {
+	var errs []ValidationError
+	for i, up := range endpoints {
+		parsed, err := url.Parse(up.Url)
+		if err != nil || parsed.Host == "" {
+			continue // reported by the upstream list validation
+		}
+		if parsed.Hostname() == "" {
+			errs = append(errs, ValidationError{Field: fmt.Sprintf("spec.endpoints[%d].url", i),
+				Message: "Endpoint URL must include a hostname"})
+		}
+	}
+	return errs
 }
 
 // backendMessageRewrites turns the shared upstream-definition validators' wording into the

@@ -2612,6 +2612,19 @@ func (ec *PolicyExecutionContext) withUpstreamRedirectHook(ctx context.Context) 
 	return executor.WithUpstreamRedirectHook(ctx, ec.noteUpstreamRedirect)
 }
 
+// noteBackendRedirect makes the Backend a header policy routed the request to the upstream the
+// body-phase policies see. Its URL is set only for a templated Backend, whose key chose one host;
+// a fixed Backend's endpoints share its base path but have no single URL.
+func (ec *PolicyExecutionContext) noteBackendRedirect(info policyenginev1.UpstreamInfo) {
+	if ec.requestBodyCtx != nil {
+		ec.requestBodyCtx.UpstreamInfo = &info
+		ec.requestBodyCtx.Upstream = toRequestUpstream(&info)
+	}
+	if ec.requestStreamContext != nil {
+		ec.requestStreamContext.Upstream = toRequestUpstream(&info)
+	}
+}
+
 // noteUpstreamRedirect makes the named upstream definition the upstream every later request
 // policy sees: its URL and base path, as the route's config gives them. A name the route does
 // not know changes nothing, and routing then falls back exactly as it always has.
