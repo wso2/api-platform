@@ -73,10 +73,14 @@ Feature: Subscription plan conditions in the gateway
     Then the response status should be 201
     And I register the "subscription" "${CTX:subRef}" for cleanup
 
-    # 3 requests per minute: the 4th is throttled
+    # 3 requests per minute: each of the first 3 is let through and the 4th is throttled
     When I set header "Subscription-Key" to "${CTX:subToken}"
     And I send a "GET" request to "${CTX:apiContext}/v1.0/health" until status 200
-    And I send 3 "GET" requests to "${CTX:apiContext}/v1.0/health"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/health"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:apiContext}/v1.0/health"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:apiContext}/v1.0/health"
     Then the response status code should be 429
 
     # Conditions without request-count leave the plan without a rate limit
