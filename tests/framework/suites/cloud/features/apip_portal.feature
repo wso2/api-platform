@@ -5260,6 +5260,12 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 404
     When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
     Then the cloud API response status code should be 201
+    When the consumer PUTs artifact "stable-update" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | description | artifact upload fixture |
     # The artifact's own API exists now, so only the URL's missing target can answer 404.
     When the portal administrator PUTs artifact "valid" to "/apis/${CTX:missingId}" on the managed API Portal
     Then the cloud API response status code should be 404

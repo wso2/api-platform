@@ -7815,8 +7815,10 @@ func TestRemoveUnregisteredSelfHostedGatewayDeletesItAndReportsWhenItMayRemain(t
 // fakeConsumerAPI is the consumer's part of a portal's REST API; it checks the session and CSRF token.
 type fakeConsumerAPI struct {
 	// resources holds what the portal administrator created in the generic collections (views,
-	// labels), keyed "<collection>/<id>".
-	resources map[string]map[string]any
+	// labels), keyed "<collection>/<id>". resourceRead, when set, runs after each read of one,
+	// under the site's lock.
+	resources    map[string]map[string]any
+	resourceRead func(key string)
 	// deliveries lists each webhook subscriber's deliveries. deliveriesRead, when set, runs after
 	// each read of a subscriber's deliveries, under the site's lock.
 	deliveries     map[string][]any
@@ -8160,6 +8162,9 @@ func (a *fakeConsumerAPI) serveResources(w http.ResponseWriter, method string, p
 	case len(parts) == 2 && method == http.MethodGet:
 		if stored, ok := a.resources[parts[0]+"/"+parts[1]]; ok {
 			writeJSON(w, http.StatusOK, stored)
+			if a.resourceRead != nil {
+				a.resourceRead(parts[0] + "/" + parts[1])
+			}
 			return
 		}
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not found"})
@@ -13828,15 +13833,25 @@ func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
 	require.NoError(t, steps.signInPortalAdmin(ctx))
 	portalReportWait, portalReportInterval = 2*time.Second, 10*time.Millisecond
 	t.Cleanup(func() { portalReportWait, portalReportInterval = time.Minute, 2*time.Second })
+	// The first read is stale; the portal applies the change only after serving it.
+	reads := 0
+	site.mu.Lock()
 	site.consumer.resources = map[string]map[string]any{"views/v1": {"id": "v1", "labels": []any{"a"}}}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		site.mu.Lock()
-		site.consumer.resources["views/v1"] = map[string]any{"id": "v1", "labels": []any{}}
-		site.mu.Unlock()
-	}()
+	site.consumer.resourceRead = func(key string) {
+		if reads++; reads == 1 {
+			site.consumer.resources[key] = map[string]any{"id": "v1", "labels": []any{}}
+		}
+	}
+	site.mu.Unlock()
 	require.NoError(t, steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", "[]"})))
-	require.ErrorContains(t, steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
+	site.mu.Lock()
+	require.GreaterOrEqual(t, reads, 2, "the stale read and the changed one were both made")
+	site.mu.Unlock()
+	// retry raises a wait this short to its one-minute floor, so the never-met read is bounded by the
+	// test's own deadline instead.
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	require.ErrorContains(t, steps.readPortalUntilReported(short, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
 		"labels is []")
 }
 
@@ -14019,4 +14034,35 @@ func TestSubscriptionToAMissingAPIIsFoundAndRemoved(t *testing.T) {
 	require.NoError(t, registry.Sweep(ctx))
 	require.NotContains(t, site.consumer.subs, "sub-orphan", "cleanup finds the orphan in the whole listing")
 	require.Contains(t, site.consumer.subs, "sub-kept", "another API's subscription is left alone")
+}
+
+// A request that fails while the portal is still answering with the old value stops the wait with
+// that failure, not with the earlier mismatch.
+func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
+	site := newFakePortalSite(t)
+	site.users[portalAdminUsername] = "Right-Pw9!"
+	steps, ctx := signInSteps(t, site)
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminUsername, portalAdminUsername))
+	require.NoError(t, tcontext.Set(ctx, keyPortalAdminPassword, "Right-Pw9!"))
+	require.NoError(t, steps.signInPortalAdmin(ctx))
+	portalReportWait, portalReportInterval = 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { portalReportWait, portalReportInterval = time.Minute, 2*time.Second })
+	// The run is cancelled during the second read, after the first answered with the old value.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reads := 0
+	site.mu.Lock()
+	site.consumer.resources = map[string]map[string]any{"views/v1": {"id": "v1", "labels": []any{"a"}}}
+	site.consumer.resourceRead = func(string) {
+		if reads++; reads == 2 {
+			cancel()
+		}
+	}
+	site.mu.Unlock()
+
+	err := steps.readPortalUntilReported(ctx, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", "[]"}))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "after 2s", "the stop is not reported as the wait running out")
+	require.ErrorContains(t, err, "the answer before it")
 }
