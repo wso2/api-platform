@@ -206,6 +206,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 
 	s.registerIdentitySteps(sc)
 	s.registerAPIDefinitionSteps(sc)
+	s.registerRestrictedCallerSteps(sc)
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
@@ -530,6 +531,10 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 // because the file is replaced as its token nears expiry; a token from the environment is read
 // once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	// A step that sends a restricted caller's request holds that caller's token for its own length.
+	if token := optionalValue(ctx, keyCallerToken); token != "" {
+		return token, nil
+	}
 	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
 		return consoleToken()
 	}
