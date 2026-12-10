@@ -345,8 +345,9 @@ blocks:
         features:
           - features/gateway/mtls/header_bypass.feature
 
-  # The AuthContext each auth policy leaves (ACTX). Its overlay turns on the traffic log, which
-  # carries the AuthContext fields of each request and which no other block writes.
+  # The AuthContext each auth policy leaves (ACTX) and the client request id and path the traffic
+  # log keeps (TLOG). Its overlay turns on the traffic log, which carries the AuthContext fields
+  # of each request and which no other block writes.
   - name: auth-context
     parallel: 1
     components:
@@ -360,6 +361,10 @@ blocks:
         tags: "gateway-version>1.2.0;~@known-issue"
         features:
           - features/gateway/security/auth_context.feature
+      - name: traffic-log-client-fields
+        tags: "gateway-version>1.2.0;~@known-issue"
+        features:
+          - features/gateway/observability/traffic_log_client_fields.feature
 
   # Mutual TLS outcomes in the access log, analytics and metrics. The block reads gateway-wide
   # certificate gauges and its own JSON access log lines, so runners take turns. The overlay never
