@@ -67,6 +67,7 @@ import (
 	agentservice "github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
@@ -201,8 +202,14 @@ func main() {
 		}
 	}
 
+	// One window records the outcome of every database operation of the controller, on
+	// the main pool and on the EventHub pool, so the database health check judges the
+	// database from all of its traffic.
+	dbWindow := observe.NewWindow(cfg.Controller.Health.Database.FailureWindow, nil)
+	backendCfg := toBackendConfig(cfg)
+	backendCfg.Window = dbWindow
 	var db storage.Storage
-	db, err = storage.NewStorage(toBackendConfig(cfg), log)
+	db, err = storage.NewStorage(backendCfg, log)
 	if err != nil {
 		if strings.EqualFold(cfg.Controller.Storage.Type, "sqlite") && errors.Is(err, storage.ErrDatabaseLocked) {
 			log.Error("Database is locked by another process", slog.Any("error", err))
@@ -234,6 +241,7 @@ func main() {
 	var eventHubInstance eventhub.EventHub
 	var eventHubStorage storage.Storage
 	ehBackendCfg := toBackendConfig(cfg)
+	ehBackendCfg.Window = dbWindow
 	ehBackendCfg.Postgres.MaxOpenConns = cfg.Controller.EventHub.Database.MaxOpenConns
 	ehBackendCfg.Postgres.MaxIdleConns = cfg.Controller.EventHub.Database.MaxIdleConns
 	ehBackendCfg.Postgres.ConnMaxLifetime = cfg.Controller.EventHub.Database.ConnMaxLifetime
@@ -744,18 +752,27 @@ func main() {
 
 	// Start controller admin server for debug endpoints if enabled.
 	var controllerAdminServer *adminserver.Server
+	// healthChecker answers the admin server's health probes; nil when the admin server
+	// is disabled, since nothing else reads it.
+	var healthChecker *health.Checker
 	if cfg.Controller.AdminServer.Enabled {
 		adminAuthz := authenticators.AuthorizationMiddleware(
 			commonmodels.AuthConfig{ResourceRoles: adminResourceRoles(), HTTPClient: httpClient}, log)
 		adminProtect := func(next http.Handler) http.Handler {
 			return authMiddleWare(adminAuthz(next))
 		}
-		healthClients, err := health.ParseAllowedClients("controller.health", cfg.Controller.Health.AllowedClients)
+		healthChecker, err = newHealthChecker(cfg, db.GetDB(), dbWindow, log)
 		if err != nil {
 			log.Error("Invalid health configuration", slog.Any("error", err))
 			os.Exit(1)
 		}
-		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, newHealthHandler(healthClients), adminProtect, log)
+		// The checks run on the checker's own goroutine, once per cache_ttl, and probes
+		// are answered from its latest result, so a probe never waits on the database.
+		if err := healthChecker.Start(context.Background(), cfg.Controller.Health.CacheTTL); err != nil {
+			log.Error("Failed to start health checks", slog.Any("error", err))
+			os.Exit(1)
+		}
+		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, healthChecker.Handler(), adminProtect, log)
 		controllerAdminServer.SetAPIServer(apiServer)
 		go func() {
 			if err := controllerAdminServer.Start(); err != nil {
@@ -818,6 +835,11 @@ func main() {
 	evtListener.Stop()
 	if err := eventHubInstance.Close(); err != nil {
 		log.Warn("Failed to close EventHub cleanly", slog.Any("error", err))
+	}
+	// The health checks stop before any database pool closes, so a last run never pings a
+	// closed pool and reports the database down.
+	if healthChecker != nil {
+		healthChecker.Stop()
 	}
 	if eventHubStorage != nil {
 		if err := eventHubStorage.Close(); err != nil {
