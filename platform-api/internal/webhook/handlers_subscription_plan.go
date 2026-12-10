@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package webhook
@@ -42,6 +43,8 @@ type subscriptionPlanData struct {
 	DisplayName string                  `json:"display_name"`
 	Description string                  `json:"description"`
 	Limits      []subscriptionPlanLimit `json:"limits"`
+	// Conditions is absent from portals that predate conditions; their limits are used instead.
+	Conditions *[]model.SubscriptionPlanCondition `json:"conditions"`
 	// Pricing is the plan's pricing, or null for a free plan; it never changes.
 	Pricing *planPricingData `json:"pricing"`
 }
@@ -54,11 +57,11 @@ type subscriptionPlanLimit struct {
 	TimeAmount int    `json:"time_amount"`
 }
 
-// requestLimit maps the API Portal limits onto the single request limit a plan carries here: the
-// first finite REQUEST_COUNT limit with a supported time unit. Unlimited plans and other limit
-// types map to no limit. The Platform API counts per one time unit, so a limit over several
-// units ("1000 per 2 hours") is applied per unit, which is stricter, never looser.
-func requestLimit(limits []subscriptionPlanLimit) (*int, string) {
+// requestWindows maps the portal's REQUEST_COUNT limits to request-count windows. Unlimited, unsupported
+// and repeated-length limits are skipped.
+func requestWindows(limits []subscriptionPlanLimit) []model.ConditionWindow {
+	var windows []model.ConditionWindow
+	seen := map[string]bool{}
 	for _, l := range limits {
 		if !strings.EqualFold(l.LimitType, constants.LimitTypeRequestCount) || l.LimitCount < 1 {
 			continue
@@ -67,10 +70,19 @@ func requestLimit(limits []subscriptionPlanLimit) (*int, string) {
 		if !constants.ValidThrottleLimitUnits[unit] {
 			continue
 		}
-		count := l.LimitCount
-		return &count, unit
+		amount := l.TimeAmount
+		if amount < 1 {
+			amount = 1
+		}
+		key := model.WindowKey(amount, unit)
+		// A plan holds at most ten windows; older portals sent more, so the rest are left out.
+		if seen[key] || len(windows) == 10 {
+			continue
+		}
+		seen[key] = true
+		windows = append(windows, model.ConditionWindow{Count: l.LimitCount, TimeAmount: amount, TimeUnit: unit})
 	}
-	return nil, ""
+	return windows
 }
 
 func (d *subscriptionPlanData) validateHandle() error {
@@ -101,13 +113,13 @@ func (r *Receiver) handleSubscriptionPlanUpserted(ctx context.Context, env *Enve
 			return err
 		}
 	}
-	limitCount, limitUnit := requestLimit(d.Limits)
-	_, err := r.plans.UpsertPlanFromWebhook(env.OrgID, d.Handle, name, limitCount, limitUnit, pricing, occurredAt(env))
+	_, err := r.plans.UpsertPlanFromWebhook(env.OrgID, d.Handle, name, d.Description, d.Conditions, requestWindows(d.Limits), pricing, occurredAt(env))
 	return err
 }
 
-// handleSubscriptionPlanDeleted follows a plan deleted in the API Portal: the plan is removed from
-// what offers or uses it here and deleted. A plan that is not here answers 200.
+// handleSubscriptionPlanDeleted follows a plan deprecated in the API Portal (its DELETE deprecates):
+// the plan is deprecated here too, and keeps its API offers and subscriptions. A plan that is not
+// here, or an event older than the plan's last change, answers 200 and changes nothing.
 func (r *Receiver) handleSubscriptionPlanDeleted(ctx context.Context, env *Envelope) error {
 	var d subscriptionPlanData
 	if err := env.decodeData(&d); err != nil {

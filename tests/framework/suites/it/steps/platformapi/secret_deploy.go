@@ -154,6 +154,8 @@ func RegisterDeploy(sc *godog.ScenarioContext, s *Steps) {
 		s.createSubscriptionPlan)
 	sc.Step(`^I create a secured REST API "([^"]*)" via the control plane in project "([^"]*)" with context "([^"]*)" offering plan "([^"]*)"$`,
 		s.createSecuredRestAPI)
+	sc.Step(`^I create a secured REST API "([^"]*)" via the control plane in project "([^"]*)" with context "([^"]*)" offering plans "([^"]*)" and "([^"]*)"$`,
+		s.createSecuredRestAPIWithTwoPlans)
 	sc.Step(`^I create an application "([^"]*)" via the control plane in project "([^"]*)"$`,
 		s.createApplication)
 	sc.Step(`^I create a subscription for REST API "([^"]*)" application "([^"]*)" plan "([^"]*)" via the control plane and store the subscription token as "([^"]*)"$`,
@@ -1143,6 +1145,16 @@ func (s *Steps) createPlanWithStatus(ctx context.Context, handle string, count i
 // guarded by api-key-auth and subscription-validation - both attached at API level, so they
 // apply to every path under the API's context regardless of any operation-level policy.
 func (s *Steps) createSecuredRestAPI(ctx context.Context, id, projectHandle, apiContext, planHandle string) error {
+	return s.createSecuredRestAPIOffering(ctx, id, projectHandle, apiContext, planHandle)
+}
+
+// createSecuredRestAPIWithTwoPlans creates the secured REST API offering both plans, so a publication
+// draft of it can offer either: a draft offers only plans attached to its API.
+func (s *Steps) createSecuredRestAPIWithTwoPlans(ctx context.Context, id, projectHandle, apiContext, firstPlan, secondPlan string) error {
+	return s.createSecuredRestAPIOffering(ctx, id, projectHandle, apiContext, firstPlan, secondPlan)
+}
+
+func (s *Steps) createSecuredRestAPIOffering(ctx context.Context, id, projectHandle, apiContext string, planHandles ...string) error {
 	resolvedID, err := stepscommon.Expand(ctx, id)
 	if err != nil {
 		return err
@@ -1155,9 +1167,13 @@ func (s *Steps) createSecuredRestAPI(ctx context.Context, id, projectHandle, api
 	if err != nil {
 		return err
 	}
-	resolvedPlan, err := stepscommon.Expand(ctx, planHandle)
-	if err != nil {
-		return err
+	resolvedPlans := make([]string, 0, len(planHandles))
+	for _, planHandle := range planHandles {
+		resolvedPlan, err := stepscommon.Expand(ctx, planHandle)
+		if err != nil {
+			return err
+		}
+		resolvedPlans = append(resolvedPlans, resolvedPlan)
 	}
 	base, bearer, err := s.authed(ctx)
 	if err != nil {
@@ -1170,7 +1186,7 @@ func (s *Steps) createSecuredRestAPI(ctx context.Context, id, projectHandle, api
 		"version":           "v1",
 		"projectId":         resolvedProject,
 		"lifeCycleStatus":   "PUBLISHED",
-		"subscriptionPlans": []string{resolvedPlan},
+		"subscriptionPlans": resolvedPlans,
 		"upstream":          map[string]any{"main": map[string]any{"url": "http://testbench:3000"}},
 		"policies": []map[string]any{
 			{"name": "api-key-auth", "version": "v1", "params": map[string]any{"key": apiKeyHeader, "in": "header"}},

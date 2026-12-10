@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -23,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -309,7 +311,11 @@ func (s *PublicationService) SaveDraftDetails(apiType, apiId, apiPortalId, orgUU
 	planHandles = dedupe(planHandles)
 	docHandles = dedupe(docHandles)
 
-	plans, err := s.resolvePlanSelections(planHandles, orgUUID)
+	if err := s.checkPlansAttached(apiType, artifactUUID, orgUUID, planHandles); err != nil {
+		return nil, err
+	}
+	kept := func() ([]string, error) { return s.keptPlanHandles(artifactUUID, portalUUID, orgUUID) }
+	plans, err := s.resolvePlanSelections(planHandles, orgUUID, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -359,6 +365,64 @@ func validateDraftFieldLengths(draft *model.Publication) error {
 	return nil
 }
 
+// livePlanHandles returns the plans the live publication of the artifact on the portal offers (none when
+// it isn't published): those a draft or publish may keep although since deactivated or deprecated.
+func (s *PublicationService) livePlanHandles(artifactUUID, portalUUID, orgUUID string) ([]string, error) {
+	live, plans, _, err := s.publicationRepo.GetPublication(artifactUUID, portalUUID, orgUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get publication: %w", err)
+	}
+	if live == nil {
+		return nil, nil
+	}
+	handles := make([]string, 0, len(plans))
+	for _, p := range plans {
+		handles = append(handles, p.Handle)
+	}
+	return handles, nil
+}
+
+// keptPlanHandles returns the plans a draft save may keep although since deactivated or deprecated: once the
+// artifact is published on the portal, those the live publication offers and those the draft already selects.
+// A first draft keeps none: it offers only active plans that are not deprecated. Only such a plan can be newly
+// selected.
+func (s *PublicationService) keptPlanHandles(artifactUUID, portalUUID, orgUUID string) ([]string, error) {
+	handles, err := s.livePlanHandles(artifactUUID, portalUUID, orgUUID)
+	if err != nil || handles == nil {
+		return handles, err
+	}
+	draft, plans, _, err := s.publicationRepo.GetDraft(artifactUUID, portalUUID, orgUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get publication draft: %w", err)
+	}
+	if draft == nil {
+		return handles, nil
+	}
+	for _, p := range plans {
+		if !slices.Contains(handles, p.Handle) {
+			handles = append(handles, p.Handle)
+		}
+	}
+	return handles, nil
+}
+
+// refuseDeprecatedPlans refuses publishing a listing that offers a deprecated plan: a draft may keep one
+// selected, but it has to be cleared before the listing is published again.
+func refuseDeprecatedPlans(plans []*model.SubscriptionPlan) error {
+	var deprecated []string
+	for _, p := range plans {
+		if p != nil && p.Deprecated() {
+			deprecated = append(deprecated, p.Handle)
+		}
+	}
+	if len(deprecated) == 0 {
+		return nil
+	}
+	return apperror.SubscriptionPlanDeprecated.New(
+		"subscriptionPlanIds that are deprecated, which a publish can't offer; clear them from the draft first: " +
+			strings.Join(deprecated, ", "))
+}
+
 // nonNil returns s, or a non-nil empty slice when s is nil, so the field
 // serializes as "[]" rather than "null".
 func nonNil(s []string) []string {
@@ -369,21 +433,55 @@ func nonNil(s []string) []string {
 }
 
 // loadActivePlans loads the plans for handles, keyed by handle, rejecting any handle
-// absent from the organization's catalog and any plan that is not ACTIVE.
-func (s *PublicationService) loadActivePlans(handles []string, orgUUID string) (map[string]*model.SubscriptionPlan, error) {
+// absent from the organization's catalog and any plan that is not ACTIVE, has expired or is deprecated. A
+// handle in kept (a plan the live publication offers or, for a draft save of a published listing, the
+// draft selects) is
+// only required to exist: a selection keeps a plan since deactivated or deprecated until it is
+// unticked. Publish refuses a deprecated one anyway (refuseDeprecatedPlans).
+func (s *PublicationService) loadActivePlans(handles []string, orgUUID string, kept func() ([]string, error)) (map[string]*model.SubscriptionPlan, error) {
 	plans, err := s.subscriptionPlanRepo.GetByHandles(handles, orgUUID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve subscription plan handles: %w", err)
 	}
-	var unknown, inactive []string
+	// The live publication's plans are read only when a plan isn't offerable anew.
+	var keptHandles []string
+	keptRead := kept == nil
+	isKept := func(h string) (bool, error) {
+		if !keptRead {
+			if keptHandles, err = kept(); err != nil {
+				return false, err
+			}
+			keptRead = true
+		}
+		return slices.Contains(keptHandles, h), nil
+	}
+	now := time.Now()
+	var unknown, inactive, expired, deprecated []string
 	for _, h := range handles {
 		plan, ok := plans[h]
+		if ok && (plan.Deprecated() || plan.Status != model.SubscriptionPlanStatusActive || plan.Expired(now)) {
+			keep, err := isKept(h)
+			if err != nil {
+				return nil, err
+			}
+			if keep {
+				continue
+			}
+		}
 		switch {
 		case !ok:
 			unknown = append(unknown, h)
+		case plan.Deprecated():
+			deprecated = append(deprecated, h)
 		case plan.Status != model.SubscriptionPlanStatusActive:
 			inactive = append(inactive, h)
+		case plan.Expired(now):
+			expired = append(expired, h)
 		}
+	}
+	if len(deprecated) > 0 {
+		return nil, apperror.SubscriptionPlanDeprecated.New(
+			"subscriptionPlanIds that are deprecated and can't be offered anew: " + strings.Join(deprecated, ", "))
 	}
 	if len(unknown) > 0 {
 		return nil, apperror.APIPublicationValidationFailed.New(
@@ -393,17 +491,58 @@ func (s *PublicationService) loadActivePlans(handles []string, orgUUID string) (
 		return nil, apperror.APIPublicationValidationFailed.New(
 			"subscriptionPlanIds that are not active: " + strings.Join(inactive, ", "))
 	}
+	if len(expired) > 0 {
+		return nil, apperror.APIPublicationValidationFailed.New(
+			"subscriptionPlanIds that have expired and can't be offered anew: " + strings.Join(expired, ", "))
+	}
 	return plans, nil
+}
+
+// attachedPlansReader reads the plans attached to an artifact (repository.ArtifactRepo). Test doubles of the
+// artifact repository without it skip the check below.
+type attachedPlansReader interface {
+	AttachedPlanHandles(artifactUUID, kind, orgUUID string) (handles []string, listed bool, err error)
+}
+
+// checkPlansAttached refuses a plan the API doesn't have attached (Develop › Usage Plans): a publication, its
+// draft included, offers only the API's plans, also one the live listing already offers. An API that lists no
+// plans offers every active plan, so nothing is refused for it.
+func (s *PublicationService) checkPlansAttached(apiType, artifactUUID, orgUUID string, handles []string) error {
+	if len(handles) == 0 {
+		return nil
+	}
+	reader, ok := s.artifactRepo.(attachedPlansReader)
+	if !ok {
+		return nil
+	}
+	attached, listed, err := reader.AttachedPlanHandles(artifactUUID, apiType, orgUUID)
+	if err != nil {
+		return fmt.Errorf("failed to read the plans attached to the API: %w", err)
+	}
+	if !listed {
+		return nil
+	}
+	var missing []string
+	for _, h := range handles {
+		if !slices.Contains(attached, h) {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) > 0 {
+		return apperror.APIPublicationValidationFailed.New(
+			"subscriptionPlanIds that are not attached to the API: " + strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // resolvePlanSelections resolves each subscription plan handle to a selection
 // carrying the plan's UUID, handle and name, rejecting any handle that is
 // unknown or not ACTIVE.
-func (s *PublicationService) resolvePlanSelections(handles []string, orgUUID string) ([]model.PublicationSelection, error) {
+func (s *PublicationService) resolvePlanSelections(handles []string, orgUUID string, kept func() ([]string, error)) ([]model.PublicationSelection, error) {
 	if len(handles) == 0 {
 		return nil, nil
 	}
-	plans, err := s.loadActivePlans(handles, orgUUID)
+	plans, err := s.loadActivePlans(handles, orgUUID, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -634,8 +773,8 @@ func (s *PublicationService) getPublicationContent(apiType, apiId, apiPortalId, 
 //
 // When something fails:
 //   - The listing push fails: the plans and meters this publish created in the portal are removed
-//     again (undoPlanSync). Name and limit updates of plans the portal already had stay, since they
-//     match the plans here.
+//     again (undoPlanSync). Updates of plans the portal already had stay, since they match the
+//     plans here.
 //   - The listing push succeeds but the content push or the local write then fails: nothing is
 //     undone, so the portal is ahead of local state until the next publish.
 func (s *PublicationService) Publish(ctx context.Context, apiType, apiId, apiPortalId, orgUUID, actor string) (*model.Publication, bool, error) {
@@ -675,8 +814,15 @@ func (s *PublicationService) Publish(ctx context.Context, apiType, apiId, apiPor
 		return nil, false, apperror.APIPublicationValidationFailed.New(
 			"subscriptionPlanIds that were deleted: " + strings.Join(deleted, ", "))
 	}
-	plans, err := s.activePlansInOrder(draft.SubscriptionPlanIds, orgUUID)
+	if err := s.checkPlansAttached(apiType, artifactUUID, orgUUID, draft.SubscriptionPlanIds); err != nil {
+		return nil, false, err
+	}
+	kept := func() ([]string, error) { return s.livePlanHandles(artifactUUID, portal.ID, orgUUID) }
+	plans, err := s.activePlansInOrder(draft.SubscriptionPlanIds, orgUUID, kept)
 	if err != nil {
+		return nil, false, err
+	}
+	if err := refuseDeprecatedPlans(plans); err != nil {
 		return nil, false, err
 	}
 	pushedDocs, err := s.resolveDocSelections(artifactUUID, draft.DocIds, orgUUID)
@@ -828,11 +974,11 @@ func (s *PublicationService) Deprecate(ctx context.Context, apiType, apiId, apiP
 
 // activePlansInOrder loads the plans for handles, in handle order, rejecting any that
 // is unknown or not active.
-func (s *PublicationService) activePlansInOrder(handles []string, orgUUID string) ([]*model.SubscriptionPlan, error) {
+func (s *PublicationService) activePlansInOrder(handles []string, orgUUID string, kept func() ([]string, error)) ([]*model.SubscriptionPlan, error) {
 	if len(handles) == 0 {
 		return nil, nil
 	}
-	byHandle, err := s.loadActivePlans(handles, orgUUID)
+	byHandle, err := s.loadActivePlans(handles, orgUUID, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -847,7 +993,7 @@ func (s *PublicationService) activePlansInOrder(handles []string, orgUUID string
 // (PortalPublisher.SyncPlans):
 //   - plans the portal lacks are created, each paid one with its pricing, after the meters its
 //     prices charge for;
-//   - copies whose name or limit differs are updated;
+//   - copies whose name, description, limits or conditions differ are updated;
 //   - a plan copy priced differently, or a meter with other settings, refuses the publish.
 //
 // Errors come back already turned into the caller's API errors; the result names what was

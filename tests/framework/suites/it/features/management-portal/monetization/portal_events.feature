@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-portal-monetization-events
 Feature: Meters and priced plans made in the API Portal reach the control plane
@@ -130,7 +128,7 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
     Then the response status code should be 404
 
-  Scenario: Deleting a plan and then its meter in the API Portal deletes them in the control plane
+  Scenario: Deleting a plan and then its meter in the API Portal deprecates the plan and deletes the meter in the control plane
     When the API Portal sends the "meter.created" event to the control plane with data:
       """
       {"handle":"${CTX:meterId}","display_name":"Short-lived calls","type":"REQUEST_COUNT"}
@@ -147,7 +145,8 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
       """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 404
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
     When the API Portal sends the "meter.deleted" event to the control plane with data:
       """
       {"handle":"${CTX:meterId}"}
@@ -156,7 +155,7 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
     When I send a "GET" request to the control plane at "/meters/${CTX:meterId}"
     Then the response status code should be 404
 
-  Scenario: Deleting in the API Portal a plan a control-plane API offers takes it off that API
+  Scenario: Deleting in the API Portal a plan a control-plane API offers deprecates it, and the API keeps it
     Given I generate a unique resource name from "portal-delete-project" and store it as "projectHandle"
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "portal-delete-api" and store it as "apiHandle"
@@ -170,17 +169,22 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
     And I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
     Then the JSON response field "usage.restApis" should be 1
 
-    # The portal is the owner of a plan it made: deleting it there deletes it here, in use or not.
+    And the JSON response field "origin" should be "api-portal"
+
+    # Deleting a plan at the portal deprecates it here, in use or not: plans are never deleted, so
+    # its subscribers keep working, and the API keeps offering it until it is removed.
     When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
       """
       {"handle":"${CTX:planId}"}
       """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 404
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
+    And the JSON response field "pricing.flatAmount" should be "12"
     When I send a "GET" request to the control plane at "/rest-apis/${CTX:apiHandle}"
     Then the response status code should be 200
-    And the JSON response field "subscriptionPlans" should not exist
+    And the JSON response field "subscriptionPlans[0].sourceStatus" should be "DEPRECATED"
 
   Scenario Outline: A meter or plan from the API Portal that the control plane could not enforce is refused
     When the API Portal sends the "<event>" event to the control plane with data:

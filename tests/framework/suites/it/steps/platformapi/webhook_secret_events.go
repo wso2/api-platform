@@ -83,7 +83,7 @@ func (s *Steps) sendSecretSignedPortalEvent(ctx context.Context, eventType, secr
 	if err != nil {
 		return err
 	}
-	spec := portalEventSpec{eventType: eventType, data: data.Content, secret: secret, secretHash: webhookSecretHash(secret)}
+	spec := portalEventSpec{eventType: eventType, data: data.Content, secret: secret, secretHash: webhookSecretHash(secret), secretKey: secretKey}
 	for _, m := range portalEventModifier.FindAllStringSubmatch(modifiers, -1) {
 		switch {
 		case strings.HasPrefix(m[0], "naming the secret hash"):
