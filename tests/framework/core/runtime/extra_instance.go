@@ -32,11 +32,24 @@ import (
 func (t *Topology) LaunchComposeInstance(
 	ctx context.Context, component, suffix string, env map[string]string,
 ) (*ComposeStack, error) {
+	return t.LaunchComposeInstanceWithFiles(ctx, component, suffix, env, nil)
+}
+
+// LaunchComposeInstanceWithFiles is LaunchComposeInstance with files written into the instance's
+// staging directory, by path relative to it, over the component's staged files.
+func (t *Topology) LaunchComposeInstanceWithFiles(
+	ctx context.Context, component, suffix string, env map[string]string, files map[string][]byte,
+) (*ComposeStack, error) {
 	if t == nil || t.Block == nil {
 		return nil, fmt.Errorf("runtime: topology is required")
 	}
 	if suffix == "" {
 		return nil, fmt.Errorf("runtime: another instance of %s needs a suffix to tell it apart", component)
+	}
+	for _, path := range []string{"api-platform.env", "config.toml"} {
+		if _, taken := files[path]; taken {
+			return nil, fmt.Errorf("runtime: %q is generated for every instance of %s", path, component)
+		}
 	}
 	var def *components.Definition
 	overlay, replicas := "", 0
@@ -68,6 +81,9 @@ func (t *Topology) LaunchComposeInstance(
 			return nil, fmt.Errorf("assembling config for %s%s: %w", component, suffix, err)
 		}
 		generated["config.toml"] = content
+	}
+	for path, content := range files {
+		generated[path] = content
 	}
 	spec := def.Compose.WithGenerated(generated)
 	opts := Options{Network: t.network, RepoRoot: t.repoRoot, Env: merged, LogWriter: t.logWriter,

@@ -28,25 +28,26 @@ import (
 
 	corecatalog "github.com/wso2/api-platform/tests/framework/core/catalog/cloudconsole"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
+	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
+	"github.com/wso2/api-platform/tests/framework/suites/cloud/setup/finalizer"
 )
 
-// kindCustomPolicy is a custom policy synced into the organisation. It is deleted after the APIs,
-// since the platform refuses to delete a policy in use.
+// kindCustomPolicy is a custom policy synced into the organisation, identified by its name. It is
+// deleted after the APIs, since the platform refuses to delete a policy in use.
 var kindCustomPolicy = cleanup.Kind{Name: "gateway-custom-policy", Order: cleanup.KindPolicy.Order}
 
 const (
 	customPoliciesCollection = "/gateway-custom-policies"
 	customPolicyVersionsPart = "/versions/"
 
-	// fixtureCustomPolicyPrefix prefixes the names of the integration-test policy definitions.
-	fixtureCustomPolicyPrefix = "it-custom-"
+	// customPolicyVersion is the version of the custom policy a local gateway reports.
+	customPolicyVersion = "v1.0.0"
 
-	// staleCustomPolicyAge is the age after which a fixture custom policy is an earlier run's leftover.
-	staleCustomPolicyAge = 10 * time.Minute
-
+	// keyCustomPolicyName holds the name of the custom policy the scenario's local gateway reports.
+	keyCustomPolicyName = "cloudCustomPolicyName"
 	// keyCustomPolicyID and keyCustomPolicyVersion hold the record of the last sync.
 	keyCustomPolicyID      = "cloudCustomPolicyID"
 	keyCustomPolicyVersion = "cloudCustomPolicyVersion"
@@ -54,7 +55,6 @@ const (
 
 // registerCustomPolicySteps binds the gateway manifest and custom policy steps.
 func (s *Steps) registerCustomPolicySteps(sc stepRegistrar) {
-	sc.Step(`^no custom policy an earlier run synced is left in the organisation$`, s.removeStaleFixtureCustomPolicies)
 	sc.Step(`^the self-hosted APIP gateway's manifest should report the policy "([^"]*)" version "([^"]*)" as (custom|built in)$`,
 		s.assertManifestReportsPolicy)
 	sc.Step(`^I sync the custom policy "([^"]*)" version "([^"]*)" from the self-hosted APIP gateway$`, s.syncCustomPolicy)
@@ -75,15 +75,60 @@ func customPolicyVersionPath(policyID, version string) string {
 	return customPoliciesCollection + "/" + url.PathEscape(policyID) + customPolicyVersionsPart + url.PathEscape(version)
 }
 
-// customPolicyCleanupID names one version of a custom policy record for cleanup.
-func customPolicyCleanupID(policyID, version string) string {
-	return policyID + customPolicyVersionsPart + version
+// newCustomPolicy names a run-unique custom policy, records it in the scenario, and returns the
+// files that make a gateway report it as custom: its definition and a build manifest listing it.
+func newCustomPolicy(ctx context.Context) (map[string][]byte, error) {
+	if err := generateResourceAndStore(ctx, "it-cp", keyCustomPolicyName); err != nil {
+		return nil, err
+	}
+	name, err := requiredValue(ctx, keyCustomPolicyName)
+	if err != nil {
+		return nil, err
+	}
+	return customPolicyFiles(name), nil
+}
+
+// customPolicyFiles returns the definition and build manifest of a custom policy, by their paths in
+// a gateway's staging directory.
+func customPolicyFiles(name string) map[string][]byte {
+	definition := fmt.Sprintf(`name: %s
+version: %s
+displayName: IT Custom Basic
+description: Sets a header on each upstream request.
+parameters:
+  type: object
+  additionalProperties: false
+  properties:
+    headerValue:
+      type: string
+      description: Value of the header.
+  required:
+    - headerValue
+systemParameters:
+  type: object
+  additionalProperties: false
+  properties: {}
+`, name, customPolicyVersion)
+	manifest := fmt.Sprintf(`version: v1
+policies:
+  - name: %s
+    version: %s
+    filePath: ./policies/%s
+`, name, customPolicyVersion, name)
+	return map[string][]byte{
+		"custom-policies/definitions/" + name + "-" + customPolicyVersion + ".yaml": []byte(definition),
+		"custom-policies/build-manifest.yaml":                                       []byte(manifest),
+	}
 }
 
 // assertManifestReportsPolicy waits until the self-hosted gateway's manifest reports a policy and
 // checks whether it is reported as custom or as built in.
-func (s *Steps) assertManifestReportsPolicy(ctx context.Context, name, version, kind string) error {
+func (s *Steps) assertManifestReportsPolicy(ctx context.Context, rawName, version, kind string) error {
 	id, err := requiredValue(ctx, keySelfHostedGatewayID)
+	if err != nil {
+		return err
+	}
+	name, err := expandCloudValue(ctx, rawName)
 	if err != nil {
 		return err
 	}
@@ -147,15 +192,25 @@ func checkManifestPolicy(policy map[string]any, name, version string, custom boo
 	return nil
 }
 
-// syncCustomPolicy syncs a policy from the self-hosted gateway's manifest into the organisation
-// and registers the stored record for cleanup.
-func (s *Steps) syncCustomPolicy(ctx context.Context, name, version string) error {
+// syncCustomPolicy syncs a policy from the self-hosted gateway's manifest into the organisation.
+// The policy is registered for cleanup by name before the request, so a sync whose answer is lost
+// is still removed.
+func (s *Steps) syncCustomPolicy(ctx context.Context, rawName, version string) error {
 	id, err := requiredValue(ctx, keySelfHostedGatewayID)
+	if err != nil {
+		return err
+	}
+	name, err := expandCloudValue(ctx, rawName)
 	if err != nil {
 		return err
 	}
 	tcontext.Remove(ctx, keyCustomPolicyID)
 	tcontext.Remove(ctx, keyCustomPolicyVersion)
+	if err := cleanup.Register(ctx, cleanup.Resource{
+		Kind: kindCustomPolicy, ID: name, Actor: resourceActor, Description: "custom policy " + name,
+	}); err != nil {
+		return fmt.Errorf("registering custom policy %s for cleanup: %w", name, err)
+	}
 	resp, err := s.doAuthenticated(ctx, http.MethodPost, customPolicySyncPath(id, name, version), nil)
 	if err != nil {
 		return err
@@ -170,13 +225,6 @@ func (s *Steps) syncCustomPolicy(ctx context.Context, name, version string) erro
 	synced, err := stringField(resp, "version")
 	if err != nil {
 		return fmt.Errorf("syncing custom policy %s %s: %w", name, version, err)
-	}
-	if err := cleanup.Register(ctx, cleanup.Resource{
-		Kind: kindCustomPolicy, ID: customPolicyCleanupID(policyID, synced), Actor: resourceActor,
-		Description: "custom policy " + name + " " + synced,
-	}); err != nil {
-		err = fmt.Errorf("registering custom policy %s %s for cleanup: %w", name, synced, err)
-		return errors.Join(err, s.removeCustomPolicy(ctx, policyID, synced))
 	}
 	if err := tcontext.Set(ctx, keyCustomPolicyID, policyID); err != nil {
 		return err
@@ -236,7 +284,9 @@ func (s *Steps) deleteSyncedCustomPolicy(ctx context.Context) error {
 		return err
 	}
 	if customPolicyGone(resp) {
-		deregister(ctx, kindCustomPolicy, customPolicyCleanupID(policyID, version))
+		if name, err := requiredValue(ctx, keyCustomPolicyName); err == nil {
+			deregister(ctx, kindCustomPolicy, name)
+		}
 	}
 	return nil
 }
@@ -258,81 +308,83 @@ func customPolicyGone(resp *httpx.Response) bool {
 	return resp.Succeeded() || resp.StatusCode == http.StatusNotFound
 }
 
-// removeCustomPolicy deletes a custom policy version and returns nil when it is gone.
-func (s *Steps) removeCustomPolicy(ctx context.Context, policyID, version string) error {
-	resp, err := s.doAuthenticatedRaw(ctx, http.MethodDelete, customPolicyVersionPath(policyID, version), nil)
+// customPolicyLeftovers lists the organisation's custom policies as leftovers, each identified by
+// its uuid and version and named by its policy name.
+func customPolicyLeftovers(ctx context.Context, client *httpx.Client, base, token string) ([]finalizer.Leftover, error) {
+	items, err := listCollection(ctx, client, base, token, customPoliciesCollection)
+	leftovers := make([]finalizer.Leftover, 0, len(items))
+	for _, item := range items {
+		policyID := firstString(item, []string{"uuid"})
+		version := firstString(item, []string{"version"})
+		name := firstString(item, []string{"name"})
+		if policyID == "" || version == "" || name == "" {
+			continue
+		}
+		leftovers = append(leftovers, finalizer.Leftover{ID: policyID + customPolicyVersionsPart + version, Names: []string{name}})
+	}
+	return leftovers, err
+}
+
+// deleteCustomPolicyVersion deletes the custom policy version an id of the form uuid/versions/version
+// names. A record that is already gone is not an error.
+func deleteCustomPolicyVersion(ctx context.Context, client *httpx.Client, base, token, id string) error {
+	policyID, version, found := strings.Cut(id, customPolicyVersionsPart)
+	if !found || policyID == "" || version == "" {
+		return fmt.Errorf("custom policy id %q does not name a policy and a version", id)
+	}
+	resp, err := client.Do(ctx, httpx.Request{
+		Method:  http.MethodDelete,
+		URL:     cloudAPIURL(base, customPolicyVersionPath(policyID, version)),
+		Headers: map[string]string{"Authorization": "Bearer " + liveConsoleToken(token)},
+	}, 0, 0)
 	if err != nil {
-		return fmt.Errorf("custom policy %s %s may remain: %w", policyID, version, err)
+		return err
 	}
 	if !customPolicyGone(resp) {
-		return fmt.Errorf("custom policy %s %s may remain: %w", policyID, version, responseError(resp))
+		return responseError(resp)
 	}
 	return nil
 }
 
-// deleteCustomPolicyRequest builds the delete request for a custom policy cleanup id.
-func deleteCustomPolicyRequest(id string) (string, string, func(*httpx.Response) bool, error) {
-	policyID, version, found := strings.Cut(id, customPolicyVersionsPart)
-	if !found || policyID == "" || version == "" {
-		return "", "", nil, fmt.Errorf("custom policy cleanup id %q does not name a policy and a version", id)
+// customPolicySweep is the finalizer's view of the organisation's custom policies.
+func customPolicySweep(client *httpx.Client, base, token string) finalizer.Collection {
+	return finalizer.Collection{
+		Name:    customPoliciesCollection,
+		Timeout: finalizerCollectionBudget,
+		List: func(ctx context.Context) ([]finalizer.Leftover, error) {
+			leftovers, err := customPolicyLeftovers(ctx, client, base, token)
+			if errors.Is(err, errCollectionNotServed) {
+				return nil, nil
+			}
+			return leftovers, err
+		},
+		Delete: func(ctx context.Context, id string) error {
+			return deleteCustomPolicyVersion(ctx, client, base, token, id)
+		},
 	}
-	return http.MethodDelete, customPolicyVersionPath(policyID, version), customPolicyGone, nil
 }
 
-// staleCustomPolicy is a fixture custom policy an earlier run left in the organisation.
-type staleCustomPolicy struct {
-	id, name, version string
-}
-
-// staleFixtureCustomPolicies returns the fixture policies synced at least staleCustomPolicyAge ago.
-// A more recent fixture policy may belong to a running scenario and is reported as an error.
-func staleFixtureCustomPolicies(items []map[string]any, now time.Time) ([]staleCustomPolicy, error) {
-	var stale []staleCustomPolicy
-	var errs []error
-	for _, item := range items {
-		name := firstString(item, []string{"name"})
-		if !strings.HasPrefix(name, fixtureCustomPolicyPrefix) {
-			continue
+// customPolicyDeleter deletes every version of the custom policy a cleanup id names.
+func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+		if err != nil {
+			return err
 		}
-		policy := staleCustomPolicy{
-			id: firstString(item, []string{"uuid"}), name: name, version: firstString(item, []string{"version"}),
+		token, err := bearerToken(ctx)
+		if err != nil {
+			return err
 		}
-		synced, err := time.Parse(time.RFC3339Nano, firstString(item, []string{"updatedAt", "createdAt"}))
-		if err != nil || policy.id == "" || policy.version == "" {
-			errs = append(errs, fmt.Errorf("custom policy %s %s has no uuid, version or sync time to judge it by", name, policy.version))
-			continue
+		leftovers, err := customPolicyLeftovers(ctx, client, base, token)
+		if err != nil {
+			return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
 		}
-		if age := now.Sub(synced); age < staleCustomPolicyAge {
-			errs = append(errs, fmt.Errorf("custom policy %s %s was synced %s ago, by a run that may still be using it",
-				name, policy.version, age.Round(time.Second)))
-			continue
+		var errs []error
+		for _, leftover := range leftovers {
+			if leftover.Names[0] == resource.ID {
+				errs = append(errs, deleteCustomPolicyVersion(ctx, client, base, token, leftover.ID))
+			}
 		}
-		stale = append(stale, policy)
+		return errors.Join(errs...)
 	}
-	return stale, errors.Join(errs...)
-}
-
-// removeStaleFixtureCustomPolicies deletes the fixture custom policies earlier runs left behind,
-// since a sync of a version the organisation already holds is refused.
-func (s *Steps) removeStaleFixtureCustomPolicies(ctx context.Context) error {
-	token, err := bearerToken(ctx)
-	if err != nil {
-		return err
-	}
-	base, err := s.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
-	if err != nil {
-		return err
-	}
-	items, err := listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, nil)
-	if err != nil {
-		return fmt.Errorf("listing the organisation's custom policies: %w", err)
-	}
-	stale, err := staleFixtureCustomPolicies(items, time.Now())
-	errs := []error{err}
-	for _, policy := range stale {
-		if err := s.removeCustomPolicy(ctx, policy.id, policy.version); err != nil {
-			errs = append(errs, fmt.Errorf("removing custom policy %s left by an earlier run: %w", policy.name, err))
-		}
-	}
-	return errors.Join(errs...)
 }

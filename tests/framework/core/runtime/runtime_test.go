@@ -96,6 +96,13 @@ func TestLaunchComposeInstanceRefusesWhatItCannotStart(t *testing.T) {
 			require.Nil(t, stack)
 		})
 	}
+	for _, path := range []string{"api-platform.env", "config.toml"} {
+		topo := &Topology{Block: block}
+		stack, err := topo.LaunchComposeInstanceWithFiles(context.Background(), "platform-gateway", "-x",
+			nil, map[string][]byte{path: []byte("x")})
+		require.Nil(t, stack)
+		require.ErrorContains(t, err, "is generated for every instance", path)
+	}
 }
 
 func TestClaimSuffixRefusesANameAlreadyOnTheNetwork(t *testing.T) {

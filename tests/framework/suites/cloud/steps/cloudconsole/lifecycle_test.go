@@ -71,6 +71,7 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 	"github.com/wso2/api-platform/tests/framework/suites/cloud/setup/finalizer"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/specs"
+	"gopkg.in/yaml.v3"
 )
 
 func TestBearerTokenReadsAndCachesEnvironmentToken(t *testing.T) {
@@ -3903,7 +3904,7 @@ func (p *starterPlatform) handler(t *testing.T) http.HandlerFunc {
 				status = "failed"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/managed-api-portals/"), "status": status})
-		case r.Method == http.MethodGet && slices.Contains([]string{"/projects", "/environments", "/secrets", "/service-accounts", "/rest-apis", "/graphql-apis", "/subscription-plans", "/self-hosted-gateways"}, r.URL.Path):
+		case r.Method == http.MethodGet && slices.Contains([]string{"/projects", "/environments", "/secrets", "/service-accounts", "/rest-apis", "/graphql-apis", "/subscription-plans", "/self-hosted-gateways", "/gateway-custom-policies"}, r.URL.Path):
 			// What the finalizer reads: this organisation holds none of it.
 			_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{}})
 		default:
@@ -13252,16 +13253,17 @@ func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
 	}}
 	steps, ctx, local, registry := cloudSteps(t, platform.handler(t))
 	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+	local.Set(keyCustomPolicyName, "it-cp-run1")
 
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "sync a custom policy first")
-	require.NoError(t, steps.syncCustomPolicy(ctx, "it-custom-basic", "v1.0.0"))
+	require.NoError(t, steps.syncCustomPolicy(ctx, "${CTX:"+keyCustomPolicyName+"}", "v1.0.0"))
 	require.Equal(t, url.Values{
-		"gatewayId": {"development-syn-shgw-1"}, "policyName": {"it-custom-basic"}, "policyVersion": {"v1.0.0"},
+		"gatewayId": {"development-syn-shgw-1"}, "policyName": {"it-cp-run1"}, "policyVersion": {"v1.0.0"},
 	}, platform.syncs[0])
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the sync answer is published")
 	id := optionalValue(ctx, keyCustomPolicyID)
 	require.Equal(t, "cp-1", id)
-	require.Equal(t, []string{"cp-1/versions/v1.0.0"}, pendingOf(registry, kindCustomPolicy))
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy))
 	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "the record is on the last page")
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
 
@@ -13269,10 +13271,10 @@ func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), `listed at version "v1.1.0"`)
 	platform.policies[3]["version"] = "v1.0.0"
 
-	require.NoError(t, steps.syncCustomPolicy(ctx, "it-custom-basic", "v1.0.0"))
+	require.NoError(t, steps.syncCustomPolicy(ctx, "it-cp-run1", "v1.0.0"))
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
 	require.Empty(t, optionalValue(ctx, keyCustomPolicyID), "a refused sync leaves no record to work with")
-	require.Equal(t, []string{"cp-1/versions/v1.0.0"}, pendingOf(registry, kindCustomPolicy), "a refused sync stores nothing")
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy))
 
 	local.Set(keyCustomPolicyID, id)
 	local.Set(keyCustomPolicyVersion, "v1.0.0")
@@ -13284,64 +13286,79 @@ func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "is not among the 3 listed")
 }
 
-func TestDeleteCustomPolicyRequestNamesThePolicyVersion(t *testing.T) {
-	method, path, settled, err := deleteCustomPolicyRequest(customPolicyCleanupID("cp-1", "v1.0.0"))
+func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v2.0.0"},
+	}}
+	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
+
+	deleter := customPolicyDeleter(steps.topo, steps.client)
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
+	require.Equal(t, []string{"s-1/v1.0.0", "s-1/v2.0.0"}, platform.deletes, "every version of the named policy")
+	require.Len(t, platform.policies, 1, "another policy stays")
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}), "nothing left is not an error")
+}
+
+func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "customer-policy", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+		{"uuid": "", "name": "broken", "version": "v1.0.0"},
+	}}
+	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
 	require.NoError(t, err)
-	require.Equal(t, http.MethodDelete, method)
-	require.Equal(t, "/gateway-custom-policies/cp-1/versions/v1.0.0", path)
-	require.True(t, settled(&httpx.Response{StatusCode: http.StatusNoContent}))
-	require.True(t, settled(&httpx.Response{StatusCode: http.StatusNotFound}), "a record already gone is deleted")
-	require.False(t, settled(&httpx.Response{StatusCode: http.StatusConflict}), "a policy still in use stays")
-	for _, id := range []string{"", "cp-1", "/versions/v1.0.0", "cp-1/versions/"} {
-		_, _, _, err := deleteCustomPolicyRequest(id)
-		require.Error(t, err, id)
+
+	leftovers, err := customPolicyLeftovers(ctx, steps.client, base, "console-token")
+	require.NoError(t, err)
+	require.Equal(t, []finalizer.Leftover{
+		{ID: "o-1/versions/v1.0.0", Names: []string{"customer-policy"}},
+		{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}},
+	}, leftovers, "a record without a uuid cannot be deleted")
+
+	require.NoError(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", "s-1/versions/v1.0.0"))
+	require.NoError(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", "s-1/versions/v1.0.0"), "already gone")
+	for _, id := range []string{"", "s-1", "/versions/v1.0.0", "s-1/versions/"} {
+		require.Error(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", id), id)
 	}
 	require.Equal(t, "/gateway-custom-policies/a%2Fb/versions/v1.0.0", customPolicyVersionPath("a/b", "v1.0.0"))
 	require.Equal(t, "/gateways/a%2Fb/manifest", gatewayManifestPath("a/b"))
 }
 
-func TestStaleFixtureCustomPoliciesAreOnlyOldTestRecords(t *testing.T) {
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339Nano) }
-	stale, err := staleFixtureCustomPolicies([]map[string]any{
-		{"uuid": "c-1", "name": "customer-policy", "version": "v1.0.0", "updatedAt": at(48 * time.Hour)},
-		{"uuid": "s-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": at(staleCustomPolicyAge)},
-		{"uuid": "s-2", "name": "it-custom-repeat", "version": "v1.0.0", "createdAt": at(time.Hour)},
-	}, now)
+func TestCustomPolicyFilesMakeTheGatewayReportItAsCustom(t *testing.T) {
+	_, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request %s", r.URL) })
+	generated, err := newCustomPolicy(ctx)
 	require.NoError(t, err)
-	require.Equal(t, []staleCustomPolicy{
-		{id: "s-1", name: "it-custom-basic", version: "v1.0.0"},
-		{id: "s-2", name: "it-custom-repeat", version: "v1.0.0"},
-	}, stale, "only fixture records, judged by their last sync")
+	name := optionalValue(ctx, keyCustomPolicyName)
+	require.Regexp(t, `^it-cp-[a-z0-9]+-[0-9]+$`, name, "a run-unique policy name")
+	require.Equal(t, customPolicyFiles(name), generated)
+	other, err := newCustomPolicy(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, generated, other, "each local gateway gets a policy of its own")
 
-	stale, err = staleFixtureCustomPolicies([]map[string]any{
-		{"uuid": "r-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": at(time.Minute)},
-		{"uuid": "", "name": "it-custom-minor", "version": "v1.0.0", "updatedAt": at(time.Hour)},
-		{"uuid": "t-1", "name": "it-custom-patch", "version": "v1.0.0", "updatedAt": "yesterday"},
-	}, now)
-	require.Empty(t, stale)
-	require.ErrorContains(t, err, "it-custom-basic v1.0.0 was synced 1m0s ago")
-	require.ErrorContains(t, err, "it-custom-minor v1.0.0 has no uuid")
-	require.ErrorContains(t, err, "it-custom-patch v1.0.0 has no uuid, version or sync time")
-}
-
-func TestRemoveStaleFixtureCustomPoliciesDeletesOnlyOldTestRecords(t *testing.T) {
-	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
-	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
-		{"uuid": "c-1", "name": "customer-policy", "version": "v1.0.0", "updatedAt": old},
-		{"uuid": "s-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": old},
-		{"uuid": "s-2", "name": "it-custom-repeat", "version": "v1.0.0", "updatedAt": old},
-	}}
-	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
-
-	require.NoError(t, steps.removeStaleFixtureCustomPolicies(ctx))
-	require.Equal(t, []string{"s-1/v1.0.0", "s-2/v1.0.0"}, platform.deletes, "every page is read")
-	require.Len(t, platform.policies, 1, "the other policy stays")
-
-	platform.policies = append(platform.policies, map[string]any{
-		"uuid": "r-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
-	})
-	require.ErrorContains(t, steps.removeStaleFixtureCustomPolicies(ctx), "may still be using it")
-	require.Len(t, platform.policies, 2, "a record synced moments ago is not removed")
+	files := customPolicyFiles("it-cp-run1")
+	require.Len(t, files, 2)
+	var definition struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	}
+	require.NoError(t, yaml.Unmarshal(files["custom-policies/definitions/it-cp-run1-v1.0.0.yaml"], &definition))
+	require.Equal(t, "it-cp-run1", definition.Name)
+	require.Equal(t, customPolicyVersion, definition.Version)
+	var manifest struct {
+		Policies []struct {
+			Name     string `yaml:"name"`
+			Version  string `yaml:"version"`
+			FilePath string `yaml:"filePath"`
+		} `yaml:"policies"`
+	}
+	require.NoError(t, yaml.Unmarshal(files["custom-policies/build-manifest.yaml"], &manifest))
+	require.Len(t, manifest.Policies, 1, "it-builtin is left out, so the gateway reports it as built in")
+	require.Equal(t, "it-cp-run1", manifest.Policies[0].Name)
+	require.Equal(t, customPolicyVersion, manifest.Policies[0].Version)
+	require.NotEmpty(t, manifest.Policies[0].FilePath)
 }

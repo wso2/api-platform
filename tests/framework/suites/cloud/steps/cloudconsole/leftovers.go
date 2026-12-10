@@ -252,6 +252,7 @@ func cloudSweeps(client *httpx.Client, base, token string, owns func(names []str
 	}
 	// A plan is deleted after the APIs that offer it.
 	sweeps = append(sweeps, subscriptionPlanSweep(client, base, token))
+	sweeps = append(sweeps, customPolicySweep(client, base, token))
 	for _, entry := range finalizerCollections {
 		budget := entry.budget
 		if budget == 0 {

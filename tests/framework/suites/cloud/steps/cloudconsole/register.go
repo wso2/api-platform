@@ -413,7 +413,7 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
 		return err
 	}
-	if err := reg.RegisterDeleter(kindCustomPolicy, cloudRequestDeleter(topo, client, deleteCustomPolicyRequest)); err != nil {
+	if err := reg.RegisterDeleter(kindCustomPolicy, customPolicyDeleter(topo, client)); err != nil {
 		return err
 	}
 	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
