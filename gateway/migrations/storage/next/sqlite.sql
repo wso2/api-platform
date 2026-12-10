@@ -14,3 +14,21 @@
 -- --------------------------------------------------------------------
 -- Steps for the next release. Append below; leave this header in place.
 -- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.
+
+-- Models: the authored Model as JSON, kind 'Model'.
+CREATE TABLE IF NOT EXISTS models (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints: the authored endpoint as JSON, kind 'ModelEndpoint'.
+CREATE TABLE IF NOT EXISTS model_endpoints (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

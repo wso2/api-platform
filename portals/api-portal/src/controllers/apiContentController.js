@@ -1548,7 +1548,9 @@ const loadDocumentMd = async (req, res) => {
             return res.status(404).send('# Not Found\n\nThis resource is not available for agents.');
         }
 
-        const apiId = await apiDao.getId(orgId, apiHandle);
+        // View-scoped like the raw specification route: a document must not be readable
+        // through a view that doesn't include its API, nor for an unpublished API.
+        const apiId = await util.resolveApiIdInView(orgId, apiHandle, viewName);
         const docMetaData = await loadAPIMetaData(req, orgId, apiId);
         if (docMetaData?.agentVisibility === 'HIDDEN') {
             return res.status(404).send('# Not Found\n\nThis API is not available for agents.');

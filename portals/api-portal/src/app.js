@@ -107,6 +107,11 @@ const sessionMiddleware = session({
 // never touches the session store (a probe every few seconds otherwise churns a row per
 // check) and never writes an audit entry. Design mode has no database, so it registers
 // no database check and always answers healthy.
+//
+// The checks run in the background every cache_ttl, and a probe is answered from the
+// latest result, so a probe never waits on the database (a SELECT 1 can take up to
+// check_timeout). Design mode, with no checks to run, stays on demand. server.js stops
+// the refresher on shutdown, before it closes the database.
 const healthChecker = new HealthChecker({ cacheTtlMs: config.health.cacheTtlMs });
 if (!config.designMode?.enabled) {
     const db = require('./db/driver');
@@ -117,6 +122,7 @@ if (!config.designMode?.enabled) {
         poolStats: db.poolStats,
         settings: dbHealth,
     }), { timeoutMs: dbHealth.checkTimeoutMs });
+    healthChecker.start(config.health.cacheTtlMs);
 }
 registerHealthRoutes(app, {
     checker: healthChecker,
@@ -375,4 +381,7 @@ app.use(async (err, req, res, next) => {
 
 
 module.exports = app;
+// For server.js's shutdown sequence. A property of the app, not app.locals or a
+// setting, as both of those are handed to every template.
+module.exports.healthChecker = healthChecker;
 

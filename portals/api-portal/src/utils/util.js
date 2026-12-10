@@ -1343,6 +1343,9 @@ function validateTemplateExpressions(strContent) {
         const isWholeContextRef = (n) => n && n.type === 'PathExpression' && Array.isArray(n.parts)
             && ((n.data === true && n.parts.length === 1 && String(n.parts[0]).toLowerCase() === 'root')
                 || (!n.data && n.depth === 0 && n.parts.length === 0));
+        // The same, at any depth: this, `.`, `..`, `../..` or @root, with nothing after it.
+        const isBareContextRef = (n) => isWholeContextRef(n)
+            || (n && n.type === 'PathExpression' && !n.data && Array.isArray(n.parts) && n.parts.length === 0);
 
         class ExpressionGuard extends Handlebars.Visitor {
             // Covers {{helper ...}}, {{#helper ...}} and (helper ...) subexpressions.
@@ -1357,7 +1360,16 @@ function validateTemplateExpressions(strContent) {
                 }
             }
             MustacheStatement(node) { this.checkCallable(node); super.MustacheStatement(node); }
-            BlockStatement(node) { this.checkCallable(node); super.BlockStatement(node); }
+            BlockStatement(node) {
+                this.checkCallable(node);
+                // {{#each this}}, {{#each ..}} or {{#each @root}} walks every key of a render
+                // context and prints it. The default theme only loops over named lists.
+                if (helperHead(node) === 'each' && Array.isArray(node.params)
+                    && node.params.some(isBareContextRef)) {
+                    reject('looping over the whole context is not allowed');
+                }
+                super.BlockStatement(node);
+            }
             SubExpression(node) { this.checkCallable(node); super.SubExpression(node); }
             // Runs for every path — output, helper argument, hash value or block param.
             PathExpression(node) {

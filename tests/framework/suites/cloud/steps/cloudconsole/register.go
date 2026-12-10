@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -47,6 +49,7 @@ const (
 	keyGatewayID        = "cloudGatewayID"
 	keyGatewayEndpoint  = "cloudGatewayEndpoint"
 	keyGatewayEnv       = "cloudGatewayEnvironment"
+	keyGatewayHost      = "cloudGatewayHost"
 	keyAPIID            = "cloudAPIID"
 	keyDeploymentID     = "cloudDeploymentID"
 	keyEnvironmentName  = "cloudEnvironmentName"
@@ -56,6 +59,13 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
+	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
+	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
+	// and properties a self-hosted gateway was created with.
+	keySelfHostedGatewayEndpoints  = "cloudSelfHostedGatewayEndpoints"
+	keySelfHostedGatewayProperties = "cloudSelfHostedGatewayProperties"
 
 	keyAPIDefinition        = "cloudAPIDefinition"
 	keyAPIKey               = "cloudAPIKey"
@@ -96,6 +106,10 @@ const (
 	cloudConsoleExpiredTokenEnv = "CLOUD_CONSOLE_EXPIRED_ACCESS_TOKEN"
 
 	cloudGatewayPinEnv = "CLOUD_GATEWAY_ID"
+
+	// cloudAPIPortalPinEnv names the managed API Portal the suite may use, for an organisation that
+	// has more than one, such as a portal kept for monitors beside the tests' own.
+	cloudAPIPortalPinEnv = "CLOUD_API_PORTAL_ID"
 
 	resourceActor = "apip-console"
 )
@@ -147,6 +161,10 @@ func (r *stepRecorder) Step(expr, stepFunc any) {
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel *httpx.Funnel) {
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+		forgetScenarioPlans(ctx)
+		if err := markFreshSignIn(ctx, scenario); err != nil {
+			return ctx, err
+		}
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -163,6 +181,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^I obtain an APIP cloud console token$`, s.obtainToken)
 	sc.Step(`^I find the APIP test project$`, s.findTestProject)
 	sc.Step(`^I find an active APIP gateway$`, s.findActiveGateway)
+	sc.Step(`^I find an active APIP gateway that lists a public host$`, s.findActiveGatewayWithHost)
 	sc.Step(`^I create a synthetic REST API in the APIP test project$`, s.createDefaultAPI)
 	sc.Step(`^I create a synthetic REST API in the APIP test project with:$`, s.createAPIWithValues)
 	sc.Step(`^I create a new version "([^"]*)" of the synthetic REST API with:$`, s.createNewAPIVersion)
@@ -200,8 +219,23 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
+	s.registerPortalAdminSteps(sc)
+	s.registerPortalWebhookSteps(sc)
+	s.registerPortalKeyManagerSteps(sc)
+	s.registerPortalContentSteps(sc)
+	s.registerPortalThemeSteps(sc)
+	s.registerPortalAPISteps(sc)
+	s.registerPortalApplicationSteps(sc)
+	s.registerPortalOrganizationSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
+	s.registerRuntimeSteps(sc)
+	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
+	sc.Step(`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`, s.assertListHoldsItem)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should not report "([^"]*)"$`, s.assertListItemOmits)
+	sc.Step(`^the cloud API response's "([^"]*)" should hold (\d+) items?$`, s.assertListLength)
+	sc.Step(`^the cloud API response field "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
 	sc.Step(`^the synthetic APIP project should be retrievable by handle$`, s.getProject)
@@ -246,6 +280,10 @@ func (s *Steps) registerDeploymentSteps(sc stepRegistrar) {
 	sc.Step(`^the synthetic REST API deployment should report a status reason code$`, s.assertDeploymentStatusReason)
 	sc.Step(`^an echo backend is available for deployment overrides$`, s.useEchoBackend)
 	sc.Step(`^the deployment response should report the echo backend as the production endpoint$`, s.assertDeploymentReportsEchoEndpoint)
+	sc.Step(`^the deployment response should report the active gateway's public host as the main host, and no sandbox host$`,
+		s.assertDeploymentOnGatewayHost)
+	sc.Step(`^the deployment response should report the main host "([^"]*)" and the sandbox host "([^"]*)"$`,
+		s.assertDeploymentHosts)
 	sc.Step(`^the echo backend should have received a request for "([^"]*)"$`, s.assertEchoBackendReceived)
 }
 
@@ -330,10 +368,13 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(cleanup.KindProject, projectDeleter(topo, client)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindWebhookPartition, webhookPartitionDeleter(client)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}
-	if err := reg.RegisterDeleter(kindServiceAccount, cloudDeleter(topo, client, serviceAccountsCollection)); err != nil {
+	if err := reg.RegisterDeleter(kindServiceAccount, serviceAccountDeleter(topo, client)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindDefaultRestore, restoreDefaultDeleter(topo, client)); err != nil {
@@ -364,13 +405,55 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalOrganization, portalOrganizationDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
 		return err
 	}
-	return reg.RegisterDeleter(cleanup.KindGateway, cloudDeleter(topo, client, managedGatewaysCollection))
+	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
+}
+
+// gatewayDeleteWait bounds how long a scenario's cleanup waits for the platform to accept a
+// managed gateway's delete, and gatewayDeleteInterval is how often it asks.
+var gatewayDeleteWait, gatewayDeleteInterval = 3 * time.Minute, 10 * time.Second
+
+// managedGatewayDeleter deletes a managed gateway, waiting while the platform refuses with 409: it
+// does so while the gateway is still being built, which a scenario's own gateway often is when the
+// scenario ends. Any other refusal fails at once.
+func managedGatewayDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return waitOutConflicts(cloudDeleter(topo, client, managedGatewaysCollection))
+}
+
+// waitOutConflicts repeats deleteOnce while it is refused with 409, within gatewayDeleteWait.
+func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		deadline := time.Now().Add(gatewayDeleteWait)
+		for {
+			err := deleteOnce(ctx, resource)
+			var refused *statusError
+			if !errors.As(err, &refused) || refused.status != http.StatusConflict {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+			case <-time.After(gatewayDeleteInterval):
+			}
+		}
+	}
 }
 
 // cloudRequestDeleter sends the request toRequest builds from a resource id, and accepts the
