@@ -25,7 +25,7 @@ require (
 	github.com/wso2/api-platform/common v0.0.0
 	github.com/wso2/api-platform/gateway/common v0.0.0
 	github.com/wso2/api-platform/httpkit v0.0.0-local
-	github.com/wso2/api-platform/sdk/core v0.5.2
+	github.com/wso2/api-platform/sdk/core v0.5.2 // the first release with the subscription plan condition fields; Go picks a newer one when another module needs it
 	github.com/xeipuuv/gojsonschema v1.2.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12

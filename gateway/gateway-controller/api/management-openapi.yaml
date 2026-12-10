@@ -6364,6 +6364,7 @@ components:
 
     SubscriptionPlanCondition:
       type: object
+      additionalProperties: false
       required: [type, params]
       description: |
         One condition of a subscription plan. A built-in condition (request-count, tool-call-count,

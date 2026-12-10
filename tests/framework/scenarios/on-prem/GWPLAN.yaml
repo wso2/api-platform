@@ -70,3 +70,25 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/subscription_plan_upgrade.feature
           scenario: "A plan stored without conditions that lets requests past its limit reads as onExceed allow"
+  - id: GWPLAN-005
+    title: "A subscription key opens an MCP proxy and its plan rate limits it; revoking, resuming, changing the plan, rotating the token and deleting the subscription each apply in place."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway management API is driven by a control plane; no portal action calls it directly.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/mcp/mcp_subscriptions.feature
+          scenario: "A subscription key opens an MCP proxy, its plan rate limits it, and revoke, resume, plan change, token rotation and delete apply in place"
+  - id: GWPLAN-006
+    title: "An MCP proxy accepts subscriptions only on the plans it offers, and deleting the proxy removes its subscriptions."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway management API is driven by a control plane; no portal action calls it directly.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/mcp/mcp_subscriptions.feature
+          scenario: "An MCP proxy accepts only the plans it offers, and deleting it removes its subscriptions"
