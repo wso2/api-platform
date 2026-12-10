@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strings"
 )
@@ -144,7 +145,8 @@ func normalizeLimitParams(field, conditionType string, raw json.RawMessage) (jso
 		}
 		window := fmt.Sprintf("M%d", w.TimeAmount)
 		if minutes, ok := windowMinutes[w.TimeUnit]; ok {
-			window = fmt.Sprintf("m%d", minutes*w.TimeAmount)
+			// Multiplied exactly, so lengths past the int range still compare by their real length.
+			window = "m" + new(big.Int).Mul(big.NewInt(int64(minutes)), big.NewInt(int64(w.TimeAmount))).String()
 		}
 		if seen[window] {
 			return nil, fmt.Errorf("%s: the condition already has a limit over %d %s; each limit needs a window of its own length", limitField, w.TimeAmount, w.TimeUnit)

@@ -223,3 +223,16 @@ func TestUnreadableRequestCondition(t *testing.T) {
 	got := WithOnExceed(plan.Conditions, false)
 	assert.Equal(t, `not json`, string(got[0].Params))
 }
+
+// Window lengths are compared exactly: a huge window doesn't wrap onto a short one, and equal
+// lengths past the int range still clash.
+func TestNormalizeConditions_HugeWindows(t *testing.T) {
+	distinct := `{"limits":[{"count":1,"timeAmount":96,"timeUnit":"HOUR"},{"count":2,"timeAmount":4611686018427388000,"timeUnit":"HOUR"}]}`
+	if _, err := NormalizeConditions([]SubscriptionPlanCondition{cond("", "request-count", distinct)}); err != nil {
+		t.Fatalf("distinct windows refused: %v", err)
+	}
+	same := `{"limits":[{"count":1,"timeAmount":153722867280912960,"timeUnit":"HOUR"},{"count":2,"timeAmount":6405119470038040,"timeUnit":"DAY"}]}`
+	if _, err := NormalizeConditions([]SubscriptionPlanCondition{cond("", "request-count", same)}); err == nil || !strings.Contains(err.Error(), "window of its own length") {
+		t.Fatalf("equal huge windows: got %v, want a same-length refusal", err)
+	}
+}

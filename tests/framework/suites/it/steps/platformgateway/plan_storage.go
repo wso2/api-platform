@@ -41,7 +41,7 @@ func (g *Gateway) registerPlanStorageSteps(sc *godog.ScenarioContext) {
 
 // storedPlanConditions reads the plan's conditions column: NULL for a plan stored before plan
 // conditions, or a JSON array.
-func (g *Gateway) storedPlanConditions(ctx context.Context, planName string) (sql.NullString, error) {
+func (g *Gateway) storedPlanConditions(ctx context.Context, planName string) (_ sql.NullString, err error) {
 	store, ok := g.topo.Storage.Plan.StoreFor("platform-gateway", 0)
 	if !ok {
 		return sql.NullString{}, errors.New("platform-gateway has no assigned store")
@@ -50,7 +50,12 @@ func (g *Gateway) storedPlanConditions(ctx context.Context, planName string) (sq
 	if err != nil {
 		return sql.NullString{}, err
 	}
-	defer func() { _ = closeDB() }()
+	defer func() {
+		// For SQLite this also removes the snapshot copy: report a failure unless the read already failed.
+		if closeErr := closeDB(); closeErr != nil && err == nil {
+			err = fmt.Errorf("closing the gateway database snapshot: %w", closeErr)
+		}
+	}()
 	p1, _ := sqlPlaceholders(store.Type)
 	var conditions sql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT conditions FROM subscription_plans WHERE plan_name = "+p1, planName).Scan(&conditions); err != nil {
