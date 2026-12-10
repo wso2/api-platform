@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -75,6 +76,33 @@ type Config struct {
 	ImmutableGateway ImmutableGatewayConfig `koanf:"immutable_gateway"`
 	MCP              MCPConfig              `koanf:"mcp"`
 	Signing          SigningConfig          `koanf:"signing"`
+	AICost           AICostConfig           `koanf:"ai_cost"`
+	Counters         CountersConfig         `koanf:"counters"`
+}
+
+// AICostConfig is the [ai_cost] section: cost tracking and budgets,
+// each with its own switch. Budget spend is kept in the shared counters ([counters]); cost
+// tracking counts cost there too with Redis, and otherwise in the controller process's
+// memory; the totals are sent to the control plane.
+type AICostConfig struct {
+	Tracking AICostTrackingConfig `koanf:"tracking"`
+	Budgets  BudgetsConfig        `koanf:"budgets"`
+}
+
+// AnyEnabled reports whether cost tracking or budgets is on: either one places the AI cost
+// system policy and llm-cost on LLM routes and needs model prices.
+func (c AICostConfig) AnyEnabled() bool {
+	return c.Budgets.Enabled || c.Tracking.Enabled
+}
+
+// AICostTrackingConfig is the [ai_cost.tracking] section. Enabled counts what
+// every LLM request costs, per month and per project, agent, API key, user, provider and
+// model, and reports it to the control plane, independently of budget enforcement. Off by
+// default: it places the AI cost system policy (and llm-cost) on every LLM route.
+type AICostTrackingConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) counts nothing and adds no policy to any route.
+	Enabled bool `koanf:"enabled"`
 }
 
 // SigningConfig is the controller's view of the shared [signing] section. The
@@ -232,6 +260,32 @@ type Controller struct {
 	Encryption   EncryptionConfig   `koanf:"encryption"`
 	EventHub     EventHubConfig     `koanf:"event_hub"`
 }
+
+// BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
+// policy on LLM routes, the gateway's budget API, budgets from the control plane, and
+// spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
+// as without them. Budgets keep their spend in the shared counters ([counters]).
+type BudgetsConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) leaves LLM routes as configured; the budget API answers 404.
+	Enabled bool `koanf:"enabled"`
+}
+
+// CountersConfig holds the shared counter store the policy engines report to
+// (sdk/core/counters): budgets count spend in it. Without Redis the counters live in
+// this controller's memory, shared by its policy engines only and lost on restart. AI
+// cost counters (cost tracking) that the engines report to the controller are kept apart,
+// as running totals in its memory.
+type CountersConfig struct {
+	// migrate:next added/compatible
+	//   New [counters.redis] keys. Used only with cost tracking or budgets on; off (the
+	//   default) keeps the counters in the controller's memory.
+	Redis CountersRedisConfig `koanf:"redis"`
+}
+
+// CountersRedisConfig is [counters.redis]: the Redis (or Valkey) every gateway that should
+// see the same totals shares. While it cannot be reached, the controller reconnects.
+type CountersRedisConfig = counterstore.Config
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -1678,6 +1732,9 @@ func defaultConfig() *Config {
 				AllowPathCaseVariants:         false,                          // Case variants of a route's path get a 404 by default
 			},
 		},
+		Counters: CountersConfig{
+			Redis: counterstore.DefaultConfig(),
+		},
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1736,6 +1793,10 @@ func defaultConfig() *Config {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if err := c.Counters.validate(); err != nil {
+		return err
+	}
+
 	// Immutable mode requires SQLite — it starts with a fresh in-container DB on every boot,
 	// which is incompatible with external shared databases like Postgres.
 	if c.ImmutableGateway.Enabled && !strings.EqualFold(c.Controller.Storage.Type, "sqlite") {
@@ -3157,4 +3218,9 @@ func (c *Config) validateHTTPListenerConfig() error {
 	}
 
 	return nil
+}
+
+// validate checks the counter store settings.
+func (c CountersConfig) validate() error {
+	return counterstore.ValidateSettings(c.Redis)
 }
