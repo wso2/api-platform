@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -41,17 +41,32 @@ const PLANS = '/subscription-plans';
 
 const plans: SubscriptionPlanFixture[] = [
   aSubscriptionPlan({
+    conditions: [
+      {
+        id: 'requests',
+        params: {
+          limits: [
+            { count: 1000, timeAmount: 1, timeUnit: 'HOUR' },
+            { count: 20000, timeAmount: 1, timeUnit: 'DAY' },
+          ],
+          onExceed: 'allow',
+        },
+        type: 'request-count',
+      },
+      {
+        id: 'tokens',
+        params: {
+          limits: [{ count: 5000, timeAmount: 2, timeUnit: 'MINUTE' }],
+          onExceed: 'reject',
+          tokenType: 'prompt',
+        },
+        type: 'token-count',
+      },
+      { id: 'tier', params: { level: 'gold' }, type: 'custom' },
+    ],
+    description: 'For partners',
     displayName: 'Bronze',
     id: 'bronze',
-    limits: [
-      {
-        limitCount: 1000,
-        limitType: 'REQUEST_COUNT',
-        stopOnQuotaReach: true,
-        timeAmount: 1,
-        timeUnit: 'HOUR',
-      },
-    ],
   }),
   aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'INACTIVE' }),
 ];
@@ -59,7 +74,15 @@ const plans: SubscriptionPlanFixture[] = [
 let requests: Recorder;
 
 /** The usage of a plan nothing offers or uses. */
-const UNUSED = { drafts: 0, inUse: false, publications: 0, restApis: 0, subscriptions: 0 };
+const UNUSED = {
+  conditionsLocked: false,
+  drafts: 0,
+  inUse: false,
+  nameLocked: false,
+  publications: 0,
+  restApis: 0,
+  subscriptions: 0,
+};
 
 /** The plan's own read, which carries its usage. */
 const planRead = (plan: SubscriptionPlanFixture, usage = UNUSED) =>
@@ -95,15 +118,73 @@ beforeEach(() => {
 });
 
 describe('SubscriptionPlansPage', () => {
-  it('lists plans with their limit chips', async () => {
+  it('lists plans by name, conditions, pricing and status, with a chip per condition', async () => {
     server.use(collection(PLANS, plans, { record: requests }));
     renderPage();
 
     expect(await screen.findByText('Bronze')).toBeInTheDocument();
-    expect(screen.getByText('Gold')).toBeInTheDocument();
-    expect(screen.getByText('req · 1000 / hr')).toBeInTheDocument();
-    // Gold has no limits configured — the unlimited chip, not an empty cell.
-    expect(screen.getByText('req · ∞')).toBeInTheDocument();
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Name',
+      'Conditions',
+      'Pricing',
+      'Status',
+      'Actions',
+    ]);
+    expect(
+      screen.getByText('Define the plans your APIs offer, and the limits and pricing each one gives a subscriber.'),
+    ).toBeInTheDocument();
+    const bronze = screen.getByText('Bronze').closest('tr')!;
+    // The description is for the plan's page, not the list.
+    expect(within(bronze).queryByText('For partners')).not.toBeInTheDocument();
+    // One chip per window: the request condition's two windows read as two Requests chips.
+    const chips = Array.from(bronze.querySelectorAll('.MuiChip-root')).map(
+      (chip) => chip.textContent,
+    );
+    expect(chips).toEqual([
+      'Requests1,000 / hr',
+      'Requests20,000 / day',
+      'Prompt tokens5,000 / 2 min',
+      '+1',
+    ]);
+    // Gold has no conditions — Unlimited, not an empty cell.
+    const gold = screen.getByText('Gold').closest('tr')!;
+    expect(within(gold).getByText('Unlimited')).toBeInTheDocument();
+  });
+
+  it('has no tooltip on a chip itself: the chip already shows its limit', async () => {
+    server.use(collection(PLANS, plans));
+    const { user } = renderPage();
+
+    await screen.findByText('Bronze');
+    await user.hover(screen.getAllByText('Requests')[0]);
+    await user.hover(screen.getByText('Prompt tokens'));
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
+
+  it('shows three condition chips at most, and a "+N" chip listing the rest', async () => {
+    const conditions = Array.from({ length: 7 }, (_, index) => ({
+      id: `custom-${index + 1}`,
+      params: { position: index + 1 },
+      type: 'custom' as const,
+    }));
+    server.use(
+      collection(PLANS, [
+        aSubscriptionPlan({ conditions, displayName: 'Platinum', id: 'platinum' }),
+      ]),
+    );
+    const { user } = renderPage();
+
+    await screen.findByText('Platinum');
+    expect(screen.getByText('custom-3')).toBeInTheDocument();
+    expect(screen.queryByText('custom-4')).not.toBeInTheDocument();
+    const more = screen.getByLabelText('4 more conditions');
+    expect(more).toHaveTextContent('+4');
+
+    await user.hover(more);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent(
+      'Custom · custom-4position = 4Custom · custom-5position = 5Custom · custom-6position = 6Custom · custom-7position = 7',
+    );
   });
 
   it('searches on the server, not only in the plans already loaded', async () => {
@@ -220,7 +301,7 @@ describe('SubscriptionPlansPage', () => {
     expect(screen.queryByText('No matching plans')).not.toBeInTheDocument();
   });
 
-  it("toggles a plan's status from the row switch, without resending its limits", async () => {
+  it("toggles a plan's status from the row switch, without resending its conditions", async () => {
     server.use(
       collection(PLANS, plans, { record: requests }),
       accepts(
@@ -239,9 +320,9 @@ describe('SubscriptionPlansPage', () => {
     // list, and that GET can land after the PUT.
     await waitFor(() => expect(requests.calls.some((call) => call.method === 'PUT')).toBe(true));
     const putCall = requests.calls.find((call) => call.method === 'PUT');
-    // Bronze has a limit configured; a stale cached copy of it must never be
-    // resent, since the server would persist it verbatim, undoing whatever
-    // the limit's actual current value is.
+    // Bronze has conditions; a stale cached copy of them must never be
+    // resent, since the server would persist them verbatim, undoing whatever
+    // their actual current value is.
     expect(JSON.parse(putCall!.body)).toEqual({
       displayName: 'Bronze',
       id: 'bronze',
@@ -263,94 +344,90 @@ describe('SubscriptionPlansPage', () => {
     expect(screen.getByText('Edit subscription plan')).toBeInTheDocument();
   });
 
-  it('deletes a plan once its name is typed to confirm', async () => {
+  it('deprecates a plan once its name is typed to confirm, though it is in use, saying how many APIs it leaves', async () => {
+    const bronzePlan = plans.find((plan) => plan.id === 'bronze');
     server.use(
       collection(PLANS, plans, { record: requests }),
-      planRead(plans[0]),
-      noContent('delete', `${PLANS}/bronze`, { record: requests }),
-    );
-    const { user } = renderPage();
-
-    await screen.findByText('Bronze');
-    await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
-
-    const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
-
-    await user.type(await within(dialog).findByRole('textbox'), 'Bronze');
-    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-
-    // Not `.last()`: a successful delete also invalidates the list, and that
-    // refetch's GET can land after the DELETE.
-    await waitFor(() => expect(requests.calls.some((call) => call.method === 'DELETE')).toBe(true));
-    // The dialog closes from the mutation's own onSuccess, a tick after the
-    // request itself resolves — not necessarily settled by the line above.
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  });
-
-  it.each([
-    [
-      'what still uses the plan',
-      409,
-      'SUBSCRIPTION_PLAN_IN_USE',
-      "The plan Bronze is in use and can't be deleted.",
-    ],
-    [
-      'a plan that is already gone',
-      404,
-      'SUBSCRIPTION_PLAN_NOT_FOUND',
-      'The specified subscription plan could not be found.',
-    ],
-  ])(
-    "shows the server's reason for refusing a delete: %s",
-    async (_case, status, code, message) => {
-      // The plan looked unused when the dialog opened: the server's refusal is still shown.
-      server.use(
-        collection(PLANS, plans),
-        planRead(plans[0]),
-        failure('delete', `${PLANS}/bronze`, status, code, { message, record: requests }),
-      );
-      const { user } = renderPage();
-
-      await screen.findByText('Bronze');
-      await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
-      const dialog = screen.getByRole('dialog');
-      await user.type(await within(dialog).findByRole('textbox'), 'Bronze');
-      await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-
-      expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(requests.count()).toBe(1);
-      // Nothing was deleted, so the plan stays listed.
-      expect(screen.getByText('Bronze')).toBeInTheDocument();
-    },
-  );
-
-  it('says a plan is in use instead of offering to delete it', async () => {
-    server.use(
-      collection(PLANS, plans),
-      planRead(plans[0], {
-        drafts: 0,
-        inUse: true,
-        publications: 1,
-        restApis: 240,
-        subscriptions: 2,
+      resource(`${PLANS}/bronze`, {
+        ...bronzePlan,
+        usage: { drafts: 0, inUse: true, mcpProxies: 1, publications: 1, restApis: 2, subscriptions: 4 },
       }),
       noContent('delete', `${PLANS}/bronze`, { record: requests }),
     );
     const { user } = renderPage();
 
     await screen.findByText('Bronze');
-    await user.click(screen.getByRole('button', { name: 'Delete Bronze' }));
-    const dialog = screen.getByRole('dialog');
+    await user.click(screen.getByRole('button', { name: 'Deprecate Bronze' }));
 
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Deprecate plan')).toBeInTheDocument();
     expect(
-      await within(dialog).findByText('"Bronze" is in use and can\'t be deleted.'),
+      within(dialog).getByText(
+        'Deprecating "Bronze" keeps it for its current subscribers, but it can no longer be attached to APIs, offered in publications or subscribed to. This can’t be undone. It is attached to 3 APIs, which can no longer publish it.',
+      ),
     ).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeDisabled();
-    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(within(dialog).getByRole('button', { name: 'Deprecate' })).toBeDisabled();
+
+    await user.type(within(dialog).getByRole('textbox'), 'Bronze');
+    await user.click(within(dialog).getByRole('button', { name: 'Deprecate' }));
+
+    // Not `.last()`: a successful deprecation also invalidates the list, and that
+    // refetch's GET can land after the DELETE.
+    await waitFor(() => expect(requests.calls.some((call) => call.method === 'DELETE')).toBe(true));
+    expect(await screen.findByText('Deprecated plan "Bronze".')).toBeInTheDocument();
+    // Deprecating is allowed whatever uses the plan: the usage only fills in the message.
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(requests.count()).toBe(0);
+  });
+
+  it("shows the server's reason for refusing a deprecation", async () => {
+    const message = 'The specified subscription plan could not be found.';
+    server.use(
+      collection(PLANS, plans),
+      failure('delete', `${PLANS}/bronze`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+        message,
+        record: requests,
+      }),
+    );
+    const { user } = renderPage();
+
+    await screen.findByText('Bronze');
+    await user.click(screen.getByRole('button', { name: 'Deprecate Bronze' }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByRole('textbox'), 'Bronze');
+    await user.click(within(dialog).getByRole('button', { name: 'Deprecate' }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(requests.count()).toBe(1);
+    expect(screen.getByText('Bronze')).toBeInTheDocument();
+  });
+
+  it('marks a deprecated plan and offers only to view it: no edit, deprecate or status switch', async () => {
+    const silver = aSubscriptionPlan({
+      deprecated: true,
+      deprecatedAt: '2026-11-01T00:00:00Z',
+      displayName: 'Silver',
+      id: 'silver',
+    });
+    server.use(collection(PLANS, [...plans, silver]), planRead(silver));
+    const { user } = renderPage();
+
+    const row = (await screen.findByText('Silver')).closest('tr')!;
+    expect(within(row).getByText('Deprecated')).toBeInTheDocument();
+    expect(within(row).queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Edit Silver' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Deprecate Silver' })).not.toBeInTheDocument();
+    // A current plan keeps all three, and no chip.
+    const bronze = screen.getByText('Bronze').closest('tr')!;
+    expect(within(bronze).queryByText('Deprecated')).not.toBeInTheDocument();
+    expect(within(bronze).getByRole('checkbox', { name: 'Bronze, active' })).toBeInTheDocument();
+    expect(within(bronze).getByRole('button', { name: 'Edit Bronze' })).toBeInTheDocument();
+    expect(within(bronze).getByRole('button', { name: 'Deprecate Bronze' })).toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: 'View Silver' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('View subscription plan')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
   });
 
   it("shows the server's reason for refusing a status change", async () => {

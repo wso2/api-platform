@@ -143,16 +143,32 @@ describe('PolicyConfigDrawer', () => {
     expect(screen.getByTestId('policy-param-submit')).toHaveTextContent('Save policy');
   });
 
-  it('says so when the policy has no parameters', async () => {
+  it('says so when the policy has no parameters, and still attaches it', async () => {
     serveDefinition(['name: header-auth', 'version: v1'].join('\n'));
-    renderWithProviders(
-      <PolicyConfigDrawer onClose={vi.fn()} onConfirm={vi.fn()} open policy={policy} />,
+    const onClose = vi.fn();
+    const onConfirm = vi.fn();
+    const { user } = renderWithProviders(
+      <PolicyConfigDrawer onClose={onClose} onConfirm={onConfirm} open policy={policy} />,
     );
 
     await waitFor(() =>
       expect(screen.getByText('This policy has no configurable parameters.')).toBeInTheDocument(),
     );
-    expect(screen.queryByTestId('policy-param-submit')).not.toBeInTheDocument();
+    expect(screen.getByTestId('policy-param-submit')).toHaveTextContent('Attach policy');
+    await user.click(screen.getByTestId('policy-param-submit'));
+    expect(onConfirm).toHaveBeenCalledWith({ name: policy.name, params: {}, version: policy.version });
+
+    await user.click(screen.getByTestId('policy-param-cancel'));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('saves a policy with no parameters when editing it', async () => {
+    serveDefinition(['name: header-auth', 'version: v1'].join('\n'));
+    renderWithProviders(
+      <PolicyConfigDrawer mode="edit" onClose={vi.fn()} onConfirm={vi.fn()} open policy={policy} />,
+    );
+
+    expect(await screen.findByTestId('policy-param-submit')).toHaveTextContent('Save policy');
   });
 
   it('shows an error when the definition cannot be loaded', async () => {
