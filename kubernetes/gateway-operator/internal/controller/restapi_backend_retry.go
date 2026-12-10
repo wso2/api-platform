@@ -93,13 +93,18 @@ type backendsObservation struct {
 	// restart cleared the tracker.
 	Recorded bool
 	// State lists each Backend CR of a named Backend that is Programmed, with the time it became
-	// so. It is empty when none is.
+	// so and the labels it was last deployed with. It is empty when none is.
 	State string
 }
 
 // backendsProgrammedState returns the Programmed state of the named Backends, and whether each
 // of them has a Programmed Backend CR. A Backend's name is gateway-wide, so a CR of that name in
 // any namespace counts.
+//
+// The state includes the fingerprint of the labels each Backend was last deployed with. A
+// relabel redeploys a Backend, possibly to another gateway, without bumping its generation or
+// changing its Programmed condition, so the fingerprint is what shows a RestApi refused on that
+// gateway that the Backend may be there now. It is written only after a successful deploy.
 func backendsProgrammedState(ctx context.Context, c client.Client, names []string) (string, bool) {
 	if len(names) == 0 {
 		return "", false
@@ -124,7 +129,11 @@ func backendsProgrammedState(ctx context.Context, c client.Client, names []strin
 			continue
 		}
 		programmed[b.Name] = true
-		entries = append(entries, b.Namespace+"/"+b.Name+"@"+cond.LastTransitionTime.UTC().Format(time.RFC3339Nano))
+		entry := b.Namespace + "/" + b.Name + "@" + cond.LastTransitionTime.UTC().Format(time.RFC3339Nano)
+		if fp := b.Annotations[annBackendLabelsFingerprint]; fp != "" {
+			entry += "#" + fp
+		}
+		entries = append(entries, entry)
 	}
 	sort.Strings(entries)
 	return strings.Join(entries, ","), len(programmed) == len(wanted)
@@ -176,8 +185,9 @@ func (r *RestApiReconciler) enqueueRestApisForBackend(ctx context.Context, obj c
 	return requests
 }
 
-// backendProgrammedPredicate passes a Backend's creation and any change to its conditions, which
-// is when it becomes Programmed.
+// backendProgrammedPredicate passes a Backend's creation, any change to its Programmed condition
+// (when it becomes Programmed), and a change to the fingerprint of the labels it was last deployed
+// with (when a relabel redeployed it, possibly to another gateway).
 func backendProgrammedPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		CreateFunc: func(event.CreateEvent) bool { return true },
@@ -186,6 +196,9 @@ func backendProgrammedPredicate() predicate.Funcs {
 			newB, okNew := evt.ObjectNew.(*choreolabsv1.Backend)
 			if !okOld || !okNew {
 				return false
+			}
+			if oldB.Annotations[annBackendLabelsFingerprint] != newB.Annotations[annBackendLabelsFingerprint] {
+				return true
 			}
 			oldCond := meta.FindStatusCondition(oldB.Status.Conditions, apiv1.ConditionProgrammed)
 			newCond := meta.FindStatusCondition(newB.Status.Conditions, apiv1.ConditionProgrammed)

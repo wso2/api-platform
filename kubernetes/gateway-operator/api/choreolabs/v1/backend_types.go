@@ -96,9 +96,10 @@ type BackendSpec struct {
 //+kubebuilder:printcolumn:name="Programmed",type=string,JSONPath=`.status.conditions[?(@.type=="Programmed")].status`
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// Backend is a gateway-wide backend: defined once, any API on the selected gateways can route to
-// it by name, as its own upstream or with the dynamic-endpoint policy. Its labels select the
-// gateways it is deployed to and are stored with it; routing never reads them.
+// Backend is a gateway-wide backend: defined once, any API on the gateway it is deployed to can
+// route to it by name, as its own upstream or with the dynamic-endpoint policy. Its namespace and
+// labels select that gateway, as for every resource the operator deploys (if several gateways
+// match, only one gets it), and the labels are stored with it; routing never reads them.
 type Backend struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

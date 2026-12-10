@@ -41,7 +41,9 @@ const (
 	backendFinalizer = "gateway.choreolabs.com/backend-finalizer"
 	// annBackendLabelsFingerprint records the labels of the Backend's last successful deploy.
 	// A label change does not bump metadata.generation, but a Backend's labels choose its
-	// gateways and are stored with it on the gateway, so it must redeploy.
+	// gateway and are stored with it there, so it must redeploy. A RestApi refused for a missing
+	// Backend also watches this annotation: a relabel can move the Backend to the RestApi's gateway
+	// without changing its Programmed condition.
 	annBackendLabelsFingerprint = "gateway.choreolabs.com/last-applied-labels-fingerprint"
 )
 

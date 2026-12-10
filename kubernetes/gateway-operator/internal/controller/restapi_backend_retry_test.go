@@ -182,6 +182,32 @@ func TestRestApiRetriesWhenTheBackendItNamesIsProgrammed(t *testing.T) {
 		entry.BackendsObserved, "the retried attempt records what it saw, so the same Backend state cannot retrigger it")
 }
 
+// A relabel redeploys a Programmed Backend, possibly to the gateway that refused the RestApi,
+// without changing its generation or its Programmed condition. The fingerprint of the labels it
+// was deployed with changes, and that is worth one attempt.
+func TestRestApiRetriesWhenARelabelRedeploysTheBackend(t *testing.T) {
+	failedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	gw := programmedGateway("gw-relabel", failedAt.Add(-time.Hour))
+	registerRetryGateway(t, gw)
+	programmedAt := failedAt.Add(-time.Hour)
+	backend := namedBackendCR(retryTestNS, "orders-eu", &programmedAt)
+	backend.Annotations = map[string]string{annBackendLabelsFingerprint: "relabelled"}
+	r := newRetryRestApiReconciler(backendRetryClient(t, gw, refusedForBackend("gw-relabel", failedAt), backend))
+	trackingKey := types.NamespacedName{Namespace: retryTestNS, Name: "api-backend"}.String()
+	before := retryTestNS + "/orders-eu@" + programmedAt.UTC().Format(time.RFC3339Nano)
+	r.apiTracker.Set(trackingKey, &APITrackingEntry{
+		Generation: 2, Status: TrackingStatusDeployed,
+		BackendsObserved: backendsObservation{Recorded: true, State: before + "#original"},
+	})
+
+	after := decideRestApi(t, r, "api-backend")
+	assert.Equal(t, apiv1.APIProgrammedReasonRetrying, programmedCondition(after).Reason, "a new deployment attempt must have run")
+	entry, ok := r.apiTracker.Get(trackingKey)
+	require.True(t, ok)
+	assert.Equal(t, backendsObservation{Recorded: true, State: before + "#relabelled"}, entry.BackendsObserved,
+		"the retried attempt records the new labels, so the same state cannot retrigger it")
+}
+
 // Without a tracker entry (the operator restarted) a Programmed Backend is worth one attempt.
 func TestRestApiRetriesOnceAfterRestartWhenTheBackendIsProgrammed(t *testing.T) {
 	failedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
@@ -199,6 +225,9 @@ func TestRestApiKeepsBackendNotFound(t *testing.T) {
 	failedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
 	programmedAt := failedAt.Add(30 * time.Second)
 	seen := backendsObservation{Recorded: true, State: retryTestNS + "/orders-eu@" + programmedAt.UTC().Format(time.RFC3339Nano)}
+	seenRelabelled := namedBackendCR(retryTestNS, "orders-eu", &programmedAt)
+	seenRelabelled.Annotations = map[string]string{annBackendLabelsFingerprint: "relabelled"}
+	seenWithLabels := backendsObservation{Recorded: true, State: seen.State + "#relabelled"}
 	stale := namedBackendCR(retryTestNS, "orders-eu", &programmedAt)
 	stale.Generation = 2 // changed since it was Programmed, and not deployed again yet
 
@@ -206,11 +235,12 @@ func TestRestApiKeepsBackendNotFound(t *testing.T) {
 		backend  *choreolabsv1.Backend
 		observed backendsObservation
 	}{
-		"no Backend of that name":           {nil, backendsObservation{Recorded: true}},
-		"the Backend is not Programmed yet": {namedBackendCR(retryTestNS, "orders-eu", nil), backendsObservation{Recorded: true}},
-		"another Backend is Programmed":     {namedBackendCR(retryTestNS, "orders-us", &programmedAt), backendsObservation{Recorded: true}},
-		"the attempt already saw it":        {namedBackendCR(retryTestNS, "orders-eu", &programmedAt), seen},
-		"the Backend changed since":         {stale, backendsObservation{Recorded: true}},
+		"no Backend of that name":            {nil, backendsObservation{Recorded: true}},
+		"the Backend is not Programmed yet":  {namedBackendCR(retryTestNS, "orders-eu", nil), backendsObservation{Recorded: true}},
+		"another Backend is Programmed":      {namedBackendCR(retryTestNS, "orders-us", &programmedAt), backendsObservation{Recorded: true}},
+		"the attempt already saw it":         {namedBackendCR(retryTestNS, "orders-eu", &programmedAt), seen},
+		"the attempt already saw its labels": {seenRelabelled, seenWithLabels},
+		"the Backend changed since":          {stale, backendsObservation{Recorded: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gw := programmedGateway("gw-keep", failedAt.Add(-time.Hour))
@@ -262,5 +292,8 @@ func TestBackendProgrammedPredicate(t *testing.T) {
 	assert.True(t, p.Create(event.CreateEvent{Object: notYet}))
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: notYet, ObjectNew: programmed}), "it became Programmed")
 	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: programmed, ObjectNew: relabelled}), "its Programmed state didn't change")
+	redeployed := relabelled.DeepCopy()
+	redeployed.Annotations = map[string]string{annBackendLabelsFingerprint: backendLabelsFingerprint(relabelled.Labels)}
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: relabelled, ObjectNew: redeployed}), "the relabel was deployed")
 	assert.False(t, p.Delete(event.DeleteEvent{Object: programmed}))
 }
