@@ -42,40 +42,56 @@ const (
 	BackendRoutingExpression = "expression"
 )
 
-// BackendRoutingIndex maps a policy (name and major version) to its annotated parameters and
-// their annotation values. Built once from the loaded policy definitions.
-type BackendRoutingIndex map[string]map[string]string
+// BackendRoutingIndex maps a policy (name and major version) to its annotated parameters. Built
+// once from the loaded policy definitions.
+type BackendRoutingIndex map[string]map[string]backendRoutingParam
+
+// backendRoutingParam is one annotated parameter of a policy version.
+type backendRoutingParam struct {
+	// annotation is the BackendRoutingAnnotation value: BackendRoutingName or BackendRoutingExpression.
+	annotation string
+	// systemDefault is set when the definition's systemParameters also declare the parameter. The
+	// policy engine then fills it from the gateway configuration whenever an attachment leaves it
+	// out, so every instance of the policy may route to a Backend.
+	systemDefault bool
+}
 
 func backendRoutingKey(name, majorVersion string) string {
 	return name + "|" + majorVersion
 }
 
+// definitionProperties returns the properties of a policy definition's parameter schema, or nil.
+func definitionProperties(schema *map[string]interface{}) map[string]interface{} {
+	if schema == nil {
+		return nil
+	}
+	properties, _ := (*schema)["properties"].(map[string]interface{})
+	return properties
+}
+
 // BuildBackendRoutingIndex collects every parameter annotated BackendRoutingAnnotation from the
-// policy definitions' parameter schemas.
+// policy definitions' parameters and systemParameters schemas.
 func BuildBackendRoutingIndex(definitions map[string]models.PolicyDefinition) BackendRoutingIndex {
 	index := BackendRoutingIndex{}
 	for _, def := range definitions {
-		if def.Parameters == nil {
-			continue
-		}
-		properties, ok := (*def.Parameters)["properties"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		for param, raw := range properties {
-			schema, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
+		params, system := definitionProperties(def.Parameters), definitionProperties(def.SystemParameters)
+		for _, properties := range []map[string]interface{}{params, system} {
+			for param, raw := range properties {
+				schema, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				value, ok := schema[BackendRoutingAnnotation].(string)
+				if !ok || value == "" {
+					continue
+				}
+				key := backendRoutingKey(def.Name, versionutil.MajorVersion(def.Version))
+				if index[key] == nil {
+					index[key] = map[string]backendRoutingParam{}
+				}
+				_, fromConfig := system[param]
+				index[key][param] = backendRoutingParam{annotation: value, systemDefault: fromConfig}
 			}
-			value, ok := schema[BackendRoutingAnnotation].(string)
-			if !ok || value == "" {
-				continue
-			}
-			key := backendRoutingKey(def.Name, versionutil.MajorVersion(def.Version))
-			if index[key] == nil {
-				index[key] = map[string]string{}
-			}
-			index[key][param] = value
 		}
 	}
 	return index
@@ -83,7 +99,7 @@ func BuildBackendRoutingIndex(definitions map[string]models.PolicyDefinition) Ba
 
 // annotated returns the annotated parameters of a policy version, which may be major-only ("v1")
 // or full ("v1.1.0").
-func (idx BackendRoutingIndex) annotated(name, version string) map[string]string {
+func (idx BackendRoutingIndex) annotated(name, version string) map[string]backendRoutingParam {
 	if len(idx) == 0 {
 		return nil
 	}
@@ -91,10 +107,11 @@ func (idx BackendRoutingIndex) annotated(name, version string) map[string]string
 }
 
 // RoutesToBackends reports whether a policy instance with these parameters may route a request to
-// a global Backend: it sets at least one annotated parameter to a non-empty value.
+// a global Backend: it sets at least one annotated parameter to a non-empty value, or the policy
+// engine fills an annotated parameter from the gateway configuration.
 func (idx BackendRoutingIndex) RoutesToBackends(name, version string, params map[string]interface{}) bool {
-	for param := range idx.annotated(name, version) {
-		if isSetParam(params[param]) {
+	for param, p := range idx.annotated(name, version) {
+		if p.systemDefault || isSetParam(params[param]) {
 			return true
 		}
 	}
@@ -112,11 +129,12 @@ type StaticBackendRef struct {
 
 // StaticBackendRefs returns the parameters of a policy instance annotated BackendRoutingName
 // that are set, ordered by parameter name. The caller excludes names that resolve to one of the
-// API's own upstream definitions.
+// API's own upstream definitions. A value the policy engine takes from the gateway configuration
+// is not the API's, so it is not returned.
 func (idx BackendRoutingIndex) StaticBackendRefs(name, version string, params map[string]interface{}) []StaticBackendRef {
 	var refs []StaticBackendRef
-	for param, annotation := range idx.annotated(name, version) {
-		if annotation != BackendRoutingName {
+	for param, p := range idx.annotated(name, version) {
+		if p.annotation != BackendRoutingName {
 			continue
 		}
 		if value, ok := params[param].(string); ok && strings.TrimSpace(value) != "" {

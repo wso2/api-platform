@@ -151,6 +151,32 @@ func TestBackendValidator_RequiresAHostname(t *testing.T) {
 	}
 }
 
+// A username or password in an endpoint URL is refused: the gateway would never send it, yet it
+// would be stored and returned by every read of the Backend. The message must not echo it.
+func TestBackendValidator_RejectsUserInfo(t *testing.T) {
+	for _, u := range []string{"http://user:secret@orders.example.com", "http://user@orders:8080", "http://@orders:8080"} {
+		e := validBackend()
+		e.Spec.Endpoints = []backendEndpoint{{Url: "http://orders:8080"}, {Url: u}}
+		errs := NewBackendValidator(nil).Validate(e)
+		require.Len(t, errs, 1, u)
+		assert.Equal(t, "spec.endpoints[1].url", errs[0].Field, u)
+		assert.Contains(t, errs[0].Message, "must not contain a username or password", u)
+		assert.NotContains(t, errs[0].Message, "secret", u)
+	}
+
+	e := validBackend()
+	e.Spec.Endpoints = []backendEndpoint{{Url: "https://user:secret@orders.example.com"}}
+	errs := NewBackendValidator(nil).Validate(e)
+	require.Len(t, errs, 1)
+	assert.Equal(t, "spec.endpoints[0].url", errs[0].Field)
+
+	b := validBackend()
+	b.Spec.Endpoints = []backendEndpoint{{Url: "https://user:secret@url-{key}.url.fr"}}
+	errs = NewBackendValidator(nil).Validate(b)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Message, "user info")
+}
+
 func TestBackendValidator_EnvelopeAndLabels(t *testing.T) {
 	e := validBackend()
 	e.Kind = "RestApi"
@@ -305,6 +331,39 @@ func customRouterDefinition() models.PolicyDefinition {
 		"backendExpression": map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingExpression},
 	}}
 	return models.PolicyDefinition{Name: "dynamic-backend-router", Version: "v1.0.0", Parameters: &params}
+}
+
+// configRouterDefinition is a custom policy whose targetUpstream may also come from the gateway
+// configuration: its systemParameters declare it, so the policy engine fills it in when an
+// attachment leaves it out. annotateSystem puts the annotation on that entry instead.
+func configRouterDefinition(annotateSystem bool) models.PolicyDefinition {
+	param := map[string]interface{}{"type": "string", BackendRoutingAnnotation: BackendRoutingName}
+	system := map[string]interface{}{"type": "string", "wso2/defaultValue": "${config.router.default_target}"}
+	if annotateSystem {
+		param, system = map[string]interface{}{"type": "string"}, param
+		system["wso2/defaultValue"] = "${config.router.default_target}"
+	}
+	params := map[string]interface{}{"type": "object", "properties": map[string]interface{}{"targetUpstream": param}}
+	systemParams := map[string]interface{}{"type": "object", "properties": map[string]interface{}{"targetUpstream": system}}
+	return models.PolicyDefinition{Name: "config-router", Version: "v1.0.0", Parameters: &params, SystemParameters: &systemParams}
+}
+
+// A parameter the policy engine fills from the gateway configuration may route every request, so
+// the route must be divertible even when the attachment leaves it out. The delete guard still
+// counts only the API's own values.
+func TestBackendRoutingIndex_GatewayConfigDefault(t *testing.T) {
+	for _, annotateSystem := range []bool{false, true} {
+		idx := BuildBackendRoutingIndex(map[string]models.PolicyDefinition{"config-router|v1.0.0": configRouterDefinition(annotateSystem)})
+		assert.True(t, idx.RoutesToBackends("config-router", "v1", nil), "annotation on systemParameters: %v", annotateSystem)
+		assert.True(t, idx.RoutesToBackends("config-router", "v1", map[string]interface{}{}))
+		assert.Empty(t, idx.StaticBackendRefs("config-router", "v1", nil))
+		assert.Equal(t, []StaticBackendRef{{Param: "targetUpstream", Backend: "tenant-a"}},
+			idx.StaticBackendRefs("config-router", "v1", map[string]interface{}{"targetUpstream": "tenant-a"}))
+	}
+
+	idx := BuildBackendRoutingIndex(map[string]models.PolicyDefinition{"dynamic-backend-router|v1.0.0": customRouterDefinition()})
+	assert.False(t, idx.RoutesToBackends("dynamic-backend-router", "v1", nil),
+		"without a gateway-config default, an attachment that sets nothing keeps today's route shape")
 }
 
 func TestBackendRoutingIndex(t *testing.T) {
