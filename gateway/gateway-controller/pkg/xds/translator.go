@@ -2612,6 +2612,52 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 		Http2ProtocolOptions: &core.Http2ProtocolOptions{},
 	}
 
+	// With insecure = false the collector connection is TLS, like the policy engine's exporter
+	// (see tracer.go's WithInsecure). The gateway's CA bundle arrives by SDS on the ADS stream
+	// already open for LDS/CDS/RDS, the collector host is the SNI, and ALPN offers h2 for OTLP/gRPC.
+	if !t.config.TracingConfig.Insecure {
+		tlsContext := &tlsv3.UpstreamTlsContext{
+			CommonTlsContext: &tlsv3.CommonTlsContext{
+				TlsParams: &tlsv3.TlsParameters{
+					TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2,
+					TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+				},
+				AlpnProtocols: []string{"h2"},
+				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
+					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+						DefaultValidationContext: &tlsv3.CertificateValidationContext{},
+						ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
+							Name: SecretNameUpstreamCA,
+							SdsConfig: &core.ConfigSource{
+								ResourceApiVersion: core.ApiVersion_V3,
+								ConfigSourceSpecifier: &core.ConfigSource_Ads{
+									Ads: &core.AggregatedConfigSource{},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		// SNI carries a host name, never an IP address.
+		if net.ParseIP(host) == nil {
+			tlsContext.Sni = host
+		}
+
+		tlsAny, err := anypb.New(tlsContext)
+		if err != nil {
+			t.logger.Error("Failed to marshal TLS context for OTEL collector cluster",
+				slog.Any("error", err))
+		} else {
+			c.TransportSocket = &core.TransportSocket{
+				Name: wellknown.TransportSocketTls,
+				ConfigType: &core.TransportSocket_TypedConfig{
+					TypedConfig: tlsAny,
+				},
+			}
+		}
+	}
+
 	t.logger.Info("Created OTEL collector cluster",
 		slog.String("cluster_name", OTELCollectorClusterName),
 		slog.String("endpoint", otelEndpoint))

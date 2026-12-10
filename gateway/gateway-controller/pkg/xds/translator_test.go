@@ -48,6 +48,7 @@ import (
 	tracingv3 "github.com/envoyproxy/go-control-plane/envoy/type/tracing/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 	resource "github.com/envoyproxy/go-control-plane/pkg/resource/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	commonconstants "github.com/wso2/api-platform/common/constants"
@@ -2654,6 +2655,65 @@ func TestTranslator_CreateOTELCollectorCluster(t *testing.T) {
 	cluster := translator.createOTELCollectorCluster()
 	assert.NotNil(t, cluster)
 	assert.Equal(t, OTELCollectorClusterName, cluster.Name)
+}
+
+func TestTranslator_CreateOTELCollectorCluster_InsecureHasNoTLS(t *testing.T) {
+	logger := createTestLogger()
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "otel-collector:4317"
+	cfg.TracingConfig.Insecure = true
+	translator, err := NewTranslator(logger, testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	cluster := translator.createOTELCollectorCluster()
+	require.NotNil(t, cluster)
+	assert.Nil(t, cluster.TransportSocket, "insecure = true exports in plaintext, as before")
+}
+
+func TestTranslator_CreateOTELCollectorCluster_TLSWhenSecure(t *testing.T) {
+	logger := createTestLogger()
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "otel-collector.example.com:4317"
+	cfg.TracingConfig.Insecure = false
+	translator, err := NewTranslator(logger, testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	cluster := translator.createOTELCollectorCluster()
+	require.NotNil(t, cluster)
+	require.NotNil(t, cluster.TransportSocket, "insecure = false must reach the collector over TLS")
+	assert.Equal(t, wellknown.TransportSocketTls, cluster.TransportSocket.Name)
+
+	tlsContext := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tlsContext))
+	assert.Equal(t, "otel-collector.example.com", tlsContext.Sni)
+	assert.Equal(t, []string{"h2"}, tlsContext.CommonTlsContext.AlpnProtocols)
+	assert.Equal(t, tlsv3.TlsParameters_TLSv1_2, tlsContext.CommonTlsContext.TlsParams.TlsMinimumProtocolVersion)
+
+	combined := tlsContext.CommonTlsContext.GetCombinedValidationContext()
+	require.NotNil(t, combined, "the collector's certificate is validated against the gateway's CA bundle")
+	require.NotNil(t, combined.ValidationContextSdsSecretConfig)
+	assert.Equal(t, SecretNameUpstreamCA, combined.ValidationContextSdsSecretConfig.Name)
+	assert.NotNil(t, combined.ValidationContextSdsSecretConfig.SdsConfig.GetAds())
+}
+
+func TestTranslator_CreateOTELCollectorCluster_NoSNIForIPEndpoint(t *testing.T) {
+	logger := createTestLogger()
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "10.0.0.7:4317"
+	cfg.TracingConfig.Insecure = false
+	translator, err := NewTranslator(logger, testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	cluster := translator.createOTELCollectorCluster()
+	require.NotNil(t, cluster)
+	require.NotNil(t, cluster.TransportSocket)
+
+	tlsContext := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tlsContext))
+	assert.Empty(t, tlsContext.Sni, "SNI carries a host name, never an IP address")
 }
 
 func TestTranslator_CreateOTELCollectorCluster_Disabled(t *testing.T) {
