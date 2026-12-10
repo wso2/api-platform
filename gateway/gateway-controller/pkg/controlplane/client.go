@@ -103,6 +103,12 @@ type ControlPlaneClient interface {
 	IsConnected() bool
 	PushArtifact(apiID string, apiConfig *models.StoredConfig, deploymentID string) error
 	SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error
+	// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state.
+	SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error
+	// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM using the caller's copy of
+	// its row, waiting up to maxWait. It reports whether the undeploy finished; an unfinished
+	// one continues in the background.
+	UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool
 	IsOnPrem() bool
 	GetAPIMConfig() *utils.APIMConfig
 	SubmitAPIMSync(task func())
@@ -181,6 +187,12 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// bottomUpSyncMu makes the on-prem APIM bottom-up sync handle one API at a time. Two
+	// overlapping runs would import the same API twice, and a version change (import, record the
+	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
+	// so a delete waits for the API in progress and not for the rest of the run.
+	bottomUpSyncMu fairMutex
 }
 
 // NewClient creates a new control plane client
@@ -541,7 +553,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -564,7 +576,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync on reconnect
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
