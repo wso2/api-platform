@@ -91,12 +91,22 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		return nil
 	}
 
+	// An artifact being taken offline gets no route, so it needs no secret
+	// values. Reading them anyway would make undeploying depend on the secret
+	// store being reachable and the secret still existing.
+	if cfg.DesiredState == models.StateUndeployed {
+		secretResolver = &undeployedSecretResolver{}
+	}
+
 	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
 	if err != nil {
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
 	}
 
-	if check := postRenderCheck.Load(); check != nil {
+	// The post-render check guards destinations a route will dial. An
+	// undeployed artifact gets no route, and its secret-derived fields hold
+	// only the placeholder.
+	if check := postRenderCheck.Load(); check != nil && cfg.DesiredState != models.StateUndeployed {
 		if err := (*check)(cfg.Kind, renderResult.Config); err != nil {
 			return &RenderError{Cause: fmt.Errorf("config %q (kind=%s) was refused: %w", cfg.Handle, cfg.Kind, err)}
 		}
@@ -144,7 +154,8 @@ func renderSpec(config any, secretResolver funcs.SecretResolver, logger *slog.Lo
 	funcMap := funcs.BuildFuncMap(deps)
 
 	// Walk the spec value recursively, rendering template expressions in string values.
-	renderedSpec, err := renderValue(specVal, funcMap)
+	undeployed, _ := secretResolver.(*undeployedSecretResolver)
+	renderedSpec, err := renderValue(specVal, funcMap, undeployed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render spec templates: %w", err)
 	}
@@ -179,7 +190,7 @@ func renderSpec(config any, secretResolver funcs.SecretResolver, logger *slog.Lo
 // render would require every template function to JSON-escape its output,
 // which breaks function chaining (e.g. {{ secret "X" | upper }}) because
 // intermediate functions would double-escape already-escaped input.
-func renderValue(val any, funcMap template.FuncMap) (any, error) {
+func renderValue(val any, funcMap template.FuncMap, undeployed *undeployedSecretResolver) (any, error) {
 	switch v := val.(type) {
 	case string:
 		if !strings.Contains(v, "{{") {
@@ -194,9 +205,19 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 	case map[string]any:
 		result := make(map[string]any, len(v))
 		for key, child := range v {
-			rendered, err := renderValue(child, funcMap)
+			reads := 0
+			if undeployed != nil {
+				reads = undeployed.reads
+			}
+			rendered, err := renderValue(child, funcMap, undeployed)
 			if err != nil {
 				return nil, fmt.Errorf("field %q: %w", key, err)
+			}
+			// On undeploy, replace the whole secret-dependent URL. Inserting
+			// a placeholder into a fragment such as the port can make a
+			// previously valid URL fail validation and block undeploying.
+			if _, isString := child.(string); isString && key == "url" && undeployed != nil && undeployed.reads > reads {
+				rendered = UndeployedSecretPlaceholder
 			}
 			result[key] = rendered
 		}
@@ -205,7 +226,7 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 	case []any:
 		result := make([]any, len(v))
 		for i, child := range v {
-			rendered, err := renderValue(child, funcMap)
+			rendered, err := renderValue(child, funcMap, undeployed)
 			if err != nil {
 				return nil, fmt.Errorf("index %d: %w", i, err)
 			}
@@ -217,4 +238,17 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 		// Numbers, booleans, nil — return as-is.
 		return val, nil
 	}
+}
+
+// UndeployedSecretPlaceholder stands in for every {{ secret }} value while an
+// artifact is rendered in the undeployed state. It is an http URL on the
+// reserved .invalid domain, so an undeployed artifact whose upstream URL comes
+// from a secret still passes the scheme and host checks of the validators.
+const UndeployedSecretPlaceholder = "http://undeployed-secret-not-resolved.invalid"
+
+type undeployedSecretResolver struct{ reads int }
+
+func (r *undeployedSecretResolver) Resolve(string) (string, error) {
+	r.reads++
+	return UndeployedSecretPlaceholder, nil
 }
