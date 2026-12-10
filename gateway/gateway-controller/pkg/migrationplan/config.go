@@ -41,6 +41,10 @@ const (
 	ChangeDefaultChanged = "default-changed"
 )
 
+// The order both the changelogs and this report present things in. Declared
+// once so the two cannot drift apart.
+var changeOrder = []string{ChangeAdded, ChangeRemoved, ChangeRenamed, ChangeRetyped, ChangeDefaultChanged}
+
 var impactOrder = []string{ImpactBreaking, ImpactDeprecated, ImpactCompatible}
 
 // changelogFile is the on-disk shape of migrations/config/<release>.yaml.
@@ -93,11 +97,27 @@ type ConfigChange struct {
 	Detail  string
 }
 
-// ConfigReport is every change across the span, grouped by what it costs.
+// ChangeGroup is one kind of change - added, removed, renamed, retyped,
+// default-changed - and the entries under it, split by what each costs.
+type ChangeGroup struct {
+	Change  string
+	Impacts []ImpactGroup
+}
+
+// ImpactGroup is the entries of one change kind that cost the same.
+type ImpactGroup struct {
+	Impact  string
+	Entries []ConfigChange
+}
+
+// ConfigReport is every change across the span, nested the way the changelogs
+// themselves are: what happened to the key, then what it costs. The report and
+// the registry it is built from therefore read the same way round, so someone
+// moving between them is not re-learning a structure.
 type ConfigReport struct {
-	Breaking   []ConfigChange
-	Deprecated []ConfigChange
-	Compatible []ConfigChange
+	// Groups in the registry's own order: added, removed, renamed, retyped,
+	// default-changed, and within each, breaking before compatible.
+	Groups []ChangeGroup
 
 	// Renames is the net effect of every rename in the span: the name the
 	// operator's file holds today, and the one it needs. A key renamed twice
@@ -111,9 +131,31 @@ type ConfigReport struct {
 }
 
 // Empty reports whether the span changed any configuration at all.
-func (r ConfigReport) Empty() bool {
-	return len(r.Breaking) == 0 && len(r.Deprecated) == 0 && len(r.Compatible) == 0
+func (r ConfigReport) Empty() bool { return len(r.Groups) == 0 }
+
+// ByImpact flattens the report to the entries that cost the same, whatever
+// kind of change they are. The grouping above is how it is read; this is how
+// it is counted, and how a caller asks "what must they act on".
+func (r ConfigReport) ByImpact(impact string) []ConfigChange {
+	var out []ConfigChange
+	for _, g := range r.Groups {
+		for _, ig := range g.Impacts {
+			if ig.Impact == impact {
+				out = append(out, ig.Entries...)
+			}
+		}
+	}
+	return out
 }
+
+// Breaking is the set an operator has to act on before upgrading.
+func (r ConfigReport) Breaking() []ConfigChange { return r.ByImpact(ImpactBreaking) }
+
+// Deprecated still works and warns; it breaks in a later release.
+func (r ConfigReport) Deprecated() []ConfigChange { return r.ByImpact(ImpactDeprecated) }
+
+// Compatible costs nothing.
+func (r ConfigReport) Compatible() []ConfigChange { return r.ByImpact(ImpactCompatible) }
 
 // buildConfigReport reads every changelog in the span and collapses them.
 func buildConfigReport(root string, span []string) (ConfigReport, error) {
@@ -224,6 +266,7 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 	}
 	sort.Strings(report.Vanished)
 
+	byChange := map[string]map[string][]ConfigChange{}
 	for _, c := range sortedByRelease(all, rank) {
 		if c.Keys != nil {
 			kept := c.Keys[:0:0]
@@ -237,16 +280,65 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 			}
 			c.Keys = kept
 		}
-		switch c.Impact {
-		case ImpactBreaking:
-			report.Breaking = append(report.Breaking, c)
-		case ImpactDeprecated:
-			report.Deprecated = append(report.Deprecated, c)
-		default:
-			report.Compatible = append(report.Compatible, c)
+		if byChange[c.Change] == nil {
+			byChange[c.Change] = map[string][]ConfigChange{}
 		}
+		byChange[c.Change][c.Impact] = append(byChange[c.Change][c.Impact], c)
+	}
+
+	// Walk the declared orders rather than the maps, so the report is the
+	// same every run and reads in the order the changelogs are written in.
+	for _, change := range changeOrder {
+		impacts, ok := byChange[change]
+		if !ok {
+			continue
+		}
+		group := ChangeGroup{Change: change}
+		for _, impact := range impactOrder {
+			if entries := impacts[impact]; len(entries) > 0 {
+				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
+			}
+		}
+		// An impact the registry grows later must not vanish silently.
+		for impact, entries := range impacts {
+			if !knownImpact(impact) && len(entries) > 0 {
+				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
+			}
+		}
+		report.Groups = append(report.Groups, group)
+	}
+	// Same for a change kind this build has not heard of.
+	for change, impacts := range byChange {
+		if knownChange(change) {
+			continue
+		}
+		group := ChangeGroup{Change: change}
+		for _, impact := range impactOrder {
+			if entries := impacts[impact]; len(entries) > 0 {
+				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
+			}
+		}
+		report.Groups = append(report.Groups, group)
 	}
 	return report
+}
+
+func knownChange(c string) bool {
+	for _, k := range changeOrder {
+		if k == c {
+			return true
+		}
+	}
+	return false
+}
+
+func knownImpact(i string) bool {
+	for _, k := range impactOrder {
+		if k == i {
+			return true
+		}
+	}
+	return false
 }
 
 // sortedByRelease puts entries in chain order, and within a release in a

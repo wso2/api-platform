@@ -140,14 +140,14 @@ func TestKeysAddedAndRemovedInsideTheSpanAreDropped(t *testing.T) {
 	got := collapse(all, []string{"1.1.0", "1.2.0"})
 
 	assert.DeepEqual(t, got.Vanished, []string{"x.transient"})
-	for _, c := range append(append(got.Breaking, got.Deprecated...), got.Compatible...) {
+	for _, c := range append(append(got.Breaking(), got.Deprecated()...), got.Compatible()...) {
 		for _, k := range c.Keys {
 			assert.Assert(t, k.Key != "x.transient", "a key that came and went is still reported")
 		}
 	}
 	// The one that survived is still there.
-	assert.Equal(t, len(got.Compatible), 1)
-	assert.Equal(t, got.Compatible[0].Keys[0].Key, "x.survivor")
+	assert.Equal(t, len(got.Compatible()), 1)
+	assert.Equal(t, got.Compatible()[0].Keys[0].Key, "x.survivor")
 }
 
 func TestReportIsOrderedByCostThenByChain(t *testing.T) {
@@ -158,10 +158,10 @@ func TestReportIsOrderedByCostThenByChain(t *testing.T) {
 	}
 	got := collapse(all, []string{"1.1.0", "1.2.0"})
 
-	assert.Equal(t, len(got.Breaking), 2)
-	assert.Equal(t, got.Breaking[0].Release, "1.1.0", "breaking entries are not in chain order")
-	assert.Equal(t, got.Breaking[1].Release, "1.2.0")
-	assert.Equal(t, len(got.Compatible), 1)
+	assert.Equal(t, len(got.Breaking()), 2)
+	assert.Equal(t, got.Breaking()[0].Release, "1.1.0", "breaking entries are not in chain order")
+	assert.Equal(t, got.Breaking()[1].Release, "1.2.0")
+	assert.Equal(t, len(got.Compatible()), 1)
 }
 
 func TestHeaderOnlyStepsCarryNoDDL(t *testing.T) {
@@ -230,5 +230,51 @@ func TestPlanIsLabelledWithTheChainName(t *testing.T) {
 	for _, a := range plan.Artifacts() {
 		assert.Assert(t, strings.HasPrefix(a.Name, "gateway-1.1.0-to-2026.10.0."),
 			"artifact %q is not named for the chain release", a.Name)
+	}
+}
+
+func TestReportIsNestedChangeThenImpactLikeTheRegistry(t *testing.T) {
+	all := []ConfigChange{
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "a.compat"}}},
+		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "a.break"}}},
+		{Release: "1.1.0", Change: ChangeDefaultChanged, Impact: ImpactCompatible, Keys: []Key{{Key: "d.compat"}}},
+		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "r.break"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+
+	// Outer level is the kind of change, in the registry's declared order.
+	var changes []string
+	for _, g := range got.Groups {
+		changes = append(changes, g.Change)
+	}
+	assert.DeepEqual(t, changes, []string{ChangeAdded, ChangeRemoved, ChangeDefaultChanged})
+
+	// Inner level is what it costs, and the ones that cost a decision lead.
+	assert.Equal(t, got.Groups[0].Impacts[0].Impact, ImpactBreaking)
+	assert.Equal(t, got.Groups[0].Impacts[1].Impact, ImpactCompatible)
+
+	// The flattened views still answer "what must they act on".
+	assert.Equal(t, len(got.Breaking()), 2)
+	assert.Equal(t, len(got.Compatible()), 2)
+	assert.Equal(t, len(got.Deprecated()), 0)
+}
+
+func TestRenderedReportShowsBothLevels(t *testing.T) {
+	plan, err := Build(root, "1.1.0", "stsrelease-2026.10.0")
+	assert.NilError(t, err)
+
+	var md string
+	for _, a := range plan.Artifacts() {
+		if strings.HasSuffix(a.Name, ".config.md") {
+			md = a.Content
+		}
+	}
+	// The kind of change is a section; what it costs is a section under it.
+	for _, want := range []string{
+		"## Added", "## Removed", "## Renamed", "## Default changed",
+		"### Breaking — act before you upgrade",
+		"### Compatible — nothing to do",
+	} {
+		assert.Assert(t, strings.Contains(md, want), "report is missing %q", want)
 	}
 }

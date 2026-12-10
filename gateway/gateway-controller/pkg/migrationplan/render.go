@@ -110,9 +110,9 @@ func (p *Plan) renderConfig() string {
 	b.WriteString("upgrade never rewrites it. This is the list of edits to make.\n\n")
 
 	fmt.Fprintf(&b, "| | Count | Means |\n|---|---|---|\n")
-	fmt.Fprintf(&b, "| **Breaking** | %d | Upgrade without acting and the gateway behaves differently, or refuses to start |\n", len(p.Config.Breaking))
-	fmt.Fprintf(&b, "| **Deprecated** | %d | Still read, still works, logs a warning. Breaks in a later release |\n", len(p.Config.Deprecated))
-	fmt.Fprintf(&b, "| **Compatible** | %d | A gateway that does nothing behaves exactly as before |\n\n", len(p.Config.Compatible))
+	fmt.Fprintf(&b, "| **Breaking** | %d | Upgrade without acting and the gateway behaves differently, or refuses to start |\n", len(p.Config.Breaking()))
+	fmt.Fprintf(&b, "| **Deprecated** | %d | Still read, still works, logs a warning. Breaks in a later release |\n", len(p.Config.Deprecated()))
+	fmt.Fprintf(&b, "| **Compatible** | %d | A gateway that does nothing behaves exactly as before |\n\n", len(p.Config.Compatible()))
 
 	if len(p.Config.Renames) > 0 {
 		b.WriteString("## Renamed keys, start to finish\n\n")
@@ -126,30 +126,19 @@ func (p *Plan) renderConfig() string {
 		b.WriteString("\n")
 	}
 
-	section := func(title, blurb string, changes []ConfigChange) {
-		if len(changes) == 0 {
-			return
-		}
-		fmt.Fprintf(&b, "## %s\n\n%s\n\n", title, blurb)
-		for _, c := range changes {
-			b.WriteString(renderChange(c))
+	// Grouped the way the changelogs are written: what happened to the key,
+	// then what it costs. Someone who has read migrations/config/<release>.yaml
+	// is not re-learning a structure, and within a kind of change the ones
+	// that cost a decision come first.
+	for _, g := range p.Config.Groups {
+		fmt.Fprintf(&b, "## %s\n\n%s\n\n", changeHeading(g.Change), changeBlurb(g.Change))
+		for _, ig := range g.Impacts {
+			fmt.Fprintf(&b, "### %s — %s\n\n", impactHeading(ig.Impact), impactBlurb(ig.Impact))
+			for _, c := range ig.Entries {
+				b.WriteString(renderChange(c))
+			}
 		}
 	}
-
-	section("Breaking - decide before you upgrade",
-		"Each of these changes what a running gateway does, or stops it starting.\n"+
-			"Read every one; `Why it matters` says what happens if you do nothing.",
-		p.Config.Breaking)
-
-	section("Deprecated - works now, breaks later",
-		"The old name is still read and logs a warning. Nothing breaks on this\n"+
-			"upgrade; something breaks on a later one, so do these when you can.",
-		p.Config.Deprecated)
-
-	section("Compatible - nothing to do",
-		"Listed so you know they exist. A gateway that does nothing behaves\n"+
-			"exactly as it did before.",
-		p.Config.Compatible)
 
 	if len(p.Config.Vanished) > 0 {
 		b.WriteString("## Keys that came and went\n\n")
@@ -165,6 +154,72 @@ func (p *Plan) renderConfig() string {
 	return b.String()
 }
 
+// changeHeading and changeBlurb name what happened to the key - the outer
+// level, exactly as the changelogs file it.
+func changeHeading(change string) string {
+	switch change {
+	case ChangeAdded:
+		return "Added"
+	case ChangeRemoved:
+		return "Removed"
+	case ChangeRenamed:
+		return "Renamed"
+	case ChangeRetyped:
+		return "Retyped"
+	case ChangeDefaultChanged:
+		return "Default changed"
+	default:
+		return change
+	}
+}
+
+func changeBlurb(change string) string {
+	switch change {
+	case ChangeAdded:
+		return "Keys that did not exist in your release."
+	case ChangeRemoved:
+		return "Keys that are gone. Nothing replaces them, and a leftover one is\n" +
+			"read by nothing - it sits in your file looking active."
+	case ChangeRenamed:
+		return "Keys that moved to a new name."
+	case ChangeRetyped:
+		return "Keys that kept their name and changed shape."
+	case ChangeDefaultChanged:
+		return "Keys that kept their name; the value the gateway falls back to moved.\n" +
+			"A key your file pins is unaffected - only an unset one inherits the new default."
+	default:
+		return ""
+	}
+}
+
+// impactHeading and impactBlurb say what it costs - the inner level, and the
+// thing to look at first inside any section.
+func impactHeading(impact string) string {
+	switch impact {
+	case ImpactBreaking:
+		return "Breaking"
+	case ImpactDeprecated:
+		return "Deprecated"
+	case ImpactCompatible:
+		return "Compatible"
+	default:
+		return impact
+	}
+}
+
+func impactBlurb(impact string) string {
+	switch impact {
+	case ImpactBreaking:
+		return "act before you upgrade"
+	case ImpactDeprecated:
+		return "works now, breaks in a later release"
+	case ImpactCompatible:
+		return "nothing to do"
+	default:
+		return ""
+	}
+}
+
 func renderChange(c ConfigChange) string {
 	var b strings.Builder
 
@@ -175,7 +230,7 @@ func renderChange(c ConfigChange) string {
 			names = append(names, fmt.Sprintf("`%s` → `%s`", r.From, r.To))
 		}
 		sort.Strings(names)
-		fmt.Fprintf(&b, "### %s (%s, in %s)\n\n", names[0], c.Change, c.Release)
+		fmt.Fprintf(&b, "#### %s (in %s)\n\n", names[0], c.Release)
 		if len(names) > 1 {
 			b.WriteString("Also in the same move:\n\n")
 			for _, n := range names[1:] {
@@ -184,7 +239,7 @@ func renderChange(c ConfigChange) string {
 			b.WriteString("\n")
 		}
 	case len(c.Keys) > 0:
-		fmt.Fprintf(&b, "### `%s` (%s, in %s)\n\n", c.Keys[0].Key, c.Change, c.Release)
+		fmt.Fprintf(&b, "#### `%s` (in %s)\n\n", c.Keys[0].Key, c.Release)
 		// A table earns its place only when there are values to put in it. An
 		// entry whose keys carry no type or default - a bulk rename of log
 		// field names, say - would otherwise render as a column of dashes,
@@ -203,7 +258,7 @@ func renderChange(c ConfigChange) string {
 			b.WriteString("\n")
 		}
 	default:
-		fmt.Fprintf(&b, "### %s (in %s)\n\n", c.Change, c.Release)
+		fmt.Fprintf(&b, "#### %s (in %s)\n\n", c.Change, c.Release)
 	}
 
 	if c.WasType != "" {
