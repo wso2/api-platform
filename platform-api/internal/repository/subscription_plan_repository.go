@@ -386,29 +386,7 @@ func (r *SubscriptionPlanRepo) loadConditions(plans []*model.SubscriptionPlan) e
 		return err
 	}
 	if schema.conditions {
-		rows, err := r.db.Query(r.db.Rebind(`
-			SELECT subscription_plan_uuid, condition_id, condition_type, params
-			FROM subscription_plan_conditions
-			WHERE subscription_plan_uuid IN (`+inPlaceholders(len(args))+`)
-			ORDER BY subscription_plan_uuid, sort_order
-		`), args...)
-		if err != nil {
-			return fmt.Errorf("failed to read subscription plan conditions: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var planUUID string
-			var params []byte
-			var c model.SubscriptionPlanCondition
-			if err := rows.Scan(&planUUID, &c.ID, &c.Type, &params); err != nil {
-				return err
-			}
-			c.Params = json.RawMessage(params)
-			if p := byUUID[planUUID]; p != nil {
-				p.Conditions = append(p.Conditions, c)
-			}
-		}
-		if err := rows.Err(); err != nil {
+		if err := r.readConditions(byUUID, args); err != nil {
 			return err
 		}
 	}
@@ -424,6 +402,22 @@ func (r *SubscriptionPlanRepo) loadConditions(plans []*model.SubscriptionPlan) e
 			if err := r.loadLegacyLimits(byUUID, legacy); err != nil {
 				return err
 			}
+			// A plan's first save on the upgraded schema inserts its conditions and deletes its legacy
+			// rows in one transaction. A plan found in neither read had that save commit between the
+			// two: read its conditions again rather than return it with none.
+			if schema.conditions {
+				var missed []any
+				for _, uuid := range legacy {
+					if len(byUUID[uuid.(string)].Conditions) == 0 {
+						missed = append(missed, uuid)
+					}
+				}
+				if len(missed) > 0 {
+					if err := r.readConditions(byUUID, missed); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 
@@ -431,6 +425,33 @@ func (r *SubscriptionPlanRepo) loadConditions(plans []*model.SubscriptionPlan) e
 		p.SetLegacyLimit()
 	}
 	return nil
+}
+
+// readConditions appends the stored conditions of the plans (by UUID) to each plan.
+func (r *SubscriptionPlanRepo) readConditions(byUUID map[string]*model.SubscriptionPlan, planUUIDs []any) error {
+	rows, err := r.db.Query(r.db.Rebind(`
+		SELECT subscription_plan_uuid, condition_id, condition_type, params
+		FROM subscription_plan_conditions
+		WHERE subscription_plan_uuid IN (`+inPlaceholders(len(planUUIDs))+`)
+		ORDER BY subscription_plan_uuid, sort_order
+	`), planUUIDs...)
+	if err != nil {
+		return fmt.Errorf("failed to read subscription plan conditions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var planUUID string
+		var params []byte
+		var c model.SubscriptionPlanCondition
+		if err := rows.Scan(&planUUID, &c.ID, &c.Type, &params); err != nil {
+			return err
+		}
+		c.Params = json.RawMessage(params)
+		if p := byUUID[planUUID]; p != nil {
+			p.Conditions = append(p.Conditions, c)
+		}
+	}
+	return rows.Err()
 }
 
 // loadLegacyLimits reads old REQUEST_COUNT rows as each plan's request-count condition.
