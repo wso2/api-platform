@@ -35,7 +35,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "The test project of the suite is resolved and active"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_002
     title: "A project can be created and retrieved by handle."
     priority: P0
@@ -45,7 +45,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A project can be created and retrieved by handle"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_003
     title: "A project whose handle is already in use is rejected."
     priority: P1
@@ -55,7 +55,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A project whose handle is already in use is rejected"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_004
     title: "A project whose handle breaks the naming rules is rejected and leaves nothing behind."
     priority: P1
@@ -65,7 +65,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A project whose handle breaks the naming rules is rejected and leaves nothing behind"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_006
     title: "Reading a project that does not exist returns not found."
     priority: P1
@@ -75,7 +75,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "Reading a project that does not exist returns not found"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_008
     title: "A new project is active without any manual intervention."
     priority: P1
@@ -85,7 +85,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A new project is active without any manual intervention"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_009
     title: "A project is bound to a deployment pipeline and the binding is readable."
     priority: P1
@@ -95,7 +95,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "The deployment pipeline a project is bound to is readable and listed"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
   - id: ID_APIP_PROJECT_010
     title: "Binding a project to a deployment pipeline that does not exist is refused."
     priority: P1
@@ -111,4 +111,40 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A project that was never bound explicitly reads back the default pipeline"
-      note: "The runner that hosts this feature is commented out in suites/cloud/cloud-suite.yaml until the issue is fixed."
+      note: "The apip-project runner in suites/cloud/cloud-suite.yaml runs only the @platform-project scenarios of this feature until the issue is fixed."
+  - id: ID_APIP_PROJECT_012
+    title: "A platform project is left out of the project list while the organisation's own project is listed."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_project.feature
+          scenario: "A platform project is left out of the project list while the organisation's own project is listed"
+  - id: ID_APIP_PROJECT_013
+    title: "Reading a platform project, or its deployment pipeline, returns not found while the organisation's own project is found."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_project.feature
+          scenario: "A platform project reads as not found where the organisation's own project is found"
+  - id: ID_APIP_PROJECT_014
+    title: "Creating a project under a platform project's handle is refused as a duplicate, and the platform project stays hidden."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_project.feature
+          scenario: "A project cannot be created under a platform project's handle, and the platform project stays hidden"
+  - id: ID_APIP_PROJECT_015
+    title: "A platform project's deployment pipeline is left out of the pipeline list while the organisation's own pipeline is listed."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_project.feature
+          scenario: "A platform project's deployment pipeline is left out of the pipeline list while the organisation's own pipeline is listed"

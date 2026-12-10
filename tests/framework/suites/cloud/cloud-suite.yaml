@@ -17,10 +17,12 @@ blocks:
           - features/apip_basic.feature
           - features/apip_graphql.feature
           - features/apip_subscription_plan.feature
-      # This test skipped until fix the issue of stale data while project creation.
-      # - name: apip-project
-      #   features:
-      #     - features/apip_project.feature
+      # Runs only the platform project scenarios of the feature. Its other scenarios create projects
+      # the suite cannot delete (scenarios/cloud/PROJECT.yaml) and stay off until that is fixed.
+      - name: apip-project
+        tags: "@platform-project && ~@known-issue"
+        features:
+          - features/apip_project.feature
       - name: apip-auth
         tags: "~@known-issue"
         features:
