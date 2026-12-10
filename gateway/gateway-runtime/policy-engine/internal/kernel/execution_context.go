@@ -521,8 +521,8 @@ func (ec *PolicyExecutionContext) handlePayloadTooLarge(
 }
 
 // backendUnavailableMessage answers every request the engine can't route to a global Backend, in
-// the words dynamic-endpoint uses for every value it can't route, so the response never says
-// why a request wasn't routed.
+// the words a backend-routing policy uses for a request it can't route (docs/gateway/error-codes.md),
+// so the response never says why a request wasn't routed.
 const backendUnavailableMessage = "The request could not be processed."
 
 // handleBackendUnavailable builds a 503 for a request routed to a global Backend it can't reach:

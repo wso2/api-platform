@@ -98,13 +98,14 @@ That is the default response: fault policies and the error response formatter se
 `905008`, and can replace it.
 The engine answers it when it would route the request to:
 
-- a fixed `targetUpstream`, or an API's own `upstream.main.ref` or `upstream.sandbox.ref`, that
-  names neither one of the API's upstream definitions nor a Backend on the gateway (for example
-  a Backend not created yet);
+- a fixed `targetUpstream` that names neither one of the API's upstream definitions nor a
+  Backend on the gateway (for example a Backend not created yet). An API whose own
+  `upstream.main.ref` or `upstream.sandbox.ref` names a Backend that doesn't exist is refused at
+  deploy, so its own upstream gets here only when the Backend is removed while it is deployed;
 - a Backend removed while the request was in flight;
-- a Backend that moved to a new revision after a policy checked it (for example against a
-  dynamic-endpoint's `availableBackends`) or, for an API's own upstream, after the request's
-  policies saw it as the default upstream. The log marks it with `revision_changed=true`;
+- a Backend that moved to a new revision after a policy looked it up or, for an API's own
+  upstream, after the request's policies saw it as the default upstream. The log marks it with
+  `revision_changed=true`;
 - a templated Backend without a valid key. The log marks it with `key_rejected=true`;
 - a templated Backend whose key expands its host to a hostname the network access control
   denies. The log marks it with `host_refused=true`.
@@ -112,20 +113,16 @@ The engine answers it when it would route the request to:
 The request fails closed rather than falling back to the API's own upstream, and the gateway
 doesn't retry it. Later requests succeed with no change to the API once the cause is gone: the
 Backend exists on the gateway that serves them, a templated Backend gets a valid key, and that
-key expands its host to a hostname the network access control allows. A Backend chosen through
-`availableBackends` must also still be on the list; one that isn't gets dynamic-endpoint's
-answer for a value that names no allowed Backend. The Backend name goes to the log under the
-`x-error-id`, never to the caller.
+key expands its host to a hostname the network access control allows. The Backend name goes to
+the log under the `x-error-id`, never to the caller.
 
-dynamic-endpoint answers every request it can't route with the same `503` and the body
-`{"error":"Service Unavailable","message":"The request could not be processed."}`, and records
-it as the shared policy fault `960006` (`FaultCodeNoBackendAvailable`): no allowed Backend while
-`onNoMatch` is `reject`, an expression that fails or returns something other than a string, and
-a templated Backend without a valid key or whose key expands its host to a hostname the network
-access control denies. The policy checks that host exactly as the engine does, so a Backend that
-`backendExpression` chose never gets the engine's `key_rejected` or `host_refused` answer. The
-response never says which of these happened, so a caller can't tell a Backend that doesn't exist
-from one the API may not reach. The engine's own `905008` has the same status, `error` and `message`, and
+The built-in dynamic-endpoint policy routes only to a fixed `targetUpstream`, so its requests get
+the engine's answer above. A custom policy that chooses the Backend per request can refuse a
+request it can't route itself, and records that as the shared policy fault `960006`
+(`FaultCodeNoBackendAvailable`). The SDK gives it the engine's check for a templated Backend's
+key and host, so it can refuse what the engine would. To keep the engine's guarantee, it should
+answer with the same `503`, `error` and `message`, so the response never says why and a caller
+can't tell a Backend that doesn't exist from one the API may not reach. The engine's own `905008`
 adds an `error_id`.
 
 `905008` covers the decision the policy engine makes. Once it has answered, Envoy routes the
