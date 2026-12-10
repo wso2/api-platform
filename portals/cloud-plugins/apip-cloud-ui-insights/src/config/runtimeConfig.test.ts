@@ -64,6 +64,45 @@ describe('insightsRuntimeConfig', () => {
     expect(config.moesifAppUrl).toBeUndefined();
   });
 
+  it('accepts a moesifAppUrl listed in moesifAllowedOrigins', async () => {
+    testWindow.__RUNTIME_CONFIG__ = {
+      moesifAppUrl: 'https://moesif.example.com/wrap',
+      moesifAllowedOrigins: 'http://plain.example.com, https://moesif.example.com',
+    };
+
+    const config = await loadRuntimeConfig();
+
+    expect(config.moesifAppUrl).toBe('https://moesif.example.com');
+  });
+
+  it('keeps Insights disabled when insightsEnabled is not set', async () => {
+    const config = await loadRuntimeConfig();
+
+    expect(config.insightsEnabled).toBe(false);
+  });
+
+  it.each([true, 'true', ' TRUE '])(
+    'enables Insights when insightsEnabled is %j',
+    async (value) => {
+      testWindow.config = { insightsEnabled: value };
+
+      const config = await loadRuntimeConfig();
+
+      expect(config.insightsEnabled).toBe(true);
+    }
+  );
+
+  it.each([false, 'false', 'yes', ''])(
+    'keeps Insights disabled when insightsEnabled is %j',
+    async (value) => {
+      testWindow.config = { insightsEnabled: value };
+
+      const config = await loadRuntimeConfig();
+
+      expect(config.insightsEnabled).toBe(false);
+    }
+  );
+
   it('reports configured when an allowlisted Moesif origin is present', async () => {
     testWindow.__RUNTIME_CONFIG__ = {
       APIP_AIW_MOESIF_WEB_URL: 'https://web-dev.moesif.com',

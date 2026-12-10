@@ -34,6 +34,14 @@ Flip `ENABLE_ACP_PROJECT_FILTER` in `src/config/acpProjectFilter.ts` to re-enabl
 
 Do **not** put `/wrap/basic` or `/ai-overview` in env — only the Moesif origin.
 
+## Runtime config
+
+| Key (`window.config`) | Vite env | Meaning |
+|---|---|---|
+| `insightsEnabled` | `VITE_INSIGHTS_ENABLED` | `true` shows the Moesif embed; otherwise Insights shows the Coming Soon page |
+| `moesifAppUrl` | `VITE_MOESIF_APP_URL` | Moesif origin for the embed; must be HTTPS and allowlisted |
+| `moesifAllowedOrigins` | `VITE_MOESIF_ALLOWED_ORIGINS` | Comma-separated HTTPS origins allowed in addition to `www.moesif.com` and `web-dev.moesif.com` |
+
 ## Host registration
 
 - **API Control Plane** — org/project sidebar via `apip-cloud-ui/src/hosts/api-control-plane.tsx`

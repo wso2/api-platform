@@ -42,9 +42,7 @@ vi.mock('./config/acpProjectFilter', () => ({
 }));
 
 vi.mock('./config/comingSoon', () => ({
-  get SHOW_INSIGHTS_COMING_SOON() {
-    return comingSoon.enabled;
-  },
+  showInsightsComingSoon: () => comingSoon.enabled,
 }));
 
 vi.mock('./components/ComingSoon', () => ({
@@ -97,7 +95,7 @@ describe('InsightsFeature', () => {
     comingSoon.enabled = false;
   });
 
-  describe('when SHOW_INSIGHTS_COMING_SOON is true', () => {
+  describe('when Insights is not enabled', () => {
     beforeEach(() => {
       comingSoon.enabled = true;
     });

@@ -36,17 +36,37 @@ export const ALLOWED_MOESIF_ORIGINS = new Set([
 export const resolveMoesifEmbeddingOrigin = (moesifAppUrl: string): string =>
   new URL(moesifAppUrl).origin;
 
+/** HTTPS origins from a comma-separated list; other entries are dropped. */
+export const parseMoesifOrigins = (value: string): string[] =>
+  value
+    .split(',')
+    .map((entry) => entry.trim())
+    .flatMap((entry) => {
+      try {
+        const parsed = new URL(entry);
+        return parsed.protocol === 'https:' ? [parsed.origin] : [];
+      } catch {
+        return [];
+      }
+    });
+
 /**
- * Return configuredUrl when it is HTTPS and on the Moesif allowlist.
- * Callers must not silently fall back to web-dev in production.
+ * Return configuredUrl's origin when it is HTTPS and on the Moesif allowlist
+ * or in extraOrigins. Callers must not silently fall back to web-dev in production.
  */
 export const pickAllowlistedMoesifAppUrl = (
-  configuredUrl: string
+  configuredUrl: string,
+  extraOrigins: readonly string[] = []
 ): string | undefined => {
   try {
     const parsed = new URL(configuredUrl);
     if (parsed.protocol !== 'https:') return undefined;
-    if (!ALLOWED_MOESIF_ORIGINS.has(parsed.origin)) return undefined;
+    if (
+      !ALLOWED_MOESIF_ORIGINS.has(parsed.origin) &&
+      !extraOrigins.includes(parsed.origin)
+    ) {
+      return undefined;
+    }
     return parsed.origin;
   } catch {
     return undefined;
