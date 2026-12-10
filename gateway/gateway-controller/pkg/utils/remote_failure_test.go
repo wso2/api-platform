@@ -95,10 +95,12 @@ func rawServer(t *testing.T, answer string) string {
 func misbehavingServers(t *testing.T) map[string]string {
 	t.Helper()
 	redirect := func(location string) string {
-		return newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", location)
 			w.WriteHeader(http.StatusTemporaryRedirect)
-		})).URL
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
 	}
 	servers := map[string]string{
 		"a Location that does not parse":      redirect("/next/%zz?" + serverText),
@@ -142,6 +144,7 @@ func TestSendFailure_KeepsWhatTheNetworkReportsOnItsOwn(t *testing.T) {
 			case <-time.After(5 * time.Second):
 			}
 		}))
+		defer server.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/budgets", nil)
@@ -300,10 +303,12 @@ func TestControlPlaneAnswers_NeverQuoteWhatTheServerChose(t *testing.T) {
 		})
 	}
 	answer := func(body string) string {
-		return newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, body)
-		})).URL
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
 	}
 	t.Run("a budgets answer with a wrong type", func(t *testing.T) {
 		_, err := svcFor(answer(`[{"budgetId": 987654}]`)).FetchBudgets()

@@ -72,6 +72,12 @@ func TestDefaultConfig_AICostAndCountersAreOff(t *testing.T) {
 // The config template states the same defaults the code has (it is what an operator reads),
 // and a config file that leaves these tables out gets them too.
 func TestLoadConfig_AICostAndCountersTemplateMatchesTheDefaults(t *testing.T) {
+	for _, name := range []string{
+		"APIP_GW_AI_COST_TRACKING_ENABLED", "APIP_GW_AI_COST_BUDGETS_ENABLED",
+		"APIP_GW_REDIS_ENABLED", "APIP_GW_REDIS_ADDRESS", "APIP_GW_REDIS_USERNAME", "APIP_GW_REDIS_PASSWORD",
+	} {
+		t.Setenv(name, "") // empty takes the template's default, whatever the shell exports
+	}
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	require.NoError(t, os.WriteFile(configPath, []byte(shippedAICostTables(t)), 0o644))
 	fromTemplate, err := LoadConfig(configPath)

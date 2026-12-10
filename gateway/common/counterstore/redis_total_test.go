@@ -20,11 +20,9 @@ package counterstore_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
@@ -45,7 +43,13 @@ func TestSync_ATotalThatIsNotANumberIsNotQuoted(t *testing.T) {
 
 	_, err := store.Sync(context.Background(), "engine", "1", nil, []counterproto.Key{key})
 
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "TEXT-REDIS-HELD")
-	assert.Contains(t, err.Error(), "budget", "the namespace is named")
+	if err == nil {
+		t.Fatal("a total that is not a number is an error")
+	}
+	if strings.Contains(err.Error(), "TEXT-REDIS-HELD") {
+		t.Errorf("the error quotes what Redis holds: %v", err)
+	}
+	if !strings.Contains(err.Error(), "budget") {
+		t.Errorf("the error does not name the namespace: %v", err)
+	}
 }

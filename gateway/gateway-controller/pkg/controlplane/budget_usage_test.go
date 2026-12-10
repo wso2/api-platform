@@ -124,6 +124,7 @@ func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 	spend := counterproto.KeyFor("budget", "daily:all", time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC))
 
 	sent := make(chan BudgetUsageMessage, 10)
+	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
 	defer close(done)
@@ -135,14 +136,24 @@ func TestBudgetUsage_SendsAChangeAtOnceAndCoalescesWhileSending(t *testing.T) {
 		}
 		if first {
 			first = false
+			close(started)
 			<-release // hold the first send while totals keep changing
 		}
 		sent <- m
 		return nil
 	})
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.sending
+	}, 2*time.Second, time.Millisecond, "run takes changes once it has started")
 
 	r.Observe([]counterproto.Add{{Key: spend, Delta: 1}}, []counterproto.Total{{Key: spend, Total: 1}})
-	time.Sleep(50 * time.Millisecond) // the first send is now in flight
+	select {
+	case <-started: // the first send is now in flight, with total 1
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first change was not sent")
+	}
 	for total := 2.0; total <= 5; total++ {
 		r.Observe(nil, []counterproto.Total{{Key: spend, Total: total}})
 	}

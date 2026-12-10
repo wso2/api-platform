@@ -26,8 +26,8 @@ Feature: Budget management
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  @BUDGET-001 @BUDGET-002 @BUDGET-003 @BUDGET-004 @BUDGET-005
-  Scenario: A budget on one provider is created with defaults, read, listed, updated and deleted
+  @BUDGET-001
+  Scenario: A budget created on one provider has its defaults filled in
     Given I generate a unique resource name from "bgt-provider" and store it as "providerName"
     And I generate a unique API version from "bgt-provider" and store it as "providerVersion"
     And I generate a unique API context from "/bgt-provider" and store it as "providerContext"
@@ -57,15 +57,107 @@ Feature: Budget management
     And the JSON response field "spec.status" should be "active"
     And the JSON response field "spec.limit.blockAt" should be 100
 
+  @BUDGET-002
+  Scenario: A budget is read back by its name
+    Given I generate a unique resource name from "bgt-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-provider" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-provider" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-lifecycle" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}       |
+      | name               | ${CTX:providerName}             |
+      | displayName        | ${CTX:providerName}             |
+      | version            | ${CTX:providerVersion}          |
+      | template           | openai                          |
+      | spec.context       | ${CTX:providerContext}          |
+      | spec.upstream.url  | http://testbench:3008/openai/v1 |
+      | accessControl.mode | allow_all                       |
+    Then the response status code should be 201
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"},{"type":"attribute","expression":"'research' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 201
+
     When I send a "GET" request to the "gateway-controller" service at "/budgets/${CTX:budgetName}"
     Then the response status code should be 200
     And the JSON response field "spec.limit.amount" should be "500.00"
     And the JSON response field "spec.filters[0].id" should be "${CTX:providerName}"
     And the JSON response field "spec.filters[1].type" should be "attribute"
 
+  @BUDGET-003
+  Scenario: A new budget is in the budget list
+    Given I generate a unique resource name from "bgt-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-provider" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-provider" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-lifecycle" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}       |
+      | name               | ${CTX:providerName}             |
+      | displayName        | ${CTX:providerName}             |
+      | version            | ${CTX:providerVersion}          |
+      | template           | openai                          |
+      | spec.context       | ${CTX:providerContext}          |
+      | spec.upstream.url  | http://testbench:3008/openai/v1 |
+      | accessControl.mode | allow_all                       |
+    Then the response status code should be 201
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"},{"type":"attribute","expression":"'research' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 201
+
     When I send a "GET" request to the "gateway-controller" service at "/budgets"
     Then the response status code should be 200
     And the JSON response array "budgets" should contain an item with "metadata.name" equal to "${CTX:budgetName}"
+
+  @BUDGET-004
+  Scenario: A budget's editable fields are updated and read back
+    Given I generate a unique resource name from "bgt-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-provider" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-provider" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-lifecycle" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}       |
+      | name               | ${CTX:providerName}             |
+      | displayName        | ${CTX:providerName}             |
+      | version            | ${CTX:providerVersion}          |
+      | template           | openai                          |
+      | spec.context       | ${CTX:providerContext}          |
+      | spec.upstream.url  | http://testbench:3008/openai/v1 |
+      | accessControl.mode | allow_all                       |
+    Then the response status code should be 201
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"},{"type":"attribute","expression":"'research' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 201
+
+    # The block point is set while the budget blocks: an Allow budget has none.
+    When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"},{"type":"attribute","expression":"'research' in request.Auth.Claims[\"groups\"]"}] |
+      | spec.limit.blockAt  | 90                        |
+    Then the response status code should be 200
+    When I send a "GET" request to the "gateway-controller" service at "/budgets/${CTX:budgetName}"
+    Then the response status code should be 200
+    And the JSON response field "spec.limit.blockAt" should be 90
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
       | apiVersion          | ${CTX:budgetSpecVersion} |
@@ -84,6 +176,35 @@ Feature: Budget management
     And the JSON response field "spec.limit.action" should be "allow"
     And the JSON response field "spec.status" should be "inactive"
     And the JSON response array field "spec.exemptions" should have 1 item
+
+  @BUDGET-005
+  Scenario: A deleted budget can no longer be read
+    Given I generate a unique resource name from "bgt-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-provider" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-provider" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-lifecycle" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}       |
+      | name               | ${CTX:providerName}             |
+      | displayName        | ${CTX:providerName}             |
+      | version            | ${CTX:providerVersion}          |
+      | template           | openai                          |
+      | spec.context       | ${CTX:providerContext}          |
+      | spec.upstream.url  | http://testbench:3008/openai/v1 |
+      | accessControl.mode | allow_all                       |
+    Then the response status code should be 201
+
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"},{"type":"attribute","expression":"'research' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 201
+
+    When I send a "GET" request to the "gateway-controller" service at "/budgets/${CTX:budgetName}"
+    Then the response status code should be 200
 
     When I delete the Budget "${CTX:budgetName}"
     Then the response status code should be 200
@@ -167,8 +288,8 @@ Feature: Budget management
     Then the response status code should be 400
     And the JSON response field "errors[0].field" should be "spec.filters[0].id"
 
-  @BUDGET-010 @BUDGET-011 @BUDGET-012 @BUDGET-013
-  Scenario: An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted
+  @BUDGET-010
+  Scenario: An active budget reaches the policy engine with its limit, filters and split
     Given I generate a unique resource name from "bgt-xds" and store it as "budgetName"
     When I create Budget from "resources/templates/budget.yaml" with values:
       | apiVersion          | ${CTX:budgetSpecVersion} |
@@ -185,6 +306,21 @@ Feature: Budget management
     And the JSON response array "lazy_resources.resources_by_type.Budget" item with "id" equal to "${CTX:budgetName}" should have "resource.resource.allocation" equal to "shared"
     And the JSON response array "lazy_resources.resources_by_type.Budget" item with "id" equal to "${CTX:budgetName}" should have "resource.consumers[0].allocation" equal to "separate"
 
+  @BUDGET-011
+  Scenario: An edit to an active budget reaches the policy engine
+    Given I generate a unique resource name from "bgt-xds" and store it as "budgetName"
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.limit.splitBy  | {"type":"attribute","expression":"request.Auth.Claims[\"sub\"]"} |
+      | spec.limit.blockAt  | 95                        |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
       | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
@@ -195,6 +331,21 @@ Feature: Budget management
       | spec.limit.blockAt  | 95                        |
     Then the response status code should be 200
     When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" has "limit.amount" equal to "650.00"
+    Then the response status code should be 200
+
+  @BUDGET-012
+  Scenario: A deactivated budget leaves the policy engine but stays listed, and reactivating sends it again
+    Given I generate a unique resource name from "bgt-xds" and store it as "budgetName"
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.limit.splitBy  | {"type":"attribute","expression":"request.Auth.Claims[\"sub\"]"} |
+      | spec.limit.blockAt  | 95                        |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
     Then the response status code should be 200
 
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
@@ -210,6 +361,10 @@ Feature: Budget management
     When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is absent
     Then the response status code should be 200
 
+    When I send a "GET" request to the "gateway-controller" service at "/budgets"
+    Then the response status code should be 200
+    And the JSON response array "budgets" should contain an item with "metadata.name" equal to "${CTX:budgetName}"
+
     When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
       | apiVersion          | ${CTX:budgetSpecVersion} |
       | name                | ${CTX:budgetName}         |
@@ -219,6 +374,21 @@ Feature: Budget management
       | spec.limit.splitBy  | {"type":"attribute","expression":"request.Auth.Claims[\"sub\"]"} |
       | spec.limit.blockAt  | 95                        |
     Then the response status code should be 200
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+
+  @BUDGET-013
+  Scenario: A deleted budget is withdrawn from the policy engine
+    Given I generate a unique resource name from "bgt-xds" and store it as "budgetName"
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "500.00"                  |
+      | period              | month                     |
+      | action              | block                     |
+      | spec.limit.splitBy  | {"type":"attribute","expression":"request.Auth.Claims[\"sub\"]"} |
+      | spec.limit.blockAt  | 95                        |
+    Then the response status code should be 201
     When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
     Then the response status code should be 200
 
@@ -311,10 +481,13 @@ Feature: Budget management
       """
       {"messages":[{"role":"user","content":"Hello"}]}
       """
+    # One call at gpt-4.5-preview prices costs $0.01875, more than the budget's $0.01.
     When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" with body:
       """
-      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      {"model":"gpt-4.5-preview","messages":[{"role":"user","content":"Hello"}]}
       """
+    Then the response status code should be 200
+    When I send a "GET" request to the "gateway-controller" service at "/budgets/${CTX:budgetName}" until the JSON field "status.currentPeriod.spent" is "0.01875"
     Then the response status code should be 200
     When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" with body:
       """
@@ -377,8 +550,8 @@ Feature: Budget management
     When I send a "GET" request to the "policy-engine" service at "/config_dump"
     Then the lazy resources should not contain resource "${CTX:budgetName}" of type "Budget"
 
-  @BUDGET-017 @BUDGET-018
-  Scenario: Separate allowances are used up one by one and exempt traffic is never refused
+  @BUDGET-017
+  Scenario: A separate allowance is used up and refused while another value is still served
     Given I generate a unique resource name from "bgt-separate-provider" and store it as "providerName"
     And I generate a unique API version from "bgt-separate" and store it as "providerVersion"
     And I generate a unique API context from "/bgt-separate" and store it as "providerContext"
@@ -431,6 +604,53 @@ Feature: Budget management
       {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
       """
     Then the response status code should be 200
+
+  @BUDGET-018
+  Scenario: Traffic matching an exemption is served when its usage is used up
+    Given I generate a unique resource name from "bgt-separate-provider" and store it as "providerName"
+    And I generate a unique API version from "bgt-separate" and store it as "providerVersion"
+    And I generate a unique API context from "/bgt-separate" and store it as "providerContext"
+    And I generate a unique resource name from "bgt-separate" and store it as "budgetName"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}  |
+      | name               | ${CTX:providerName}        |
+      | displayName        | ${CTX:providerName}        |
+      | version            | ${CTX:providerVersion}     |
+      | template           | openai                     |
+      | spec.context       | ${CTX:providerContext}     |
+      | spec.upstream.url  | http://testbench:3008      |
+      | accessControl.mode | allow_all                  |
+      | spec.policies      | [{"name":"llm-cost","version":"v1","paths":[{"path":"/*","methods":["*"]}]}] |
+    Then the response status code should be 201
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion          | ${CTX:budgetSpecVersion} |
+      | name                | ${CTX:budgetName}         |
+      | amount              | "0.01"                    |
+      | period              | day                       |
+      | action              | block                     |
+      | spec.limit.splitBy  | {"type":"attribute","expression":"request.Headers[\"x-team\"][0]"} |
+      | spec.filters        | [{"type":"llmProvider","id":"${CTX:providerName}"}] |
+      | spec.limit.blockAt  | 1                         |
+      | spec.exemptions     | [{"type":"attribute","expression":"request.Headers[\"x-budget-exempt\"][0] == \"yes\""}] |
+    Then the response status code should be 201
+    When I send a "GET" request to the "policy-engine" service at "/config_dump" until lazy resource "${CTX:budgetName}" of type "Budget" is present
+    Then the response status code should be 200
+    Given I set header "x-team" to "team-a"
+    # A request without a model is not priced, so it shows the route is live without spending.
+    And I send a "POST" request to "${CTX:providerContext}/unknown-llm/v1/no-model-field" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"Hello"}]}
+      """
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:providerContext}/openai/v1/chat-cached" until status 429 with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
+      """
+    Then the JSON response field "error.budgets[0].budget" should be "${CTX:budgetName}"
 
     # Exempt traffic is left out of the budget.
     Given I set header "x-team" to "team-a"
@@ -658,12 +878,14 @@ Feature: Budget management
     Then the JSON response field "error.code" should be "900806"
     And the JSON response field "error.budgets[0].budget" should be "${CTX:budgetName}"
 
-    # Provider B is refused by the same total; provider C is not covered.
-    When I send a "POST" request to "${CTX:contextB}/openai/v1/chat-cached" until status 429 with body:
+    # Provider B is refused by the same total at its first request, before it spends anything;
+    # provider C is not covered.
+    When I send a "POST" request to "${CTX:contextB}/openai/v1/chat-cached" with body:
       """
       {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}
       """
-    Then the JSON response field "error.budgets[0].budget" should be "${CTX:budgetName}"
+    Then the response status code should be 429
+    And the JSON response field "error.budgets[0].budget" should be "${CTX:budgetName}"
     When I send a "POST" request to "${CTX:contextC}/openai/v1/chat-cached" with body:
       """
       {"model":"gpt-4o","messages":[{"role":"user","content":"Hello"}]}

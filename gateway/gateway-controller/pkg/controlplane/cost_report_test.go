@@ -275,10 +275,15 @@ func newCostRig(t *testing.T, cp *stubCP, connect bool, opts ...func(*CostReport
 	link.r = r
 	if connect {
 		link.connect(t)
+		// Handle the connect's wake-up here, as Run would, so its send is over before the
+		// test starts: a late one would carry the test's first totals.
+		<-r.wake
+		if r.active() {
+			r.step()
+		}
 	}
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() { defer close(stopped); r.Run(stop) }()
-	time.Sleep(20 * time.Millisecond) // let the wake-up of the connect pass
 	t.Cleanup(func() { close(stop); <-stopped; link.drop() })
 	return &costRig{store: store, r: r, link: link, cp: cp}
 }

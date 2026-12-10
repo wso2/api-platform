@@ -16,8 +16,8 @@
 # under the License.
 # --------------------------------------------------------------------
 
-# Runs in the mcp-agent-policies-analytics block, whose platform-gateway carries the
-# mcp-jwt-auth.toml overlay registering the "mock-jwks" issuer that jwt-auth validates against.
+# Runs in the gateway-budgets block, whose platform-gateway carries the gateway-budgets.toml
+# overlay registering the "mock-jwks" issuer that jwt-auth validates against.
 @budget-jwt @BUDGET
 Feature: Budgets on an LLM provider secured with jwt-auth
   As a FinOps administrator

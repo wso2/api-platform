@@ -20,7 +20,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "A budget on one provider is created with defaults, read, listed, updated and deleted"
+          scenario: "A budget created on one provider has its defaults filled in"
   - id: BUDGET-002
     title: "Read a budget by name; 200 with the stored spec."
     priority: P1
@@ -31,7 +31,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "A budget on one provider is created with defaults, read, listed, updated and deleted"
+          scenario: "A budget is read back by its name"
   - id: BUDGET-003
     title: "List budgets; the list includes the budget."
     priority: P1
@@ -42,7 +42,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "A budget on one provider is created with defaults, read, listed, updated and deleted"
+          scenario: "A new budget is in the budget list"
   - id: BUDGET-004
     title: "Update the editable fields (amount, action, blockAt, status, exemptions); 200 and a read returns the new values."
     priority: P1
@@ -53,7 +53,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "A budget on one provider is created with defaults, read, listed, updated and deleted"
+          scenario: "A budget's editable fields are updated and read back"
   - id: BUDGET-005
     title: "Delete a budget; 200, then a read returns 404."
     priority: P1
@@ -64,7 +64,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "A budget on one provider is created with defaults, read, listed, updated and deleted"
+          scenario: "A deleted budget can no longer be read"
   - id: BUDGET-006
     title: "Change a fixed field (period) on update; 400 naming spec.limit.period and the budget is unchanged."
     priority: P2
@@ -119,7 +119,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted"
+          scenario: "An active budget reaches the policy engine with its limit, filters and split"
   - id: BUDGET-011
     title: "Update an active budget; the policy engine receives the new values."
     priority: P1
@@ -130,7 +130,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted"
+          scenario: "An edit to an active budget reaches the policy engine"
   - id: BUDGET-012
     title: "Deactivate a budget; it is withdrawn from the policy engine but kept and listed, and reactivating sends it again."
     priority: P1
@@ -141,7 +141,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted"
+          scenario: "A deactivated budget leaves the policy engine but stays listed, and reactivating sends it again"
   - id: BUDGET-013
     title: "Delete a budget; it is withdrawn from the policy engine."
     priority: P1
@@ -152,7 +152,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "An active budget reaches the policy engine, follows its edits and is withdrawn when deactivated or deleted"
+          scenario: "A deleted budget is withdrawn from the policy engine"
   - id: BUDGET-014
     title: "A Block budget on an LLM provider is used up; the next call is refused with 429 (throttling fault 900806, error type insufficient_quota) listing the budget, its limit and period, and Retry-After."
     priority: P1
@@ -196,7 +196,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "Separate allowances are used up one by one and exempt traffic is never refused"
+          scenario: "A separate allowance is used up and refused while another value is still served"
   - id: BUDGET-018
     title: "Traffic matching an exemption is served even when its usage is used up."
     priority: P1
@@ -207,7 +207,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/core/budget_management.feature
-          scenario: "Separate allowances are used up one by one and exempt traffic is never refused"
+          scenario: "Traffic matching an exemption is served when its usage is used up"
   - id: BUDGET-019
     title: "An LLM provider without llm-cost attached: the gateway prices its calls and its Block budget refuses once used up."
     priority: P1
@@ -352,7 +352,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/budget_management.feature
           scenario: "A budget key that is in use or not well formed is refused"
   - id: BUDGET-034
-    title: "Backend errors (500, 503, 429, 401, 502, one on a stream) of an LLM provider are passed on and never charged or counted as unpriced; the budget counts only the successes, with fault policies off and with handle_upstream_faults on."
+    title: "Backend errors (500, 503, 429, 401, 502, one on a stream) of an LLM provider are passed on and never charged or counted as unpriced; the budget counts only the successes, with handle_upstream_faults on."
     priority: P1
     ui:
       status: exempt

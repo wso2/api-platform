@@ -660,3 +660,15 @@ func TestContextCleanupScopes(t *testing.T) {
 	require.NoError(t, SweepRunner(ctx))
 	require.Zero(t, r.Count())
 }
+
+// A resource made under one name on two gateway replicas is two resources: each is deleted
+// on its own replica. The same one registered twice is kept once.
+func TestOneNameOnTwoReplicasIsCleanedUpOnBoth(t *testing.T) {
+	r := NewRegistry(nil)
+	first := Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 0, ByOrdinal: true}
+	second := Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 1, ByOrdinal: true}
+	require.NoError(t, r.Register(first))
+	require.NoError(t, r.Register(second))
+	require.NoError(t, r.Register(second))
+	require.ElementsMatch(t, []Resource{first, second}, r.Pending())
+}
