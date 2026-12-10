@@ -259,6 +259,20 @@ type LLMProviderDeletedEvent struct {
 	CorrelationID string                         `json:"correlationId"`
 }
 
+// LLMProviderTemplateEventPayload is the payload of an llmprovidertemplate.created, .updated or .deleted event: the
+// control plane names the template, and the gateway fetches the template itself.
+type LLMProviderTemplateEventPayload struct {
+	TemplateHandle string `json:"templateHandle"`
+}
+
+// LLMProviderTemplateEvent is an llmprovidertemplate.created, .updated or .deleted event.
+type LLMProviderTemplateEvent struct {
+	Type          string                          `json:"type"`
+	Payload       LLMProviderTemplateEventPayload `json:"payload"`
+	Timestamp     string                          `json:"timestamp"`
+	CorrelationID string                          `json:"correlationId"`
+}
+
 // LLMProxyDeletedEventPayload represents the payload of an LLM proxy deletion event
 type LLMProxyDeletedEventPayload struct {
 	ProxyID string `json:"proxyId"`

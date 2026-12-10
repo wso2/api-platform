@@ -1481,6 +1481,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
+		c.handleLLMProviderTemplateChangedEvent(event)
+	case "llmprovidertemplate.deleted":
+		c.handleLLMProviderTemplateDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":

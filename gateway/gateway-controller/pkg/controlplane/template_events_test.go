@@ -1,0 +1,253 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package controlplane
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/api-platform/common/eventhub"
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+)
+
+func tmplEvtTemplateEvent(t *testing.T, eventType, handle string) map[string]any {
+	return agentEvtEvent(t, eventType, map[string]any{"templateHandle": handle}, "corr-"+eventType+"-"+handle)
+}
+
+// publishedLLMEvents returns the replica-sync events of one type and action, in the order they were published.
+func publishedLLMEvents(hub *mockControlPlaneEventHub, eventType eventhub.EventType, action string) []eventhub.Event {
+	var events []eventhub.Event
+	for _, e := range hub.publishedEvents {
+		if e.event.EventType == eventType && e.event.Action == action {
+			events = append(events, e.event)
+		}
+	}
+	return events
+}
+
+func entityIDs(events []eventhub.Event) []string {
+	ids := make([]string, 0, len(events))
+	for _, e := range events {
+		ids = append(ids, e.EntityID)
+	}
+	return ids
+}
+
+// deployTemplateProvider deploys the fixture provider, which uses the acme-llm template, through the control-plane
+// deploy event, so the gateway fetches and holds the template.
+func deployTemplateProvider(t *testing.T, h *agentEventsHarness, cp *templateControlPlane) {
+	t.Helper()
+	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
+	cp.mu.Lock()
+	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
+	cp.mu.Unlock()
+	ack := deployAndAck(t, h, "dep-1", time.Now().Truncate(time.Millisecond))
+	require.Equal(t, "success", ack.Status, "precondition: the provider deploys (error code %q)", ack.ErrorCode)
+}
+
+func serveTemplate(cp *templateControlPlane, handle, yaml string) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.templates[handle] = yaml
+}
+
+func TestTemplateCreatedEvent_FetchesAndHoldsTemplate(t *testing.T) {
+	h, cp, pusher := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+
+	raw, err := json.Marshal(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	require.NoError(t, err)
+	h.client.handleMessage(websocket.TextMessage, raw)
+
+	assert.Equal(t, []string{tmplEvtHandle}, cp.templateFetches())
+	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err, "the WebSocket event reaches the handler, and the gateway holds the template before any provider uses it")
+	assert.True(t, stored.IsFromControlPlane())
+	assert.Len(t, tmplEvtTemplateCreateEvents(h.hub), 1)
+	assert.Zero(t, pusher.count(), "a template fetched from the control plane is never pushed back to it")
+}
+
+func TestTemplateUpdatedEvent_ReappliesProvidersBuiltFromIt(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	providerUpdatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"))
+
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err)
+	assert.Equal(t, "$.usage.input_tokens", stored.Configuration.Spec.PromptTokens.Identifier, "the edit reached the gateway")
+	assert.Len(t, tmplEvtTemplateEvents(h.hub, "UPDATE"), 1)
+
+	providerUpdates := publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE")[providerUpdatesBefore:]
+	require.Len(t, providerUpdates, 1, "the provider built from the template is re-applied")
+	assert.Equal(t, tmplEvtProviderID, providerUpdates[0].EntityID)
+	assert.NotEqual(t, "corr-llmprovidertemplate.updated-"+tmplEvtHandle, providerUpdates[0].EventID,
+		"the re-apply gets its own event ID, which the event hub would otherwise deduplicate")
+}
+
+func TestTemplateUpdatedEvent_UnchangedTemplate_NothingReapplied(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	providerUpdatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"))
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	assert.Len(t, cp.templateFetches(), 2, "the event still fetches the template")
+	assert.Empty(t, tmplEvtTemplateEvents(h.hub, "UPDATE"), "an unchanged template is not rewritten")
+	assert.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), providerUpdatesBefore,
+		"no provider is re-applied when the template did not change")
+}
+
+func TestTemplateUpdatedEvent_ProvidersOfOtherTemplatesUntouched(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	serveTemplate(cp, "other-llm", tmplEvtTemplateYAML("other-llm"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", "other-llm"))
+	providerUpdatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"))
+
+	serveTemplate(cp, "other-llm", tmplEvtTemplateYAMLWith("other-llm", "$.other.tokens"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", "other-llm"))
+
+	assert.Len(t, tmplEvtTemplateEvents(h.hub, "UPDATE"), 1, "precondition: other-llm changed")
+	assert.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), providerUpdatesBefore,
+		"a provider built from acme-llm is not re-applied when other-llm changes")
+}
+
+func TestTemplateUpdatedEvent_ReappliesProxiesBuiltFromIt(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	// The proxies are stored as the gateway stores them; which proxies are re-applied depends only on their source
+	// configuration, so they are not run through a full deploy (which needs the policy definitions loaded).
+	deployProxy := func(id, name, inboundTemplate string) {
+		t.Helper()
+		proxy := api.LLMProxyConfiguration{
+			ApiVersion: api.LLMProxyConfigurationApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.LLMProxyConfigurationKindLlmProxy,
+			Metadata:   api.Metadata{Name: name},
+			Spec: api.LLMProxyConfigData{
+				DisplayName: name,
+				Version:     "v1.0",
+				Provider:    &api.LLMProxyProvider{Id: "acme-prod"},
+			},
+		}
+		if inboundTemplate != "" {
+			proxy.Spec.InboundTemplate = &inboundTemplate
+		}
+		now := time.Now()
+		require.NoError(t, h.db.SaveConfig(&models.StoredConfig{
+			UUID: id, Kind: string(api.LLMProxyConfigurationKindLlmProxy), Handle: name, DisplayName: name,
+			Version: "v1.0", Configuration: proxy, SourceConfiguration: proxy, DesiredState: models.StateDeployed,
+			Origin: models.OriginControlPlane, CreatedAt: now, UpdatedAt: now,
+		}), "precondition: proxy %s is stored", name)
+	}
+	serveTemplate(cp, "other-llm", tmplEvtTemplateYAML("other-llm"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", "other-llm"))
+	deployProxy("aaaaaaaa-0000-0000-0000-000000000001", "via-provider", "")
+	deployProxy("aaaaaaaa-0000-0000-0000-000000000002", "own-inbound", "other-llm")
+	proxyUpdatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProxy, "UPDATE"))
+
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	proxyUpdates := publishedLLMEvents(h.hub, eventhub.EventTypeLLMProxy, "UPDATE")[proxyUpdatesBefore:]
+	assert.Equal(t, []string{"aaaaaaaa-0000-0000-0000-000000000001"}, entityIDs(proxyUpdates),
+		"a proxy using its provider's template is re-applied; one with its own inbound template is not")
+}
+
+func TestTemplateChangedEvent_TemplateFromAnotherOrigin_NotFetched(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	_, err := h.client.llmDeploymentService.CreateLLMProviderTemplate(utils.LLMTemplateParams{
+		Spec: []byte(tmplEvtTemplateYAML(tmplEvtHandle)), ContentType: "application/yaml",
+		CorrelationID: "corr-hand-applied", Logger: h.client.logger,
+	})
+	require.NoError(t, err, "precondition: a template applied through the management API")
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.from.control.plane"))
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	assert.Empty(t, cp.templateFetches(), "a gateway-managed template is never replaced from the control plane")
+	held, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err)
+	assert.Equal(t, "$.meta.tokens.in", held.Configuration.Spec.PromptTokens.Identifier)
+}
+
+func TestTemplateEvent_WithoutHandle_Ignored(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", "  "))
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", ""))
+
+	assert.Empty(t, cp.templateFetches())
+	assert.Empty(t, h.hub.publishedEvents)
+}
+
+func TestTemplateDeletedEvent_UnusedControlPlaneTemplate_Removed(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.True(t, storage.IsNotFoundError(err), "the gateway drops a control-plane template nothing uses (got %v)", err)
+	assert.Len(t, tmplEvtTemplateEvents(h.hub, "DELETE"), 1)
+}
+
+func TestTemplateDeletedEvent_TemplateInUse_Kept(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err, "removing a template a provider is built from would break the provider")
+	assert.Empty(t, tmplEvtTemplateEvents(h.hub, "DELETE"))
+}
+
+func TestTemplateDeletedEvent_TemplateFromAnotherOrigin_Kept(t *testing.T) {
+	h, _, _ := newTemplateEventsHarness(t)
+	_, err := h.client.llmDeploymentService.CreateLLMProviderTemplate(utils.LLMTemplateParams{
+		Spec: []byte(tmplEvtTemplateYAML(tmplEvtHandle)), ContentType: "application/yaml",
+		CorrelationID: "corr-hand-applied", Logger: h.client.logger,
+	})
+	require.NoError(t, err)
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	_, err = h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err, "the control plane never deletes a template it did not provide")
+}
+
+func TestTemplateDeletedEvent_TemplateNotHeld_NoOp(t *testing.T) {
+	h, _, _ := newTemplateEventsHarness(t)
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	assert.Empty(t, h.hub.publishedEvents)
+}
