@@ -36,6 +36,7 @@ import (
 	controlplane "github.com/wso2/api-platform/tests/framework/core/catalog/platformapi"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	stepscommon "github.com/wso2/api-platform/tests/framework/suites/it/steps/common"
 )
 
@@ -210,14 +211,27 @@ func (s *Steps) trackSecretSignedResource(ctx context.Context, eventType, secret
 	id := aggregate + "|" + strings.TrimSpace(subject.Handle) + "|" + secretKey
 	res := cleanup.Resource{Kind: secretSignedResourceKind, ID: id, Actor: "admin",
 		Description: "made by an API Portal event signed with " + secretKey}
+	// One cleanup entry per resource: a later event signed with another secret (after a rotation)
+	// replaces the entry, so cleanup signs with the latest secret and the old one isn't tried.
+	current := "secret-signed-cleanup:" + aggregate + "|" + strings.TrimSpace(subject.Handle)
+	previous := ""
+	if v, ok := tcontext.Get(ctx, current); ok {
+		previous, _ = v.(string)
+	}
 	reg, err := cleanup.Of(ctx)
 	switch action {
 	case "created", "updated":
 		if err == nil {
 			err = reg.RegisterDeleter(secretSignedResourceKind, s.secretSignedDeleter)
 		}
+		if err == nil && previous != "" && previous != id {
+			reg.Deregister(secretSignedResourceKind, previous)
+		}
 		if err == nil {
 			err = reg.Register(res)
+		}
+		if err == nil {
+			err = tcontext.Set(ctx, current, id)
 		}
 		if err != nil {
 			// Not registered: remove it now, as registerTracked does for other resources.
@@ -231,6 +245,10 @@ func (s *Steps) trackSecretSignedResource(ctx context.Context, eventType, secret
 			return err
 		}
 		reg.Deregister(secretSignedResourceKind, id)
+		if previous != "" && previous != id {
+			reg.Deregister(secretSignedResourceKind, previous)
+		}
+		return tcontext.Set(ctx, current, "")
 	}
 	return nil
 }
