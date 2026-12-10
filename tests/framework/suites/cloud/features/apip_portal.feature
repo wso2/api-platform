@@ -5087,6 +5087,189 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 200
     And the cloud API response body should not contain "Changed by developer"
 
+  # The cloud counterpart of on-premises APIP-005's first scenario, with the portal administrator for
+  # the publisher. Each artifact is a ZIP of the API's metadata (api.yaml) and its definition, built
+  # by the step for the scenario's "apiId", and the API it creates is registered for cleanup before
+  # the upload.
+  @ID_APIP_PORTAL_117 @layer:inherited
+  Scenario: An artifact ZIP creates and updates a portal API, keeps its identity and applies its labels
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    # The portal administrator creates an API from an artifact ZIP and updates it from another
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | name   | Artifact API ${CTX:apiId} |
+      | labels | ["default"]               |
+    When the portal administrator PUTs artifact "valid" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    # Updating an API from an artifact keeps its identity
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "stable-create" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator PUTs artifact "stable-update" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id | ${CTX:apiId} |
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | id          | ${CTX:apiId}            |
+      | description | artifact upload updated |
+    # An artifact's labels are kept unless the artifact sets them
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator creates a resource at "/labels" on the managed API Portal stored as "labelId" with:
+      | displayName | Artifact Label |
+    And the portal administrator POSTs artifact "valid-with-label" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator PUTs artifact "valid" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response should report:
+      | labels | ["${CTX:labelId}"] |
+    When the portal administrator PUTs artifact "labels-update-empty" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal until it reports:
+      | labels | [] |
+    # An artifact created with an empty label list has no labels
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "labels-empty" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response should report:
+      | labels | [] |
+
+  # The cloud counterpart of on-premises APIP-005's second scenario, with the portal administrator for
+  # the publisher and the consumer for the developer. Each refused artifact is followed by the valid
+  # one for the same API, which the portal accepts, so only the artifact's fault decides the refusal.
+  @ID_APIP_PORTAL_118 @layer:inherited @type:security
+  Scenario: Unsafe artifacts are refused, and only the portal administrator can upload to a portal API that exists
+    Given I obtain an APIP cloud console token
+    And I find an active managed API Portal
+    And I sign in to the managed API Portal as the portal administrator
+    And I sign in to the managed API Portal as the consumer
+    # An artifact without metadata is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "missing-metadata" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact without a definition is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "missing-definition" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact with an entry outside its extraction root is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "zip-slip" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact with more entries than allowed is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "too-many-entries" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact larger than the upload limit is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "oversized" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 413
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact with an absolute entry path is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "absolute-path" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact that is not a ZIP archive is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "not-a-zip" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact for an MCP server is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "mcp-type" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # An artifact with an invalid status is refused and stores nothing
+    Given I generate a portal handle stored as "apiId"
+    When the portal administrator POSTs artifact "invalid-status" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 400
+    And the cloud API response body should not contain "stack"
+    And the cloud API response body should not contain "node_modules"
+    And the cloud API response body should not contain "apip-absolute-entry"
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    # Only the portal administrator can upload artifacts, and only to an API that exists
+    Given I generate a portal handle stored as "apiId"
+    And I generate a portal handle stored as "missingId"
+    When the consumer POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+    When the portal administrator POSTs artifact "valid" to "/apis" on the managed API Portal
+    Then the cloud API response status code should be 201
+    When the consumer PUTs artifact "stable-update" to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 403
+    When the portal administrator sends a "GET" request to "/apis/${CTX:apiId}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | description | artifact upload fixture |
+    # The artifact's own API exists now, so only the URL's missing target can answer 404.
+    When the portal administrator PUTs artifact "valid" to "/apis/${CTX:missingId}" on the managed API Portal
+    Then the cloud API response status code should be 404
+
   # The cloud counterpart of on-premises APIP-008. The organisation's handle stands in for
   # on-premises "default". A view sends a visitor without a session to the identity provider, so
   # the path in a view that does not exist is asked for by the signed-in consumer, after a page of

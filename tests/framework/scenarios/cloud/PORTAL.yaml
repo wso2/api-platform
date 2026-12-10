@@ -1104,3 +1104,25 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The portal administrator updates the organization directly and by YAML, and its identity and access stay protected"
+  - id: ID_APIP_PORTAL_117
+    title: "The portal administrator creates a portal API from an artifact ZIP and updates it from another, keeping its id; an artifact's labels are kept unless it sets them, and an artifact with an empty label list leaves the API without labels."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-005's first scenario, with the portal administrator
+      # for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An artifact ZIP creates and updates a portal API, keeps its identity and applies its labels"
+  - id: ID_APIP_PORTAL_118
+    title: "An artifact without metadata or a definition, with an entry outside its root or an absolute entry, with too many entries, over the upload limit, not a ZIP, for an MCP server or with an invalid status is refused, names no internals and stores nothing; the consumer cannot upload one, and an update to a portal API that does not exist is not found."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-005's second scenario, with the portal administrator
+      # for the publisher and the consumer for the developer.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Unsafe artifacts are refused, and only the portal administrator can upload to a portal API that exists"

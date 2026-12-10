@@ -231,6 +231,15 @@ there as well.
 | Control-plane token | `gateway.controller.controlPlane.token.{source,secretName,key,mountPath}` | `/secrets/gateway-controller/controlplane` |
 | PostgreSQL password | `gateway.controller.postgres.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/postgres` |
 | SQL Server password | `gateway.controller.sqlserver.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/sqlserver` |
+| Redis password (shared counters, when `gateway.config.counters.redis.enabled`) | `gateway.controller.redis.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/redis` |
+
+The gateway runtime connects to the same Redis, so it gets the Redis password too: as the same env
+var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. In that case
+`config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
+for the controller.
+
+All gateways of one organization must use the same Redis: a budget's limit is enforced on the
+totals in Redis, so separate Redis servers would each allow the whole limit.
 
 ```bash
 helm install gateway . \
@@ -249,8 +258,10 @@ helm install gateway . \
 A database password is only mounted when its database is in use: the PostgreSQL settings take
 effect with `storage.type=postgres`, the SQL Server settings with `storage.type=sqlserver`.
 
-- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`); a literal
-  `token.value` cannot be mounted, so it is rejected with `source=file`.
+- `file` requires the Secret name (`token.secretName` / `passwordSecretRef.name`), except for
+  Redis: leaving `gateway.controller.redis.passwordSecretRef.name` empty renders no password,
+  which suits an unauthenticated Redis. A literal `token.value` cannot be mounted, so it is
+  rejected with `source=file`.
 - `mountPath` must be inside a directory the controller's `{{ file }}` token may read:
   `/secrets/gateway-controller` or `/etc/gateway-controller`, or a directory listed in
   `APIP_CONFIG_FILE_SOURCE_ALLOWLIST` (set it through `gateway.controller.deployment.extraEnv`).
@@ -268,7 +279,8 @@ effect with `storage.type=postgres`, the SQL Server settings with `storage.type=
   `/`, `?`, `#`, `%`) must be stored URL-encoded in the Secret, or use the individual connection
   fields (`host`, `user`, ...) instead of a DSN. The same applies to the `{{ env }}` token.
 - Like the env var, the file is read once at startup: restart the controller after rotating the
-  Secret.
+  Secret. The gateway runtime reads the Redis password at startup too, so after rotating that
+  Secret restart both the controller and the runtime Deployments.
 
 #### The management API admin credential
 

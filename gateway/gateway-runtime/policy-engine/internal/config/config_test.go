@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 // validConfig returns a valid configuration for testing
@@ -2689,6 +2690,34 @@ func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(
 			}
 		})
 	}
+}
+
+// The policy engine reads the shared [counters] section: the Redis it shares with the
+// controller.
+func TestLoad_CountersSection(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configContent := `
+[counters.redis]
+enabled = true
+address = "redis:6379"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+	assert.True(t, cfg.Counters.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Counters.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Counters.Redis.KeyPrefix)
+
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0644))
+	defaults, err := Load(empty)
+	require.NoError(t, err)
+	assert.Equal(t, counterstore.DefaultConfig(), defaults.Counters.Redis)
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[counters.redis]\nenabled = true\naddress = \"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "counters.redis.address is required")
 }
 
 // LLM errors are OpenAI-shaped unless a deployment says otherwise, so a config that says
