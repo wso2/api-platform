@@ -59,7 +59,7 @@ var kindPortalAdminNamed = cleanup.Kind{Name: "portal-admin-named", Order: 31}
 // registerPortalAdminSteps binds the steps the portal administrator takes on the portal's REST API.
 func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 	sc.Step(`^I keep the managed API Portal's identity provider URL as "([^"]*)"$`, s.keepPortalIdentityProviderURL)
-	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named )"([^"]*)" across all pages$`,
+	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named |an item for the API )"([^"]*)" across all pages$`,
 		s.assertPortalListing)
 	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing item "([^"]*)" should not report "([^"]*)" nor contain "([^"]*)" across all pages$`,
 		s.assertPortalListingItemHides)
@@ -413,8 +413,11 @@ func (s *Steps) assertPortalListing(ctx context.Context, actor, collection, verd
 		return err
 	}
 	field := "id"
-	if named != "" {
+	switch named {
+	case "an item named ":
 		field = "displayName"
+	case "an item for the API ":
+		field = "artifactId"
 	}
 	listed := slices.ContainsFunc(items, func(item map[string]any) bool { return item[field] == id })
 	if listed != (verdict == "contain") {
