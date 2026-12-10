@@ -34,7 +34,7 @@ if [ -z "$raw" ]; then
   exit 2
 fi
 
-release="${raw#gateway/}"; release="${release#ai-gateway/}"; release="${release#v}"
+release="${raw#gateway/}"; release="${release#ai-gateway/}"; release="${release#stsrelease-}"; release="${release#v}"
 case "$release" in
   ""|*/*|*" "*) echo "error: bad release name '$raw' -> '$release'" >&2; exit 1 ;;
 esac

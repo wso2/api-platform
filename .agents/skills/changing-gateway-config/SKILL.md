@@ -172,7 +172,7 @@ Filing is two questions, and the nesting is the two answers:
 
 **Question 1, the fact** - diff the template against the previous release and
 it answers itself: `added`, `removed`, `renamed` (carries `renames`),
-`retyped` (carries `was_type`), `redefaulted` (carries `was`). A rename that
+`retyped` (carries `was_type`), `default-changed` (carries `was`). A rename that
 also retypes is one `renamed` entry with a `was_type`, not two.
 
 **Question 2, the cost**, judged for an operator who does *nothing* on
@@ -226,7 +226,7 @@ declaring it is what lets a *change* of type be expressed at all.
 **Judging the cost is the whole job.** Picture the reader: their
 `config.toml` is the previous release's `config-template.toml`. A key their
 file carries is pinned, so moving its shipped default changes nothing for them
-- `redefaulted` / `compatible`, however alarming the diff looks. Only a key
+- `default-changed` / `compatible`, however alarming the diff looks. Only a key
 their file does NOT carry can change behaviour, because only then do they
 inherit the new Go default.
 

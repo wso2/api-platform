@@ -55,7 +55,7 @@ That premise decides the cost, so get it right before filing:
 
 - **A key their file carries is pinned.** The shipped default can move
   underneath it and their gateway goes on doing exactly what it did. That is
-  `redefaulted` / `compatible` - advisory, "the recommended value is now
+  `default-changed` / `compatible` - advisory, "the recommended value is now
   X" - however alarming the diff looks.
 - **A key their file does not carry is inherited.** They silently take
   whatever the Go default is. If that default encodes new behaviour, it is
@@ -224,7 +224,7 @@ An entry is nested under two headings, and each has a single right answer:
 
 ```
 changes:
-  <what happened to the key>:    added | removed | renamed | retyped | redefaulted
+  <what happened to the key>:    added | removed | renamed | retyped | default-changed
     <what it costs>:             breaking | deprecated | compatible
       - keys: ...
 ```
@@ -244,7 +244,7 @@ picked the section. Now there are two, asked separately.
 | `removed` | it existed and is gone; nothing replaces it |
 | `renamed` | it moved to a new name. Carries `renames`, not `keys` |
 | `retyped` | it kept its name and changed shape. Carries `was_type` |
-| `redefaulted` | it kept its name; the shipped default moved. Carries `was` |
+| `default-changed` | it kept its name; the shipped default moved. Carries `was` |
 
 A rename that also retypes is one `renamed` entry with a `was_type` on it, not
 two entries.

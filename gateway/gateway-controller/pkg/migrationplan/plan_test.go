@@ -1,0 +1,234 @@
+/*
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ */
+
+package migrationplan
+
+import (
+	"strings"
+	"testing"
+
+	"gotest.tools/v3/assert"
+)
+
+// The real registry, so these tests fail when the data stops matching the
+// engine rather than when a fixture goes stale.
+const root = "../../../migrations"
+
+func TestSpanIsExclusiveOfFromAndInclusiveOfTo(t *testing.T) {
+	chain := []string{"1.0.0", "1.1.0", "1.2.0", "2026.10.0"}
+
+	span, err := Span(chain, "1.0.0", "2026.10.0")
+	assert.NilError(t, err)
+	assert.DeepEqual(t, span, []string{"1.1.0", "1.2.0", "2026.10.0"})
+
+	// One hop applies exactly one release.
+	span, err = Span(chain, "1.1.0", "1.2.0")
+	assert.NilError(t, err)
+	assert.DeepEqual(t, span, []string{"1.2.0"})
+
+	// Already there: no steps, and not an error.
+	span, err = Span(chain, "1.2.0", "1.2.0")
+	assert.NilError(t, err)
+	assert.Equal(t, len(span), 0)
+}
+
+func TestSpanRefusesWhatItCannotPlan(t *testing.T) {
+	chain := []string{"1.0.0", "1.1.0", "1.2.0"}
+
+	// A version that is not in the chain is a typo or a release this build
+	// predates. Guessing would hand an operator steps they have applied.
+	_, err := Span(chain, "1.0.1", "1.2.0")
+	assert.ErrorContains(t, err, "not a known gateway release")
+
+	_, err = Span(chain, "1.0.0", "9.9.9")
+	assert.ErrorContains(t, err, "not a known gateway release")
+
+	// Downgrades are a different problem with different answers.
+	_, err = Span(chain, "1.2.0", "1.0.0")
+	assert.ErrorContains(t, err, "older than current")
+}
+
+func TestBuildAgainstTheRealRegistry(t *testing.T) {
+	chain, err := ReadChain(root + "/migration.yaml")
+	assert.NilError(t, err)
+	assert.Assert(t, len(chain) >= 2)
+
+	from, to := chain[0], chain[len(chain)-1]
+	plan, err := Build(root, from, to)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(plan.Releases), len(chain)-1)
+	assert.Equal(t, len(plan.Schema), len(Dialects))
+	for _, d := range plan.Schema {
+		assert.Equal(t, len(d.Steps), len(plan.Releases),
+			"%s is missing a step for some release in the span", d.Dialect)
+	}
+
+	// The full span crosses every changelog, so it must carry entries.
+	assert.Assert(t, !plan.Config.Empty(), "the full chain reports no config changes")
+}
+
+func TestArtifactsAreSeparatePerDialectAndForConfig(t *testing.T) {
+	chain, err := ReadChain(root + "/migration.yaml")
+	assert.NilError(t, err)
+
+	plan, err := Build(root, chain[0], chain[len(chain)-1])
+	assert.NilError(t, err)
+
+	names := map[string]string{}
+	for _, a := range plan.Artifacts() {
+		names[a.Name] = a.Content
+	}
+
+	for _, d := range Dialects {
+		want := "gateway-" + chain[0] + "-to-" + chain[len(chain)-1] + "." + d + ".sql"
+		sql, ok := names[want]
+		assert.Assert(t, ok, "no artifact named %s", want)
+		// Each release in the span is accounted for, either with DDL or with
+		// a line saying it changed nothing.
+		for _, r := range plan.Releases {
+			assert.Assert(t, strings.Contains(sql, r), "%s never mentions %s", want, r)
+		}
+		// SQLite is migrated by the binary; emitting its steps would invite
+		// someone to apply them twice.
+		assert.Assert(t, !strings.Contains(want, "sqlite"))
+	}
+
+	cfg := names["gateway-"+chain[0]+"-to-"+chain[len(chain)-1]+".config.md"]
+	assert.Assert(t, strings.Contains(cfg, "# Gateway configuration changes"))
+	assert.Assert(t, strings.Contains(cfg, "Breaking"))
+}
+
+func TestRenameChainsCollapseEndToEnd(t *testing.T) {
+	// a -> b in the first release, b -> c in the second. Someone crossing
+	// both holds `a` and needs `c`; `b` is a name their file never had.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking,
+			Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking,
+			Renames: []Rename{{From: "x.b", To: "x.c"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+	assert.DeepEqual(t, got.Renames, []Rename{{From: "x.a", To: "x.c"}})
+}
+
+func TestKeysAddedAndRemovedInsideTheSpanAreDropped(t *testing.T) {
+	// Added in one release, gone by the next. The operator's file never held
+	// it, so "delete this key" is an instruction they cannot follow.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible,
+			Keys: []Key{{Key: "x.transient"}}},
+		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking,
+			Keys: []Key{{Key: "x.transient"}}},
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible,
+			Keys: []Key{{Key: "x.survivor"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+
+	assert.DeepEqual(t, got.Vanished, []string{"x.transient"})
+	for _, c := range append(append(got.Breaking, got.Deprecated...), got.Compatible...) {
+		for _, k := range c.Keys {
+			assert.Assert(t, k.Key != "x.transient", "a key that came and went is still reported")
+		}
+	}
+	// The one that survived is still there.
+	assert.Equal(t, len(got.Compatible), 1)
+	assert.Equal(t, got.Compatible[0].Keys[0].Key, "x.survivor")
+}
+
+func TestReportIsOrderedByCostThenByChain(t *testing.T) {
+	all := []ConfigChange{
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "b"}}},
+		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "a"}}},
+		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "c"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+
+	assert.Equal(t, len(got.Breaking), 2)
+	assert.Equal(t, got.Breaking[0].Release, "1.1.0", "breaking entries are not in chain order")
+	assert.Equal(t, got.Breaking[1].Release, "1.2.0")
+	assert.Equal(t, len(got.Compatible), 1)
+}
+
+func TestHeaderOnlyStepsCarryNoDDL(t *testing.T) {
+	assert.Assert(t, !SchemaStep{SQL: "-- only a licence header\n--\n"}.HasDDL())
+	assert.Assert(t, SchemaStep{SQL: "-- header\nALTER TABLE x ADD COLUMN y INT;\n"}.HasDDL())
+	// A "--" inside a statement still ends the line, which is why step files
+	// must not contain one in a string literal (R11-SQL-STYLE).
+	assert.Assert(t, SchemaStep{SQL: "CREATE TABLE t (id INT); -- trailing\n"}.HasDDL())
+}
+
+func TestLicenceBlockIsStrippedButCommentsSurvive(t *testing.T) {
+	step := "-- --------------------------------------------------\n" +
+		"-- Copyright (c) 2026, Someone.\n" +
+		"-- Licensed under the Apache License, Version 2.0\n" +
+		"-- --------------------------------------------------\n" +
+		"-- Control-plane sync tracking on artifacts.\n" +
+		"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS cp_sync_status TEXT;\n"
+
+	got := stripLicence(step)
+	assert.Assert(t, !strings.Contains(got, "Copyright"), "licence survived the strip")
+	// The comment that says what the step does is not part of the notice.
+	assert.Assert(t, strings.Contains(got, "-- Control-plane sync tracking on artifacts."))
+	assert.Assert(t, strings.Contains(got, "ALTER TABLE artifacts"))
+
+	// A file with no box is left exactly as it is.
+	plain := "-- just a comment\nALTER TABLE x ADD COLUMN y INT;\n"
+	assert.Equal(t, stripLicence(plain), plain)
+
+	// An unterminated box is not a box: cutting to the end would eat the DDL.
+	unterminated := "-- ----------------\n-- a note\nALTER TABLE x ADD COLUMN y INT;\n"
+	assert.Equal(t, stripLicence(unterminated), unterminated)
+}
+
+func TestEverySpellingOfAReleaseResolvesToTheSameSpan(t *testing.T) {
+	chain := []string{"1.0.0", "1.1.0", "1.2.0", "2026.10.0"}
+	want := []string{"1.2.0", "2026.10.0"}
+
+	// The names an operator actually meets: the chain's own, the git tag of a
+	// normal release, the git tag of an STS release, and a bare image tag.
+	for _, to := range []string{
+		"2026.10.0",
+		"gateway/v2026.10.0",
+		"stsrelease-2026.10.0",
+		"gateway/stsrelease-2026.10.0",
+		"ai-gateway/stsrelease-2026.10.0",
+		"v2026.10.0",
+	} {
+		span, err := Span(chain, "1.1.0", to)
+		assert.NilError(t, err, "to=%q", to)
+		assert.DeepEqual(t, span, want)
+	}
+
+	// The same holds for the version they are coming from.
+	span, err := Span(chain, "gateway/v1.1.0", "stsrelease-2026.10.0")
+	assert.NilError(t, err)
+	assert.DeepEqual(t, span, want)
+}
+
+func TestPlanIsLabelledWithTheChainName(t *testing.T) {
+	// Whatever spelling went in, the plan and its filenames use the chain's
+	// name - so two operators asking the same question get the same files.
+	plan, err := Build(root, "gateway/v1.1.0", "stsrelease-2026.10.0")
+	assert.NilError(t, err)
+	assert.Equal(t, plan.From, "1.1.0")
+	assert.Equal(t, plan.To, "2026.10.0")
+	for _, a := range plan.Artifacts() {
+		assert.Assert(t, strings.HasPrefix(a.Name, "gateway-1.1.0-to-2026.10.0."),
+			"artifact %q is not named for the chain release", a.Name)
+	}
+}

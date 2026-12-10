@@ -7,10 +7,16 @@ name: Gateway Migrations Promote
 # for it, records the release in gateway/migrations/migration.yaml, and resets both next slots
 # for the following cycle.
 #
-# When run from a private fork, set sync_upstream to the public repo
-# (wso2/api-platform) and it also opens a PR there. Without that the public
-# chain would skip the release and an operator upgrading past it would have no
-# steps to apply.
+# sync_upstream is a comma-separated list of repos to open a promotion PR on.
+# It defaults to wso2/api-platform alone - the public repo, where these scripts
+# live, and the only one every releasing repo can reach. The private repo is
+# NOT in the list: a run in the public repo has no access to it, and a run in
+# the private repo skips itself anyway, so naming it could only ever fail.
+#
+# Each target gets its own branch and PR carrying the release directory, its
+# changelog, the reset next/ slots and the chain entry. Without it a target
+# chain skips the release, and an operator upgrading past it has no steps to
+# apply.
 #
 # Still its own workflow, not steps inside the release: the promotion runs after
 # the release has already shipped, so a failed promotion leaves the release
@@ -24,7 +30,7 @@ on:
   workflow_call:
     inputs:
       release:
-        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        description: 'The release to promote into, as its name or its git tag: 2026.11.0, gateway/v2026.11.0 or gateway/stsrelease-2026.10.1. The migration folder name and the tag to verify against are both derived from it.'
         required: true
         type: string
       branch:
@@ -32,9 +38,9 @@ on:
         required: true
         type: string
       sync_upstream:
-        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        description: 'Comma-separated repos to open a promotion PR on. The repo this runs in is skipped automatically.'
         required: false
-        default: ''
+        default: 'wso2/api-platform'
         type: string
     secrets:
       API_PLATFORM_BOT_TOKEN:
@@ -42,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        description: 'The release to promote into, as its name or its git tag: 2026.11.0, gateway/v2026.11.0 or gateway/stsrelease-2026.10.1. The migration folder name and the tag to verify against are both derived from it.'
         required: true
         type: string
       branch:
@@ -51,9 +57,9 @@ on:
         default: main
         type: string
       sync_upstream:
-        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        description: 'Comma-separated repos to open a promotion PR on. Blank skips the sync entirely; the repo this runs in is skipped automatically.'
         required: false
-        default: ''
+        default: 'wso2/api-platform'
         type: string
 
 jobs:
@@ -81,7 +87,22 @@ jobs:
           RELEASE: ${{ inputs.release }}
           BRANCH: ${{ inputs.branch }}
         run: |
-          tag="gateway/v${RELEASE}"
+          # One input, two things derived from it. The migration folder is the
+          # bare name; the tag is whatever the caller passed when that already
+          # names a tag, because the spelling is not uniform across the repos
+          # that cut releases - gateway/v<release> here, and
+          # gateway/stsrelease-<release> for an STS release.
+          case "$RELEASE" in
+            */*) tag="$RELEASE" ;;
+            *)   tag="gateway/v${RELEASE}" ;;
+          esac
+          # The bare name is what names the migration folder, the changelog
+          # file and the chain entry. Published once here so every later step
+          # and commit message says 2026.10.1 rather than the tag it came in
+          # as; the scripts normalise the same way for a direct run.
+          name="${RELEASE#gateway/}"; name="${name#ai-gateway/}"
+          name="${name#stsrelease-}"; name="${name#v}"
+          echo "RELEASE_NAME=${name}" >> "$GITHUB_ENV"
           if ! git fetch --depth=1 --no-tags origin "refs/tags/${tag}:refs/tags/${tag}" 2>/dev/null; then
             echo "error: tag ${tag} does not exist - promote a release that was cut" >&2
             exit 1
@@ -103,9 +124,9 @@ jobs:
           fi
           echo "next slots on ${BRANCH} match ${tag}"
 
-      - name: Promote next/ into ${{ inputs.release }}
+      - name: Promote next/ into ${{ env.RELEASE_NAME }}
         run: |
-          make -C gateway migrations-promote VERSION="${{ inputs.release }}"
+          make -C gateway migrations-promote VERSION="${RELEASE_NAME}"
 
       # The config changelog is keyed by the same release_order list, so it is
       # promoted in the same run. It always has a file to promote, even when
@@ -113,9 +134,9 @@ jobs:
       # wants stated, and a missing file cannot be told apart from one nobody
       # wrote. Whichever promote runs first appends the release to migration.yaml;
       # the other finds it already listed.
-      - name: Promote the config changelog into ${{ inputs.release }}
+      - name: Promote the config changelog into ${{ env.RELEASE_NAME }}
         run: |
-          make -C gateway config-changelog-promote VERSION="${{ inputs.release }}"
+          make -C gateway config-changelog-promote VERSION="${RELEASE_NAME}"
 
       - name: Show what changed
         run: |
@@ -133,16 +154,16 @@ jobs:
           # no-opped: the release was already promoted and this is a rerun,
           # most likely to retry the upstream sync below.
           if git diff --cached --quiet; then
-            echo "nothing to commit - ${{ inputs.release }} was already promoted"
+            echo "nothing to commit - ${RELEASE_NAME} was already promoted"
             exit 0
           fi
-          git commit -m "Promote gateway migration steps for ${{ inputs.release }}"
+          git commit -m "Promote gateway migration steps for ${RELEASE_NAME}"
           git push origin HEAD:${{ inputs.branch }}
 
-      - name: Open a PR on the public repo
+      - name: Open a promotion PR on each target repo
         if: inputs.sync_upstream != ''
         env:
           GH_TOKEN: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
           UPSTREAM_REPO: ${{ inputs.sync_upstream }}
         run: |
-          bash gateway/migrations/scripts/sync-migrations-upstream.sh "${{ inputs.release }}"
+          bash gateway/migrations/scripts/sync-migrations-upstream.sh "${RELEASE_NAME}"
