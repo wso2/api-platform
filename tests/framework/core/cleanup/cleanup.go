@@ -389,7 +389,7 @@ func (r *Registry) sweep(ctx context.Context, scope Scope) error {
 		r.mu.Lock()
 		for _, res := range failed {
 			resources := r.resourcesForScopeLocked(scope)
-			if hasResource(*resources, res.Kind.Name, res.ID) {
+			if hasResource(*resources, res) {
 				log.Warn("failed cleanup resource already registered; retry retained",
 					"kind", res.Kind.Name, "id", res.ID,
 					"attempt", res.cleanupFailures, "max_attempts", maxAttempts)
@@ -414,9 +414,9 @@ func (r *Registry) resourcesForScopeLocked(scope Scope) *[]Resource {
 	return &r.scenarioResources
 }
 
-func hasResource(resources []Resource, kind, id string) bool {
+func hasResource(resources []Resource, res Resource) bool {
 	for _, resource := range resources {
-		if resource.Kind.Name == kind && resource.ID == id {
+		if sameResource(resource, res) {
 			return true
 		}
 	}
