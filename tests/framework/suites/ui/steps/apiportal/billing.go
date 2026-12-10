@@ -1150,7 +1150,8 @@ func (u *Steps) editAndDeprecatePlan(ctx context.Context) error {
 	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
 		return err
 	}
-	return u.expect.Locator(row.Locator(".cfg-row-actions")).ToHaveCount(0)
+	// A deprecated plan is read-only: its row shows the badge and no edit or deprecate action.
+	return u.expect.Locator(row.Locator(".cfg-plan-edit-btn, .cfg-plan-delete-btn")).ToHaveCount(0)
 }
 
 // priceBox is one usage price of the plan form, numbered from 1.
