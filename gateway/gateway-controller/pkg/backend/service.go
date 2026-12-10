@@ -69,11 +69,13 @@ func (e *ValidationError) Unwrap() error { return ErrValidation }
 
 // Reference is one deployed API that names a Backend as a fixed target.
 type Reference struct {
-	// Kind is the API's kind: RestApi, or a kind deployed as a REST API (see deployedAsRestAPI).
+	// Kind is the API's kind: RestApi, a kind deployed as a REST API (see deployedAsRestAPI), or
+	// Agent.
 	Kind      string
 	APIHandle string
-	// FieldPath is the field that names the Backend. It is set for a RestApi only: the REST API
-	// another kind is deployed as doesn't share that kind's field paths.
+	// FieldPath is the field that names the Backend. It is set for a RestApi and an Agent, which
+	// the guard reads in their own form; the REST API another kind is deployed as doesn't share
+	// that kind's field paths.
 	FieldPath string
 }
 
@@ -111,8 +113,9 @@ type EventPublisher interface {
 	PublishEvent(gatewayID string, event eventhub.Event) error
 }
 
-// DeployedRestAPIs returns every deployed configuration that routes as a REST API, each with its
-// Configuration in that REST API form, rendered as the gateway routes it.
+// DeployedRestAPIs returns every deployed configuration that can route to a Backend, rendered as
+// the gateway routes it: each kind deployed as a REST API with its Configuration in that REST API
+// form, and each Agent in its own form.
 type DeployedRestAPIs func() ([]*models.StoredConfig, error)
 
 // HydrateRestAPI puts a stored configuration of another kind into the REST API form it is
@@ -122,6 +125,11 @@ type HydrateRestAPI func(*models.StoredConfig) error
 // deployedAsRestAPI lists the kinds the delete guard checks: a RestApi, and every kind the gateway
 // deploys through the REST API transformer, which routes them to Backends the same way.
 var deployedAsRestAPI = []string{models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy}
+
+// guardedKinds are the kinds the delete guard reads: those deployed as a REST API, and Agent. An
+// Agent has its own transformer, but one with upstream definitions routes by cluster header, so
+// its policies can route to a Backend too.
+var guardedKinds = append(append([]string{}, deployedAsRestAPI...), models.KindAgent)
 
 // Service implements the Backend resource: validation, persistence, the in-use guard on delete,
 // and propagation to this replica (immediately) and to the others (through the event hub).
@@ -386,18 +394,25 @@ func (s *Service) References(name string) ([]Reference, error) {
 	// An API can be listed twice, rendered now and as applied; each reference is reported once.
 	seen := make(map[Reference]bool)
 	for _, cfg := range configs {
-		restCfg, ok := cfg.Configuration.(api.RestAPI)
-		if !ok || definesUpstream(restCfg.Spec.UpstreamDefinitions, name) {
+		var apiRefs []Reference
+		switch c := cfg.Configuration.(type) {
+		case api.RestAPI:
+			if definesUpstream(c.Spec.UpstreamDefinitions, name) {
+				continue
+			}
+			apiRefs = upstreamRefs(cfg.Handle, c.Spec, name)
+			apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, "spec.policies", c.Spec.Policies, name)...)
+			for i, op := range c.Spec.Operations {
+				apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, fmt.Sprintf("spec.operations[%d].policies", i), op.Policies, name)...)
+			}
+		case api.AgentConfiguration:
+			apiRefs = s.agentRefs(cfg.Handle, c.Spec, name)
+		default:
 			continue
-		}
-		apiRefs := upstreamRefs(cfg.Handle, restCfg.Spec, name)
-		apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, "spec.policies", restCfg.Spec.Policies, name)...)
-		for i, op := range restCfg.Spec.Operations {
-			apiRefs = append(apiRefs, s.policyRefs(cfg.Handle, fmt.Sprintf("spec.operations[%d].policies", i), op.Policies, name)...)
 		}
 		for i := range apiRefs {
 			apiRefs[i].Kind = cfg.Kind
-			if cfg.Kind != models.KindRestApi {
+			if cfg.Kind != models.KindRestApi && cfg.Kind != models.KindAgent {
 				apiRefs[i].FieldPath = ""
 			}
 			if !seen[apiRefs[i]] {
@@ -408,6 +423,29 @@ func (s *Service) References(name string) ([]Reference, error) {
 	}
 	sort.SliceStable(refs, func(i, j int) bool { return refs[i].APIHandle < refs[j].APIHandle })
 	return refs, nil
+}
+
+// agentRefs returns the Agent's policy parameters that name the Backend as a fixed target. Only an
+// Agent with upstream definitions routes by cluster header, so only its policies can reach a
+// Backend, and not by a name one of those definitions has. An Agent's own upstream.ref names one
+// of its definitions, never a Backend.
+func (s *Service) agentRefs(apiHandle string, spec api.AgentConfigData, name string) []Reference {
+	if spec.UpstreamDefinitions == nil || len(*spec.UpstreamDefinitions) == 0 ||
+		definesUpstream(spec.UpstreamDefinitions, name) {
+		return nil
+	}
+	operations := spec.A2a.OperationConfigs
+	refs := s.policyRefs(apiHandle, "spec.a2a.operationConfigs.policies", operations.Policies, name)
+	if operations.Operations != nil {
+		for i, op := range *operations.Operations {
+			refs = append(refs, s.policyRefs(apiHandle,
+				fmt.Sprintf("spec.a2a.operationConfigs.operations[%d].policies", i), op.Policies, name)...)
+		}
+	}
+	if card := spec.A2a.AgentCard; card != nil && card.Public != nil {
+		refs = append(refs, s.policyRefs(apiHandle, "spec.a2a.agentCard.public.policies", card.Public.Policies, name)...)
+	}
+	return refs
 }
 
 // upstreamRefs returns the API's main and sandbox upstreams that refer to the Backend.
@@ -463,10 +501,13 @@ func (s *Service) policyRefs(apiHandle, prefix string, policies *[]api.Policy, n
 // propagate applies a stored change on this replica right away, so the response reflects a live
 // Backend, and publishes it so every other replica applies it too.
 func (s *Service) propagate(action, entityID, correlationID string) {
-	// The event ID must be unique per operation: an event store that keeps one event per ID
-	// would drop a second update that reused the first one's, and other replicas would miss it.
+	// The published event ID is new for every operation, even when the client sends the same
+	// correlation ID again: the event store keeps one event per ID, so a second write that reused
+	// the first one's would be dropped as a duplicate and other replicas would miss it. The
+	// correlation ID stays in this replica's logs.
+	eventID := uuid.New().String()
 	if correlationID == "" {
-		correlationID = uuid.New().String()
+		correlationID = eventID
 	}
 	if s.syncer != nil {
 		s.syncer.HandleBackendEvent(eventhub.Event{Action: action, EntityID: entityID, EventID: correlationID})
@@ -480,19 +521,21 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 		EventType:           eventhub.EventTypeBackend,
 		Action:              action,
 		EntityID:            entityID,
-		EventID:             correlationID,
+		EventID:             eventID,
 		EventData:           eventhub.EmptyEventData,
 	}
 	if err := s.events.PublishEvent(s.gatewayID, event); err != nil {
 		s.logger.Error("Failed to publish backend event",
-			slog.String("action", action), slog.String("entity_id", entityID), slog.Any("error", err))
+			slog.String("action", action), slog.String("entity_id", entityID),
+			slog.String("correlation_id", correlationID), slog.Any("error", err))
 	}
 }
 
-// DeployedRestAPIsFrom lists the deployed configurations the delete guard checks: every RestApi,
-// and every MCP proxy, LLM provider and LLM proxy, which are deployed as REST APIs and can name a
-// Backend the same way. hydrate puts one of those into its REST API form; a configuration that
-// can't be read that way refuses the check, as a failed read does. It reads the database, the
+// DeployedRestAPIsFrom lists the deployed configurations the delete guard checks: every RestApi;
+// every MCP proxy, LLM provider and LLM proxy, which are deployed as REST APIs and can name a
+// Backend the same way; and every Agent, read in its own form. hydrate puts one of the REST API
+// kinds into its REST API form; a configuration that can't be read that way refuses the check, as
+// a failed read does. It reads the database, the
 // source of truth, whenever there is one: an API is written there before any replica applies it,
 // so nothing deployed is missed. The in-memory store converges from the database asynchronously
 // and would still hold an API for a moment after it is deleted, refusing a delete that is safe.
@@ -508,7 +551,7 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secrets funcs.SecretResolver, hydrate HydrateRestAPI) DeployedRestAPIs {
 	return func() ([]*models.StoredConfig, error) {
 		var deployed []*models.StoredConfig
-		for _, kind := range deployedAsRestAPI {
+		for _, kind := range guardedKinds {
 			var configs []*models.StoredConfig
 			if db != nil {
 				stored, err := db.GetAllConfigsByKind(kind)
@@ -525,7 +568,7 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 				}
 				// A copy: the store's own configuration is never changed.
 				read := *cfg
-				if _, ok := read.Configuration.(api.RestAPI); !ok {
+				if !inGuardForm(read.Configuration) {
 					if hydrate == nil {
 						return nil, fmt.Errorf("can't read %s '%s' as a REST API", cfg.Kind, cfg.Handle)
 					}
@@ -539,8 +582,9 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 				deployed = append(deployed, &read)
 				if db != nil && store != nil {
 					if applied, err := store.Get(cfg.UUID); err == nil && applied.DesiredState == models.StateDeployed {
-						// Applied configurations are kept rendered, in their REST API form.
-						if _, ok := applied.Configuration.(api.RestAPI); ok {
+						// Applied configurations are kept rendered, in their REST API form or, for
+						// an Agent, its own.
+						if inGuardForm(applied.Configuration) {
 							prior := *applied
 							deployed = append(deployed, &prior)
 						}
@@ -550,4 +594,14 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 		}
 		return deployed, nil
 	}
+}
+
+// inGuardForm reports whether a configuration is in the form the delete guard reads: a REST API,
+// or an Agent.
+func inGuardForm(configuration any) bool {
+	switch configuration.(type) {
+	case api.RestAPI, api.AgentConfiguration:
+		return true
+	}
+	return false
 }

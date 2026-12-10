@@ -37,6 +37,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
+	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
 )
 
 // withBackends points the kernel's Backend lookup at a private store holding the given
@@ -248,6 +249,36 @@ func TestBackendRouting_BothSetPrefersTheAPIsUpstreamDefinition(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "backend_alt-upstream", targetUpstreamHeader(t, resp))
 	})
+}
+
+// A buffered request's body-phase policies see the Backend a header policy routed it to, as they
+// see an upstream definition a header policy redirects to: its base path, not the route's.
+func TestBackendRouting_BodyPoliciesSeeTheBackendAHeaderPolicyChose(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v2"})
+	bufferedChain := &registry.PolicyChain{RequiresRequestBody: true}
+	original := &policyenginev1.UpstreamInfo{ClusterName: "upstream_main_orders", URL: "http://orders:8080/original", BasePath: "/original"}
+
+	execCtx := newBufferedExecCtx(bufferedChain)
+	execCtx.requestBodyCtx.UpstreamInfo = original
+	execCtx.requestBodyCtx.Upstream = toRequestUpstream(original)
+	_, err := TranslateRequestHeaderActions(
+		headerPhase(policy.UpstreamRequestHeaderModifications{BackendName: strPtr("tenant-a")}), bufferedChain, execCtx)
+	require.NoError(t, err)
+	require.NotNil(t, execCtx.requestBodyCtx.Upstream)
+	assert.Equal(t, "/v2", execCtx.requestBodyCtx.Upstream.BasePath)
+	assert.Empty(t, execCtx.requestBodyCtx.Upstream.URL, "a fixed Backend has no single URL")
+	require.NotNil(t, execCtx.requestBodyCtx.UpstreamInfo)
+	assert.Equal(t, "backend_tenant-a", execCtx.requestBodyCtx.UpstreamInfo.ClusterName)
+
+	// A missing Backend is decided in the body phase, so nothing is published for it.
+	execCtx = newBufferedExecCtx(bufferedChain)
+	execCtx.requestBodyCtx.UpstreamInfo = original
+	execCtx.requestBodyCtx.Upstream = toRequestUpstream(original)
+	_, err = TranslateRequestHeaderActions(
+		headerPhase(policy.UpstreamRequestHeaderModifications{BackendName: strPtr("tenant-gone")}), bufferedChain, execCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "/original", execCtx.requestBodyCtx.Upstream.BasePath)
+	assert.Same(t, original, execCtx.requestBodyCtx.UpstreamInfo)
 }
 
 func TestBackendRouting_NoDirectiveKeepsTheRouteDefault(t *testing.T) {
