@@ -4626,6 +4626,26 @@ func TestTranslator_TranslateConfigs_HealthRouteRBAC(t *testing.T) {
 	})
 }
 
+// The budget stamp is dropped by Envoy on provider routes only: a proxy route must pass it
+// to the provider route it calls.
+func TestChainCountsBudgetsAsProvider(t *testing.T) {
+	budget := func(role string) *models.PolicyChain {
+		return &models.PolicyChain{Policies: []models.Policy{
+			{Name: "api-key-auth"},
+			{Name: constants.AI_COST_SYSTEM_POLICY_NAME, Params: map[string]interface{}{"role": role}},
+		}}
+	}
+	if !chainCountsBudgetsAsProvider(budget("provider")) {
+		t.Fatal("a provider route drops the stamp")
+	}
+	if chainCountsBudgetsAsProvider(budget("proxy")) {
+		t.Fatal("a proxy route keeps the stamp for its provider route")
+	}
+	if chainCountsBudgetsAsProvider(&models.PolicyChain{}) || chainCountsBudgetsAsProvider(nil) {
+		t.Fatal("no budget policy: nothing changes")
+	}
+}
+
 // A model endpoint's routes forward the path the policy engine sets. Envoy applies
 // a route's rewrite after that path is in place, so such a route must carry none:
 // with one, an engine path that starts with the route's context (a provider whose

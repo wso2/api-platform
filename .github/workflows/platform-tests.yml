@@ -309,7 +309,7 @@ jobs:
 
       - name: System policy unit tests
         run: |
-          for m in a2a analytics jwks; do
+          for m in a2a ai-cost analytics jwks; do
             (cd "gateway/system-policies/$m" && go test -count=1 ./...)
           done
 

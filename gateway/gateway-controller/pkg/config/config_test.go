@@ -3107,3 +3107,40 @@ func TestLoadConfig_ShippedRouterHealthSectionIsValid(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ClientList{"127.0.0.1", "::1"}, cfg.Router.Health.AllowedClients)
 }
+
+// [ai_cost] holds only the switches; the shared counters budgets and cost
+// tracking keep their totals in are in Redis, set by the top-level [redis] section that the
+// controller and the policy engine read.
+func TestLoadConfig_BudgetsAndRedisSections(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	contents := `
+[ai_cost.tracking]
+enabled = true
+
+[ai_cost.budgets]
+enabled = '{{ env "APIP_GW_AI_COST_BUDGETS_ENABLED" "false" }}'
+
+[redis]
+enabled = '{{ env "APIP_GW_REDIS_ENABLED" "false" }}'
+address = "redis:6379"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o644))
+	t.Setenv("APIP_GW_AI_COST_BUDGETS_ENABLED", "true")
+	t.Setenv("APIP_GW_REDIS_ENABLED", "true")
+
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	assert.True(t, cfg.AICost.Budgets.Enabled)
+	assert.True(t, cfg.AICost.Tracking.Enabled)
+	assert.True(t, cfg.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Redis.KeyPrefix, "defaults kept")
+
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0o644))
+	defaults, err := LoadConfig(empty)
+	require.NoError(t, err)
+	assert.False(t, defaults.AICost.Budgets.Enabled, "budgets are off by default")
+	assert.False(t, defaults.AICost.Tracking.Enabled, "AI cost tracking is off by default")
+	assert.False(t, defaults.Redis.Enabled, "counters are in memory by default")
+}
