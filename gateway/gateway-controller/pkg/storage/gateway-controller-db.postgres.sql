@@ -1,5 +1,5 @@
 -- PostgreSQL Schema for Gateway-Controller API Configurations
--- Version: 7
+-- Version: 8
 
 -- Base table for all artifact types
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -215,6 +215,8 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     stop_on_quota_reach BOOLEAN DEFAULT TRUE,
     throttle_limit_count INTEGER,
     throttle_limit_unit TEXT,
+    -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
+    conditions TEXT,
     expiry_time TIMESTAMPTZ,
     status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

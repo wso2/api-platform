@@ -21,7 +21,6 @@ package storage
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -194,7 +193,7 @@ func TestSQLiteStorage_ModelEndpointRoundTrip(t *testing.T) {
 	assert.Equal(t, rows, 0, "the model_endpoints row is removed with its artifact")
 }
 
-// A version 6 database gains the two tables and is stamped version 7, keeping its rows.
+// A version 6 database gains the two tables and is migrated to the current version, keeping its rows.
 func TestSQLite_UpgradeV6AddsModelTables(t *testing.T) {
 	metrics.Init() // GetConfig records metrics; not left to another test to initialise
 	dbPath := filepath.Join(t.TempDir(), "v6.db")
@@ -211,7 +210,7 @@ func TestSQLite_UpgradeV6AddsModelTables(t *testing.T) {
 	rawDB, err := sql.Open("sqlite3", dbPath)
 	assert.NilError(t, err)
 	for _, stmt := range []string{`DROP TABLE models`, `DROP TABLE model_endpoints`,
-		fmt.Sprintf("PRAGMA user_version = %d", previousSchemaVersion)} {
+		"PRAGMA user_version = 6"} {
 		_, err := rawDB.Exec(stmt)
 		assert.NilError(t, err)
 	}

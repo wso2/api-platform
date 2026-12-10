@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -107,7 +107,7 @@ func TestSchemaInitialization(t *testing.T) {
 		// Must track storage.currentSchemaVersion (pkg/storage/sqlite.go), which
 		// is unexported and so cannot be referenced from this external test
 		// package. A bump has to update both.
-		assert.Equal(t, 7, version, "Schema version should be 7")
+		assert.Equal(t, 8, version, "Schema version should be 8")
 	})
 
 	// Verify artifacts table exists

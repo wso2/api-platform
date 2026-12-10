@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS model_endpoints (
 -- rather than the controller's own database user, grant it to that user or
 -- the gateway cannot read it.
 
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS conditions TEXT;
+
 -- Budgets: spend limits on LLM traffic.
 -- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
 -- last changed a budget it owns.
