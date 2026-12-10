@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,8 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
-
 
 @APIPORTAL @apiportal-monetization-events
 Feature: The API Portal reports its meters and priced plans to webhook subscribers
@@ -104,6 +101,7 @@ Feature: The API Portal reports its meters and priced plans to webhook subscribe
     When I wait for an API Portal webhook event "subscription_plan.updated" containing "${CTX:planId}"
     Then the JSON response field "data.display_name" should be "Renamed plan ${CTX:planId}"
 
+    # Deprecating a plan is reported as subscription_plan.deleted; the Platform API deprecates it too.
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
     When I wait for an API Portal webhook event "subscription_plan.deleted" containing "${CTX:planId}"

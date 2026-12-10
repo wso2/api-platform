@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -77,7 +77,7 @@ func (u *Steps) registerBillingSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the administrator is sent to set up billing when pricing a plan without it$`, u.paidPlanNeedsBilling)
 	sc.Step(`^the administrator prices a flat rate plan in the settings, correcting its limits and amount$`,
 		u.priceFlatRatePlanInSettings)
-	sc.Step(`^the administrator edits that plan, and deletes it$`, u.editAndDeletePlan)
+	sc.Step(`^the administrator edits that plan, and deprecates it$`, u.editAndDeprecatePlan)
 	sc.Step(`^the administrator prices a usage based plan in the settings, correcting each price$`,
 		u.priceUsagePlanInSettings)
 }
@@ -885,7 +885,7 @@ func (u *Steps) openNewPlan(ctx context.Context, page playwright.Page, prefix st
 	if err := page.Locator("#cfg-add-plan-btn").Click(); err != nil {
 		return "", fmt.Errorf("opening the plan form: %w", err)
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-save")).ToBeDisabled(); err != nil {
+	if err := u.expect.Locator(page.Locator("#pol-save")).ToBeDisabled(); err != nil {
 		return "", fmt.Errorf("Add plan should wait for a name: %w", err)
 	}
 	if err := fillAndCheck(page, "#pol-display", name); err != nil {
@@ -947,15 +947,15 @@ func (u *Steps) paidPlanNeedsBilling(ctx context.Context) error {
 	if err := page.Locator("#pol-paid-setup").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal")).ToBeHidden(); err != nil {
+	if err := u.expect.Locator(page.Locator("#pln-form-view")).ToBeHidden(); err != nil {
 		return err
 	}
 	return u.expect.Locator(page.Locator("#cfg-billing")).ToBeVisible()
 }
 
-// priceFlatRatePlanInSettings adds a flat rate plan: the form refuses a limit count and a time
-// amount that are not positive and amounts that are not prices; the currency is chosen from the
-// searchable list by keyboard and pointer.
+// priceFlatRatePlanInSettings adds a flat rate plan with a request-count condition: the form refuses a
+// limit count and a time amount that are not positive and amounts that are not prices; the currency
+// is chosen from the searchable list by keyboard and pointer.
 func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	page, err := u.openSettingsPanel(ctx, "cfg-plans")
 	if err != nil {
@@ -968,12 +968,14 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := fillAndCheck(page, "#pol-desc", "A flat monthly fee"); err != nil {
 		return err
 	}
-	addLimit := page.Locator("#pol-add-limit-btn")
-	limits := page.Locator("#pol-limits-list .cfg-limit-row")
-	for range 2 {
-		if err := addLimit.Click(); err != nil {
-			return err
-		}
+	// A new plan offers the condition types; choosing one adds it with one limit to fill.
+	if err := page.Locator(`.pln-type-card[data-type="request-count"]`).Click(); err != nil {
+		return fmt.Errorf("choosing a request-count condition: %w", err)
+	}
+	condition := page.Locator(".pln-cond").First()
+	limits := condition.Locator(".cfg-limit-row")
+	if err := condition.Locator("button", playwright.LocatorLocatorOptions{HasText: "Add limit"}).Click(); err != nil {
+		return err
 	}
 	if err := limits.Nth(1).Locator(".cfg-limit-remove-btn").Click(); err != nil {
 		return err
@@ -982,7 +984,7 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := limit.Locator(".cfg-limit-count").Fill("0"); err != nil {
 		return err
 	}
-	if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Limit count must be -1 (unlimited) or a positive number."); err != nil {
+	if err := u.saveExpecting(page, "#pol-save", "Enter a whole number of at least 1."); err != nil {
 		return err
 	}
 	if err := limit.Locator(".cfg-limit-count").Fill("1000"); err != nil {
@@ -991,7 +993,7 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := limit.Locator(".cfg-limit-amount").Fill("0"); err != nil {
 		return err
 	}
-	if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Limit time amount must be a positive number."); err != nil {
+	if err := u.saveExpecting(page, "#pol-save", "Enter a whole number of at least 1."); err != nil {
 		return err
 	}
 	if err := limit.Locator(".cfg-limit-amount").Fill("1"); err != nil {
@@ -1087,21 +1089,22 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 		if err := fillAndCheck(page, "#pol-flat-amount", amount); err != nil {
 			return err
 		}
-		if err := u.saveExpecting(page, "#cfg-plan-modal-save", message); err != nil {
+		if err := u.saveExpecting(page, "#pol-save", message); err != nil {
 			return err
 		}
 	}
 	if err := fillAndCheck(page, "#pol-flat-amount", "49.00"); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-plan-modal-save"), "Plan created."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#pol-save"), "Plan created."); err != nil {
 		return err
 	}
 	return u.registerPlan(ctx, page, name)
 }
 
-// editAndDeletePlan renames the plan's description, its pricing shown read-only, then deletes it.
-func (u *Steps) editAndDeletePlan(ctx context.Context) error {
+// editAndDeprecatePlan renames the plan's description, its pricing shown read-only, then deprecates
+// it: the plan stays listed, marked Deprecated, with no actions.
+func (u *Steps) editAndDeprecatePlan(ctx context.Context) error {
 	name, err := resolveText(ctx, keyBillingPlanName)
 	if err != nil {
 		return err
@@ -1114,7 +1117,7 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := row.Locator(".cfg-plan-edit-btn").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-title")).ToHaveText("Edit subscription plan"); err != nil {
+	if err := u.expect.Locator(page.Locator("#pln-form-title")).ToHaveText("Edit subscription plan"); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#pol-id")).ToHaveAttribute("readonly", ""); err != nil {
@@ -1126,7 +1129,7 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := fillAndCheck(page, "#pol-desc", "A flat yearly fee"); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-plan-modal-save"), "Plan updated."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#pol-save"), "Plan updated."); err != nil {
 		return err
 	}
 	if err := row.Locator(".cfg-plan-delete-btn").Click(); err != nil {
@@ -1141,10 +1144,14 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-del-plan-name-txt")).ToHaveText(name); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deleted."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deprecated."); err != nil {
 		return err
 	}
-	return u.expect.Locator(row).ToHaveCount(0)
+	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
+		return err
+	}
+	// A deprecated plan is read-only: its row shows the badge and no edit or deprecate action.
+	return u.expect.Locator(row.Locator(".cfg-plan-edit-btn, .cfg-plan-delete-btn")).ToHaveCount(0)
 }
 
 // priceBox is one usage price of the plan form, numbered from 1.
@@ -1213,7 +1220,7 @@ func (u *Steps) priceUsagePlanInSettings(ctx context.Context) error {
 	if err := page.Locator(`input[name="pol-pricing-type"][value="USAGE_BASED"]`).Check(); err != nil {
 		return err
 	}
-	save := "#cfg-plan-modal-save"
+	save := "#pol-save"
 	first := u.price(page, 1)
 	if err := u.expect.Locator(first.box.Locator(".pol-price-remove")).ToBeHidden(); err != nil {
 		return fmt.Errorf("the only price should have no Remove: %w", err)

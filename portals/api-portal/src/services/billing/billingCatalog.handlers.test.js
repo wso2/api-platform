@@ -464,12 +464,15 @@ const calls = () => moesifCalls.splice(0).map((c) => c[0]).sort();
     out.retireRefusedCalls = calls();
     out.retireRefusedPlans = await shopPlans();
     out.retireRefusedEntry = Boolean(await billingApiPlanDao.getApiPlan(ORG, shopUuid, silver.uuid));
-    // A checkout paid as it is ended makes a subscription: the update is refused before anything is
-    // taken off sale.
+    // A checkout paid as it is ended makes a subscription: the plan still leaves the API, but it stays
+    // on sale, with its API plan, for the subscription's billing.
+    const mixed = await subscriptionPlanDao.getByName(ORG, 'mixed');
     Object.values(sessions).find((session) => session.client_reference_id === out.typedCheckout.body.id).paysOnExpire = 'sub_mixed';
+    moesifCalls.splice(0);
     out.paidWhileEnding = await updateShop();
     out.paidWhileEndingCalls = calls();
     out.paidWhileEndingPlans = await shopPlans();
+    out.paidWhileEndingEntry = Boolean(await billingApiPlanDao.getApiPlan(ORG, shopUuid, mixed.uuid));
 
     // At most [api_portal.billing.moesif] max_parallel_prices prices (2 here) are created at a time:
     // a plan of four prices is built two by two.
@@ -740,13 +743,12 @@ test('a deleted API\'s paid plans are taken off sale with Moesif', () => {
         ...Array(4).fill('delete-meter')]);
 });
 
-test('a checkout paid as the plan is taken off an API refuses the update, and nothing is taken off sale', () => {
+test('a plan with a subscription (a checkout paid as it is ended) leaves the API but stays on sale', () => {
     const r = results().paidWhileEnding;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.errors[0].message,
-        'The plan Mixed has subscriptions to this API, so it can\'t be removed from the API until they have ended.');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(results().paidWhileEndingCalls, []);
-    assert.deepEqual(results().paidWhileEndingPlans, ['mixed']);
+    assert.deepEqual(results().paidWhileEndingPlans, []);
+    assert.equal(results().paidWhileEndingEntry, true);
 });
 
 test('plan cards on an API\'s page show every price of each plan', () => {

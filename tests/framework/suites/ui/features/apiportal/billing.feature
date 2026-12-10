@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,12 +13,11 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @APIPORTAL
 Feature: API Portal subscription plans, billing and paid subscriptions
-  Journey APIPUI-012: an administrator adds a free plan with limits, offers it on an API and cannot
-  delete it while it has a subscriber.
+  Journey APIPUI-012: an administrator adds a free plan with limits, offers it on an API and
+  deprecates it while it has a subscriber: plans are never deleted.
   Journey APIPUI-019: an administrator sets up billing with Stripe and Moesif, adds meters and
   prices plans.
   Journey APIPUI-020: a developer pays for plans, follows invoices and usage, and ends paid
@@ -36,7 +34,7 @@ Feature: API Portal subscription plans, billing and paid subscriptions
     And the administrator raises that plan's per-minute limit
     And the administrator offers that plan on an API in the settings
     Then the API page shows that plan's card with both of its limits
-    And that plan cannot be deleted while a developer subscribes to it
+    And that plan is deprecated, not deleted, while a developer subscribes to it
 
   @APIP-039 @APIP-040 @APIP-041
   Scenario: Journey: an administrator sets up billing, adds meters and prices plans
@@ -47,7 +45,7 @@ Feature: API Portal subscription plans, billing and paid subscriptions
     When the administrator adds a Tokens meter with a suggested and a custom property in the settings
     Then the administrator edits that meter, and deletes it
     When the administrator prices a flat rate plan in the settings, correcting its limits and amount
-    Then the administrator edits that plan, and deletes it
+    Then the administrator edits that plan, and deprecates it
     Given the API Portal has a meter of requests by status and method
     Then the administrator prices a usage based plan in the settings, correcting each price
 
