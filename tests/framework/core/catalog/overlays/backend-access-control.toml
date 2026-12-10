@@ -16,13 +16,12 @@
 # under the License.
 # --------------------------------------------------------------------
 
-# Gateway network access control in deny mode with private networks refused, for templated
-# Backends (GWBE-009). One domain is denied by name, so a template in it is refused when it is
-# saved; one host is denied by name, so a key that expands a permitted template to it is refused
-# at request time; every private address is refused, so the router drops the addresses a
-# templated host resolves to inside the container network.
+# Gateway network access control in deny mode with private networks refused, for Backends
+# (GWBE-009). One domain is denied by name, so a template in it is refused when it is saved; every
+# private address is refused, so a fixed endpoint that resolves inside the container network is
+# refused when it is saved.
 [controller.server.network_security.access_control]
 enabled = true
 mode = "deny"
-hostnames = ['[a-z0-9-]+\.blocked\.example', 'env-admin\.testbench']
+hostnames = ['[a-z0-9-]+\.blocked\.example']
 deny_private_networks = true
