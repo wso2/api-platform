@@ -112,15 +112,26 @@ jobs:
           echo "$changed"
 
           backend_skip='^(portals/(ai-workspace|api-control-plane|cloud-plugins)/|tests/framework/suites/(ui|cloud)/|docs/)|\.md$'
+          # The migration registry and its tooling: DDL an operator applies by
+          # hand, the config changelog they read, and the scripts CI runs over
+          # both. The controller embeds pkg/storage/gateway-controller-db.sql and
+          # nothing under gateway/migrations/, so none of it can change what a
+          # built gateway does - running the integration and UI suites over it
+          # buys nothing and inherits their flakiness. The three migration jobs
+          # below are gated on exactly these paths and are its whole coverage.
+          # Schema files live in pkg/storage/ and resources/, NOT here, so a
+          # real schema change still runs everything.
+          migrations_only='^(gateway/migrations/|\.github/workflows/gateway-(migrations-promote|release)\.yml$)'
           cloud_match='^(tests/framework/|\.github/workflows/platform-tests\.yml$)'
           ui_match='^(portals/|platform-api/|gateway/|common/|httpkit/|tests/framework/|\.github/workflows/platform-tests\.yml$)'
           migrations_match='^(gateway/(gateway-controller/(pkg/storage|resources)/.*\.sql$|migrations/|configs/config-template\.toml$)|\.github/workflows/platform-tests\.yml$)'
 
           # Captured rather than piped into grep -q: under pipefail an early-exiting grep -q can
           # turn a match into a failed pipeline.
-          backend_files="$(echo "$changed" | grep -vE "$backend_skip" || true)"
+          backend_files="$(echo "$changed" | grep -vE "$backend_skip" | grep -vE "$migrations_only" || true)"
           ui_files="$(echo "$changed" | grep -E "$ui_match" \
-            | grep -vE '^(portals/cloud-plugins/|tests/framework/suites/(it|cloud)/)|\.md$' || true)"
+            | grep -vE '^(portals/cloud-plugins/|tests/framework/suites/(it|cloud)/)|\.md$' \
+            | grep -vE "$migrations_only" || true)"
           cloud_plugin_files="$(echo "$changed" | grep -E '^portals/cloud-plugins/' | grep -vE '\.md$' || true)"
           cloud_files="$(echo "$changed" | grep -E "$cloud_match" | grep -vE '^tests/framework/suites/(it|ui)/' || true)"
           migrations_files="$(echo "$changed" | grep -E "$migrations_match" | grep -vE '\.md$' || true)"
