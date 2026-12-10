@@ -59,7 +59,7 @@ var kindPortalAdminNamed = cleanup.Kind{Name: "portal-admin-named", Order: 31}
 // registerPortalAdminSteps binds the steps the portal administrator takes on the portal's REST API.
 func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 	sc.Step(`^I keep the managed API Portal's identity provider URL as "([^"]*)"$`, s.keepPortalIdentityProviderURL)
-	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named )"([^"]*)" across all pages$`,
+	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing should (contain|not contain) (|an item named |an item for the API )"([^"]*)" across all pages$`,
 		s.assertPortalListing)
 	sc.Step(`^the (portal administrator|consumer)'s "([^"]*)" listing item "([^"]*)" should not report "([^"]*)" nor contain "([^"]*)" across all pages$`,
 		s.assertPortalListingItemHides)
@@ -70,6 +70,12 @@ func (s *Steps) registerPortalAdminSteps(sc stepRegistrar) {
 		s.portalActorSends)
 	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with:$`,
 		s.portalActorSendsWith)
+	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH)" request to "([^"]*)" on the managed API Portal with an empty JSON object$`,
+		s.portalActorSendsEmptyObject)
+	sc.Step(`^the (portal administrator|consumer) sends a "(POST|PUT|PATCH|DELETE)" request to "([^"]*)" on the managed API Portal (with no|with an invalid) CSRF token with:$`,
+		s.portalActorSendsWithCSRF)
+	sc.Step(`^the consumer's portal session cookie "([^"]*)" should be HttpOnly, Secure and scoped to "([^"]*)", and replaced at sign-in$`,
+		s.assertSessionCookie)
 	sc.Step(`^the portal administrator creates a resource at "([^"]*)" on the managed API Portal stored as "([^"]*)" with:$`,
 		s.portalAdminCreates)
 	sc.Step(`^I generate a portal handle stored as "([^"]*)"$`, s.generatePortalHandle)
@@ -151,6 +157,11 @@ func (s *Steps) portalAdminCall(ctx context.Context, method, path string, body a
 // portalActorCall sends one request of the portal's REST API as the portal administrator or the
 // consumer and publishes the answer. A resource a DELETE removed is no longer cleanup's to delete.
 func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string, body any) (*httpx.Response, error) {
+	return s.portalActorCallCSRF(ctx, actor, method, path, body, csrfSession)
+}
+
+// portalActorCallCSRF is portalActorCall with the CSRF header csrf chooses.
+func (s *Steps) portalActorCallCSRF(ctx context.Context, actor, method, path string, body any, csrf csrfMode) (*httpx.Response, error) {
 	browser, err := portalActorBrowser(ctx, actor)
 	if err != nil {
 		return nil, err
@@ -160,7 +171,7 @@ func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string,
 		return nil, err
 	}
 	httpx.ClearPublished(ctx)
-	resp, err := browser.apiRequest(ctx, method, path, body)
+	resp, err := browser.apiRequestCSRF(ctx, method, path, body, csrf)
 	if err != nil {
 		return nil, err
 	}
@@ -168,11 +179,87 @@ func (s *Steps) portalActorCall(ctx context.Context, actor, method, path string,
 		resource, _, _ := strings.Cut(path, "?")
 		deregister(ctx, kindPortalAdminResource, strings.TrimRight(resource, "/"))
 	}
-	return resp, s.publishPortalAnswer(ctx, resp)
+	// An answer can carry a credential, a subscription token or an API key's value, so what is
+	// published has both redacted.
+	published, _ := redactSubscriptionTokens(resp)
+	return resp, s.publishPortalAnswer(ctx, redactJSONField(published, apiKeyValueField))
+}
+
+// portalActorSendsWithCSRF sends the table as a session write without the session's CSRF token:
+// with none, or with one no portal session issued.
+func (s *Steps) portalActorSendsWithCSRF(ctx context.Context, actor, method, path, which string, table *godog.Table) error {
+	body, err := portalAdminBody(ctx, table)
+	if err != nil {
+		return err
+	}
+	csrf := csrfNone
+	if which == "with an invalid" {
+		csrf = csrfForged
+	}
+	_, err = s.portalActorCallCSRF(ctx, actor, method, path, body, csrf)
+	return err
+}
+
+// portalCallbackSuffix ends the path of the portal's sign-in callback, the request that turns the
+// visitor's session into a signed-in one.
+const portalCallbackSuffix = "/callback"
+
+// assertSessionCookie checks the consumer's portal session cookie as the sign-in callback set it:
+// HttpOnly, Secure and scoped to path, and a value other than the one the portal held just before
+// the callback, so sign-in replaced the session rather than kept it.
+func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) error {
+	browser, err := scenarioBrowser(ctx)
+	if err != nil {
+		return err
+	}
+	var before string
+	var last *http.Cookie
+	for _, line := range browser.setCookies[name] {
+		cookie, err := http.ParseSetCookie(line.raw)
+		if err != nil {
+			return fmt.Errorf("the portal set cookie %q with a line that does not parse: %w", name, err)
+		}
+		if cookie.Value == "" {
+			continue
+		}
+		if strings.HasSuffix(line.path, portalCallbackSuffix) {
+			last = cookie
+			break
+		}
+		before = cookie.Value
+	}
+	if last == nil {
+		return fmt.Errorf("the portal's sign-in callback set no session cookie %q", name)
+	}
+	var problems []string
+	if !last.HttpOnly {
+		problems = append(problems, "it is not HttpOnly")
+	}
+	if !last.Secure {
+		problems = append(problems, "it is not Secure")
+	}
+	if last.Path != path {
+		problems = append(problems, fmt.Sprintf("its path is %q, want %q", last.Path, path))
+	}
+	if before == "" {
+		problems = append(problems, "the portal set no session before sign-in, so sign-in replaced none")
+	} else if before == last.Value {
+		problems = append(problems, "sign-in kept the session the portal held just before its callback")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("the consumer's session cookie %q: %s", name, strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 func (s *Steps) portalActorSends(ctx context.Context, actor, method, path string) error {
 	_, err := s.portalActorCall(ctx, actor, method, path, nil)
+	return err
+}
+
+// portalActorSendsEmptyObject sends {} as the body, which a route can tell from no body at all.
+func (s *Steps) portalActorSendsEmptyObject(ctx context.Context, actor, method, path string) error {
+	_, err := s.portalActorCall(ctx, actor, method, path, map[string]any{})
 	return err
 }
 
@@ -326,8 +413,11 @@ func (s *Steps) assertPortalListing(ctx context.Context, actor, collection, verd
 		return err
 	}
 	field := "id"
-	if named != "" {
+	switch named {
+	case "an item named ":
 		field = "displayName"
+	case "an item for the API ":
+		field = "artifactId"
 	}
 	listed := slices.ContainsFunc(items, func(item map[string]any) bool { return item[field] == id })
 	if listed != (verdict == "contain") {
@@ -460,9 +550,11 @@ func (s *Steps) portalAdminCreates(ctx context.Context, collection, key string, 
 	if err != nil {
 		return err
 	}
-	if _, given := body["id"]; !given {
-		body["id"] = id
+	// The generated id is the one stored, registered and cleaned up, so a table cannot name another.
+	if given, ok := body["id"]; ok {
+		return fmt.Errorf("a resource created here gets the generated id %q; its table names id %v", id, given)
 	}
+	body["id"] = id
 	resource := cleanup.Resource{Kind: kindPortalAdminResource, ID: collection + "/" + id, Actor: portalAdminActor,
 		Description: "portal " + strings.TrimPrefix(collection, "/") + " " + id}
 	if err := registerConsumerResource(ctx, resource); err != nil {

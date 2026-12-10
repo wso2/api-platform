@@ -48,7 +48,7 @@ func (s *Steps) registerPortalKeyManagerSteps(sc stepRegistrar) {
 	sc.Step(`^I use an OAuth2 token mock of the scenario's own$`, s.useOAuth2Mock)
 	sc.Step(`^the consumer imports OAuth2 keys for client "([^"]*)" from key manager "([^"]*)" on the managed API Portal stored as "([^"]*)"$`,
 		s.importConsumerOAuth2Keys)
-	sc.Step(`^the consumer's key mapping "([^"]*)" of the synthetic application is registered for cleanup$`,
+	sc.Step(`^the consumer's key mapping "([^"]*)" of (?:the synthetic application|the application "([^"]*)") is registered for cleanup$`,
 		s.registerConsumerKeyMapping)
 }
 
@@ -114,16 +114,23 @@ func (s *Steps) importConsumerOAuth2Keys(ctx context.Context, client, manager, k
 	return tcontext.Set(ctx, strings.TrimSpace(key), id)
 }
 
-// registerConsumerKeyMapping registers a client mapping the consumer made for the synthetic
-// application, for the consumer to delete after the scenario.
-func (s *Steps) registerConsumerKeyMapping(ctx context.Context, mapping string) error {
+// registerConsumerKeyMapping registers a client mapping the consumer made for an application, the
+// synthetic one when app is "", for the consumer to delete after the scenario.
+func (s *Steps) registerConsumerKeyMapping(ctx context.Context, mapping, app string) error {
 	mapping, err := expandCloudValue(ctx, mapping)
 	if err != nil {
 		return err
 	}
-	app, err := requiredValue(ctx, keyConsumerApplicationID)
-	if err != nil {
+	if app, err = expandCloudValue(ctx, app); err != nil {
 		return err
+	}
+	if strings.TrimSpace(app) == "" {
+		if app, err = requiredValue(ctx, keyConsumerApplicationID); err != nil {
+			return err
+		}
+	}
+	if strings.Contains(app, "/") {
+		return fmt.Errorf("an application is named by its handle, got %q", app)
 	}
 	if mapping == "" || strings.Contains(mapping, "/") {
 		return fmt.Errorf("a key mapping is named by its id, got %q", mapping)

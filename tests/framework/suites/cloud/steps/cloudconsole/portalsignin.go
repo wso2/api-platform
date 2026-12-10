@@ -86,6 +86,16 @@ type portalBrowser struct {
 	authorize *url.URL
 	// refusal is why the identity provider refused the last sign-in, or "" when it accepted it.
 	refusal string
+	// setCookies holds every Set-Cookie line the portal itself sent (never its identity
+	// provider), by cookie name and in order, with the path each answered, so a step can check a
+	// cookie's attributes and whether sign-in replaced it.
+	setCookies map[string][]setCookie
+}
+
+// setCookie is one Set-Cookie line the portal sent, and the path of the request it answered.
+type setCookie struct {
+	raw  string
+	path string
 }
 
 func newPortalBrowser(client *httpx.Client, portal *url.URL) (*portalBrowser, error) {
@@ -93,7 +103,7 @@ func newPortalBrowser(client *httpx.Client, portal *url.URL) (*portalBrowser, er
 	if err != nil {
 		return nil, fmt.Errorf("creating a cookie jar: %w", err)
 	}
-	return &portalBrowser{client: client, jar: jar, portal: portal}, nil
+	return &portalBrowser{client: client, jar: jar, portal: portal, setCookies: map[string][]setCookie{}}, nil
 }
 
 // send makes one request with the cookies for its URL and keeps the cookies the answer sets.
@@ -137,6 +147,14 @@ func (b *portalBrowser) sendWith(ctx context.Context, method, target string, bod
 	}
 	if set := (&http.Response{Header: resp.Headers}).Cookies(); len(set) > 0 {
 		b.jar.SetCookies(parsed, set)
+		if b.setCookies == nil {
+			b.setCookies = map[string][]setCookie{}
+		}
+		if sameOrigin(parsed, b.portal) {
+			for _, cookie := range set {
+				b.setCookies[cookie.Name] = append(b.setCookies[cookie.Name], setCookie{raw: cookie.Raw, path: parsed.Path})
+			}
+		}
 	}
 	return resp, nil
 }
@@ -662,6 +680,15 @@ func (s *Steps) signInRunnerConsumer(ctx context.Context) error {
 	return keepRunnerSession(ctx, keyRunnerConsumerSession, browser)
 }
 
+// ensureRunnerConsumer makes sure the runner's consumer exists, signing it in once (or up, when the
+// runner has none), so a scenario's own sign-in that follows is a password sign-in.
+func (s *Steps) ensureRunnerConsumer(ctx context.Context) error {
+	if optionalValue(ctx, keyPortalConsumerConfirmed) != "" {
+		return nil
+	}
+	return s.signInRunnerConsumerAfresh(ctx)
+}
+
 // signInRunnerConsumerAfresh signs the runner's consumer in with a new browser, signing it up first
 // when the runner has none.
 func (s *Steps) signInRunnerConsumerAfresh(ctx context.Context) error {
@@ -672,6 +699,11 @@ func (s *Steps) signInRunnerConsumerAfresh(ctx context.Context) error {
 		return s.signInConsumer(ctx)
 	}
 	if err := s.signInConsumer(ctx); err != nil {
+		// Only a refusal shows the saved credentials cannot sign in. A sign-in that failed on the
+		// way keeps them: the account may exist, and the next attempt is its recovery.
+		if !errors.Is(err, errConsumerSignInRefused) {
+			return err
+		}
 		return s.signUpConsumer(ctx)
 	}
 	username, _, err := consumerCredentials(ctx)
@@ -707,6 +739,10 @@ func (s *Steps) trySignInWithWrongPassword(ctx context.Context) error {
 	}}})
 }
 
+// errConsumerSignInRefused is the identity provider refusing a sign-in, as opposed to a sign-in
+// that failed on the way.
+var errConsumerSignInRefused = errors.New("the identity provider refused the consumer's sign-in")
+
 // requireSignInAccepted fails when the identity provider refused the scenario's sign-in.
 func requireSignInAccepted(ctx context.Context) error {
 	browser, err := scenarioBrowser(ctx)
@@ -714,7 +750,7 @@ func requireSignInAccepted(ctx context.Context) error {
 		return err
 	}
 	if browser.refusal != "" {
-		return fmt.Errorf("the identity provider refused the consumer's sign-in: %s", browser.refusal)
+		return fmt.Errorf("%w: %s", errConsumerSignInRefused, browser.refusal)
 	}
 	return nil
 }
@@ -772,7 +808,22 @@ func (s *Steps) consumerRequestsFromPortalWith(ctx context.Context, path string,
 	if err != nil {
 		return err
 	}
-	path, err = expandCloudValue(ctx, path)
+	return s.requestPortalPage(ctx, browser, path, headers)
+}
+
+// actorRequestsFromPortal GETs a path of the portal with the consumer's or the portal
+// administrator's session and publishes the answer.
+func (s *Steps) actorRequestsFromPortal(ctx context.Context, actor, path string) error {
+	browser, err := portalActorBrowser(ctx, actor)
+	if err != nil {
+		return err
+	}
+	return s.requestPortalPage(ctx, browser, path, nil)
+}
+
+// requestPortalPage GETs a path of the portal with a browser's session and publishes the answer.
+func (s *Steps) requestPortalPage(ctx context.Context, browser *portalBrowser, path string, headers map[string]string) error {
+	path, err := expandCloudValue(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -782,7 +833,7 @@ func (s *Steps) consumerRequestsFromPortalWith(ctx context.Context, path string,
 	}
 	target := browser.portal.ResolveReference(ref)
 	if !sameOrigin(target, browser.portal) {
-		return fmt.Errorf("the consumer's request would leave the portal for %s", target.Redacted())
+		return fmt.Errorf("the portal request would leave the portal for %s", target.Redacted())
 	}
 	httpx.ClearPublished(ctx)
 	resp, err := browser.sendWith(ctx, http.MethodGet, target.String(), nil, headers)
@@ -894,11 +945,12 @@ func (s *Steps) registerPortalSignInSteps(sc stepRegistrar) {
 	sc.Step(`^the visitor should be sent to the portal's identity provider to sign in$`, s.assertSentToIdentityProvider)
 	sc.Step(`^I sign up on the managed API Portal as a new consumer$`, s.signUpConsumer)
 	sc.Step(`^I sign in to the managed API Portal as the consumer$`, s.signInRunnerConsumer)
+	sc.Step(`^the runner has signed up its consumer on the managed API Portal$`, s.ensureRunnerConsumer)
 	sc.Step(`^I try to sign in to the managed API Portal as the consumer with a wrong password$`, s.trySignInWithWrongPassword)
 	sc.Step(`^the identity provider should refuse the sign-in$`, s.assertSignInRefused)
 	sc.Step(`^the consumer should be signed in to the managed API Portal$`, s.assertConsumerSignedIn)
 	sc.Step(`^the consumer should not be signed in to the managed API Portal$`, s.assertConsumerNotSignedIn)
 	sc.Step(`^a visitor without the consumer's session should be sent to sign in$`, s.assertVisitorWithoutSessionSentToSignIn)
-	sc.Step(`^the consumer requests "([^"]*)" from the managed API Portal$`, s.consumerRequestsFromPortal)
+	sc.Step(`^the (consumer|portal administrator) requests "([^"]*)" from the managed API Portal$`, s.actorRequestsFromPortal)
 	sc.Step(`^I sign out of the managed API Portal$`, s.signOutConsumer)
 }
