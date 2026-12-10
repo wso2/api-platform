@@ -13127,3 +13127,221 @@ func TestPortalSessionsAreReusedOnlyWhileThePortalTakesThem(t *testing.T) {
 	require.Nil(t, reusableAdminSession(ctx))
 	require.Empty(t, probes, "and the portal is not even asked")
 }
+
+// customPolicyPlatform serves the organisation's custom policies as platform-api does: a sync
+// stores a version once, the list is paged, and a delete removes the record of that version.
+type customPolicyPlatform struct {
+	mu       sync.Mutex
+	policies []map[string]any
+	pageSize int
+	syncs    []url.Values
+	deletes  []string
+	next     int
+}
+
+func (p *customPolicyPlatform) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == customPoliciesCollection+"/sync":
+			query := r.URL.Query()
+			p.syncs = append(p.syncs, query)
+			for _, policy := range p.policies {
+				if policy["name"] == query.Get("policyName") && policy["version"] == query.Get("policyVersion") {
+					writeJSON(w, http.StatusConflict, map[string]any{"code": "POLICY_VERSION_CONFLICT"})
+					return
+				}
+			}
+			p.next++
+			policy := map[string]any{
+				"uuid": fmt.Sprintf("cp-%d", p.next), "name": query.Get("policyName"), "version": query.Get("policyVersion"),
+				"displayName": "IT Custom Basic", "updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			p.policies = append(p.policies, policy)
+			writeJSON(w, http.StatusOK, policy)
+		case r.Method == http.MethodGet && r.URL.Path == customPoliciesCollection:
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			limit := p.pageSize
+			if requested, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && requested > 0 {
+				limit = requested
+			}
+			offset = min(offset, len(p.policies))
+			page := p.policies[offset:min(offset+limit, len(p.policies))]
+			writeJSON(w, http.StatusOK, map[string]any{
+				"count": len(page), "list": page,
+				"pagination": map[string]any{"total": len(p.policies), "offset": offset, "limit": limit},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, customPoliciesCollection+"/"):
+			id, version, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, customPoliciesCollection+"/"), customPolicyVersionsPart)
+			p.deletes = append(p.deletes, id+"/"+version)
+			for i, policy := range p.policies {
+				if policy["uuid"] == id && policy["version"] == version {
+					p.policies = append(p.policies[:i], p.policies[i+1:]...)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}
+}
+
+func TestManifestReportsCustomAndBuiltInPoliciesOnceThePlatformHoldsIt(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	reads := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/gateways/development-syn-shgw-1/manifest", r.URL.Path)
+		reads++
+		if reads == 1 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"policies": []map[string]any{
+			{"name": "it-custom-basic", "version": "v1.0.0", "isCustomPolicy": true, "policyDefinition": map[string]any{"name": "it-custom-basic"}},
+			{"name": "it-builtin", "version": "v1.0.0", "isCustomPolicy": false},
+		}})
+	})
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+
+	require.NoError(t, steps.assertManifestReportsPolicy(ctx, "it-custom-basic", "v1.0.0", "custom"))
+	require.Equal(t, 2, reads, "a manifest the platform does not hold yet is waited for")
+	require.NoError(t, steps.assertManifestReportsPolicy(ctx, "it-builtin", "v1.0.0", "built in"))
+	require.ErrorContains(t, steps.assertManifestReportsPolicy(ctx, "it-builtin", "v1.0.0", "custom"), "want custom")
+	require.ErrorContains(t, steps.assertManifestReportsPolicy(ctx, "it-custom-basic", "v1.0.0", "built in"), "want built in")
+}
+
+func TestManifestPolicyChecksTheFlagAndTheDefinition(t *testing.T) {
+	for name, tc := range map[string]struct {
+		policy map[string]any
+		custom bool
+		want   string
+	}{
+		"no flag":                     {map[string]any{"policyDefinition": map[string]any{"a": 1}}, true, "no boolean isCustomPolicy"},
+		"custom without a definition": {map[string]any{"isCustomPolicy": true}, true, "without its definition"},
+		"custom with an empty one":    {map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{}}, true, "without its definition"},
+		"built in with a definition":  {map[string]any{"isCustomPolicy": false, "policyDefinition": map[string]any{"a": 1}}, false, "with a definition"},
+		"custom reported as built in": {map[string]any{"isCustomPolicy": false}, true, "want custom"},
+		"built in reported as custom": {map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{"a": 1}}, false, "want built in"},
+	} {
+		require.ErrorContains(t, checkManifestPolicy(tc.policy, "p", "v1.0.0", tc.custom), tc.want, name)
+	}
+	require.NoError(t, checkManifestPolicy(map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{"a": 1}}, "p", "v1.0.0", true))
+	require.NoError(t, checkManifestPolicy(map[string]any{"isCustomPolicy": false}, "p", "v1.0.0", false))
+
+	policy, err := manifestPolicy([]byte(`{"policies":[{"name":"p","version":"v1.0.0"}]}`), "p", "v1.1.0")
+	require.NoError(t, err)
+	require.Nil(t, policy, "another version of the policy is not it")
+	policy, err = manifestPolicy([]byte(`{}`), "p", "v1.0.0")
+	require.NoError(t, err)
+	require.Nil(t, policy, "a manifest with no policies does not report it yet")
+	_, err = manifestPolicy([]byte(`not json`), "p", "v1.0.0")
+	require.ErrorContains(t, err, "decoding the gateway manifest")
+}
+
+func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+		{"uuid": "o-2", "name": "other-b", "version": "v1.0.0"},
+		{"uuid": "o-3", "name": "other-c", "version": "v1.0.0"},
+	}}
+	steps, ctx, local, registry := cloudSteps(t, platform.handler(t))
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "sync a custom policy first")
+	require.NoError(t, steps.syncCustomPolicy(ctx, "it-custom-basic", "v1.0.0"))
+	require.Equal(t, url.Values{
+		"gatewayId": {"development-syn-shgw-1"}, "policyName": {"it-custom-basic"}, "policyVersion": {"v1.0.0"},
+	}, platform.syncs[0])
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the sync answer is published")
+	id := optionalValue(ctx, keyCustomPolicyID)
+	require.Equal(t, "cp-1", id)
+	require.Equal(t, []string{"cp-1/versions/v1.0.0"}, pendingOf(registry, kindCustomPolicy))
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "the record is on the last page")
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
+
+	platform.policies[3]["version"] = "v1.1.0"
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), `listed at version "v1.1.0"`)
+	platform.policies[3]["version"] = "v1.0.0"
+
+	require.NoError(t, steps.syncCustomPolicy(ctx, "it-custom-basic", "v1.0.0"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
+	require.Empty(t, optionalValue(ctx, keyCustomPolicyID), "a refused sync leaves no record to work with")
+	require.Equal(t, []string{"cp-1/versions/v1.0.0"}, pendingOf(registry, kindCustomPolicy), "a refused sync stores nothing")
+
+	local.Set(keyCustomPolicyID, id)
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
+	require.NoError(t, steps.deleteSyncedCustomPolicy(ctx))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNoContent))
+	require.Equal(t, []string{"cp-1/v1.0.0"}, platform.deletes)
+	require.Empty(t, pendingOf(registry, kindCustomPolicy), "a deleted record needs no cleanup")
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "no longer list"))
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "is not among the 3 listed")
+}
+
+func TestDeleteCustomPolicyRequestNamesThePolicyVersion(t *testing.T) {
+	method, path, settled, err := deleteCustomPolicyRequest(customPolicyCleanupID("cp-1", "v1.0.0"))
+	require.NoError(t, err)
+	require.Equal(t, http.MethodDelete, method)
+	require.Equal(t, "/gateway-custom-policies/cp-1/versions/v1.0.0", path)
+	require.True(t, settled(&httpx.Response{StatusCode: http.StatusNoContent}))
+	require.True(t, settled(&httpx.Response{StatusCode: http.StatusNotFound}), "a record already gone is deleted")
+	require.False(t, settled(&httpx.Response{StatusCode: http.StatusConflict}), "a policy still in use stays")
+	for _, id := range []string{"", "cp-1", "/versions/v1.0.0", "cp-1/versions/"} {
+		_, _, _, err := deleteCustomPolicyRequest(id)
+		require.Error(t, err, id)
+	}
+	require.Equal(t, "/gateway-custom-policies/a%2Fb/versions/v1.0.0", customPolicyVersionPath("a/b", "v1.0.0"))
+	require.Equal(t, "/gateways/a%2Fb/manifest", gatewayManifestPath("a/b"))
+}
+
+func TestStaleFixtureCustomPoliciesAreOnlyOldTestRecords(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339Nano) }
+	stale, err := staleFixtureCustomPolicies([]map[string]any{
+		{"uuid": "c-1", "name": "customer-policy", "version": "v1.0.0", "updatedAt": at(48 * time.Hour)},
+		{"uuid": "s-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": at(staleCustomPolicyAge)},
+		{"uuid": "s-2", "name": "it-custom-repeat", "version": "v1.0.0", "createdAt": at(time.Hour)},
+	}, now)
+	require.NoError(t, err)
+	require.Equal(t, []staleCustomPolicy{
+		{id: "s-1", name: "it-custom-basic", version: "v1.0.0"},
+		{id: "s-2", name: "it-custom-repeat", version: "v1.0.0"},
+	}, stale, "only fixture records, judged by their last sync")
+
+	stale, err = staleFixtureCustomPolicies([]map[string]any{
+		{"uuid": "r-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": at(time.Minute)},
+		{"uuid": "", "name": "it-custom-minor", "version": "v1.0.0", "updatedAt": at(time.Hour)},
+		{"uuid": "t-1", "name": "it-custom-patch", "version": "v1.0.0", "updatedAt": "yesterday"},
+	}, now)
+	require.Empty(t, stale)
+	require.ErrorContains(t, err, "it-custom-basic v1.0.0 was synced 1m0s ago")
+	require.ErrorContains(t, err, "it-custom-minor v1.0.0 has no uuid")
+	require.ErrorContains(t, err, "it-custom-patch v1.0.0 has no uuid, version or sync time")
+}
+
+func TestRemoveStaleFixtureCustomPoliciesDeletesOnlyOldTestRecords(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "c-1", "name": "customer-policy", "version": "v1.0.0", "updatedAt": old},
+		{"uuid": "s-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": old},
+		{"uuid": "s-2", "name": "it-custom-repeat", "version": "v1.0.0", "updatedAt": old},
+	}}
+	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
+
+	require.NoError(t, steps.removeStaleFixtureCustomPolicies(ctx))
+	require.Equal(t, []string{"s-1/v1.0.0", "s-2/v1.0.0"}, platform.deletes, "every page is read")
+	require.Len(t, platform.policies, 1, "the other policy stays")
+
+	platform.policies = append(platform.policies, map[string]any{
+		"uuid": "r-1", "name": "it-custom-basic", "version": "v1.0.0", "updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	require.ErrorContains(t, steps.removeStaleFixtureCustomPolicies(ctx), "may still be using it")
+	require.Len(t, platform.policies, 2, "a record synced moments ago is not removed")
+}
