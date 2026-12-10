@@ -53,7 +53,11 @@ type Metadata struct {
 	Version     string
 	DisplayName string
 	ProjectID   string
-	LLM         *LLMMetadata // nil for non-LLM kinds
+	// AgentID and EnvironmentID come from the agent-id and environment-id annotations;
+	// empty when absent.
+	AgentID       string
+	EnvironmentID string
+	LLM           *LLMMetadata // nil for non-LLM kinds
 }
 
 // LLMMetadata carries LLM-specific metadata for provider/proxy scenarios.
