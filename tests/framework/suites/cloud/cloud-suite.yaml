@@ -50,6 +50,9 @@ blocks:
         tags: "~@known-issue"
         features:
           - features/apip_secrets.feature
+      - name: apip-subscription-plans
+        features:
+          - features/apip_subscription_plans.feature
       - name: apip-portal
         tags: "~@known-issue && ~@skip"
         features:
