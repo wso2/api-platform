@@ -247,13 +247,13 @@ restart loses it. Use Redis (or Valkey) outside a first try-out, the same one fo
 of an organization, with persistence on and eviction off.
 
 ```toml
-[counters.redis]
+[redis]
 enabled = true
 address = "redis.example.internal:6379"
-password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
+password = '{{ env "APIP_GW_REDIS_PASSWORD" "" }}'
 ```
 
-With the Helm chart, set `gateway.config.counters.redis.enabled` and `.address`, and give the
+With the Helm chart, set `gateway.config.redis.enabled` and `.address`, and give the
 password as a Secret in `gateway.controller.redis.passwordSecretRef`. Give each organization its
 own `key_prefix` if several share one Redis.
 

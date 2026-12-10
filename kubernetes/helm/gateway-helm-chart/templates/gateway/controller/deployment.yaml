@@ -147,7 +147,7 @@ spec:
                   key: {{ $controller.sqlserver.passwordSecretRef.key | default "password" }}
             {{- end }}
             {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
-            - name: APIP_GW_COUNTERS_REDIS_PASSWORD
+            - name: APIP_GW_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ $redisSecret.name | quote }}

@@ -894,10 +894,9 @@ data:
     enabled = {{ (default (dict) .budgets).enabled | default false }}
     {{- end }}
 
-    {{- with .Values.gateway.config.counters }}
-    {{- with .redis }}
+    {{- with .Values.gateway.config.redis }}
 
-    [counters.redis]
+    [redis]
     enabled = {{ .enabled | default false }}
     address = {{ .address | default "localhost:6379" | quote }}
     username = {{ .username | default "" | quote }}
@@ -910,7 +909,6 @@ data:
     db = {{ .db | default 0 | int }}
     key_prefix = {{ .key_prefix | default "{apip}:" | quote }}
     tls = {{ .tls | default false }}
-    {{- end }}
     {{- end }}
 
     {{- with .Values.gateway.config.signing }}
@@ -955,7 +953,7 @@ data:
     {{- end }}
     {{- if and $redisSecret.inUse (eq $redisSecret.source "file") }}
 
-    [counters.redis]
+    [redis]
     password = {{ $redisSecret.token }}
     {{- end }}
     {{- if $basicAuthInSecretsFile }}

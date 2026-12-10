@@ -53,7 +53,7 @@ var DefaultRetry = RetryConfig{InitialDuration: time.Second, ProgressionFactor: 
 // applied twice. Engines resend within seconds.
 const AppliedReportTTL = 10 * time.Minute
 
-// Config is [counters.redis]: the Redis (or Valkey) every gateway that should see the
+// Config is [redis]: the Redis (or Valkey) every gateway that should see the
 // same totals shares.
 type Config struct {
 	Enabled   bool   `koanf:"enabled"`
@@ -65,16 +65,16 @@ type Config struct {
 	TLS       bool   `koanf:"tls"`
 }
 
-// DefaultConfig is [counters.redis] as it is unless configured: not used. Every gateway
+// DefaultConfig is [redis] as it is unless configured: not used. Every gateway
 // process takes its defaults from here, so they agree on the keys.
 func DefaultConfig() Config {
 	return Config{Address: "localhost:6379", KeyPrefix: "{apip}:"}
 }
 
-// ValidateSettings checks [counters.redis].
+// ValidateSettings checks [redis].
 func ValidateSettings(c Config) error {
 	if c.Enabled && strings.TrimSpace(c.Address) == "" {
-		return fmt.Errorf("counters.redis.address is required when counters.redis.enabled is true")
+		return fmt.Errorf("redis.address is required when redis.enabled is true")
 	}
 	return nil
 }

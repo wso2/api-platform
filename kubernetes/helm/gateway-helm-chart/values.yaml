@@ -793,22 +793,20 @@ gateway:
         # Enforce budgets, serve the gateway budget APIs and sync them with the control plane.
         enabled: false
 
-    # Shared counters ([counters]) any policy can use; budgets keep their spend in them.
-    counters:
-      # Without Redis the counters live in the gateway-controller's memory: shared only by its
-      # own policy engines and lost on restart. With Redis (or Valkey), the gateway runtime and
-      # controller both connect, and every gateway sharing it sees the same totals. All gateways
-      # of one organization must use the same one. Unsent AI cost waits there: keep persistence
-      # on and eviction off. Gateways of different
-      # organizations must not share a Redis with the same key_prefix: give each its own. The
-      # password comes from gateway.controller.redis.passwordSecretRef, never from here.
-      redis:
-        enabled: false
-        address: localhost:6379
-        username: ""
-        db: 0
-        key_prefix: "{apip}:"
-        tls: false
+    # The Redis (or Valkey) of the gateway-controller and the gateway runtime ([redis]).
+    # Budgets and cost tracking count in it when enabled; without it in the controller's
+    # memory: shared only by its own policy engines and lost on restart. Every gateway of one
+    # organization must use the same one. Unsent AI cost waits there: keep persistence on and
+    # eviction off. Gateways of different organizations must not share a Redis with the same
+    # key_prefix: give each its own. The password comes from
+    # gateway.controller.redis.passwordSecretRef, never from here.
+    redis:
+      enabled: false
+      address: localhost:6379
+      username: ""
+      db: 0
+      key_prefix: "{apip}:"
+      tls: false
 
     # Gateway signing. The JWKS endpoint (/.well-known/jwks on every virtual
     # host) is on by default; set jwks_endpoint_enabled: false to free that path,
@@ -1080,11 +1078,11 @@ gateway:
         # Used when source is file. Must be inside a directory the controller's {{ file }} token
         # may read (/secrets/gateway-controller by default; see controlPlane.token.mountPath).
         mountPath: /secrets/gateway-controller/sqlserver
-    # Redis password secret reference for the shared counters (used when
-    # gateway.config.counters.redis.enabled is true and the Redis needs a password), in one of
+    # Redis password secret reference (used when
+    # gateway.config.redis.enabled is true and the Redis needs a password), in one of
     # two ways (source), like the database passwords above. The controller and the gateway
     # runtime both get it:
-    #   env  (default) - injected into both as the env var APIP_GW_COUNTERS_REDIS_PASSWORD
+    #   env  (default) - injected into both as the env var APIP_GW_REDIS_PASSWORD
     #   file - the Secret key is mounted read-only at <mountPath>/<key> in the controller and
     #          at /secrets/gateway-runtime/redis/<key> in the runtime, and each reads its own
     #          with a {{ file }} token

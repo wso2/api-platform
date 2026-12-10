@@ -1049,11 +1049,11 @@ max_body_bytes = 16777216
 # =============================================================================
 # AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
 # =============================================================================
-# Budget spend and AI cost are counted in the shared counters ([counters]). Their totals
+# Budget spend and AI cost are counted in the shared counters. Their totals
 # go to the control plane about every second, and in full on every (re)connect; it keeps
-# the highest total of each source and adds the sources up. With Redis the totals are kept
-# there; without it only in the gateway-controller's memory, so a crash loses what was not
-# sent. Without a control plane token, nothing is sent.
+# the highest total of each source and adds the sources up. With Redis ([redis]) the totals
+# are kept there; without it only in the gateway-controller's memory, so a crash loses what
+# was not sent. Without a control plane token, nothing is sent.
 [ai_cost.tracking]
 # Collect and report LLM costs to the control plane, independently of budget enforcement:
 # every LLM request's cost is counted per month and per project, agent, API key, user,
@@ -1068,17 +1068,17 @@ enabled = '{{ env "APIP_GW_AI_COST_TRACKING_ENABLED" "false" }}'
 enabled = '{{ env "APIP_GW_AI_COST_BUDGETS_ENABLED" "false" }}'
 
 # =============================================================================
-# SHARED COUNTERS CONFIGURATION
+# REDIS CONFIGURATION
 # =============================================================================
-[counters.redis]
-# Budgets and cost tracking count in Redis (or Valkey) when enabled, shared by every gateway
-# using it; otherwise in the gateway-controller's memory, lost on restart. All gateways of one
-# organization must use the same one, with persistence on and eviction off. Give each
-# organization its own key_prefix; the braces keep every key in one Redis Cluster slot.
-enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
-address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
-username = '{{ env "APIP_GW_COUNTERS_REDIS_USERNAME" "" }}'
-password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
+[redis]
+# The Redis (or Valkey) of the gateway-controller and the gateway runtime. Budgets and cost
+# tracking count in it when enabled; otherwise in the controller's memory, lost on restart. All
+# gateways of one organization must use the same one, with persistence on and eviction off. Give
+# each organization its own key_prefix; the braces keep every key in one Redis Cluster slot.
+enabled = '{{ env "APIP_GW_REDIS_ENABLED" "false" }}'
+address = '{{ env "APIP_GW_REDIS_ADDRESS" "localhost:6379" }}'
+username = '{{ env "APIP_GW_REDIS_USERNAME" "" }}'
+password = '{{ env "APIP_GW_REDIS_PASSWORD" "" }}'
 db = 0
 key_prefix = "{apip}:"
 tls = false
