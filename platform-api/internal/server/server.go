@@ -66,6 +66,8 @@ type Server struct {
 	apiRepo        repository.APIRepository
 	gatewayRepo    repository.GatewayRepository
 	wsManager      *websocket.Manager // WebSocket connection manager
+	wsHandler      *handler.WebSocketHandler
+	wsPingInterval time.Duration // also paces the gateway active-status re-assert
 	timeoutService *service.DeploymentTimeoutService
 	dispatcher     *service.EventDispatcher
 	eventHub       eventhub.EventHub
@@ -1009,6 +1011,8 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		apiRepo:        apiRepo,
 		gatewayRepo:    gatewayRepo,
 		wsManager:      wsManager,
+		wsHandler:      wsHandler,
+		wsPingInterval: wsConfig.HeartbeatInterval,
 		timeoutService: timeoutService,
 		dispatcher:     dispatcher,
 		eventHub:       eventHub,
@@ -1312,6 +1316,7 @@ func (s *Server) Start() error {
 	defer signal.Stop(s.quit)
 
 	go s.timeoutService.Start(ctx)
+	go s.wsHandler.RunActiveStatusReassert(ctx, s.wsPingInterval)
 	if s.revocations != nil {
 		go s.revocations.Run(ctx, s.revocationPoll)
 	}

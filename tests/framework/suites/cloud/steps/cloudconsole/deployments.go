@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -56,6 +58,9 @@ func testbenchURL(env, fallback string) (string, error) {
 		(parsed.Scheme != "https" && !(localDataPlaneEnabled() && approvedLocalDataPlaneTarget(parsed))) {
 		return "", fmt.Errorf("%s must be an https URL with a host, or http on a .localhost host with %s on",
 			env, cloudLocalDataPlaneEnv)
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", fmt.Errorf("%s is a base URL that paths are added to, so it takes no query or fragment", env)
 	}
 	return strings.TrimRight(value, "/"), nil
 }
@@ -655,6 +660,56 @@ func (s *Steps) assertDeploymentReportsEchoEndpoint(ctx context.Context) error {
 	return nil
 }
 
+// assertDeploymentOnGatewayHost checks that a deployment made with no main host of its own is
+// reported on the public host its gateway lists, and with no sandbox host.
+func (s *Steps) assertDeploymentOnGatewayHost(ctx context.Context) error {
+	host, err := requiredValue(ctx, keyGatewayHost)
+	if err != nil {
+		return fmt.Errorf("the active gateway lists no public host: %w", err)
+	}
+	return s.assertDeploymentHosts(ctx, host, "")
+}
+
+// assertDeploymentHosts checks the main and sandbox hosts the deployment response reports for the
+// active gateway. An empty sandbox host means the response must report none.
+func (s *Steps) assertDeploymentHosts(ctx context.Context, mainHost, sandboxHost string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	gatewayID, err := requiredValue(ctx, keyGatewayID)
+	if err != nil {
+		return err
+	}
+	entry, err := deploymentEntry(response, gatewayID)
+	if err != nil {
+		return err
+	}
+	wantMain, err := expandCloudValue(ctx, mainHost)
+	if err != nil {
+		return err
+	}
+	wantSandbox, err := expandCloudValue(ctx, sandboxHost)
+	if err != nil {
+		return err
+	}
+	gotMain, _ := entry["vhostMain"].(string)
+	gotSandbox, hasSandbox := entry["vhostSandbox"]
+	if gotMain != wantMain {
+		return fmt.Errorf("the deployment reports main host %q, want %q (%s)", gotMain, wantMain, response.Describe())
+	}
+	if wantSandbox == "" {
+		if hasSandbox {
+			return fmt.Errorf("the deployment reports sandbox host %v, want none (%s)", gotSandbox, response.Describe())
+		}
+		return nil
+	}
+	if gotSandbox != wantSandbox {
+		return fmt.Errorf("the deployment reports sandbox host %v, want %q (%s)", gotSandbox, wantSandbox, response.Describe())
+	}
+	return nil
+}
+
 // useEchoBackend records the backend deployment overrides are pointed at.
 func (s *Steps) useEchoBackend(ctx context.Context) error {
 	backend, err := testbenchURL(echoBackendEnv, defaultEchoBackend)
@@ -707,6 +762,11 @@ func (s *Steps) pipelinePaths(ctx context.Context) ([]promotionPath, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.projectPipelinePaths(ctx, projectID)
+}
+
+// projectPipelinePaths reads the promotion paths of the deployment pipeline a project is bound to.
+func (s *Steps) projectPipelinePaths(ctx context.Context, projectID string) ([]promotionPath, error) {
 	return pipelinePathsOf(ctx, projectID, func(ctx context.Context, path string) (*httpx.Response, error) {
 		return s.doAuthenticatedRaw(ctx, http.MethodGet, path, nil)
 	})
