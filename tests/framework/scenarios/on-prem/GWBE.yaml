@@ -86,7 +86,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "An API's own upstream definition takes precedence over a Backend of the same name"
   - id: GWBE-008
-    title: "Create a templated Backend whose single endpoint is http://env-{env}.testbench:3000 (a template with its placeholder outside the first host label, or next to another endpoint, gets 400); an API whose upstream.main.ref names it deploys with a BACKEND_TEMPLATED warning for spec.upstream.main.ref, and an API whose dynamic-endpoint targetUpstream names it deploys; requests to both get the gateway's 503 with the generic message and an x-error-id, because neither supplies the key the host needs."
+    title: "Create a templated Backend whose single endpoint is http://env-{env}.testbench:3000 (a template whose host is only the placeholder, http://{env}:3000, with no fixed label after it, gets 400, and so does a template next to another endpoint); an API whose upstream.main.ref names it deploys with a BACKEND_TEMPLATED warning for spec.upstream.main.ref, and an API whose dynamic-endpoint targetUpstream names it deploys; requests to both get the gateway's 503 with the generic message and an x-error-id, because neither supplies the key the host needs."
     priority: P0
     ui:
       status: exempt
