@@ -223,8 +223,9 @@ func TestSyncDraftsWithAttachedPlans(t *testing.T) {
 	if len(f.kept) != 1 || strings.Join(f.kept[0], ",") != "gold" {
 		t.Fatalf("kept %v, want [gold]", f.kept)
 	}
-	if len(f.added) != 1 || strings.Join(f.added[0], ",") != "gold" {
-		t.Fatalf("added %v, want [gold]", f.added)
+	// Its drafts keep their selections: a listed plan a draft left unselected stays so.
+	if len(f.added) != 0 {
+		t.Fatalf("added %v, want nothing", f.added)
 	}
 
 	// Nothing attached or detached: the drafts aren't touched.

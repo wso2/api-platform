@@ -104,6 +104,9 @@ type portalEventSpec struct {
 	secret     string
 	secretHash string
 	tamper     bool
+	// secretKey, when set, names the stored secret that signed the event: what it creates is
+	// removed with a deleted event signed by that secret, which reaches its organization.
+	secretKey string
 }
 
 func (s *Steps) postPortalEvent(ctx context.Context, spec portalEventSpec) error {
@@ -170,7 +173,68 @@ func (s *Steps) postPortalEvent(ctx context.Context, spec portalEventSpec) error
 	if resp.StatusCode != http.StatusOK {
 		return nil
 	}
+	if spec.secretKey != "" {
+		return s.trackSecretSignedResource(ctx, eventType, spec.secretKey, []byte(content))
+	}
 	return s.trackPortalEventResource(ctx, eventType, []byte(content))
+}
+
+// secretSignedResourceKind is a meter or plan an event signed with a named secret made. It is
+// removed with a deleted event signed by the same secret, since the default administrator can't
+// reach another organization's resources; before that organization's secret is removed.
+var secretSignedResourceKind = cleanup.Kind{Name: "platform-api-secret-signed-portal-resource", Order: 89}
+
+// trackSecretSignedResource registers what an accepted created or updated event signed with the
+// stored secret secretKey made, as "<aggregate>|<handle>|<secretKey>", and deregisters what a
+// deleted event removed.
+func (s *Steps) trackSecretSignedResource(ctx context.Context, eventType, secretKey string, data []byte) error {
+	aggregate, action, ok := strings.Cut(eventType, ".")
+	if !ok {
+		return nil
+	}
+	if _, ok := portalEventResources[aggregate]; !ok {
+		return nil
+	}
+	var subject struct {
+		Handle string `json:"handle"`
+	}
+	if err := json.Unmarshal(data, &subject); err != nil || strings.TrimSpace(subject.Handle) == "" {
+		return fmt.Errorf("the %q event names no handle to record for cleanup", eventType)
+	}
+	id := aggregate + "|" + strings.TrimSpace(subject.Handle) + "|" + secretKey
+	reg, err := cleanup.Of(ctx)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "created", "updated":
+		if err := reg.RegisterDeleter(secretSignedResourceKind, s.secretSignedDeleter); err != nil {
+			return err
+		}
+		return reg.Register(cleanup.Resource{Kind: secretSignedResourceKind, ID: id, Actor: "admin",
+			Description: "made by an API Portal event signed with " + secretKey})
+	case "deleted":
+		reg.Deregister(secretSignedResourceKind, id)
+	}
+	return nil
+}
+
+// secretSignedDeleter sends the resource's deleted event, signed with the secret that made it.
+func (s *Steps) secretSignedDeleter(ctx context.Context, res cleanup.Resource) error {
+	parts := strings.SplitN(res.ID, "|", 3)
+	if len(parts) != 3 {
+		return fmt.Errorf("unexpected cleanup id %q", res.ID)
+	}
+	secret, err := storedSecret(ctx, parts[2])
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(map[string]string{"handle": parts[1]})
+	if err != nil {
+		return err
+	}
+	return s.postPortalEvent(ctx, portalEventSpec{eventType: parts[0] + ".deleted", data: string(data),
+		secret: secret, secretHash: webhookSecretHash(secret)})
 }
 
 // trackPortalEventResource registers what an accepted created or updated event made, and

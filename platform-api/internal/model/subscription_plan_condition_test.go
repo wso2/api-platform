@@ -120,9 +120,12 @@ func TestWindowKey(t *testing.T) {
 	if WindowKey(1, "MONTH") == WindowKey(30, "DAY") || WindowKey(1, "MONTH") != "M1" {
 		t.Errorf("months should match only months, got %q", WindowKey(1, "MONTH"))
 	}
-	// A length past the int range in minutes doesn't wrap onto a short window.
+	// A length past the int range in minutes doesn't wrap onto a short window, and equal lengths still match.
 	huge := math.MaxInt/60 + 2
 	if WindowKey(huge, "HOUR") == WindowKey(1, "HOUR") || WindowKey(huge, "HOUR") == WindowKey(huge, "DAY") {
 		t.Errorf("an overflowing window matched another: %q", WindowKey(huge, "HOUR"))
+	}
+	if WindowKey(153722867280912960, "HOUR") != WindowKey(6405119470038040, "DAY") {
+		t.Errorf("windows of the same length past the int range should match")
 	}
 }

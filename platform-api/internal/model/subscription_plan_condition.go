@@ -21,7 +21,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
-	"math"
+	"math/big"
 )
 
 // Condition types. A plan has at most one condition of each built-in type.
@@ -148,9 +148,6 @@ func WindowKey(amount int, unit string) string {
 	if minutes == 0 {
 		return fmt.Sprintf("M%d", amount)
 	}
-	// A length in minutes past the int range can't equal any other window: keep it apart.
-	if amount > math.MaxInt/minutes || amount < math.MinInt/minutes {
-		return fmt.Sprintf("%s%d", unit, amount)
-	}
-	return fmt.Sprintf("m%d", amount*minutes)
+	// Multiplied exactly, so lengths past the int range still compare by their real length.
+	return "m" + new(big.Int).Mul(big.NewInt(int64(amount)), big.NewInt(int64(minutes))).String()
 }
