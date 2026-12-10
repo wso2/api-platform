@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1117,6 +1117,11 @@ func (m *MockControlPlaneClient) SyncArtifactsToOnPremAPIM(apimConfig *utils.API
 func (m *MockControlPlaneClient) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error {
 	// Mock implementation - does nothing for testing
 	return nil
+}
+
+func (m *MockControlPlaneClient) UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool {
+	// Mock implementation - does nothing for testing
+	return true
 }
 
 // SubmitAPIMSync runs the task in a goroutine, mirroring the previous per-op

@@ -105,6 +105,10 @@ type ControlPlaneClient interface {
 	SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error
 	// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state.
 	SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error
+	// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM using the caller's copy of
+	// its row, waiting up to maxWait. It reports whether the undeploy finished; an unfinished
+	// one continues in the background.
+	UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool
 	IsOnPrem() bool
 	GetAPIMConfig() *utils.APIMConfig
 	SubmitAPIMSync(task func())
