@@ -143,6 +143,32 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - list
   - watch
 - apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - gateway.api-platform.wso2.com
   resources:
   - restapis
