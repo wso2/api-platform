@@ -14,7 +14,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-@mcp-subscriptions
+@GWPLAN @mcp-subscriptions
 Feature: MCP proxy subscriptions
   As an external control plane managing subscriptions through the gateway management API
   I want MCP proxies to take subscriptions the way REST APIs do
@@ -24,6 +24,7 @@ Feature: MCP proxy subscriptions
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
+  @GWPLAN-005 @type:smoke
   Scenario: A subscription key opens an MCP proxy, its plan rate limits it, and revoke, resume, plan change, token rotation and delete apply in place
     Given I generate a unique value from "mcp-sub-small" and store it as "smallPlanName"
     When I send a "POST" request to the "gateway-controller" service at "/subscription-plans" with body:
@@ -143,6 +144,7 @@ Feature: MCP proxy subscriptions
       {"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"it","version":"1.0.0"}}}
       """
 
+  @GWPLAN-006
   Scenario: An MCP proxy accepts only the plans it offers, and deleting it removes its subscriptions
     Given I generate a unique value from "mcp-sub-offered" and store it as "offeredPlanName"
     When I send a "POST" request to the "gateway-controller" service at "/subscription-plans" with body:
