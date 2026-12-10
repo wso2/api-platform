@@ -1485,7 +1485,8 @@ const deleteSubscriptionPlan = async (req, res) => {
             return;
         }
         if (!subscriptionPlanDao.isDeprecated(existing)) {
-            // A deprecated plan can no longer be bought: its open checkouts are ended first.
+            // A deprecated plan can no longer be bought: its open checkouts are ended first, so a
+            // billing provider that can't be reached leaves the plan as it was.
             await endOpenCheckouts(orgId, { planUuid: existing.uuid });
             await db.withTransaction(async (t) => {
                 const deprecated = await subscriptionPlanDao.deprecate(orgId, existing.uuid, util.resolveActor(req), t);
@@ -1494,6 +1495,10 @@ const deleteSubscriptionPlan = async (req, res) => {
                 }
             });
         }
+        // A checkout started after that sweep, but before the deprecation, would stay payable: the
+        // plan's open checkouts are ended again now that none can start. Deprecating the plan again
+        // repeats this, so a sweep that fails here can be retried.
+        await endCheckoutsOfDeprecatedPlan(orgId, existing.uuid);
         res.status(204).send();
         logUserAction('SUBSCRIPTION_PLAN_DEPRECATED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
     } catch (error) {
@@ -2084,6 +2089,19 @@ async function takeOffSale(orgId, apiPlans) {
         } catch (_error) {
             // Logged by retire.
         }
+    }
+}
+
+/**
+ * Ends the open checkouts of a plan that is deprecated. The plan is deprecated whatever happens here: a
+ * failure is logged, and deprecating the plan again retries it.
+ */
+async function endCheckoutsOfDeprecatedPlan(orgId, planUuid) {
+    try {
+        await checkoutService.endOpenCheckoutsFor(orgId, { planUuid });
+    } catch (error) {
+        logger.warn('Open checkouts of a deprecated plan could not be ended; deprecate it again to retry',
+            { orgId, planUuid, error: error.message });
     }
 }
 

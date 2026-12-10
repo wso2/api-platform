@@ -191,6 +191,14 @@ const UPGRADED_PROBE = `
     out.yamlRenamed = await yamlPlan(plans.putSubscriptionPlans,
         'kind: SubscriptionPlan\\nmetadata:\\n  name: yaml-plan\\nspec:\\n  displayName: YAML plan 2\\n');
     // The eventCount shorthand has no condition: the plan is unlimited.
+    // YAML limits in a unit the portal has no window for are refused, on create and on update; the
+    // update leaves the plan's quota as it was.
+    out.yamlSecondCreate = await yamlPlan(plans.addSubscriptionPlans,
+        'kind: SubscriptionPlan\\nmetadata:\\n  name: yaml-second\\nspec:\\n  displayName: YAML second\\n  limits:\\n    - limitType: REQUEST_COUNT\\n      limitCount: 100\\n      timeUnit: SECOND\\n');
+    out.yamlSecondStored = await call(plans.getSubscriptionPlan, as({ params: { planId: 'yaml-second' } }));
+    out.yamlSecondUpdate = await yamlPlan(plans.putSubscriptionPlans,
+        'kind: SubscriptionPlan\\nmetadata:\\n  name: yaml-plan\\nspec:\\n  displayName: YAML plan 2\\n  limits:\\n    - limitType: REQUEST_COUNT\\n      limitCount: 100\\n      timeUnit: SECOND\\n');
+    out.yamlAfterSecond = await call(plans.getSubscriptionPlan, as({ params: { planId: 'yaml-plan' } }));
     out.yamlEvents = await yamlPlan(plans.addSubscriptionPlans,
         'kind: SubscriptionPlan\\nmetadata:\\n  name: yaml-events\\nspec:\\n  displayName: YAML events\\n  type: eventcount\\n  eventCount: 2000\\n');
     out.yamlEventsUnlimited = await yamlPlan(plans.addSubscriptionPlans,
@@ -470,6 +478,15 @@ test('YAML: requestCount is a per-minute limit, and an update without limits kee
     assert.equal(r.yamlRenamed.status, 200);
     assert.equal(r.yamlRenamed.body.displayName, 'YAML plan 2');
     assert.deepEqual(r.yamlRenamed.body.conditions, [requests([w(10000, 1, 'MINUTE')])]);
+});
+
+test('YAML: limits in an unsupported unit are refused on create and update, and the stored quota is kept', () => {
+    const r = upgraded();
+    assert.equal(r.yamlSecondCreate.status, 400, JSON.stringify(r.yamlSecondCreate.body));
+    assert.match(JSON.stringify(r.yamlSecondCreate.body), /SECOND is not supported/);
+    assert.equal(r.yamlSecondStored.status, 404);
+    assert.equal(r.yamlSecondUpdate.status, 400, JSON.stringify(r.yamlSecondUpdate.body));
+    assert.deepEqual(r.yamlAfterSecond.body.conditions, [requests([w(10000, 1, 'MINUTE')])]);
 });
 
 test('YAML: the eventCount shorthand has no condition', () => {
