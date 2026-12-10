@@ -32,6 +32,7 @@
  *   db.paginationClause(limit, offset)
  *   db.buildUpsert(table, insertCols, conflictCols, updateCols)
  *   db.isDuplicateKeyError(err)
+ *   db.isMissingTableError(err) -> the statement named a table the database doesn't have
  *   db.binaryParam(value)       -> wrap a nullable BLOB/BYTEA/VARBINARY column's
  *                                  bind value (Buffer or null) so every adapter binds
  *                                  it correctly — see ./paramTypes.js
@@ -317,6 +318,7 @@ const driverApi = {
         rebindHelpers.buildUpsert(dialect, table, insertCols, conflictCols, updateCols),
     bindNamedParams: (sqlText, valuesByName) => rebindHelpers.bindNamedParams(sqlText, valuesByName),
     isDuplicateKeyError: (err) => rebindHelpers.isDuplicateKeyError(dialect, err),
+    isMissingTableError: (err) => rebindHelpers.isMissingTableError(dialect, err),
     binaryParam,
     /**
      * Runs `fn` guarded by a SAVEPOINT when `exec` is a live transaction handle,

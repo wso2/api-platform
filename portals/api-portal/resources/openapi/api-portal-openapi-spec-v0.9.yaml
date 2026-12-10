@@ -58,6 +58,13 @@ tags:
   - name: Webhook Events
   - name: Webhook Subscribers
   - name: Billing
+  - name: Portal Access Keys
+    description: >-
+      Portal Access Keys: keys an organization admin creates for the control planes that publish into
+      the organization. In this API a Portal Access Key is a key group (`/control-plane-key-groups`):
+      it holds one key, or two while the key is being rotated. The /control-plane-key-groups operations answer 404 when Portal Access Keys are
+      turned off ([api_portal.portal_access_keys] enabled = false) or the database lacks their tables;
+      /control-plane/connection is always available.
 paths:
   /organizations:
     post:
@@ -3402,6 +3409,203 @@ paths:
         - OAuth2Security:
             - dp:oauth2_key:read
             - dp:oauth2_key:manage
+  /control-plane/connection:
+    get:
+      tags:
+        - Portal Access Keys
+      summary: Check a control plane's connection
+      description: >-
+        Lets a control plane (an AI Control Plane or a Platform API) check that its URL and key work.
+        Answers 204, with no body, when the caller's `Authorization: SharedKey <key>` is valid here:
+        a Portal Access Key (Settings → Portal Access Keys) or the instance key from `config.toml`.
+        An unknown key gets 401, as on every operation; a caller that is not a control plane (a browser
+        session or an OAuth token) gets 403.
+      operationId: checkControlPlaneConnection
+      responses:
+        "204":
+          description: The key is valid in this portal.
+        "401":
+          description: The SharedKey is missing, unknown or revoked (or the key's organization is not reachable here).
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane:read
+  /control-plane-key-groups:
+    post:
+      tags:
+        - Portal Access Keys
+      summary: Create a Portal Access Key
+      description: >-
+        Creates a Portal Access Key (a key group) with its first key, for a control plane (an AI Control Plane
+        or a Platform API) that publishes into this organization. The control plane sends the key as
+        `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides
+        it, not a header or the body. The raw key is in this response only; the portal keeps just its
+        SHA3-256 hash. To rotate, add a second key to the Portal Access Key, switch the control plane to it, then
+        remove the old one. A Portal Access Key can only use the operations the `platform-api-system`
+        role grants (publishing APIs and MCP servers, their content, subscription plans, meters
+        and webhook subscribers, across the whole organization); it cannot manage Portal Access Keys.
+        An organization can have up to 10 Portal Access Keys; creating one more answers 409.
+      operationId: createControlPlaneKeyGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControlPlaneKeyGroupRequest"
+            example:
+              displayName: AI Control Plane (production)
+      responses:
+        "201":
+          description: The Portal Access Key and its first key were created. `key` is the raw key, returned only here.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControlPlaneKeyCreatedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:create
+            - dp:control_plane_key:manage
+    get:
+      tags:
+        - Portal Access Keys
+      summary: List Portal Access Keys
+      description: Returns the organization's Portal Access Keys (key groups) with their keys. Raw keys are never included.
+      operationId: getControlPlaneKeyGroups
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/ControlPlaneKeyGroupListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:read
+            - dp:control_plane_key:manage
+  /control-plane-key-groups/{controlPlaneKeyGroupId}:
+    parameters:
+      - $ref: "#/components/parameters/controlPlaneKeyGroupId"
+    get:
+      tags:
+        - Portal Access Keys
+      summary: Get a Portal Access Key
+      description: Returns one Portal Access Key (key group) with its keys. Raw keys are never included.
+      operationId: getControlPlaneKeyGroup
+      responses:
+        "200":
+          description: The Portal Access Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControlPlaneKeyGroupResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:read
+            - dp:control_plane_key:manage
+    delete:
+      tags:
+        - Portal Access Keys
+      summary: Delete a Portal Access Key
+      description: >-
+        Deletes a Portal Access Key and every key in it. Calls made with those keys are refused
+        from then on. What the control plane already published stays.
+      operationId: deleteControlPlaneKeyGroup
+      responses:
+        "204":
+          description: The Portal Access Key and its keys were deleted.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:delete
+            - dp:control_plane_key:manage
+  /control-plane-key-groups/{controlPlaneKeyGroupId}/keys:
+    parameters:
+      - $ref: "#/components/parameters/controlPlaneKeyGroupId"
+    post:
+      tags:
+        - Portal Access Keys
+      summary: Add a key to a Portal Access Key (rotate)
+      description: >-
+        Adds a new key to a Portal Access Key, so the control plane can switch to it without
+        downtime: both keys work until one is removed. A Portal Access Key holds at most two keys. The raw key is in
+        this response only.
+      operationId: addControlPlaneKey
+      responses:
+        "201":
+          description: The key was added. `key` is the raw key, returned only here.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControlPlaneKeyCreatedResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:create
+            - dp:control_plane_key:manage
+  /control-plane-key-groups/{controlPlaneKeyGroupId}/keys/{controlPlaneKeyId}:
+    parameters:
+      - $ref: "#/components/parameters/controlPlaneKeyGroupId"
+      - $ref: "#/components/parameters/controlPlaneKeyId"
+    delete:
+      tags:
+        - Portal Access Keys
+      summary: Remove a key from a Portal Access Key
+      description: >-
+        Removes (revokes) one key of a Portal Access Key, typically the old key after a rotation.
+        Calls made with it are refused from then on. The last key can't be removed (409): delete the
+        Portal Access Key instead.
+      operationId: deleteControlPlaneKey
+      responses:
+        "204":
+          description: The key was removed.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:control_plane_key:delete
+            - dp:control_plane_key:manage
   /webhook-subscribers:
     post:
       tags:
@@ -3740,6 +3944,11 @@ components:
             dp:webhook_subscriber:update: Update webhook subscriber configurations.
             dp:webhook_subscriber:delete: Delete webhook subscriber configurations.
             dp:webhook_subscriber:manage: Manage webhook subscriber configurations (including creating, updating, and deleting).
+            dp:control_plane_key:read: List Portal Access Keys.
+            dp:control_plane_key:create: Create Portal Access Keys.
+            dp:control_plane_key:delete: Delete Portal Access Keys.
+            dp:control_plane_key:manage: Manage Portal Access Keys (including creating and deleting).
+            dp:control_plane:read: Check the calling control plane's connection.
             dp:billing_configuration:read: Read the billing configuration.
             dp:billing_configuration:create: Set up the billing configuration.
             dp:billing_configuration:delete: Remove the billing configuration.
@@ -3835,6 +4044,22 @@ components:
         type: string
         example: Asgardeo
       description: The key manager's handle (its `id` in request/response payloads), not the internal database uuid.
+    controlPlaneKeyGroupId:
+      name: controlPlaneKeyGroupId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+      description: The Portal Access Key's `id` (its key group).
+    controlPlaneKeyId:
+      name: controlPlaneKeyId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+      description: The `id` of one key in the Portal Access Key (from its `keys`).
     subscriberId:
       name: subscriberId
       in: path
@@ -5558,6 +5783,23 @@ components:
                 type: array
                 items:
                   $ref: "#/components/schemas/WebhookSubscriberResponseSchema"
+              count:
+                type: integer
+                description: Number of items returned in this page.
+                example: 1
+              pagination:
+                $ref: "#/components/schemas/Pagination"
+    ControlPlaneKeyGroupListResponse:
+      description: The organization's Portal Access Keys.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ControlPlaneKeyGroupResponse"
               count:
                 type: integer
                 description: Number of items returned in this page.
@@ -7814,6 +8056,80 @@ components:
           type: string
           format: date-time
           readOnly: true
+    ControlPlaneKeyGroupRequest:
+      type: object
+      required:
+        - displayName
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: A name that says which control plane uses the key.
+          example: AI Control Plane (production)
+    ControlPlaneKeyResponse:
+      type: object
+      description: One key of a Portal Access Key. The raw key is never included.
+      properties:
+        id:
+          type: string
+          example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+        keyHint:
+          type: string
+          description: The key's last four characters, to tell keys apart.
+          example: 9f3a
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.
+        createdBy:
+          type: string
+          description: Display name of the user who created this key (with the Portal Access Key, or in a rotation).
+        createdAt:
+          type: string
+          format: date-time
+    ControlPlaneKeyGroupResponse:
+      type: object
+      description: >-
+        A Portal Access Key (a key group): the named credential given to one control plane, with its
+        keys (one, or two during a rotation, newest first).
+      properties:
+        id:
+          type: string
+          example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+        orgId:
+          type: string
+          example: org-12345
+        displayName:
+          type: string
+          example: AI Control Plane (production)
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ControlPlaneKeyResponse"
+        createdBy:
+          type: string
+          description: Who created the Portal Access Key, or `deleted_user` if that user no longer exists.
+        createdAt:
+          type: string
+          format: date-time
+    ControlPlaneKeyCreatedResponse:
+      allOf:
+        - $ref: "#/components/schemas/ControlPlaneKeyGroupResponse"
+        - type: object
+          required:
+            - key
+            - keyId
+          properties:
+            key:
+              type: string
+              description: The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.
+              example: ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a
+            keyId:
+              type: string
+              description: The `id` of the new key in `keys`.
+              example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
     WebhookSubscriberResponseSchema:
       type: object
       description: Webhook subscriber configuration. The secret is never included.

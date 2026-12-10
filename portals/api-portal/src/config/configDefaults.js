@@ -166,7 +166,9 @@ const DEFAULTS = {
     // Shared-key S2S auth for platform-api publishing + self-registration calls.
     // Portal compares sha256(raw) against `hash`; a match grants only the
     // platform-api-system role's dp:*:manage scopes (see role-to-scope-mapping.yaml).
-    // Empty disables shared-key auth entirely; OAuth / session paths keep working.
+    // Empty disables the instance key; OAuth / session paths keep working. Portal Access
+    // Keys (portalAccessKeys below) are SharedKeys too: turning off all shared-key auth
+    // also needs portalAccessKeys.enabled = false.
     internalAuth: {
         hash: '',
     },
@@ -382,6 +384,13 @@ const DEFAULTS = {
     // different portal_id. See src/utils/orgContext.js.
     multiOrganization: {
         enabled: false,
+    },
+    // Portal Access Keys (docs/administer/control-plane-keys.md): keys organization admins
+    // make in Settings for their control planes. Also off, whatever this says, while the
+    // database lacks their tables (an upgraded Postgres or SQL Server database the schema
+    // file has not been re-run on); see src/utils/portalAccessKeys.js.
+    portalAccessKeys: {
+        enabled: true,
     },
     // Which artifact types this portal serves. An allowlist: a type not listed here
     // gets no nav entry, no landing-page section, and 404s on its routes. Any

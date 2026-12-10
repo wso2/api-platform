@@ -1,0 +1,59 @@
+      <!-- ══ Portal Access Keys (control plane keys) ══ -->
+      <div class="cfg-panel" id="cfg-cpkeys">
+        <div class="cfg-panel-header">
+          <div>
+            <h2 class="cfg-panel-title">Portal Access Keys</h2>
+            <p class="cfg-panel-desc">Keys that let a control plane publish to this organization. Up to {{controlPlaneKeyLimit}} per organization.</p>
+          </div>
+          <button class="cfg-btn-primary" id="cfg-add-cpkey-btn" type="button" data-limit="{{controlPlaneKeyLimit}}"{{#if controlPlaneKeysLoadError}} disabled title="The keys could not be loaded."{{/if}}>
+            <i class="bi bi-plus"></i> Create key
+          </button>
+        </div>
+
+        <div class="cfg-table-wrap">
+          <table class="cfg-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Created by</th>
+                <th>Created</th>
+                <th>Last used</th>
+                <th style="width:90px;"></th>
+              </tr>
+            </thead>
+            <tbody id="cfg-cpkeys-tbody">
+              {{#controlPlaneKeys}}
+              {{!-- The row opens the key's details (its keys, Rotate, Remove); Delete is on the row,
+                    as other settings tables keep it. --}}
+              <tr id="cfg-cpkey-row-{{id}}" class="cfg-cpkey-row" data-id="{{id}}" style="cursor:pointer;">
+                <td>
+                  <button type="button" class="cfg-cpkey-open-btn" data-id="{{id}}"
+                    style="border:none;background:none;padding:0;cursor:pointer;font-size:.875rem;font-weight:600;color:#1a2433;text-decoration:none;">{{displayName}}</button>
+                </td>
+                <td style="font-size:.813rem;">{{createdBy}}</td>
+                {{!-- Relative ("3 days ago") as on the OAuth2 Keys page: the script rewrites the
+                      text from datetime; the full date is the tooltip and the text until then. --}}
+                <td style="font-size:.813rem;white-space:nowrap;"><time class="cfg-cpkey-ts" datetime="{{createdAt}}" title="{{formatExpiresAt createdAt}}">{{formatExpiresAt createdAt}}</time></td>
+                <td style="font-size:.813rem;white-space:nowrap;">{{#if lastUsedAt}}<time class="cfg-cpkey-ts" datetime="{{lastUsedAt}}" title="{{formatExpiresAt lastUsedAt}}">{{formatExpiresAt lastUsedAt}}</time>{{else}}<span style="color:#637282;">Never</span>{{/if}}</td>
+                <td>
+                  <div class="cfg-row-actions">
+                    <button class="cfg-icon-btn cfg-icon-btn--danger cfg-cpkey-delete-btn" type="button"
+                      data-id="{{id}}" data-name="{{displayName}}" title="Delete" aria-label="Delete {{displayName}}">
+                      <i class="bi bi-trash" aria-hidden="true"></i>
+                    </button>
+                    <i class="bi bi-chevron-right" style="color:#637282;margin-left:6px;" aria-hidden="true"></i>
+                  </div>
+                </td>
+              </tr>
+              {{/controlPlaneKeys}}
+              {{#if controlPlaneKeysLoadError}}
+              <tr><td colspan="5" class="cfg-tbl-empty">The keys could not be loaded. Try again later.</td></tr>
+              {{else}}
+              {{#unless controlPlaneKeys.length}}
+              <tr><td colspan="5" class="cfg-tbl-empty">No keys yet. Create one, then enter it in the control plane.</td></tr>
+              {{/unless}}
+              {{/if}}
+            </tbody>
+          </table>
+        </div>
+      </div><!-- /#cfg-cpkeys -->

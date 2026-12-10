@@ -26,6 +26,7 @@ const orgContext = require('../utils/orgContext');
 const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const whDao = require('../dao/webhookSubscriberDao');
+const controlPlaneKeyDao = require('../dao/controlPlaneKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -34,6 +35,8 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
+const controlPlaneKeyService = require('../services/controlPlaneKeyService');
+const portalAccessKeys = require('../utils/portalAccessKeys');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -265,6 +268,37 @@ const loadSettingsPage = async (req, res) => {
         // flat list of 12 checkboxes. Derived from VALID_EVENT_TYPES, so a new event type
         // shows up without editing the template.
         templateContent.webhookEventGroups = groupWebhookEventTypes(VALID_EVENT_TYPES);
+
+        // Control plane key groups with their keys: shown by name, last four characters and
+        // last use; never the key. No panel while Portal Access Keys are off or their tables
+        // are missing (src/utils/portalAccessKeys.js).
+        let controlPlaneKeys = [];
+        let showPortalAccessKeys = false;
+        let controlPlaneKeysLoadError = false;
+        try {
+            showPortalAccessKeys = await portalAccessKeys.isAvailable();
+        } catch (err) {
+            logger.warn('Could not tell whether Portal Access Keys are available', { error: err.message });
+        }
+        if (showPortalAccessKeys) {
+            try {
+                controlPlaneKeys = (await controlPlaneKeyService.toDtos(await controlPlaneKeyDao.listGroups(orgId)))
+                    .map((dto) => {
+                        // The group's last use: the latest of its keys'.
+                        dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
+                            .sort((a, b) => new Date(b) - new Date(a))[0] || null;
+                        return dto;
+                    });
+            } catch (err) {
+                // The panel says the read failed, rather than "no keys yet".
+                controlPlaneKeysLoadError = true;
+                logger.warn('Failed to load control plane keys for settings page', { error: err.message });
+            }
+        }
+        templateContent.showPortalAccessKeys = showPortalAccessKeys;
+        templateContent.controlPlaneKeysLoadError = controlPlaneKeysLoadError;
+        templateContent.controlPlaneKeyLimit = controlPlaneKeyService.MAX_GROUPS_PER_ORG;
+        templateContent.controlPlaneKeys = controlPlaneKeys;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

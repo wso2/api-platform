@@ -103,6 +103,7 @@ roles:
       - dp:view:manage
       - dp:label:manage
       - dp:webhook_subscriber:manage
+      - dp:control_plane_key:manage
       - dp:event:read
 
   # API consumer — owns their own applications, subscriptions and keys, and browses
@@ -153,10 +154,12 @@ roles:
     scopes: *subscriber_grant
 
   # Service identity for Platform API publish calls and its own webhook-subscriber
-  # registration. Narrower than dp_admin: only the artifacts Platform API produces
-  # (including plan pricing, and the meters the plans' prices use, which it creates here
-  # when it publishes), no org / applications / subscriptions / key managers.
-  # Not aliased - a strict subset of dp_admin that maps to no page-access tier.
+  # registration; also the role of every Portal Access Key (docs/administer/control-plane-keys.md).
+  # Narrower than dp_admin: only the artifacts Platform API produces (including plan
+  # pricing, and the meters the plans' prices use, which it creates here when it
+  # publishes), no org / applications / subscriptions / key managers. Not aliased; maps to
+  # no page-access tier. Its one scope dp_admin lacks is dp:control_plane:read, the
+  # connection check, which only a control plane calls.
   - name: platform-api-system
     scopes:
       - dp:api:manage
@@ -166,3 +169,4 @@ roles:
       - dp:subscription_plan:manage
       - dp:webhook_subscriber:manage
       - dp:meter:manage
+      - dp:control_plane:read

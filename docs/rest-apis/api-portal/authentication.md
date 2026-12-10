@@ -124,3 +124,8 @@ request them at login.
 |`dp:webhook_subscriber:update`|Update webhook subscriber configurations.|
 |`dp:webhook_subscriber:delete`|Delete webhook subscriber configurations.|
 |`dp:webhook_subscriber:manage`|Manage webhook subscriber configurations (including creating, updating, and deleting).|
+|`dp:control_plane_key:read`|List Portal Access Keys.|
+|`dp:control_plane_key:create`|Create Portal Access Keys.|
+|`dp:control_plane_key:delete`|Delete Portal Access Keys.|
+|`dp:control_plane_key:manage`|Manage Portal Access Keys (including creating and deleting).|
+|`dp:control_plane:read`|Check the calling control plane's connection. Granted to the instance key and to Portal Access Keys.|
