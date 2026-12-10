@@ -84,6 +84,10 @@ test('the Platform API rules are enforced with its messages', () => {
     refused([limitsOf('tool-call-count', w(1, 60, 'MINUTE'), w(2, 1, 'HOUR'))],
         'conditions[0].params.limits[1]: the condition already has a limit over 1 HOUR; each limit needs a window of its own length');
     refused([{ id: 'tool-calls', type: 'custom', params: {} }], 'conditions[0]: tool-calls is the id of a built-in condition');
+    // Window lengths are compared exactly: these two differ by one hour, though 60 × each rounds to
+    // the same Number.
+    assert.doesNotThrow(() => normalizeConditions([limitsOf('request-count',
+        w(1, 9007199254740008, 'HOUR'), w(2, 9007199254740009, 'HOUR'))]));
     refused([{ id: 'Region', type: 'custom', params: {} }],
         'conditions[0]: a custom condition needs an id of lowercase letters, digits and hyphens, starting with a letter (at most 63 characters)');
     refused([{ id: 'tokens', type: 'custom', params: {} }], 'conditions[0]: tokens is the id of a built-in condition');
