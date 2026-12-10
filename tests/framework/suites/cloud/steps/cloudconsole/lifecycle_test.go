@@ -13302,6 +13302,52 @@ func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
 	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}), "nothing left is not an error")
 }
 
+func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T) {
+	ctx := context.Background()
+	sizes := []int{3, 2, 2}
+	calls := 0
+	list := func(context.Context) ([]int, error) {
+		size := sizes[min(calls, len(sizes)-1)]
+		calls++
+		return make([]int, size), nil
+	}
+	got, err := stableListing(ctx, list)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, 3, calls, "a listing that changed size is read again")
+
+	calls = 0
+	growing := func(context.Context) ([]int, error) { calls++; return make([]int, calls), nil }
+	_, err = stableListing(ctx, growing)
+	require.ErrorContains(t, err, "kept changing")
+	require.Equal(t, maxStableListings, calls, "the rescans are bounded")
+
+	_, err = stableListing(ctx, func(context.Context) ([]int, error) { return nil, errors.New("boom") })
+	require.ErrorContains(t, err, "boom")
+}
+
+func TestTheCustomPolicyDeleterRetriesWhenTheListingSkippedThePolicy(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	lists := 0
+	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && lists == 0 {
+			lists++
+			platform.mu.Lock()
+			platform.policies = append(platform.policies, map[string]any{"uuid": "n-1", "name": "new", "version": "v1.0.0"})
+			platform.mu.Unlock()
+		}
+		handler(w, r)
+	})
+
+	require.NoError(t, customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
+	require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes)
+}
+
 func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{

@@ -247,7 +247,9 @@ func (s *Steps) assertCustomPolicyListed(ctx context.Context, which string) erro
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	items, err := listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
+	items, err := stableListing(ctx, func(ctx context.Context) ([]map[string]any, error) {
+		return listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
+	})
 	if err != nil {
 		return fmt.Errorf("listing the organisation's custom policies: %w", err)
 	}
@@ -375,16 +377,48 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 		if err != nil {
 			return err
 		}
-		leftovers, err := customPolicyLeftovers(ctx, client, base, token)
-		if err != nil {
-			return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
-		}
-		var errs []error
-		for _, leftover := range leftovers {
-			if leftover.Names[0] == resource.ID {
-				errs = append(errs, deleteCustomPolicyVersion(ctx, client, base, token, leftover.ID))
+		for range maxStableListings {
+			leftovers, err := stableListing(ctx, func(ctx context.Context) ([]finalizer.Leftover, error) {
+				return customPolicyLeftovers(ctx, client, base, token)
+			})
+			if err != nil {
+				return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
+			}
+			var errs []error
+			found := false
+			for _, leftover := range leftovers {
+				if leftover.Names[0] == resource.ID {
+					found = true
+					errs = append(errs, deleteCustomPolicyVersion(ctx, client, base, token, leftover.ID))
+				}
+			}
+			if err := errors.Join(errs...); err != nil || !found {
+				return err
 			}
 		}
-		return errors.Join(errs...)
+		return fmt.Errorf("custom policy %s is still listed after it was deleted", resource.ID)
 	}
+}
+
+// maxStableListings bounds the listings stableListing reads.
+const maxStableListings = 4
+
+// stableListing lists a paged collection until two consecutive listings hold the same number of
+// entries, since a collection that changes between pages can be read with an entry skipped.
+func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, error)) ([]T, error) {
+	previous, err := list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for range maxStableListings - 1 {
+		current, err := list(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(current) == len(previous) {
+			return current, nil
+		}
+		previous = current
+	}
+	return nil, fmt.Errorf("the collection kept changing over %d listings", maxStableListings)
 }

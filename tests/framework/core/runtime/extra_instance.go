@@ -21,6 +21,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/wso2/api-platform/tests/framework/core/components"
 )
@@ -46,8 +47,11 @@ func (t *Topology) LaunchComposeInstanceWithFiles(
 	if suffix == "" {
 		return nil, fmt.Errorf("runtime: another instance of %s needs a suffix to tell it apart", component)
 	}
-	for _, path := range []string{"api-platform.env", "config.toml"} {
-		if _, taken := files[path]; taken {
+	for path := range files {
+		if err := validateStagePath(path); err != nil {
+			return nil, err
+		}
+		if clean := filepath.Clean(path); clean == "api-platform.env" || clean == "config.toml" {
 			return nil, fmt.Errorf("runtime: %q is generated for every instance of %s", path, component)
 		}
 	}
