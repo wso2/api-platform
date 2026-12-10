@@ -91,12 +91,22 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		return nil
 	}
 
+	// An artifact being taken offline gets no route, so it needs no secret
+	// values. Reading them anyway would make undeploying depend on the secret
+	// store being reachable and the secret still existing.
+	if cfg.DesiredState == models.StateUndeployed {
+		secretResolver = undeployedSecretResolver{}
+	}
+
 	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
 	if err != nil {
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
 	}
 
-	if check := postRenderCheck.Load(); check != nil {
+	// The post-render check guards destinations a route will dial. An
+	// undeployed artifact gets no route, and its secret-derived fields hold
+	// only the placeholder.
+	if check := postRenderCheck.Load(); check != nil && cfg.DesiredState != models.StateUndeployed {
 		if err := (*check)(cfg.Kind, renderResult.Config); err != nil {
 			return &RenderError{Cause: fmt.Errorf("config %q (kind=%s) was refused: %w", cfg.Handle, cfg.Kind, err)}
 		}
@@ -217,4 +227,16 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 		// Numbers, booleans, nil — return as-is.
 		return val, nil
 	}
+}
+
+// UndeployedSecretPlaceholder stands in for every {{ secret }} value while an
+// artifact is rendered in the undeployed state. It is an http URL on the
+// reserved .invalid domain, so an undeployed artifact whose upstream URL comes
+// from a secret still passes the scheme and host checks of the validators.
+const UndeployedSecretPlaceholder = "http://undeployed-secret-not-resolved.invalid"
+
+type undeployedSecretResolver struct{}
+
+func (undeployedSecretResolver) Resolve(string) (string, error) {
+	return UndeployedSecretPlaceholder, nil
 }

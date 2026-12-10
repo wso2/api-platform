@@ -71,17 +71,29 @@ func (l *EventListener) handleAPICreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch API configuration from database",
 			slog.String("api_id", entityID),
 			slog.Any("error", err))
 		return
 	}
 
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
+		return
+	}
+
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
 	// storedConfig.Configuration is set to the resolved version; SourceConfiguration stays unrendered.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for API",
@@ -129,6 +141,7 @@ func (l *EventListener) handleAPICreateOrUpdate(event eventhub.Event) {
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 	l.syncAPIKeysForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed API create/update event",
 		slog.String("api_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -221,6 +234,7 @@ func (l *EventListener) handleAPIDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed API delete event",
 		slog.String("api_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -241,7 +255,13 @@ func (l *EventListener) undeployAfterRefusal(cfg *models.StoredConfig, eventID s
 		slog.String("handle", cfg.Handle),
 		slog.String("refused_by", upstreamguard.RefusalReason(cause)),
 		slog.String("event_id", eventID))
+	l.applyUndeployed(cfg, eventID)
+}
 
+// applyUndeployed records cfg as undeployed in memory and removes its route
+// and runtime config. It never renders templates: taking an artifact offline
+// must not depend on reading its secrets or environment.
+func (l *EventListener) applyUndeployed(cfg *models.StoredConfig, eventID string) {
 	existing, _ := l.store.Get(cfg.UUID)
 	if existing != nil {
 		if err := l.store.Update(cfg); err != nil {
@@ -263,7 +283,7 @@ func (l *EventListener) undeployAfterRefusal(cfg *models.StoredConfig, eventID s
 	if cfg.Kind == models.KindWebSubApi || cfg.Kind == models.KindWebBrokerApi {
 		if l.policyManager != nil {
 			if err := l.policyManager.UpdateEventChannelSnapshot(); err != nil {
-				l.logger.Error("Failed to update event channel snapshot after undeploying artifact that reads a refused environment variable",
+				l.logger.Error("Failed to update event channel snapshot after undeploying artifact",
 					slog.String("id", cfg.UUID),
 					slog.Any("error", err))
 			}
@@ -271,11 +291,11 @@ func (l *EventListener) undeployAfterRefusal(cfg *models.StoredConfig, eventID s
 		return
 	}
 
-	l.updateSnapshot(cfg.UUID, eventID, "Failed to update xDS snapshot after undeploying artifact that reads a refused environment variable")
+	l.updateSnapshot(cfg.UUID, eventID, "Failed to update xDS snapshot after undeploying artifact")
 
 	if l.policyManager != nil {
 		if err := l.policyManager.DeleteAPIConfig(cfg.Kind, cfg.Handle); err != nil {
-			l.logger.Warn("Failed to remove runtime config of artifact that reads a refused environment variable",
+			l.logger.Warn("Failed to remove runtime config of undeployed artifact",
 				slog.String("id", cfg.UUID),
 				slog.Any("error", err))
 		}

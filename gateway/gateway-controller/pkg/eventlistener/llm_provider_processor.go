@@ -69,6 +69,9 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	// from the database so every replica rebuilds from the same canonical payload.
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM provider configuration from database",
 			slog.String("provider_id", entityID),
 			slog.Any("error", err))
@@ -87,10 +90,19 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
+		return
+	}
+
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for LLM provider",
@@ -140,6 +152,7 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	// Models that target the provider are compiled into their endpoints.
 	l.refreshEndpointsForProvider(storedConfig.Handle, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM provider create/update event",
 		slog.String("provider_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -155,6 +168,9 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch LLM proxy configuration from database",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
@@ -173,10 +189,19 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
+		return
+	}
+
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := templateengine.RenderSpec(storedConfig, l.renderResolver(), l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for LLM proxy",
@@ -214,6 +239,7 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after LLM proxy replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM proxy create/update event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -283,6 +309,7 @@ func (l *EventListener) handleLLMProviderDelete(event eventhub.Event) {
 		l.refreshEndpointsForProvider(existingConfig.Handle, event.EventID)
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM provider delete event",
 		slog.String("provider_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -340,6 +367,7 @@ func (l *EventListener) handleLLMProxyDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM proxy delete event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))
