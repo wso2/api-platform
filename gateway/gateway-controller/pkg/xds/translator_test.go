@@ -2696,6 +2696,17 @@ func TestTranslator_CreateOTELCollectorCluster_TLSWhenSecure(t *testing.T) {
 	require.NotNil(t, combined.ValidationContextSdsSecretConfig)
 	assert.Equal(t, SecretNameUpstreamCA, combined.ValidationContextSdsSecretConfig.Name)
 	assert.NotNil(t, combined.ValidationContextSdsSecretConfig.SdsConfig.GetAds())
+
+	// The CA bundle alone would accept any certificate it signed, so the SAN is pinned too.
+	sans := combined.DefaultValidationContext.GetMatchTypedSubjectAltNames()
+	require.Len(t, sans, 1)
+	assert.Equal(t, tlsv3.SubjectAltNameMatcher_DNS, sans[0].SanType)
+	assert.Equal(t, "otel-collector.example.com", sans[0].Matcher.GetExact())
+
+	// The collector cluster references the CA secret directly rather than through a
+	// transport socket match, and the snapshot builder has to see that reference.
+	assert.True(t, SnapshotReferencesSDSSecret([]types.Resource{cluster}, nil, SecretNameUpstreamCA),
+		"a cluster's own TransportSocket must count as an SDS reference")
 }
 
 func TestTranslator_CreateOTELCollectorCluster_NoSNIForIPEndpoint(t *testing.T) {
@@ -2714,6 +2725,40 @@ func TestTranslator_CreateOTELCollectorCluster_NoSNIForIPEndpoint(t *testing.T) 
 	tlsContext := &tlsv3.UpstreamTlsContext{}
 	require.NoError(t, cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tlsContext))
 	assert.Empty(t, tlsContext.Sni, "SNI carries a host name, never an IP address")
+
+	sans := tlsContext.CommonTlsContext.GetCombinedValidationContext().DefaultValidationContext.GetMatchTypedSubjectAltNames()
+	require.Len(t, sans, 1)
+	assert.Equal(t, tlsv3.SubjectAltNameMatcher_IP_ADDRESS, sans[0].SanType)
+	assert.Equal(t, "10.0.0.7", sans[0].Matcher.GetExact())
+}
+
+func TestTranslator_CreateOTELCollectorCluster_FullyQualifiedEndpointDropsTheDot(t *testing.T) {
+	logger := createTestLogger()
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "collector.example.com.:4317"
+	cfg.TracingConfig.Insecure = false
+	translator, err := NewTranslator(logger, testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	cluster := translator.createOTELCollectorCluster()
+	require.NotNil(t, cluster)
+	require.NotNil(t, cluster.TransportSocket)
+
+	tlsContext := &tlsv3.UpstreamTlsContext{}
+	require.NoError(t, cluster.TransportSocket.GetTypedConfig().UnmarshalTo(tlsContext))
+	assert.Equal(t, "collector.example.com", tlsContext.Sni,
+		"SNI carries the name a certificate is issued for, without the terminal dot")
+
+	sans := tlsContext.CommonTlsContext.GetCombinedValidationContext().DefaultValidationContext.GetMatchTypedSubjectAltNames()
+	require.Len(t, sans, 1)
+	assert.Equal(t, tlsv3.SubjectAltNameMatcher_DNS, sans[0].SanType)
+	assert.Equal(t, "collector.example.com", sans[0].Matcher.GetExact(),
+		"Envoy compares the matcher value as written, so the dot must not be there")
+
+	address := cluster.LoadAssignment.GetEndpoints()[0].GetLbEndpoints()[0].GetEndpoint().GetAddress().GetSocketAddress()
+	assert.Equal(t, "collector.example.com.", address.GetAddress(),
+		"the resolver keeps the address as configured")
 }
 
 func TestTranslator_CreateOTELCollectorCluster_Disabled(t *testing.T) {
