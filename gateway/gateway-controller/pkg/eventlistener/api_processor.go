@@ -340,8 +340,16 @@ func extractAPINameVersion(cfg *models.StoredConfig) (string, string) {
 // and refreshes the subscription xDS so the policy engine drops their tokens. A subscription that
 // arrived before the artifact was known here is keyed by the control-plane ID, so that is cleared too.
 // A failed delete doesn't stop the other one or the refresh, so whatever was deleted loses its tokens.
+// The database is written before its event is published, so an artifact the database holds again was
+// redeployed after this deletion: its subscriptions are the new deployment's and stay.
 func (l *EventListener) deleteSubscriptionsOf(cfg *models.StoredConfig, entityID, eventID string) {
 	if l.db == nil {
+		return
+	}
+	if current, err := l.db.GetConfig(entityID); err == nil && current != nil {
+		l.logger.Info("Keeping subscriptions: the artifact was redeployed after this deletion",
+			slog.String("api_id", entityID), slog.String("event_id", eventID))
+		l.refreshSubscriptions(entityID, eventID)
 		return
 	}
 	ids := []string{entityID}

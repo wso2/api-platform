@@ -206,6 +206,29 @@ func TestHandleEvent_MCPDelete_RemovesSubscriptions(t *testing.T) {
 	assert.Equal(t, 1, snapshots.callCount)
 }
 
+// A deletion processed after the proxy was redeployed with the same ID keeps the subscriptions made
+// for the new deployment.
+func TestHandleEvent_MCPDelete_AfterRedeployKeepsSubscriptions(t *testing.T) {
+	store := storage.NewConfigStore()
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := testMCPStoredConfig("mcp-redeploy-id", "redeploy-mcp", "Redeploy MCP", "v1.0.0", models.StateDeployed, nil)
+	require.NoError(t, store.Add(cfg))
+	require.NoError(t, db.SaveConfig(cfg))
+	require.NoError(t, db.SaveSubscription(&models.Subscription{
+		ID: "sub-new", APIID: cfg.UUID, SubscriptionToken: "new-token", Status: models.SubscriptionStatusActive}))
+	snapshots := &mockSubscriptionSnapshotUpdater{}
+	listener := &EventListener{store: store, db: db, subscriptionManager: snapshots, logger: newTestLogger()}
+
+	listener.handleEvent(eventhub.Event{
+		EventType: eventhub.EventTypeMCPProxy, Action: "DELETE", EntityID: cfg.UUID, EventID: "corr-mcp-stale",
+	})
+
+	left, err := db.ListSubscriptionsByAPI(cfg.UUID, "", nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, left, 1)
+	assert.Equal(t, 1, snapshots.callCount)
+}
+
 type failingSnapshotUpdater struct{ calls int }
 
 func (f *failingSnapshotUpdater) UpdateSnapshot(context.Context) error {
