@@ -857,11 +857,9 @@ func (c *Client) syncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig, ignoreR
 		return fmt.Errorf("cannot run bottom-up sync: APIM configuration is nil")
 	}
 
-	// One run at a time. A caller that arrives during a run waits, then reads the pending set
-	// again, so what changed in the meantime is still picked up.
-	c.bottomUpSyncMu.Lock()
-	defer c.bottomUpSyncMu.Unlock()
-
+	// The pending set is read without the lock: it only picks the candidates. Each API is then
+	// synced under the lock after its row is read again, so a run never holds the lock for the
+	// whole set (a delete waits for one API, not for the run) and never acts on a stale row.
 	apis, err := c.db.GetPendingBottomUpAPIs()
 	if err != nil {
 		c.logger.Error("Bottom-up sync: failed to query pending APIs", slog.Any("error", err))
@@ -887,12 +885,58 @@ func (c *Client) syncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig, ignoreR
 
 	c.logger.Info("Bottom-up sync: starting", slog.Int("pending", len(apis)))
 
+	processed := 0
 	for _, api := range apis {
-		c.syncBottomUpAPI(apimConfig, api)
+		if c.syncPendingAPI(apimConfig, api.UUID, ignoreRetryDelay) {
+			processed++
+		}
 	}
 
-	c.logger.Info("Bottom-up API sync completed successfully", slog.Int("processed", len(apis)))
+	c.logger.Info("Bottom-up API sync completed successfully",
+		slog.Int("processed", processed), slog.Int("candidates", len(apis)))
 	return nil
+}
+
+// syncPendingAPI syncs one candidate of a run. It takes the sync lock, then reads the API again:
+// while it waited, another run may have synced it, the API may have been deleted, edited (the
+// edit is then synced, not the old content) or failed permanently. It reports whether the API
+// was synced.
+func (c *Client) syncPendingAPI(apimConfig *utils.APIMConfig, uuid string, ignoreRetryDelay bool) bool {
+	c.bottomUpSyncMu.Lock()
+	defer c.bottomUpSyncMu.Unlock()
+
+	api, err := c.db.GetConfig(uuid)
+	if err != nil {
+		c.logger.Debug("Bottom-up sync: API is gone, skipping",
+			slog.String("uuid", uuid), slog.Any("error", err))
+		return false
+	}
+	if !bottomUpSyncDue(api, time.Now(), ignoreRetryDelay) {
+		c.logger.Debug("Bottom-up sync: API no longer needs a sync, skipping",
+			slog.String("uuid", uuid), slog.String("display_name", api.DisplayName))
+		return false
+	}
+	c.syncBottomUpAPI(apimConfig, api)
+	return true
+}
+
+// bottomUpSyncDue reports whether a run should sync the API now: it was created on the gateway
+// and is pending, or failed with a transient error whose retry time has come (or is ignored).
+func bottomUpSyncDue(api *models.StoredConfig, now time.Time, ignoreRetryDelay bool) bool {
+	if api.Origin != models.OriginGatewayAPI {
+		return false
+	}
+	switch api.CPSyncStatus {
+	case models.CPSyncStatusPending:
+		return true
+	case models.CPSyncStatusFailed:
+		if models.ParseCPSyncInfo(api.CPSyncInfo).Permanent {
+			return false
+		}
+		return ignoreRetryDelay || !retryNotDue(api, now)
+	default:
+		return false
+	}
 }
 
 // SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state. It is

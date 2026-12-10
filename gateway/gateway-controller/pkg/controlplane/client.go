@@ -184,10 +184,11 @@ type Client struct {
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
 
-	// bottomUpSyncMu makes the on-prem APIM bottom-up sync run one at a time. Two overlapping
-	// runs would import the same API twice, and a version change (import, record the old id,
-	// undeploy) is not safe to interleave.
-	bottomUpSyncMu sync.Mutex
+	// bottomUpSyncMu makes the on-prem APIM bottom-up sync handle one API at a time. Two
+	// overlapping runs would import the same API twice, and a version change (import, record the
+	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
+	// so a delete waits for the API in progress and not for the rest of the run.
+	bottomUpSyncMu fairMutex
 }
 
 // NewClient creates a new control plane client
