@@ -8413,7 +8413,7 @@ paths:
         SUBSCRIPTION_PLAN_DEPRECATED.
         Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body
         that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
-        Changing a plan isn't sent to gateways: a plan reaches a gateway with its subscriptions.
+        A changed plan is sent to the gateways that already hold it, those of APIs with subscriptions on it; other gateways get it with their first subscription.
         A new name must differ from every other plan of the organization, deprecated ones included:
         `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
       operationId: UpdateSubscriptionPlan
