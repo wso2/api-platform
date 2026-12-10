@@ -65,7 +65,12 @@ func TestFairMutex_HandsOverInArrivalOrder(t *testing.T) {
 			omu.Unlock()
 			m.Unlock()
 		}(i)
-		time.Sleep(50 * time.Millisecond) // arrive one after another
+		// Start the next one only once this one is in the queue: a sleep would not order them.
+		require.Eventually(t, func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return len(m.waiters) == i
+		}, 10*time.Second, time.Millisecond, "waiter %d never queued", i)
 	}
 	m.Unlock()
 	// The releasing goroutine asks again at once: it must queue behind the three waiters.

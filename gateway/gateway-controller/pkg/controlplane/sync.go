@@ -1005,11 +1005,13 @@ func (c *Client) SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) 
 	return nil
 }
 
-// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM using a copy of its row that
-// the caller took, because the caller deletes the row without waiting for the undeploy to end.
-// It runs on the same queue and under the same lock as every other sync. It waits up to maxWait
-// and reports whether the undeploy finished; an unfinished one keeps running in the background,
-// so a slow APIM cannot hold the delete past the server's write timeout.
+// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM. The caller passes a copy of
+// the API's row because it deletes the row without waiting for the undeploy to end; the copy is
+// only used when the row is already gone, since a sync that held the lock meanwhile (a version
+// change, say) may have moved the API to another APIM id and revision, and those are what must
+// be undeployed. It runs on the same queue and under the same lock as every other sync. It waits
+// up to maxWait and reports whether the undeploy finished; an unfinished one keeps running in
+// the background, so a slow APIM cannot hold the delete past the server's write timeout.
 func (c *Client) UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool {
 	if !c.isOnPrem() || c.db == nil || apimConfig == nil || api == nil || api.Origin != models.OriginGatewayAPI {
 		return true
@@ -1020,7 +1022,7 @@ func (c *Client) UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *model
 		defer close(done)
 		c.bottomUpSyncMu.Lock()
 		defer c.bottomUpSyncMu.Unlock()
-		c.syncBottomUpAPI(apimConfig, api)
+		c.syncBottomUpAPI(apimConfig, c.undeployTarget(api))
 	}
 	if c.apimSyncPool == nil {
 		go task()
@@ -1038,6 +1040,33 @@ func (c *Client) UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *model
 	case <-timer.C:
 		return false
 	}
+}
+
+// undeployTarget returns what to undeploy for an API whose delete is under way, read under the
+// sync lock: the stored row, which holds the APIM id and revision of any sync that finished
+// while the undeploy waited for the lock. When the row is gone (the delete went ahead after its
+// wait ended) the copy taken by the delete is used instead.
+func (c *Client) undeployTarget(copied *models.StoredConfig) *models.StoredConfig {
+	var err error
+	for attempt := 1; attempt <= maxBottomUpSyncAttempts; attempt++ {
+		var current *models.StoredConfig
+		current, err = c.db.GetConfig(copied.UUID)
+		if err == nil {
+			current.DesiredState = models.StateUndeployed
+			return current
+		}
+		if storage.IsNotFoundError(err) {
+			return copied
+		}
+		// A failed read says nothing about the row. It may have moved to another APIM id and
+		// revision, which the copy does not know, so the read is tried again before the copy is used.
+		if attempt < maxBottomUpSyncAttempts {
+			time.Sleep(syncRetryBackoff(attempt))
+		}
+	}
+	c.logger.Warn("Bottom-up sync: could not reload the API before its undeploy, using the copy taken by the delete",
+		slog.String("uuid", copied.UUID), slog.Any("error", err))
+	return copied
 }
 
 // retryNotDue reports whether the API failed transiently and its next retry time has not come.
@@ -1246,6 +1275,9 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 	oldID, oldRevision := info.ID, info.Revision
 	info.ID = importResp.ID
 	info.Revision = importResp.Revision
+	// The API may be deleted while the import runs. A delete of an API with no APIM id yet (its
+	// first import) had nothing to undeploy, so whatever this import deployed is undone here.
+	defer c.undeployImportedIfDeleted(apimConfig, api, importResp.ID, importResp.Revision)
 	if versionChanged && oldID != "" && oldID != importResp.ID {
 		// Store the new id together with the previous one before undeploying it, so a failed
 		// undeploy is resumed by the next sync instead of being forgotten.
@@ -1279,6 +1311,40 @@ func (c *Client) deployBottomUpAPI(apimConfig *utils.APIMConfig, api *models.Sto
 			slog.Bool("version_changed", versionChanged),
 		)
 	}
+}
+
+// undeployImportedIfDeleted undeploys the revision an import just deployed when the API was
+// deleted while that import ran. The delete could not undeploy it: for a first import the API had
+// no APIM id yet, and for a later one the delete's undeploy ran before the import deployed the
+// new revision. Nothing is done while the API still exists. A failure is only logged, as the
+// API no longer has a row to hold a retry state.
+func (c *Client) undeployImportedIfDeleted(apimConfig *utils.APIMConfig, api *models.StoredConfig, apimID, revision string) {
+	if _, err := c.db.GetConfig(api.UUID); !storage.IsNotFoundError(err) {
+		return
+	}
+	if apimID == "" || revision == "" {
+		return
+	}
+	err := c.callWithRetry(api, "undeploy after delete", []int{http.StatusNotFound}, func() error {
+		return utils.UndeployRevisionFromAPIM(*apimConfig, c.httpClient, apimID, revision, c.logger)
+	})
+	// 404: the revision is already gone, which is what was asked for.
+	if err != nil && !utils.IsAPIMStatus(err, http.StatusNotFound) {
+		c.logger.Warn("Bottom-up sync: API was deleted during its import, but the imported revision could not be undeployed from APIM",
+			slog.String("uuid", api.UUID),
+			slog.String("display_name", api.DisplayName),
+			slog.String("api_id", apimID),
+			slog.String("revision", revision),
+			slog.Any("error", err),
+		)
+		return
+	}
+	c.logger.Info("Bottom-up sync: API was deleted during its import, undeployed the imported revision from APIM",
+		slog.String("uuid", api.UUID),
+		slog.String("display_name", api.DisplayName),
+		slog.String("api_id", apimID),
+		slog.String("revision", revision),
+	)
 }
 
 // undeployPreviousVersion undeploys the APIM version recorded as previous in info from this
