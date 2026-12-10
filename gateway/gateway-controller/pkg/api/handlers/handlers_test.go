@@ -1140,6 +1140,8 @@ func (m *MockControlPlaneClient) SubmitAPIMSyncAndWait(task func()) {
 	}
 }
 
+func (m *MockControlPlaneClient) SetBudgetApplier(utils.ControlPlaneBudgetApplier) {}
+
 // SubmitArtifactPush runs the task in a goroutine, mirroring the previous per-op
 // goroutine behavior so existing eventual-consistency test assertions still hold.
 func (m *MockControlPlaneClient) SubmitArtifactPush(task func()) {

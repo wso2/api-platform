@@ -2028,6 +2028,8 @@ func (ec *PolicyExecutionContext) buildRequestContexts(headers *extprocv3.HttpHe
 	sharedCtx := &policy.SharedContext{
 		RequestID:     requestID,
 		ProjectID:     routeMetadata.ProjectID,
+		AgentID:       routeMetadata.AgentID,
+		EnvironmentID: routeMetadata.EnvironmentID,
 		APIId:         routeMetadata.APIId,
 		APIName:       routeMetadata.APIName,
 		APIVersion:    routeMetadata.APIVersion,

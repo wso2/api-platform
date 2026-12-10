@@ -34,3 +34,21 @@ CREATE TABLE dbo.model_endpoints (
     PRIMARY KEY (gateway_id, uuid),
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
+
+-- Budgets: spend limits on LLM traffic.
+-- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
+-- last changed a budget it owns.
+IF OBJECT_ID(N'dbo.budgets', N'U') IS NULL
+CREATE TABLE dbo.budgets (
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    origin VARCHAR(20) NOT NULL,
+    configuration VARBINARY(MAX) NOT NULL,
+    cp_updated_at DATETIME2(7),
+    data_version VARCHAR(20) NOT NULL DEFAULT '1.0',
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE (gateway_id, handle)
+);

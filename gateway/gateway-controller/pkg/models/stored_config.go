@@ -41,6 +41,7 @@ const (
 	KindLlmProviderTemplate ArtifactKind = "LlmProviderTemplate"
 	KindAgent               ArtifactKind = "Agent"
 	KindGraphQLApi          ArtifactKind = "GraphQLApi"
+	KindBudget              ArtifactKind = "Budget"
 	KindModel               ArtifactKind = "Model"
 	KindModelEndpoint       ArtifactKind = "ModelEndpoint"
 )
@@ -198,6 +199,8 @@ func apiVersionOf(cfg any) string {
 	case api.AgentConfiguration:
 		return string(sc.ApiVersion)
 	case api.GraphQLAPI:
+		return string(sc.ApiVersion)
+	case api.BudgetRequest:
 		return string(sc.ApiVersion)
 	case api.ModelConfiguration:
 		return string(sc.ApiVersion)
