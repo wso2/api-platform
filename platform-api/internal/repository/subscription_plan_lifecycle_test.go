@@ -91,12 +91,13 @@ func TestSubscriptionPlanRepo_Deprecate(t *testing.T) {
 		silver.SourceChangedAt == nil || !silver.SourceChangedAt.Equal(portalAt) {
 		t.Fatalf("silver = %+v, want deprecated at %v by admin, portal time %v", silver, at, portalAt)
 	}
-	silver.Description = "kept"
-	if err := repo.Update(silver); err != nil {
-		t.Fatalf("Update: %v", err)
+	// A deprecated plan can't change: the update is refused and the plan stays deprecated.
+	silver.Description = "changed"
+	if err := repo.Update(silver); !errors.Is(err, ErrPlanDeprecated) {
+		t.Fatalf("Update of a deprecated plan = %v, want ErrPlanDeprecated", err)
 	}
-	if silver, _ = repo.GetByHandleAndOrg("silver", "org-1"); !silver.Deprecated() {
-		t.Fatal("an update must keep the plan deprecated")
+	if silver, _ = repo.GetByHandleAndOrg("silver", "org-1"); !silver.Deprecated() || silver.Description == "changed" {
+		t.Fatalf("silver = %+v, want it deprecated and unchanged", silver)
 	}
 
 	list, err := repo.ListByOrganization("org-1", ListOptions{Limit: 10}, "")
@@ -210,5 +211,58 @@ func TestSubscriptionPlanRepo_ExistsByNameAndOrg(t *testing.T) {
 	}
 	if got, err := repo.ExistsByNameAndOrg("Platinum", "org-1", ""); err != nil || !got {
 		t.Errorf("ExistsByNameAndOrg(%q) for a stored %q = %v, %v; want true", "Platinum", padded.Name, got, err)
+	}
+
+	// A stored name padded with tabs and line breaks matches too, on every database: the names are
+	// compared in Go with strings.TrimSpace on both sides.
+	tabbed := newPlan("tabbed")
+	tabbed.Name = "\tDiamond\n"
+	if err := repo.Create(tabbed); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, name := range []string{"Diamond", " Diamond\t"} {
+		if got, err := repo.ExistsByNameAndOrg(name, "org-1", ""); err != nil || !got {
+			t.Errorf("ExistsByNameAndOrg(%q) for a stored %q = %v, %v; want true", name, tabbed.Name, got, err)
+		}
+	}
+	if got, err := repo.ExistsByNameAndOrg("Diamond", "org-1", tabbed.UUID); err != nil || got {
+		t.Errorf("ExistsByNameAndOrg excluding the plan itself = %v, %v; want false", got, err)
+	}
+}
+
+// Windows of equal length are put in one order whatever order they come in, so the single legacy
+// limit is the same on save and on read.
+func TestSortWindows_EqualLengthsHaveOneOrder(t *testing.T) {
+	a := []model.ConditionWindow{{Count: 500, TimeAmount: 62, TimeUnit: "DAY"}, {Count: 20, TimeAmount: 2, TimeUnit: "MONTH"}}
+	b := []model.ConditionWindow{a[1], a[0]}
+	sortWindows(a)
+	sortWindows(b)
+	if a[0] != b[0] || a[1] != b[1] {
+		t.Fatalf("equal-length windows sorted by input order: %v vs %v", a, b)
+	}
+}
+
+// An update of a plan deprecated after it was read changes nothing and returns ErrPlanDeprecated: the
+// check is in the update statement itself.
+func TestSubscriptionPlanRepo_UpdateRefusesADeprecatedPlan(t *testing.T) {
+	repo := NewSubscriptionPlanRepo(newPlanTestDB(t))
+	plan := newPlan("stale")
+	plan.Name = "Stale"
+	if err := repo.Create(plan); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	read, err := repo.GetByID(plan.UUID, "org-1")
+	if err != nil || read == nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if ok, err := repo.Deprecate(plan.UUID, "org-1", "admin", time.Now(), nil); err != nil || !ok {
+		t.Fatalf("Deprecate: %v, %v", ok, err)
+	}
+	read.Name = "Changed after deprecation"
+	if err := repo.Update(read); !errors.Is(err, ErrPlanDeprecated) {
+		t.Fatalf("Update of a deprecated plan = %v, want ErrPlanDeprecated", err)
+	}
+	if got, _ := repo.GetByID(plan.UUID, "org-1"); got == nil || got.Name != "Stale" {
+		t.Fatalf("the deprecated plan was changed: %+v", got)
 	}
 }

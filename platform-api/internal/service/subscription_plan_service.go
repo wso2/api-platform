@@ -356,6 +356,9 @@ func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPl
 
 	existing.UpdatedBy = actor
 	if err := s.planRepo.Update(existing); err != nil {
+		if errors.Is(err, repository.ErrPlanDeprecated) {
+			return nil, apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(existing.Name))
+		}
 		return nil, planStorageError(err)
 	}
 	if s.auditRepo != nil {

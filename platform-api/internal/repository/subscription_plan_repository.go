@@ -62,6 +62,9 @@ var ErrPlanConditionsTableMissing = errors.New("the database has no subscription
 	"run this release's database upgrade to store this plan's conditions")
 
 // ErrPlanDescriptionColumnMissing: the database has no subscription_plans.description column yet.
+// ErrPlanDeprecated is an update to a plan that was deprecated after the caller read it.
+var ErrPlanDeprecated = errors.New("the subscription plan is deprecated and can't be changed")
+
 // ErrPlanLegacyWindowTooLarge is a request window the legacy subscription_plan_limits columns can't hold
 // (time_amount is a 32-bit integer), on a database not upgraded for conditions.
 var ErrPlanLegacyWindowTooLarge = errors.New("a request window's time amount is too large to store until the database is upgraded for subscription plan conditions")
@@ -506,7 +509,11 @@ func (r *SubscriptionPlanRepo) loadLegacyLimits(byUUID map[string]*model.Subscri
 func sortWindows(windows []model.ConditionWindow) {
 	minutes := map[string]int{"MINUTE": 1, "HOUR": 60, "DAY": 24 * 60, "MONTH": 31 * 24 * 60}
 	slices.SortStableFunc(windows, func(a, b model.ConditionWindow) int {
-		return minutes[a.TimeUnit]*a.TimeAmount - minutes[b.TimeUnit]*b.TimeAmount
+		if d := minutes[a.TimeUnit]*a.TimeAmount - minutes[b.TimeUnit]*b.TimeAmount; d != 0 {
+			return d
+		}
+		// Equal lengths (62 DAY and 2 MONTH) are ordered by unit, so the order doesn't depend on the input.
+		return strings.Compare(a.TimeUnit, b.TimeUnit)
 	})
 }
 
@@ -754,15 +761,26 @@ func (r *SubscriptionPlanRepo) Update(plan *model.SubscriptionPlan) error {
 		args = append(args, plan.SourceChangedAt)
 	}
 	args = append(args, plan.UUID, plan.OrganizationUUID)
+	where := "uuid = ? AND organization_uuid = ?"
+	if schema.lifecycle {
+		// Checked in the update itself, so a plan deprecated after the caller read it isn't changed.
+		where += " AND deprecated_at IS NULL"
+	}
 	result, err := tx.Exec(r.db.Rebind(`
 		UPDATE subscription_plans SET `+set+`
-		WHERE uuid = ? AND organization_uuid = ?
-	`), args...)
+		WHERE `+where), args...)
 	if err != nil {
 		return fmt.Errorf("failed to update subscription plan: %w", err)
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
+		if schema.lifecycle {
+			var exists int
+			if err := tx.QueryRow(r.db.Rebind(`SELECT COUNT(*) FROM subscription_plans WHERE uuid = ? AND organization_uuid = ?`),
+				plan.UUID, plan.OrganizationUUID).Scan(&exists); err == nil && exists > 0 {
+				return ErrPlanDeprecated
+			}
+		}
 		return fmt.Errorf("subscription plan not found: %s", plan.UUID)
 	}
 

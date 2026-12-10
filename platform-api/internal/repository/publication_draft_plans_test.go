@@ -244,3 +244,27 @@ func TestRemovePlansFromDraftsExcept(t *testing.T) {
 		t.Errorf("RemovePlansFromDraftsExcept(nil) = %d, %v; want 0, nil", removed, err)
 	}
 }
+
+// Taking a plan out of a draft advances the draft's revision, so a publish that read the draft before
+// the change is refused instead of promoting the older selection.
+func TestRemovePlansFromDrafts_AdvancesTheDraftRevision(t *testing.T) {
+	tdb := openSchemaDB(t)
+	g := seedOrgGraph(t, tdb)
+	repo := NewPublicationRepo(tdb.db)
+	planHandle := "plan-" + g.plan[:8]
+	selection := []model.PublicationSelection{{UUID: g.plan, Handle: planHandle, DisplayName: "Plan"}}
+	saved, err := repo.SaveDraftDetails(&model.Publication{
+		OrganizationUUID: g.org, ArtifactUUID: g.apiArtifact, APIPortalUUID: g.apiPortal,
+		DisplayName: "Listing", Version: "1.0.0", AgentVisibility: "VISIBLE",
+	}, selection, nil, "actor")
+	if err != nil {
+		t.Fatalf("saving the draft: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if removed, err := repo.RemovePlansFromDrafts(g.apiArtifact, g.org, []string{planHandle}); err != nil || removed != 1 {
+		t.Fatalf("removing the plan from the draft: %d, %v", removed, err)
+	}
+	if _, _, err := repo.PromoteDraftToPublication(g.apiArtifact, g.apiPortal, g.org, "actor", saved.UpdatedAt, time.Now().UTC(), selection, nil); err == nil {
+		t.Fatal("a publish of the draft as read before the plan was removed went through; want it refused")
+	}
+}
