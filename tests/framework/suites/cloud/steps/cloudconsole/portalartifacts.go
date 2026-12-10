@@ -125,10 +125,16 @@ func (s *Steps) readPortalUntilReported(ctx context.Context, actor, path string,
 			last = s.assertResponseReports(ctx, table)
 			return last == nil, nil
 		}, func(reported bool) bool { return reported })
-	if last != nil {
+	switch {
+	case err != nil && last != nil:
+		// What stopped the polling comes first; the mismatch before it is context.
+		return errors.Join(err, fmt.Errorf("the answer before it: %w", last))
+	case err != nil:
+		return err
+	case last != nil:
 		return fmt.Errorf("after %s: %w", portalReportWait, last)
 	}
-	return err
+	return nil
 }
 
 // portalArtifactMultipart is an artifact upload's body: the ZIP as the "artifact" file.
