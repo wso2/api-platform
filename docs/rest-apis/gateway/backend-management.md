@@ -20,7 +20,7 @@ curl -X POST http://localhost:9090/api/management/v1/backends \
 
 ```
 
-Add a gateway-wide Backend. The gateway turns it into an Envoy cluster, `backend_<name>_<revision>`. An API reaches the Backend without being edited or redeployed when the dynamic-endpoint policy's `targetUpstream` names it, when the policy's `backendExpression` returns its name and `availableBackends` allows that name, or, for a REST API, when its `upstream.main.ref` or `upstream.sandbox.ref` names it. An API's own upstream definition comes first: when the API has one of the same name, its upstream and `targetUpstream` name that definition, so creating the Backend doesn't change where the API sends its requests. A templated Backend, whose endpoint host has a placeholder, is reached only through the policy, and only when the policy's `backendKeyExpression` supplies a valid key for the request. A REST API whose upstream names a templated Backend deploys with a `BACKEND_TEMPLATED` warning, and the requests it routes to that Backend as its upstream get 503. Each change to the Backend's endpoints, weights, base path, TLS settings or timeout is a new revision with its own cluster.
+Add a gateway-wide Backend. The gateway turns it into an Envoy cluster, `backend_<name>_<revision>`. A REST API routes to the Backend when its `upstream.main.ref` or `upstream.sandbox.ref` names it, and an API routes to it through the dynamic-endpoint policy when `targetUpstream` names it. A REST API whose upstream names a Backend that doesn't exist is refused (400), so create the Backend first; changing it later needs no change to those APIs. An API's own upstream definition comes first: when the API has one of the same name, its upstream and `targetUpstream` name that definition, so creating the Backend doesn't change where the API sends its requests. A templated Backend, whose endpoint host has a placeholder, is reached only through a custom policy that supplies a valid key for the request. A REST API whose upstream names a templated Backend deploys with a `BACKEND_TEMPLATED` warning, and the requests it routes to that Backend as its upstream get 503. Each change to the Backend's endpoints, weights, base path, TLS settings or timeout is a new revision with its own cluster.
 
 > Payload
 
@@ -207,13 +207,13 @@ Status Code **200**
 |»»»»» **additionalProperties**|string|false|none|none|
 |»»»» annotations|object|false|none|Annotations are arbitrary non-identifying metadata. Use domain-prefixed keys.|
 |»»»»» **additionalProperties**|string|false|none|none|
-|»»» spec|[BackendConfiguration](schemas.md#schemabackendconfiguration)|true|none|A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends, and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.|
+|»»» spec|[BackendConfiguration](schemas.md#schemabackendconfiguration)|true|none|A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref, and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.|
 |»»»» displayName|string|false|none|Human-readable name|
 |»»»» description|string|false|none|Free-form description|
 |»»»» basePath|string|false|none|Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.|
 |»»»» timeout|[UpstreamTimeout](schemas.md#schemaupstreamtimeout)|false|none|Timeout configuration for upstream requests|
 |»»»»» connect|string|false|none|Connection timeout duration (e.g., "5s", "500ms")|
-|»»»» endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a policy computes (dynamic-endpoint `backendKeyExpression`).|
+|»»»» endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a custom policy computes; the dynamic-endpoint policy supplies no key.|
 |»»»»» url|string|true|none|Backend URL (host and port only, path comes from basePath). For a templated Backend, one placeholder sits in the host's first label, between optional fixed text, followed by at least one fixed label, for example `https://api-{env}.example.com`. The Backend's author names the placeholder: a lowercase letter, then up to 31 lowercase letters, digits or underscores, in braces. The key that fills it is one lowercase DNS label, so every host the Backend reaches ends in the template's fixed domain.|
 |»»»»» weight|integer|false|none|Relative weight of this endpoint. Omitted or 0 counts as 1. The gateway gives this weight to each address its DNS lookup returns for the endpoint's host name, which are the name's IPv4 addresses, or its IPv6 addresses when it has none, and spreads requests across all of the Backend's addresses in proportion to their weights. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.|
 |»»»» tls|object|false|none|Optional mutual-TLS presentation and trust for this backend, with the same keys as an upstreamDefinitions entry: `identity`, `trustedCAs` and `verifyHostName`. Every endpoint of a Backend carrying `tls` must use https://. Unknown keys are rejected.|
@@ -252,7 +252,6 @@ Status Code **200**
 |code|TLS_VERIFY_HOSTNAME_DISABLED|
 |code|TLS_IDENTITY_EXPIRED|
 |code|TLS_NO_TRUST_SOURCE|
-|code|BACKEND_NOT_FOUND|
 |code|BACKEND_TEMPLATED|
 
 ## Get a global backend
@@ -455,7 +454,7 @@ curl -X DELETE http://localhost:9090/api/management/v1/backends/{id} \
 
 ```
 
-Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. Once the policy engine applies the withdrawal of the Backend's record, a request whose backendExpression names the deleted Backend no longer reaches its endpoints: dynamic-endpoint's onNoMatch decides, and by default (reject) the request gets 503. If sending the withdrawal fails, the delete still succeeds, and the Backend's record and cluster stay in service until a later Backend change withdraws them.
+Delete a gateway-wide Backend. The gateway refuses the delete with 409 while a deployed API names the Backend as a fixed target, in dynamic-endpoint's targetUpstream or in the API's own upstream.main.ref or upstream.sandbox.ref, and has no upstream definition of that name. Once the policy engine applies the withdrawal of the Backend's record, a request that a custom policy routes to the deleted Backend by a name it chooses per request no longer reaches its endpoints, and gets 503 unless the policy routes it elsewhere. If sending the withdrawal fails, the delete still succeeds, and the Backend's record and cluster stay in service until a later Backend change withdraws them.
 
 ### Authentication
 

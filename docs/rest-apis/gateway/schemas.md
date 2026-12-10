@@ -85,7 +85,6 @@ A non-fatal, deploy-time finding attached to a resource's status.
 |code|TLS_VERIFY_HOSTNAME_DISABLED|
 |code|TLS_IDENTITY_EXPIRED|
 |code|TLS_NO_TRUST_SOURCE|
-|code|BACKEND_NOT_FOUND|
 |code|BACKEND_TEMPLATED|
 
 ## RestAPIRequest
@@ -710,7 +709,7 @@ Reusable upstream configuration with optional timeout and load balancing setting
 |apiVersion|string|true|none|Backend specification version|
 |kind|string|true|none|Resource kind|
 |metadata|[Metadata](#schemametadata)|true|none|none|
-|spec|[BackendConfiguration](#schemabackendconfiguration)|true|none|A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends, and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.|
+|spec|[BackendConfiguration](#schemabackendconfiguration)|true|none|A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref, and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.|
 
 ##### Enumerated Values
 
@@ -808,7 +807,7 @@ and
 
 ```
 
-A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); dynamic-endpoint's targetUpstream and availableBackends, and an API's upstream.main.ref, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.
+A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, with its target URLs under `endpoints`. metadata.name names it: 3 to 40 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref, and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional, for organizing Backends; routing does not read them.
 
 #### Properties
 
@@ -818,7 +817,7 @@ A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, w
 |description|string|false|none|Free-form description|
 |basePath|string|false|none|Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.|
 |timeout|[UpstreamTimeout](#schemaupstreamtimeout)|false|none|Timeout configuration for upstream requests|
-|endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a policy computes (dynamic-endpoint `backendKeyExpression`).|
+|endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a custom policy computes; the dynamic-endpoint policy supplies no key.|
 |» url|string|true|none|Backend URL (host and port only, path comes from basePath). For a templated Backend, one placeholder sits in the host's first label, between optional fixed text, followed by at least one fixed label, for example `https://api-{env}.example.com`. The Backend's author names the placeholder: a lowercase letter, then up to 31 lowercase letters, digits or underscores, in braces. The key that fills it is one lowercase DNS label, so every host the Backend reaches ends in the template's fixed domain.|
 |» weight|integer|false|none|Relative weight of this endpoint. Omitted or 0 counts as 1. The gateway gives this weight to each address its DNS lookup returns for the endpoint's host name, which are the name's IPv4 addresses, or its IPv6 addresses when it has none, and spreads requests across all of the Backend's addresses in proportion to their weights. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.|
 |tls|object|false|none|Optional mutual-TLS presentation and trust for this backend, with the same keys as an upstreamDefinitions entry: `identity`, `trustedCAs` and `verifyHostName`. Every endpoint of a Backend carrying `tls` must use https://. Unknown keys are rejected.|
@@ -893,7 +892,7 @@ Upstream backend configuration (single target or reference)
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |url|string(uri)|false|none|Direct backend URL to route traffic to|
-|ref|string|false|none|Reference to a predefined upstreamDefinition. In a RestApi, a name that is not one of the API's upstreamDefinitions refers to the gateway-wide Backend of that name: requests go to the Backend's current endpoints. They get 503 while the Backend does not exist, and when it is templated, because only the dynamic-endpoint policy supplies a templated Backend's key. A Backend that a deployed API's upstream refers to cannot be deleted (409).|
+|ref|string|false|none|Reference to a predefined upstreamDefinition. In a RestApi, a name that is not one of the API's upstreamDefinitions refers to the gateway-wide Backend of that name, which must exist; otherwise the API is refused (400). Requests go to the Backend's current endpoints. A templated Backend's key comes only from a policy, so an API whose upstream names one deploys with a BACKEND_TEMPLATED warning and its requests get 503. A Backend that a deployed API's upstream refers to cannot be deleted (409).|
 |hostRewrite|string|false|none|Controls how the Host header is handled when routing to the upstream. `auto` delegates host rewriting to Envoy, which rewrites the Host header using the upstream cluster host. `manual` disables automatic rewriting and expects explicit configuration.|
 |tls|object|false|none|Not supported on an inline upstream (a `url`-based main/sandbox entry); a tls block placed here is rejected at deploy time. Put it on the upstreamDefinitions entry referenced via `ref`.|
 

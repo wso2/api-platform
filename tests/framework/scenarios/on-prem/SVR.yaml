@@ -298,7 +298,7 @@ scenarios:
         - feature: suites/it/features/gateway/routes/sandbox_routing.feature
           scenario: "Policy effects should apply for main ref and sandbox ref routes"
   - id: SVR-025
-    title: "Deploy APIs with a main ref to a missing definition, a sandbox ref to a missing definition, and two upstream definitions with the same name. On a gateway up to 1.2.0 each deployment fails with a validation error. On a later gateway a ref that names no definition refers to a gateway-wide Backend: the deployment succeeds with a BACKEND_NOT_FOUND warning for that ref and its route answers 503 with the generic message while main still routes, and once a Backend of that name is created the same request reaches it with no change to the API; the duplicate names still fail."
+    title: "Deploy APIs with a main ref to a missing definition, a sandbox ref to a missing definition, and two upstream definitions with the same name; each deployment fails with a validation error."
     priority: P1
     ui:
       status: exempt
@@ -307,13 +307,9 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/routes/sandbox_routing.feature
-          scenario: "Deploy API with missing main ref definition should fail on a 1.2.0 gateway"
+          scenario: "Deploy API with missing main ref definition should fail"
         - feature: suites/it/features/gateway/routes/sandbox_routing.feature
-          scenario: "Deploy API whose main ref names no upstream definition refers to a gateway-wide Backend"
-        - feature: suites/it/features/gateway/routes/sandbox_routing.feature
-          scenario: "Deploy should fail when sandbox ref is missing while main is valid on a 1.2.0 gateway"
-        - feature: suites/it/features/gateway/routes/sandbox_routing.feature
-          scenario: "A sandbox ref that names no upstream definition refers to a gateway-wide Backend while main still routes"
+          scenario: "Deploy should fail when sandbox ref is missing while main is valid"
         - feature: suites/it/features/gateway/routes/sandbox_routing.feature
           scenario: "Deploy should fail for duplicate upstream definition names used by refs"
   - id: SVR-026
