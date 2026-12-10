@@ -277,8 +277,8 @@ func (h *planEventHub) PublishEvent(gatewayID string, e eventhub.Event) error {
 	return nil
 }
 
-// A plan reaches gateways only with its subscriptions (plan_gateway_sync.go): creating, changing or
-// deprecating it sends nothing. Once it has subscriptions, what a gateway enforces is locked.
+// A plan reaches gateways with its subscriptions (plan_gateway_sync.go): creating, changing or
+// deprecating a plan no subscription is on sends nothing.
 func TestPlanEvents_PlanChangesSendNothing(t *testing.T) {
 	hub := &planEventHub{}
 	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{}}
@@ -302,6 +302,27 @@ func TestPlanEvents_PlanChangesSendNothing(t *testing.T) {
 	}
 	if len(hub.events) != 0 {
 		t.Fatalf("plan changes sent %+v, want nothing", hub.events)
+	}
+}
+
+// A changed plan is sent to the gateways that already hold it, those with subscriptions on it, so
+// they enforce its current version; gateways that don't hold it get nothing.
+func TestPlanEvents_ChangedPlanReachesTheGatewaysThatHoldIt(t *testing.T) {
+	hub := &planEventHub{}
+	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{}}
+	svc := NewSubscriptionPlanService(repo, &stubOrgGatewaysRepo{gateways: []*model.Gateway{{ID: "gw-1"}, {ID: "gw-2"}}}, nil,
+		NewGatewayEventsService(hub, nil, slog.Default()), nil, nil)
+	if _, err := svc.CreatePlan("org-1", "", &model.SubscriptionPlan{Handle: "gold", Name: "Gold",
+		Conditions: []model.SubscriptionPlanCondition{*requestLimit(100, "MINUTE")}}, nil); err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+	repo.holders = []string{"gw-2"}
+	inactive := model.SubscriptionPlanStatusInactive
+	if _, err := svc.UpdatePlan("gold", "org-1", "", &model.SubscriptionPlanUpdate{Status: &inactive}); err != nil {
+		t.Fatalf("UpdatePlan: %v", err)
+	}
+	if len(hub.events) != 1 || hub.gateways[0] != "gw-2" || hub.events[0].Type != "subscriptionPlan.created" {
+		t.Fatalf("sent %+v to %v, want one subscriptionPlan.created to gw-2", hub.events, hub.gateways)
 	}
 }
 

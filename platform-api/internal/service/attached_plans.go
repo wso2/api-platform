@@ -111,11 +111,14 @@ func syncDraftsWithAttachedPlans(sync draftPlanSync, slogger *slog.Logger, orgUU
 	}
 	// An API with no plan list let its drafts select any plan. Once it lists plans, the drafts keep only
 	// those: other selections would make the next publish fail as not attached.
+	// The drafts' selections are kept otherwise: a listed plan a draft left unselected stays unselected,
+	// since nothing new was attached to it, only the restriction added.
 	if len(was) == 0 && len(now) > 0 {
 		removed, err := sync.RemovePlansFromDraftsExcept(apiID, orgUUID, now)
 		logDraftSync(slogger, "Removed plans the API doesn't list from its publication drafts",
 			"Plans the API doesn't list could not be removed from its publication drafts",
 			orgUUID, apiID, now, removed, err)
+		attached = nil
 	}
 	if len(detached) > 0 {
 		removed, err := sync.RemovePlansFromDrafts(apiID, orgUUID, detached)

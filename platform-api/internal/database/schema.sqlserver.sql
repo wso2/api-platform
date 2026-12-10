@@ -167,8 +167,6 @@ CREATE TABLE dbo.subscription_plan_conditions (
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE NO ACTION,
     UNIQUE(subscription_plan_uuid, condition_id)
 );
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plan_conditions_org' AND object_id = OBJECT_ID(N'dbo.subscription_plan_conditions'))
-CREATE INDEX idx_subscription_plan_conditions_org ON dbo.subscription_plan_conditions(organization_uuid, condition_id);
 
 -- API supported subscription plans (many-to-many): which subscription plans an API (artifact) offers.
 IF OBJECT_ID(N'dbo.artifact_subscription_plans', N'U') IS NULL
@@ -902,6 +900,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plans_s
 CREATE INDEX idx_subscription_plans_status ON dbo.subscription_plans(status);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plan_limits_plan' AND object_id = OBJECT_ID(N'dbo.subscription_plan_limits'))
 CREATE INDEX idx_subscription_plan_limits_plan ON dbo.subscription_plan_limits(subscription_plan_uuid);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_subscription_plan_conditions_org' AND object_id = OBJECT_ID(N'dbo.subscription_plan_conditions'))
+CREATE INDEX idx_subscription_plan_conditions_org ON dbo.subscription_plan_conditions(organization_uuid, condition_id);
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_artifact_subscription_plans_plan' AND object_id = OBJECT_ID(N'dbo.artifact_subscription_plans'))
 CREATE INDEX idx_artifact_subscription_plans_plan ON dbo.artifact_subscription_plans(subscription_plan_uuid);

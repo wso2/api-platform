@@ -251,6 +251,9 @@ type SubscriptionPlanRepository interface {
 	// SubscribedPlanUUIDsForGateway returns the plans that subscriptions (any status) to the gateway's
 	// artifacts are on.
 	SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error)
+	// GatewaysWithSubscriptionsOnPlan returns the gateways associated with an artifact that has
+	// subscriptions (any status) on the plan: the gateways that hold it.
+	GatewaysWithSubscriptionsOnPlan(planUUID, orgUUID string) ([]string, error)
 }
 
 // PublicationRepository defines the interface for api_publications and its

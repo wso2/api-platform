@@ -361,7 +361,26 @@ func (s *SubscriptionPlanService) applyPlanUpdate(existing *model.SubscriptionPl
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.UUID, "subscription_plan", orgUUID, actor)
 	}
+	s.sendPlanToItsGateways(orgUUID, existing.UUID)
 	return existing, nil
+}
+
+// sendPlanToItsGateways sends a changed plan to the gateways that already hold it, those of the
+// artifacts with subscriptions on it, so they enforce its current version. A plan with subscriptions
+// can't change what a gateway enforces through the REST API, but an API Portal's plan event and a
+// status change can still change it. Other gateways get the plan with its first subscription there.
+func (s *SubscriptionPlanService) sendPlanToItsGateways(orgUUID, planUUID string) {
+	if s.gatewayEvents == nil || s.planRepo == nil {
+		return
+	}
+	gateways, err := s.planRepo.GatewaysWithSubscriptionsOnPlan(planUUID, orgUUID)
+	if err != nil {
+		if s.slogger != nil {
+			s.slogger.Warn("Could not find the gateways that hold the changed plan", "planId", planUUID, "error", err)
+		}
+		return
+	}
+	sendPlansToGateways(s.planRepo, s.gatewayEvents, s.slogger, orgUUID, []string{planUUID}, gateways)
 }
 
 // checkPlanDescription refuses a description longer than the column holds.
@@ -406,6 +425,9 @@ func planStorageError(err error) error {
 	case errors.Is(err, repository.ErrPlanDescriptionColumnMissing):
 		return apperror.SubscriptionPlanConditionsUnsupported.Wrap(err,
 			"A plan description can be saved only after the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())
+	case errors.Is(err, repository.ErrPlanLegacyWindowTooLarge):
+		return apperror.ValidationFailed.Wrap(err,
+			"A request window's time amount must be at most 2147483647 until the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())
 	case errors.Is(err, repository.ErrPlanLifecycleColumnsMissing):
 		return apperror.SubscriptionPlanConditionsUnsupported.Wrap(err,
 			"A plan can be deprecated only after the database is upgraded for subscription plan conditions.").WithLogMessage(err.Error())

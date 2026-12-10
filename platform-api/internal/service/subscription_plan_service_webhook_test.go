@@ -44,6 +44,22 @@ type webhookPlanRepo struct {
 	creates      int
 	updates      int
 	deprecations int
+	// holders is what GatewaysWithSubscriptionsOnPlan answers: the gateways that hold a plan.
+	holders []string
+}
+
+func (f *webhookPlanRepo) GatewaysWithSubscriptionsOnPlan(string, string) ([]string, error) {
+	return f.holders, nil
+}
+
+func (f *webhookPlanRepo) GetByID(planUUID, _ string) (*model.SubscriptionPlan, error) {
+	for _, p := range f.plans {
+		if p.UUID == planUUID {
+			c := *p
+			return &c, nil
+		}
+	}
+	return nil, nil
 }
 
 func (f *webhookPlanRepo) GetByHandleAndOrg(handle, _ string) (*model.SubscriptionPlan, error) {
