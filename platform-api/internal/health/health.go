@@ -18,7 +18,8 @@
 // Package health runs platform-api's dependency checks and turns them into the health
 // answer served to probes and load balancers: every check runs in parallel under its own
 // deadline, the overall result is cached briefly, and a failure never exposes raw error
-// text.
+// text. Once started, a background refresher runs the checks on its own schedule, so a
+// probe is answered from the latest result and never waits on a dependency.
 package health
 
 import (
@@ -67,7 +68,9 @@ func WithTimeout(d time.Duration) CheckOption {
 type Options struct {
 	// HealthyStatus is the overall status value reported when every check passes.
 	HealthyStatus string
-	// CacheTTL is how long an evaluated result is reused before the checks run again.
+	// CacheTTL is how long an evaluated result is reused before the checks run again. It
+	// applies while the Checker runs its checks on demand; once Start is called, the
+	// refresh interval passed to it takes over.
 	CacheTTL time.Duration
 	// Logger receives a line when a check starts failing and when it recovers. Nil
 	// disables health logging.
@@ -122,7 +125,10 @@ type evaluation struct {
 	result Result
 }
 
-// Checker runs the registered checks and caches the overall result.
+// Checker runs the registered checks and caches the overall result. Until Start is
+// called it runs them on demand, on the goroutine of the caller that finds the cached
+// result too old; once started, a background goroutine runs them and Evaluate only
+// reads the latest result.
 type Checker struct {
 	opts Options
 	now  func() time.Time
@@ -132,6 +138,8 @@ type Checker struct {
 	cached   *evaluation
 	cachedAt time.Time
 	inflight *evaluation
+	// refresher is the background refresher; nil until Start is called.
+	refresher *refresher
 	// since records when each currently failing check started failing, so the start
 	// time survives across evaluations for as long as the check stays down.
 	since map[string]time.Time
@@ -177,11 +185,19 @@ func (c *Checker) RegisterUnlogged(name string, fn CheckFunc, opts ...CheckOptio
 	c.unlogged[name] = true
 }
 
-// Evaluate returns the current health result. A result younger than the cache TTL is
-// returned as is; otherwise the checks run, and callers arriving while they run wait for
-// and share that single evaluation rather than starting their own.
+// Evaluate returns the current health result.
+//
+// Once Start has been called it never runs the checks: it returns the background
+// refresher's latest result (see snapshot). Before that, a result younger than the cache
+// TTL is returned as is; otherwise the checks run, and callers arriving while they run
+// wait for and share that single evaluation rather than starting their own.
 func (c *Checker) Evaluate() Result {
 	c.mu.Lock()
+	if c.refresher != nil {
+		res := c.snapshot()
+		c.mu.Unlock()
+		return res
+	}
 	if c.cached != nil && c.now().Sub(c.cachedAt) < c.opts.CacheTTL {
 		r := c.cached.result
 		c.mu.Unlock()
@@ -198,7 +214,7 @@ func (c *Checker) Evaluate() Result {
 	c.mu.Unlock()
 
 	started := c.now()
-	outcomes := c.run(checks)
+	outcomes := c.run(context.Background(), checks)
 
 	c.mu.Lock()
 	// An evaluation that Invalidate overtook may have run its checks before the change
@@ -219,13 +235,22 @@ func (c *Checker) Evaluate() Result {
 	return ev.result
 }
 
-// Invalidate discards the cached result, so the next Evaluate runs the checks again. It
-// is for a change the checks would report at once, such as the end of startup, that must
-// not wait out the cache TTL. An evaluation still running is not shared either, since its
-// checks may have run before the change.
+// Invalidate is for a change the checks would report at once, such as the end of
+// startup, that must not wait out the cache TTL or the refresh interval.
+//
+// Before Start, it discards the cached result, so the next Evaluate runs the checks
+// again; an evaluation still running is not shared either, since its checks may have
+// run before the change. Once started, it asks the refresher for an immediate run and
+// keeps serving the latest result until that run ends; a run still in progress is
+// dropped rather than served, for the same reason.
 func (c *Checker) Invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if r := c.refresher; r != nil {
+		r.invalidations++
+		r.request()
+		return
+	}
 	c.cached = nil
 	c.inflight = nil
 }
@@ -239,7 +264,9 @@ type outcome struct {
 // check's error (nil when it passed). A check that has not returned by its deadline is
 // reported as timed out; its goroutine is left to finish on its own and its late result
 // is discarded, so a check that ignores its context cannot stall the health answer.
-func (c *Checker) run(checks []namedCheck) map[string]error {
+// Cancelling ctx ends every check at once, so stopping the refresher never waits out a
+// check's deadline.
+func (c *Checker) run(ctx context.Context, checks []namedCheck) map[string]error {
 	errs := make(map[string]error, len(checks))
 	if len(checks) == 0 {
 		return errs
@@ -248,7 +275,7 @@ func (c *Checker) run(checks []namedCheck) map[string]error {
 	results := make(chan outcome, len(checks))
 	for _, chk := range checks {
 		go func(chk namedCheck) {
-			results <- outcome{name: chk.name, err: runCheck(chk)}
+			results <- outcome{name: chk.name, err: runCheck(ctx, chk)}
 		}(chk)
 	}
 	for range checks {
@@ -260,8 +287,8 @@ func (c *Checker) run(checks []namedCheck) map[string]error {
 
 // runCheck runs one check under its deadline and returns its error, a timeout once the
 // deadline passes, or errCheckPanicked if the check panicked.
-func runCheck(chk namedCheck) error {
-	ctx, cancel := context.WithTimeout(context.Background(), chk.timeout)
+func runCheck(parent context.Context, chk namedCheck) error {
+	ctx, cancel := context.WithTimeout(parent, chk.timeout)
 	defer cancel()
 
 	// Buffered, so a check that returns after its deadline never blocks.
