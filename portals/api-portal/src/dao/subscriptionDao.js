@@ -206,11 +206,7 @@ async function get(orgId, subId, createdBy) {
     return decryptSubRecord(sub);
 }
 
-/**
- * Sets the subscription's status. With `createdBy`, only that user's subscription changes; without it
- * (an admin), any in the organization. `updatedBy` defaults to `createdBy`.
- */
-async function updateStatus(orgId, subId, status, createdBy, transaction, updatedBy = createdBy) {
+async function updateStatus(orgId, subId, status, createdBy, transaction) {
     const exec = transaction || db;
     const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
     const params = [subId, orgId, getPortalId()];
@@ -220,26 +216,17 @@ async function updateStatus(orgId, subId, status, createdBy, transaction, update
     }
     const { rowCount } = await exec.execute(
         `UPDATE ${SUBSCRIPTIONS_TABLE} SET status = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
-        [status, updatedBy, new Date(), ...params]
+        [status, createdBy, new Date(), ...params]
     );
     return rowCount > 0;
 }
 
-/**
- * Moves the subscription to another plan. Only `createdBy`'s subscription moves (by default the one
- * changing it); a null `createdBy` (an admin) moves any in the organization.
- */
-async function updatePlan(orgId, subId, planId, updatedBy, transaction, createdBy = updatedBy) {
+async function updatePlan(orgId, subId, planId, updatedBy, transaction) {
     const exec = transaction || db;
-    const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
-    const params = [subId, orgId, getPortalId()];
-    if (createdBy) {
-        where.push('created_by = ?');
-        params.push(createdBy);
-    }
     const { rowCount } = await exec.execute(
-        `UPDATE ${SUBSCRIPTIONS_TABLE} SET plan_uuid = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
-        [planId, updatedBy, new Date(), ...params]
+        `UPDATE ${SUBSCRIPTIONS_TABLE} SET plan_uuid = ?, updated_by = ?, updated_at = ?
+         WHERE uuid = ? AND org_uuid = ? AND portal_id = ? AND created_by = ?`,
+        [planId, updatedBy, new Date(), subId, orgId, getPortalId(), updatedBy]
     );
     return rowCount > 0;
 }

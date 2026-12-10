@@ -92,8 +92,6 @@ roles:
       - dp:application_key:revoke
       - dp:application_key_mapping:manage
       - dp:subscription:manage
-      # Every subscription in the organization, not only the caller's own (Settings > Subscriptions).
-      - dp:subscription:admin
       - dp:subscription_plan:manage
       - dp:meter:manage
       - dp:billing_configuration:manage

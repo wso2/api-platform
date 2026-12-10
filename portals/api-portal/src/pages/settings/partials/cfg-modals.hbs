@@ -92,56 +92,6 @@
   </div>
 </div>
 
-<!-- Subscriptions: change plan (POST /subscriptions/{id}/change-plan) -->
-<div class="cfg-modal-overlay" id="cfg-sub-plan-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="cfg-sub-plan-title">
-  <div class="cfg-modal">
-    <div class="cfg-modal-header">
-      <span class="cfg-modal-icon"><i class="bi bi-arrow-left-right"></i></span>
-      <h2 class="cfg-modal-title" id="cfg-sub-plan-title">Change plan</h2>
-    </div>
-    <p class="cfg-modal-body">Move <strong id="cfg-sub-plan-who"></strong>'s subscription to <strong id="cfg-sub-plan-api"></strong> to another plan. The subscription token stays the same.</p>
-    <div class="cfg-form-group" style="margin-bottom:24px;">
-      <label for="cfg-sub-plan-select">Plan</label>
-      <select id="cfg-sub-plan-select" class="cfg-form-input"></select>
-      <p class="cfg-field-hint">Only plans this API offers are listed. Deprecated plans take no new subscriptions, and paid plans are changed by the subscriber through checkout.</p>
-    </div>
-    <div class="cfg-modal-actions">
-      <button type="button" class="cfg-btn-secondary" id="cfg-sub-plan-cancel">Cancel</button>
-      <button type="button" class="cfg-btn-primary" id="cfg-sub-plan-confirm">Change plan</button>
-    </div>
-  </div>
-</div>
-
-<!-- Subscriptions: suspend or resume (PUT /subscriptions/{id}, status INACTIVE or ACTIVE) -->
-<div class="cfg-modal-overlay" id="cfg-sub-status-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="cfg-sub-status-title">
-  <div class="cfg-modal">
-    <div class="cfg-modal-header">
-      <span class="cfg-modal-icon"><i class="bi bi-pause-circle" id="cfg-sub-status-icon"></i></span>
-      <h2 class="cfg-modal-title" id="cfg-sub-status-title">Suspend subscription</h2>
-    </div>
-    <p class="cfg-modal-body" id="cfg-sub-status-body"></p>
-    <div class="cfg-modal-actions">
-      <button type="button" class="cfg-btn-secondary" id="cfg-sub-status-cancel">Cancel</button>
-      <button type="button" class="cfg-btn-danger" id="cfg-sub-status-confirm">Suspend</button>
-    </div>
-  </div>
-</div>
-
-<!-- Subscriptions: unsubscribe (DELETE /subscriptions/{id}) -->
-<div class="cfg-modal-overlay" id="cfg-sub-delete-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="cfg-sub-delete-title">
-  <div class="cfg-modal">
-    <div class="cfg-modal-header">
-      <span class="cfg-modal-icon"><i class="bi bi-trash"></i></span>
-      <h2 class="cfg-modal-title" id="cfg-sub-delete-title">Unsubscribe</h2>
-    </div>
-    <p class="cfg-modal-body" id="cfg-sub-delete-body"></p>
-    <div class="cfg-modal-actions">
-      <button type="button" class="cfg-btn-secondary" id="cfg-sub-delete-cancel">Cancel</button>
-      <button type="button" class="cfg-btn-danger" id="cfg-sub-delete-confirm">Unsubscribe</button>
-    </div>
-  </div>
-</div>
-
 <!-- Delete Key Manager modal -->
 <div class="cfg-modal-overlay" id="cfg-delete-km-modal" style="display:none;">
   <div class="cfg-modal">

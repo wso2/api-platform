@@ -46,7 +46,6 @@ const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
-const subscriptionService = require('../services/subscriptionService');
 const util = require('../utils/util');
 const { renderGivenTemplate, loadLayoutFromAPI } = require('../utils/util');
 const { getSessionCsrfToken } = require('../middlewares/csrfProtection');
@@ -226,27 +225,6 @@ const loadSettingsPage = async (req, res) => {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
         templateContent.orgPlans = orgPlans;
-
-        // Settings > Subscriptions: every subscription in the organization (the page is admin only), and
-        // the plans each API offers, which its Change plan dialog lists.
-        let orgSubscriptions = [];
-        const subscriptionPlanOffers = {};
-        try {
-            const pricedPlans = new Set(orgPlans.filter(p => p.pricing).map(p => p.planId));
-            for (const api of allAPIs) {
-                subscriptionPlanOffers[api.handle] = (api.subscription_plans || []).map(p => ({
-                    id: p.handle,
-                    name: p.display_name,
-                    deprecated: subscriptionPlanDao.isDeprecated(p),
-                    paid: pricedPlans.has(p.handle),
-                }));
-            }
-            orgSubscriptions = await subscriptionService.listAllForAdmin(orgId, util.resolveActor(req));
-        } catch (err) {
-            logger.warn('Failed to load subscriptions for settings page', { error: err.message });
-        }
-        templateContent.orgSubscriptions = orgSubscriptions;
-        templateContent.subscriptionPlanOffers = subscriptionPlanOffers;
 
         try {
             templateContent.billingConfiguration = await billingConfigurationService.describeConfiguration(orgId);
