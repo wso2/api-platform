@@ -1,4 +1,6 @@
 {{- $unified := .Values.gateway.gatewayRuntime -}}
+{{- /* The runtime connects to the shared counters' Redis too, with the controller's secret. */ -}}
+{{- $redisSecret := include "gateway-operator.controllerSecret" (dict "root" . "which" "redis") | fromYaml -}}
 {{- $deployment := $unified.deployment -}}
 {{- $policies := $unified.policies -}}
 {{- $config := .Values.gateway.config -}}
@@ -134,6 +136,13 @@ spec:
             {{- end }}
             - name: ROUTER_ADMIN_ENABLED
               value: {{ default false $deployment.env.routerAdminEnabled | quote }}
+            {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
+            - name: APIP_GW_COUNTERS_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $redisSecret.name | quote }}
+                  key: {{ $redisSecret.key | quote }}
+            {{- end }}
             {{- range $deployment.extraEnv }}
             - {{- toYaml . | nindent 14 }}
             {{- end }}
@@ -214,6 +223,11 @@ spec:
             - name: traffic-log
               mountPath: {{ $trafficLogVolume.mountPath | quote }}
             {{- end }}
+            {{- if and $redisSecret.inUse (eq $redisSecret.source "file") }}
+            - name: redis-password
+              mountPath: /secrets/gateway-runtime/redis
+              readOnly: true
+            {{- end }}
             {{- with $deployment.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -242,6 +256,14 @@ spec:
             {{- if $trafficLogVolume.medium }}
             medium: {{ $trafficLogVolume.medium | quote }}
             {{- end }}
+        {{- end }}
+        {{- if and $redisSecret.inUse (eq $redisSecret.source "file") }}
+        - name: redis-password
+          secret:
+            secretName: {{ $redisSecret.name | quote }}
+            items:
+              - key: {{ $redisSecret.key | quote }}
+                path: {{ $redisSecret.key | quote }}
         {{- end }}
         {{- with $deployment.extraVolumes }}
         {{- toYaml . | nindent 8 }}

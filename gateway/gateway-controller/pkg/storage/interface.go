@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package storage
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
@@ -140,12 +141,19 @@ type Storage interface {
 	// Returns ErrNotFound if the UUID does not exist.
 	UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error
 
+	// UpdateCPSyncStatusIfUnchanged is UpdateCPSyncStatus that only writes when the row's
+	// updated_at still equals expectedUpdatedAt, i.e. nobody edited the API since the caller
+	// read it. It returns the updated_at it wrote and whether the write was applied; a row that
+	// was edited (or no longer exists) is left untouched and applied is false.
+	UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (updatedAt time.Time, applied bool, err error)
+
 	// GetConfigByCPArtifactID looks up a config by the APIM/Control Plane UUID
 	// assigned during bottom-up sync. Returns ErrNotFound if no match.
 	GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error)
 
 	// GetPendingBottomUpAPIs returns all RestApi artifacts with origin=gateway_api
-	// and cp_sync_status IN ('pending', 'failed').
+	// and cp_sync_status IN ('pending', 'failed'), except rows that failed with a
+	// permanent error (they are returned again after an update sets them to 'pending').
 	//
 	// Used by the bottom-up sync to determine which APIs need to be pushed to
 	// the on-prem control plane. Returns an empty slice if none are pending.
