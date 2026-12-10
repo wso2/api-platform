@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -41,6 +42,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/httpkit/netguard"
 )
 
@@ -230,7 +232,9 @@ type Controller struct {
 	Auth         AuthConfig         `koanf:"auth"`
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
-	EventHub     EventHubConfig     `koanf:"event_hub"`
+	// migrate:next added/compatible (external resolvers are opt-in).
+	Vault    VaultConfig    `koanf:"vault"`
+	EventHub EventHubConfig `koanf:"event_hub"`
 }
 
 // MetricsConfig holds Prometheus metrics server configuration
@@ -1143,6 +1147,37 @@ type ProviderConfig struct {
 	Keys []EncryptionKeyConfig `koanf:"keys"`
 }
 
+// VaultConfig lists the external stores that {{ secret "kv://<resolver>/<path>#<field>" }}
+// references can read. Plain {{ secret "handle" }} placeholders keep reading the
+// encrypted database and need no entry here.
+type VaultConfig struct {
+	Resolvers []VaultResolverConfig `koanf:"resolvers"`
+	// StartupWait bounds how long startup waits for an unavailable resolver
+	// before it serves xDS without the artifacts that need it. While it waits,
+	// a connected router and policy engine keep their last configuration, so a
+	// controller restart during a short outage does not take those routes
+	// offline. 0 serves at once. Default 60s.
+	StartupWait time.Duration `koanf:"startup_wait"`
+}
+
+// VaultResolverConfig configures one read-only external resolver.
+type VaultResolverConfig struct {
+	Name           string          `koanf:"name"`            // used as <resolver> in kv:// references
+	Type           string          `koanf:"type"`            // "openbao" (OpenBao or HashiCorp Vault KV v2)
+	Address        string          `koanf:"address"`         // e.g. https://openbao.example:8200
+	Mount          string          `koanf:"mount"`           // KV v2 mount path, default "secret"
+	Namespace      string          `koanf:"namespace"`       // optional namespace
+	CAFile         string          `koanf:"ca_file"`         // optional PEM bundle for the server certificate
+	TLSSkipVerify  bool            `koanf:"tls_skip_verify"` // default false; testing only
+	RequestTimeout time.Duration   `koanf:"request_timeout"` // per-request bound, default 10s
+	Auth           VaultAuthConfig `koanf:"auth"`
+}
+
+// VaultAuthConfig specifies the file holding the resolver's scoped token.
+type VaultAuthConfig struct {
+	TokenFile string `koanf:"token_file"` // re-read after a 403
+}
+
 // EncryptionKeyConfig defines a single encryption key
 type EncryptionKeyConfig struct {
 	Version  string `koanf:"version"` // Key identifier (e.g., "key-v1")
@@ -1353,6 +1388,7 @@ func textAccessLogStartsWithComponentTag(textFormat string) bool {
 func defaultConfig() *Config {
 	return &Config{
 		Controller: Controller{
+			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait},
 			Server: ServerConfig{
 				// Outbound access control for artifact URLs. On by default with
 				// private and in-cluster destinations reachable; only link-local
@@ -2202,6 +2238,67 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	// Validate external secret resolvers (kv:// references)
+	if err := c.validateVaultConfig(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// DefaultVaultStartupWait is the default controller.vault.startup_wait.
+const DefaultVaultStartupWait = 60 * time.Second
+
+// validateVaultConfig checks every external secret resolver. Adapters repeat
+// the path checks when they are built; this reports mistakes at load time.
+func (c *Config) validateVaultConfig() error {
+	if c.Controller.Vault.StartupWait < 0 {
+		return fmt.Errorf("controller.vault.startup_wait must not be negative")
+	}
+	seen := make(map[string]struct{}, len(c.Controller.Vault.Resolvers))
+	for i, r := range c.Controller.Vault.Resolvers {
+		field := fmt.Sprintf("controller.vault.resolvers[%d]", i)
+
+		if !vault.ValidResolverName(r.Name) {
+			return fmt.Errorf("%s.name %q must be a lower-case DNS label (letters, digits and '-')", field, r.Name)
+		}
+		if _, dup := seen[r.Name]; dup {
+			return fmt.Errorf("%s.name %q is configured more than once", field, r.Name)
+		}
+		seen[r.Name] = struct{}{}
+
+		if r.Type != "openbao" {
+			return fmt.Errorf("%s.type %q is not supported (supported: openbao)", field, r.Type)
+		}
+		addr := strings.TrimSpace(r.Address)
+		if addr == "" {
+			return fmt.Errorf("%s.address is required", field)
+		}
+		u, err := url.Parse(addr)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("%s.address must be an http or https URL with a host", field)
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("%s.address must not contain credentials, a query or a fragment", field)
+		}
+		if mount := strings.Trim(strings.TrimSpace(r.Mount), "/"); mount != "" {
+			if err := vault.ValidatePath(mount); err != nil {
+				return fmt.Errorf("%s.mount: %w", field, err)
+			}
+		}
+		if ns := strings.Trim(strings.TrimSpace(r.Namespace), "/"); ns != "" {
+			if err := vault.ValidatePath(ns); err != nil {
+				return fmt.Errorf("%s.namespace: %w", field, err)
+			}
+		}
+		if r.RequestTimeout < 0 {
+			return fmt.Errorf("%s.request_timeout must not be negative", field)
+		}
+
+		if strings.TrimSpace(r.Auth.TokenFile) == "" {
+			return fmt.Errorf("%s.auth.token_file is required", field)
+		}
+	}
 	return nil
 }
 

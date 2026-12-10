@@ -121,7 +121,7 @@ func (s *APIUtilsService) getBaseURL() string {
 }
 
 // FetchAPIDefinition downloads the API definition as a zip file from the control plane
-func (s *APIUtilsService) FetchAPIDefinition(apiID string) ([]byte, error) {
+func (s *APIUtilsService) FetchAPIDefinition(ctx context.Context, apiID string) ([]byte, error) {
 	// Construct the API URL by appending the resource path
 	apiURL := s.getBaseURL() + "/apis/" + apiID
 
@@ -131,7 +131,7 @@ func (s *APIUtilsService) FetchAPIDefinition(apiID string) ([]byte, error) {
 	)
 
 	// Create request
-	ctx, cancel := context.WithTimeout(context.Background(), s.config.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.config.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
@@ -552,7 +552,7 @@ func (s *APIUtilsService) ExtractYAMLFromZip(zipData []byte) ([]byte, error) {
 }
 
 // CreateAPIFromYAML creates an API configuration from YAML data using the deployment service
-func (s *APIUtilsService) CreateAPIFromYAML(yamlData []byte, apiID string, deploymentID string,
+func (s *APIUtilsService) CreateAPIFromYAML(ctx context.Context, yamlData []byte, apiID string, deploymentID string,
 	deployedAt *time.Time, correlationID string,
 	deploymentService *APIDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
@@ -560,6 +560,7 @@ func (s *APIUtilsService) CreateAPIFromYAML(yamlData []byte, apiID string, deplo
 	}
 	// Use the deployment service to handle the API configuration deployment
 	result, err := deploymentService.DeployAPIConfiguration(APIDeploymentParams{
+		Context:       ctx,
 		Data:          yamlData,
 		ContentType:   "application/yaml",
 		APIID:         apiID, // Use the API ID from the deployment event
@@ -578,7 +579,7 @@ func (s *APIUtilsService) CreateAPIFromYAML(yamlData []byte, apiID string, deplo
 }
 
 // CreateLLMProviderFromYAML creates an LLM provider configuration from YAML data using the LLM deployment service
-func (s *APIUtilsService) CreateLLMProviderFromYAML(yamlData []byte, providerID string, deploymentID string,
+func (s *APIUtilsService) CreateLLMProviderFromYAML(ctx context.Context, yamlData []byte, providerID string, deploymentID string,
 	deployedAt *time.Time, correlationID string,
 	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
@@ -586,6 +587,7 @@ func (s *APIUtilsService) CreateLLMProviderFromYAML(yamlData []byte, providerID 
 	}
 	// Use the LLM deployment service to handle the provider configuration deployment
 	result, err := llmDeploymentService.DeployLLMProviderConfiguration(LLMDeploymentParams{
+		Context:       ctx,
 		Data:          yamlData,
 		ContentType:   "application/yaml",
 		ID:            providerID,
@@ -604,7 +606,7 @@ func (s *APIUtilsService) CreateLLMProviderFromYAML(yamlData []byte, providerID 
 }
 
 // CreateLLMProxyFromYAML creates an LLM proxy configuration from YAML data using the LLM deployment service
-func (s *APIUtilsService) CreateLLMProxyFromYAML(yamlData []byte, proxyID string, deploymentID string,
+func (s *APIUtilsService) CreateLLMProxyFromYAML(ctx context.Context, yamlData []byte, proxyID string, deploymentID string,
 	deployedAt *time.Time, correlationID string,
 	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
@@ -612,6 +614,7 @@ func (s *APIUtilsService) CreateLLMProxyFromYAML(yamlData []byte, proxyID string
 	}
 	// Use the LLM deployment service to handle the proxy configuration deployment
 	result, err := llmDeploymentService.DeployLLMProxyConfiguration(LLMDeploymentParams{
+		Context:       ctx,
 		Data:          yamlData,
 		ContentType:   "application/yaml",
 		ID:            proxyID,
@@ -684,7 +687,7 @@ func (s *APIUtilsService) FetchMCPProxyDefinition(proxyID string) ([]byte, error
 // FetchResourceZip's cross-module reuse — the wrapper is kept anyway to avoid
 // duplicating the HTTP/auth/size-limit boilerplate FetchMCPProxyDefinition
 // above still carries inline.
-func (s *APIUtilsService) FetchGraphQLAPIDefinition(apiID string) ([]byte, error) {
+func (s *APIUtilsService) FetchGraphQLAPIDefinition(ctx context.Context, apiID string) ([]byte, error) {
 	return s.FetchResourceZip("/graphql-apis/"+apiID, "GraphQL API definition")
 }
 
@@ -852,7 +855,7 @@ func (s *APIUtilsService) FetchResourceJSON(resourcePath, resourceLabel string, 
 }
 
 // CreateMCPProxyFromYAML creates an MCP proxy configuration from YAML data using the MCP deployment service
-func (s *APIUtilsService) CreateMCPProxyFromYAML(yamlData []byte, proxyID string, deploymentID string,
+func (s *APIUtilsService) CreateMCPProxyFromYAML(ctx context.Context, yamlData []byte, proxyID string, deploymentID string,
 	deployedAt *time.Time, correlationID string,
 	mcpDeploymentService *MCPDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
@@ -860,6 +863,7 @@ func (s *APIUtilsService) CreateMCPProxyFromYAML(yamlData []byte, proxyID string
 	}
 	// Use the MCP deployment service to handle the proxy configuration deployment
 	result, err := mcpDeploymentService.DeployMCPConfiguration(MCPDeploymentParams{
+		Context:       ctx,
 		Data:          yamlData,
 		ContentType:   "application/yaml",
 		ID:            proxyID,

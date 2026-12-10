@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ var (
 
 // LLMDeploymentParams carries input to deploy/update a provider
 type LLMDeploymentParams struct {
+	Context       context.Context     // Optional control-plane retry budget.
 	Data          []byte              // Raw configuration data (YAML/JSON)
 	ContentType   string              // Content type for parsing
 	ID            string              // Optional ID; if empty, generated
@@ -294,7 +296,7 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	// BEFORE validation so the validator sees resolved values, not raw template syntax.
 	// We render in a temp StoredConfig then cast back. The unrendered providerConfig is
 	// what gets persisted as SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: providerConfig}
+	renderHolder := &models.StoredConfig{Configuration: providerConfig, DesiredState: params.DesiredState}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
@@ -419,12 +421,15 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	// Render template expressions to catch invalid function names or secret references early.
 	// The rendered Configuration is not persisted — SourceConfiguration (unrendered) is what
 	// the DB stores, and each replica's EventListener re-derives Configuration from it on consumption.
-	if err := templateengine.RenderSpec(storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
+	if err := templateengine.RenderSpecContext(params.Context, storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
 
 	// Save or update using timestamp-guarded upsert.
 	// affected=false means a newer version already exists (stale event — no-op).
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
 		params.Logger.Error("Failed to save or update LLM provider configuration",
@@ -494,7 +499,7 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Render template expressions BEFORE validation so the validator sees resolved
 	// values, not raw template syntax. The unrendered proxyConfig is persisted as
 	// SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: proxyConfig}
+	renderHolder := &models.StoredConfig{Configuration: proxyConfig, DesiredState: params.DesiredState}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
@@ -608,13 +613,16 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Render template expressions to catch invalid function names or secret references early.
 	// The rendered Configuration is not persisted — SourceConfiguration (unrendered) is what
 	// the DB stores, and each replica's EventListener re-derives Configuration from it on consumption.
-	if err := templateengine.RenderSpec(storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
+	if err := templateengine.RenderSpecContext(params.Context, storedCfg, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
 
 	// Save or update using timestamp-guarded upsert.
 	// Policy resolution happens in the EventListener after all replicas consume the
 	// published event, immediately before UpsertAPIConfig is called.
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save or update LLM proxy configuration: %w", err)
@@ -689,7 +697,7 @@ func (s *LLMDeploymentService) parseAndValidateLLMTemplate(params LLMTemplatePar
 	// Render template expressions into a separate copy for validation only; tmpl stays unrendered for persistence.
 	renderHolder := &models.StoredConfig{Configuration: tmpl}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrLLMTemplateValidation, err)
+		return nil, fmt.Errorf("%w: %w", ErrLLMTemplateValidation, err)
 	}
 	renderedTmpl, ok := renderHolder.Configuration.(api.LLMProviderTemplate)
 	if !ok {

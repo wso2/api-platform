@@ -312,6 +312,9 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	)
 	projectService := service.NewProjectService(projectRepo, orgRepo, apiRepo, graphqlAPIRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, appRepo, auditRepo, identityService, cfg, slogger)
 	gatewayEventsService := service.NewGatewayEventsService(eventHub, identityService, slogger)
+	if cfg.Deployments.TimeoutEnabled {
+		gatewayEventsService.WithDeploymentAckTimeout(time.Duration(cfg.Deployments.TimeoutDuration) * time.Second)
+	}
 	appService := service.NewApplicationService(appRepo, projectRepo, orgRepo, apiRepo, gatewayEventsService, auditRepo, identityService, slogger)
 	apiService := service.NewAPIService(apiRepo, projectRepo, orgRepo, gatewayRepo, deploymentRepo,
 		subscriptionPlanRepo, customPolicyRepo, gatewayEventsService, apiUtil, slogger, auditRepo, identityService)

@@ -200,7 +200,7 @@ func TestAgentLifecycle_ConvergesAcrossTwoReplicas(t *testing.T) {
 
 	// Deploy.
 	deployedAt := time.Now().Truncate(time.Millisecond)
-	_, err := service.CreateFromYAML([]byte(replicatedAgentYAML), artifactID, "dep-1", &deployedAt,
+	_, err := service.CreateFromYAML(t.Context(), []byte(replicatedAgentYAML), artifactID, "dep-1", &deployedAt,
 		"corr-deploy", newTestLogger())
 	require.NoError(t, err)
 	assertConverged(t, "deploy", models.StateDeployed, true)
@@ -216,7 +216,7 @@ func TestAgentLifecycle_ConvergesAcrossTwoReplicas(t *testing.T) {
 
 	// Redeploy (restore sends a deploy event, which lands here).
 	redeployedAt := undeployedAt.Add(time.Second)
-	_, err = service.CreateFromYAML([]byte(replicatedAgentYAML), artifactID, "dep-2", &redeployedAt,
+	_, err = service.CreateFromYAML(t.Context(), []byte(replicatedAgentYAML), artifactID, "dep-2", &redeployedAt,
 		"corr-redeploy", newTestLogger())
 	require.NoError(t, err)
 	assertConverged(t, "redeploy", models.StateDeployed, true)

@@ -193,7 +193,7 @@ func (cs *ConfigStore) Delete(id string) error {
 
 	cfg, exists := cs.configs[id]
 	if !exists {
-		return fmt.Errorf("configuration with ID '%s' not found", id)
+		return fmt.Errorf("%w: id=%s", ErrNotFound, id)
 	}
 
 	if cfg.Kind == "WebSubApi" {

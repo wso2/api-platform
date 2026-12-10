@@ -23,6 +23,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -139,6 +140,7 @@ func NewAgentService(
 
 // CreateParams holds parameters for the Create operation.
 type CreateParams struct {
+	Context       context.Context // Optional control-plane retry budget.
 	Body          []byte
 	ContentType   string
 	CorrelationID string
@@ -210,7 +212,7 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 	// SourceConfiguration stays as the user wrote it, and that is what the
 	// database stores — each replica re-renders on consumption, so a rotated
 	// secret is picked up without rewriting the artifact.
-	rendered, err := s.renderAndValidate(storedCfg, log)
+	rendered, err := s.renderAndValidate(params.Context, storedCfg, log)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +227,9 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 	// Timestamp-guarded upsert: affected=false means a newer version of this
 	// artifact is already stored, so this request lost a race and must not
 	// publish an event that would make replicas converge backwards.
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	affected, err := s.db.UpsertConfig(storedCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to persist agent configuration: %w", err)
@@ -262,13 +267,14 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 // It sits here rather than in pkg/utils alongside its counterparts because this
 // package imports pkg/utils; a utils.CreateAgentFromYAML would close an import
 // cycle. The asymmetry is in where the function lives, not in what a caller writes.
-func (s *AgentService) CreateFromYAML(yamlData []byte, agentID, deploymentID string,
+func (s *AgentService) CreateFromYAML(ctx context.Context, yamlData []byte, agentID, deploymentID string,
 	deployedAt *time.Time, correlationID string, log *slog.Logger) (*CreateResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
 		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
 	}
 
 	result, err := s.Create(CreateParams{
+		Context:       ctx,
 		Body:          yamlData,
 		ContentType:   "application/yaml",
 		ID:            agentID,
@@ -378,8 +384,10 @@ func (s *AgentService) Update(params UpdateParams) (*UpdateResult, error) {
 
 	existing.Configuration = *agentConfig
 	existing.SourceConfiguration = *agentConfig
+	// Set before rendering: an undeploy request must not read secrets.
+	existing.DesiredState = desiredStateOf(agentConfig)
 
-	rendered, err := s.renderAndValidate(existing, log)
+	rendered, err := s.renderAndValidate(nil, existing, log)
 	if err != nil {
 		return nil, err
 	}
@@ -551,8 +559,8 @@ func (s *AgentService) parse(body []byte, contentType string) (*api.AgentConfigu
 // renderAndValidate renders cfg.Configuration in place and validates the result,
 // returning the rendered configuration. cfg.SourceConfiguration is left as
 // supplied.
-func (s *AgentService) renderAndValidate(cfg *models.StoredConfig, log *slog.Logger) (*api.AgentConfiguration, error) {
-	if err := templateengine.RenderSpec(cfg, s.secretResolver, log); err != nil {
+func (s *AgentService) renderAndValidate(ctx context.Context, cfg *models.StoredConfig, log *slog.Logger) (*api.AgentConfiguration, error) {
+	if err := templateengine.RenderSpecContext(ctx, cfg, s.secretResolver, log); err != nil {
 		return nil, err
 	}
 

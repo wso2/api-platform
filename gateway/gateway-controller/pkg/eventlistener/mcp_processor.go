@@ -23,6 +23,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
@@ -52,6 +53,9 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch MCP proxy configuration from database",
 			slog.String("proxy_id", entityID),
 			slog.Any("error", err))
@@ -70,10 +74,19 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 		return
 	}
 
+	if storedConfig.DesiredState == models.StateUndeployed {
+		l.applyUndeployed(storedConfig, event.EventID)
+		l.clearRetry(event)
+		return
+	}
+
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for MCP proxy",
@@ -111,6 +124,7 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after MCP proxy replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed MCP proxy create/update event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -142,6 +156,7 @@ func (l *EventListener) handleMCPProxyDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed MCP proxy delete event",
 		slog.String("proxy_id", entityID),
 		slog.String("event_id", event.EventID))

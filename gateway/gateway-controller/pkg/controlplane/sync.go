@@ -20,6 +20,7 @@ package controlplane
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -339,7 +340,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
-			_, err = c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.apiUtilsService.CreateLLMProviderFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
 		case models.KindLlmProxy:
@@ -349,11 +350,11 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
-			_, err = c.apiUtilsService.CreateLLMProxyFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.apiUtilsService.CreateLLMProxyFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
 		case models.KindRestApi:
-			_, err = c.apiUtilsService.CreateAPIFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.apiUtilsService.CreateAPIFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.deploymentService)
 
 		case models.KindMcp:
@@ -363,7 +364,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
-			_, err = c.apiUtilsService.CreateMCPProxyFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.apiUtilsService.CreateMCPProxyFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.mcpDeploymentService)
 
 		case models.KindAgent:
@@ -376,7 +377,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 			// CreateFromYAML lives on the Agent service rather than on
 			// apiUtilsService like its counterparts, because that package imports
 			// pkg/utils. Same call shape either way.
-			_, err = c.agentService.CreateFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.agentService.CreateFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.logger)
 		case models.KindGraphQLApi:
 			// GraphQLApi has no dedicated deployment service — it self-registers into
@@ -384,7 +385,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 			// pkg/utils/graphql_deployment.go's init()), so it is deployed through the
 			// same generic deploymentService RestApi uses, keyed off the YAML's own
 			// "kind: GraphQLApi" field rather than a per-kind service reference.
-			_, err = c.apiUtilsService.CreateAPIFromYAML(yamlData, dep.ArtifactID,
+			_, err = c.apiUtilsService.CreateAPIFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.deploymentService)
 		}
 
