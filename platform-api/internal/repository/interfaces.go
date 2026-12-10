@@ -278,6 +278,9 @@ type PublicationRepository interface {
 	// artifact, on every API Portal, when they are detached from it: a draft offers only the plans
 	// attached to its API. The live listings keep them until their next publish.
 	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+	// RemovePlansFromDraftsExcept takes every plan but those named by keepHandles out of every publication
+	// draft of the artifact, when an API that had no plan list gets one: its drafts could select any plan.
+	RemovePlansFromDraftsExcept(artifactUUID, orgUUID string, keepHandles []string) (int64, error)
 	// AddPlansToDrafts selects the plans (by handle) in every publication draft of the artifact that
 	// doesn't select them yet, when they are newly attached to it. The live listings are left as they are.
 	AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error)

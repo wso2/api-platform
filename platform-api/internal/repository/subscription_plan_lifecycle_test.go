@@ -201,4 +201,14 @@ func TestSubscriptionPlanRepo_ExistsByNameAndOrg(t *testing.T) {
 			t.Errorf("ExistsByNameAndOrg(%q, %q, %q) = %v, %v; want %v", tc.name, tc.org, tc.except, got, err, tc.want)
 		}
 	}
+
+	// A name an earlier release stored with surrounding spaces is found by the trimmed name.
+	padded := newPlan("padded")
+	padded.Name = " Platinum "
+	if err := repo.Create(padded); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got, err := repo.ExistsByNameAndOrg("Platinum", "org-1", ""); err != nil || !got {
+		t.Errorf("ExistsByNameAndOrg(%q) for a stored %q = %v, %v; want true", "Platinum", padded.Name, got, err)
+	}
 }

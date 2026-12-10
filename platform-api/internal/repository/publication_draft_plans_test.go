@@ -201,3 +201,46 @@ func TestAddPlansToDrafts(t *testing.T) {
 		t.Errorf("adding it again = %d, %v; want 0, nil", added, err)
 	}
 }
+
+// TestRemovePlansFromDraftsExcept: when an API that listed no plans gets a plan list, its draft keeps only
+// the listed plans, and the live listing keeps all of its plans until its next publish.
+func TestRemovePlansFromDraftsExcept(t *testing.T) {
+	tdb := openSchemaDB(t)
+	g := seedOrgGraph(t, tdb)
+	repo := NewPublicationRepo(tdb.db)
+	planHandle := "plan-" + g.plan[:8]
+
+	other := id()
+	tdb.exec(t, `INSERT INTO subscription_plans (uuid, handle, display_name, organization_uuid) VALUES (?, ?, ?, ?)`,
+		other, "other-plan", "Other plan", g.org)
+	both := []model.PublicationSelection{
+		{UUID: g.plan, Handle: planHandle, DisplayName: "Plan"},
+		{UUID: other, Handle: "other-plan", DisplayName: "Other plan"},
+	}
+	if _, err := repo.SaveDraftDetails(&model.Publication{
+		OrganizationUUID: g.org, ArtifactUUID: g.apiArtifact, APIPortalUUID: g.apiPortal,
+		DisplayName: "Listing", Version: "1.0.0", AgentVisibility: "VISIBLE",
+	}, both, nil, "actor"); err != nil {
+		t.Fatalf("saving the draft: %v", err)
+	}
+
+	removed, err := repo.RemovePlansFromDraftsExcept(g.apiArtifact, g.org, []string{planHandle})
+	if err != nil {
+		t.Fatalf("removing the unlisted plans from the drafts: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("removed %d draft selections, want 1", removed)
+	}
+	_, draftPlans, _, err := repo.GetDraft(g.apiArtifact, g.apiPortal, g.org)
+	if err != nil {
+		t.Fatalf("reading the draft: %v", err)
+	}
+	if len(draftPlans) != 1 || draftPlans[0].UUID != g.plan {
+		t.Errorf("draft plans = %+v, want only the listed plan", draftPlans)
+	}
+
+	// No list to keep: nothing removed.
+	if removed, err := repo.RemovePlansFromDraftsExcept(g.apiArtifact, g.org, nil); err != nil || removed != 0 {
+		t.Errorf("RemovePlansFromDraftsExcept(nil) = %d, %v; want 0, nil", removed, err)
+	}
+}

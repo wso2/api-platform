@@ -244,3 +244,17 @@ func TestUpsertPlanFromWebhook_IgnoresTheLock(t *testing.T) {
 func (f *fakePlanRepo) ExistsByNameAndOrg(string, string, string) (bool, error) {
 	return f.nameTaken, nil
 }
+
+func TestChangesNameComparesWithTheStoredName(t *testing.T) {
+	stored := &model.SubscriptionPlan{Name: " Gold "}
+	same := " Gold "
+	// Sent back as it was, the name is stored trimmed: that is a rename, checked like one.
+	if !changesName(stored, &model.SubscriptionPlanUpdate{Name: &same}) {
+		t.Errorf("a padded stored name sent back unchanged must count as a change")
+	}
+	plain := &model.SubscriptionPlan{Name: "Gold"}
+	padded := "  Gold "
+	if changesName(plain, &model.SubscriptionPlanUpdate{Name: &padded}) {
+		t.Errorf("surrounding spaces on the new name alone must not count as a change")
+	}
+}

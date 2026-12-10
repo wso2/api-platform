@@ -102,6 +102,8 @@ func (s *SubscriptionPlanService) CreatePlan(orgUUID, actor string, plan *model.
 	if plan.Handle == "" {
 		return nil, apperror.ValidationFailed.New("handle is required")
 	}
+	// Names are stored trimmed, as an update stores them, so " Gold " and "Gold" can't both exist.
+	plan.Name = strings.TrimSpace(plan.Name)
 	if plan.Name == "" {
 		return nil, apperror.ValidationFailed.New("name is required")
 	}
@@ -277,9 +279,11 @@ func (s *SubscriptionPlanService) UpdatePlan(handle, orgUUID, actor string, upda
 	return s.applyPlanUpdate(existing, orgUUID, actor, update, conditions)
 }
 
-// changesName reports whether the update changes the plan's name; names ignore surrounding spaces.
+// changesName reports whether the update changes the stored name. The new name is stored trimmed, so a
+// name an earlier release stored with surrounding spaces changes when it is sent back as it was, and
+// that change is checked (lock, uniqueness) like any other rename.
 func changesName(existing *model.SubscriptionPlan, update *model.SubscriptionPlanUpdate) bool {
-	return update.Name != nil && strings.TrimSpace(*update.Name) != strings.TrimSpace(existing.Name)
+	return update.Name != nil && strings.TrimSpace(*update.Name) != existing.Name
 }
 
 // changesExpiry reports whether the update changes the plan's expiry: setting another time or

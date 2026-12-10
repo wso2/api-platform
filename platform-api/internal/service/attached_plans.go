@@ -82,6 +82,7 @@ func logAttachedPlanChanges(slogger *slog.Logger, orgUUID, apiID, apiKind, actor
 // (repository.PublicationRepository).
 type draftPlanSync interface {
 	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+	RemovePlansFromDraftsExcept(artifactUUID, orgUUID string, keepHandles []string) (int64, error)
 	AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error)
 }
 
@@ -107,6 +108,14 @@ func syncDraftsWithAttachedPlans(sync draftPlanSync, slogger *slog.Logger, orgUU
 		if !slices.Contains(now, h) {
 			detached = append(detached, h)
 		}
+	}
+	// An API with no plan list let its drafts select any plan. Once it lists plans, the drafts keep only
+	// those: other selections would make the next publish fail as not attached.
+	if len(was) == 0 && len(now) > 0 {
+		removed, err := sync.RemovePlansFromDraftsExcept(apiID, orgUUID, now)
+		logDraftSync(slogger, "Removed plans the API doesn't list from its publication drafts",
+			"Plans the API doesn't list could not be removed from its publication drafts",
+			orgUUID, apiID, now, removed, err)
 	}
 	if len(detached) > 0 {
 		removed, err := sync.RemovePlansFromDrafts(apiID, orgUUID, detached)

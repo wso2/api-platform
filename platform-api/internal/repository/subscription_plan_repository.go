@@ -799,11 +799,12 @@ func (r *SubscriptionPlanRepo) Delete(planID, orgUUID string) error {
 }
 
 // ExistsByNameAndOrg reports whether another plan of the organization (deprecated ones included) has the
-// name. exceptUUID is the plan being renamed, or "" for a new plan.
+// name, ignoring surrounding spaces on both sides: names an earlier release stored with them count too.
+// exceptUUID is the plan being renamed, or "" for a new plan.
 func (r *SubscriptionPlanRepo) ExistsByNameAndOrg(name, orgUUID, exceptUUID string) (bool, error) {
 	query := `
 		SELECT 1 FROM subscription_plans
-		WHERE organization_uuid = ? AND display_name = ? AND uuid <> ?
+		WHERE organization_uuid = ? AND LTRIM(RTRIM(display_name)) = ? AND uuid <> ?
 		ORDER BY (SELECT NULL)
 		` + r.db.FetchFirstClause(1)
 	var exists int
