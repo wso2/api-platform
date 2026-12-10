@@ -1149,6 +1149,12 @@ func isOrgLevelKind(kind string) bool {
 	return kind == models.KindLlmProvider || kind == models.KindLlmProviderTemplate
 }
 
+// projectIsOptional reports whether an artifact of the kind may be pushed without a project.
+// An MCP proxy without one is organization-level.
+func projectIsOptional(kind string) bool {
+	return isOrgLevelKind(kind) || kind == models.KindMcp
+}
+
 // structToMap converts the typed artifact configuration into a generic map by
 // round-tripping through JSON, so the CR can be transmitted (and have its metadata
 // labels augmented) without depending on each kind's concrete type.
@@ -1340,7 +1346,7 @@ func (s *APIUtilsService) buildImportArtifactRequest(artifact *models.StoredConf
 	if err != nil {
 		return ImportArtifactRequest{}, fmt.Errorf("failed to encode artifact configuration: %w", err)
 	}
-	if !isOrgLevelKind(artifact.Kind) && !hasProjectMetadata(configuration) {
+	if !projectIsOptional(artifact.Kind) && !hasProjectMetadata(configuration) {
 		return ImportArtifactRequest{}, fmt.Errorf("cannot push artifact %s (kind %s) to the control plane: a project is required as the %q metadata annotation",
 			artifact.UUID, artifact.Kind, commonconstants.AnnotationProjectID)
 	}

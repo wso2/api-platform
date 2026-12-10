@@ -4184,6 +4184,138 @@ func TestStaleSuiteGatewayIsOnlyAnOldGatewayAScenarioRequested(t *testing.T) {
 	}
 }
 
+func TestStaleSuiteAPIIsOnlyAnOldAPIAScenarioCreated(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	api := func(extra map[string]any) map[string]any {
+		item := map[string]any{"id": "syn-api-abcde234-4", "createdAt": old}
+		for key, value := range extra {
+			item[key] = value
+		}
+		return item
+	}
+	require.True(t, staleSuiteAPI(api(nil), now))
+	require.True(t, staleSuiteAPI(api(map[string]any{"id": "syn-graphql-abcde234-102"}), now))
+	at := func(age time.Duration) map[string]any {
+		return api(map[string]any{"createdAt": now.Add(-age).Format(time.RFC3339Nano)})
+	}
+	require.False(t, staleSuiteAPI(at(staleAPIAge-time.Nanosecond), now), "just younger than the limit stays")
+	require.True(t, staleSuiteAPI(at(staleAPIAge), now), "exactly at the limit goes")
+	require.True(t, staleSuiteAPI(at(staleAPIAge+time.Nanosecond), now), "just older than the limit goes")
+	for name, extra := range map[string]map[string]any{
+		"an API the organisation owns": {"id": "ops-api"},
+		"a name with no counter":       {"id": "syn-api-abcde234"},
+		"a suffix of another shape":    {"id": "syn-api-abcde-4"},
+		"another resource's base":      {"id": "syn-portal-abcde234-4"},
+		"younger than the limit":       {"createdAt": now.Add(-30 * time.Minute).Format(time.RFC3339Nano)},
+		"no creation time":             {"createdAt": nil},
+		"an unreadable creation time":  {"createdAt": "yesterday"},
+	} {
+		require.False(t, staleSuiteAPI(api(extra), now), name)
+	}
+}
+
+func TestSweepStaleAPIsRemovesWhatEarlierRunsLeftInTheSuiteProjects(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	now := time.Now()
+	old, recent := now.Add(-3*time.Hour).Format(time.RFC3339Nano), now.Add(-10*time.Minute).Format(time.RFC3339Nano)
+	stub := newLeftoverStub()
+	stub.lists["/projects"] = []map[string]any{{"id": projectOne}, {"id": "syn-project-zzzzz222-2"}, {"id": projectTwo}}
+	stub.lists["/rest-apis?projectId="+projectOne] = []map[string]any{
+		{"id": "syn-api-zzzzz222-1", "createdAt": old},
+		{"id": "syn-api-yyyyy333-4", "createdAt": recent},
+		{"id": "ops-api", "createdAt": old},
+	}
+	stub.lists["/rest-apis?projectId=syn-project-zzzzz222-2"] = []map[string]any{{"id": "syn-api-zzzzz222-7", "createdAt": old}}
+	stub.lists["/rest-apis?projectId="+projectTwo] = []map[string]any{{"id": "syn-api-xxxxx444-9", "createdAt": old}}
+	stub.lists["/graphql-apis?projectId="+projectOne] = []map[string]any{{"id": "syn-graphql-zzzzz222-3", "createdAt": old}}
+	stub.lists["/graphql-apis?projectId="+projectTwo] = nil
+	topo := cloudAPIStub(t, stub.handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	finalizer := NewFinalizer()
+	removed, err := finalizer.SweepStaleAPIs(context.Background(), now)
+	require.NoError(t, err)
+	require.Empty(t, removed, "a finalizer that saw no runner talks to no platform")
+
+	finalizer.Watch(base, "abcde234")
+	removed, err = finalizer.SweepStaleAPIs(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/rest-apis/syn-api-zzzzz222-1",
+		"/rest-apis/syn-api-xxxxx444-9",
+		"/graphql-apis/syn-graphql-zzzzz222-3",
+	}, removed, "only old APIs a scenario created in the suite's projects go; a running run's, the organisation's and those in a run's own project stay")
+}
+
+// staleAPIStub serves two old scenario APIs in the first suite project, the first of them listed
+// in the active ops portal, and one inactive portal.
+func staleAPIStub(t *testing.T) (*leftoverStub, string, time.Time) {
+	t.Helper()
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	previous := staleAPIDeleteTimeout
+	staleAPIDeleteTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { staleAPIDeleteTimeout = previous })
+	now := time.Now()
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	stub := newLeftoverStub()
+	stub.lists["/projects"] = []map[string]any{{"id": projectOne}, {"id": projectTwo}}
+	stub.lists["/managed-api-portals"] = []map[string]any{
+		{"id": "ops-portal", "status": "active"},
+		{"id": "syn-portal-zzzzz222-1", "status": "pending"},
+	}
+	stub.lists["/rest-apis?projectId="+projectOne] = []map[string]any{
+		{"id": "syn-api-zzzzz222-1", "createdAt": old},
+		{"id": "syn-api-zzzzz222-2", "createdAt": old},
+	}
+	stub.lists["/rest-apis?projectId="+projectTwo] = nil
+	stub.lists["/graphql-apis?projectId="+projectOne] = nil
+	stub.lists["/graphql-apis?projectId="+projectTwo] = nil
+	stub.published = map[string]bool{"/api-portals/ops-portal/apis/rest-api/syn-api-zzzzz222-1/publication": true}
+	topo := cloudAPIStub(t, stub.handler)
+	base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+	return stub, base, now
+}
+
+func TestSweepStaleAPIsUnpublishesAnAPIBeforeDeletingIt(t *testing.T) {
+	stub, base, now := staleAPIStub(t)
+	finalizer := NewFinalizer()
+	finalizer.Watch(base, "abcde234")
+	removed, err := finalizer.SweepStaleAPIs(context.Background(), now)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/rest-apis/syn-api-zzzzz222-1", "/rest-apis/syn-api-zzzzz222-2"}, removed)
+	require.Equal(t, []string{
+		"api-portals/ops-portal/apis/rest-api/syn-api-zzzzz222-1/unpublish",
+		"rest-apis/syn-api-zzzzz222-1",
+		"rest-apis/syn-api-zzzzz222-2",
+	}, stub.deleted, "a listing goes before its API, so no listing is left without one")
+}
+
+func TestSweepStaleAPIsGoesOnPastAFailedDelete(t *testing.T) {
+	stub, base, now := staleAPIStub(t)
+	stub.published = map[string]bool{}
+	stub.failing["/rest-apis/syn-api-zzzzz222-1"] = http.StatusInternalServerError
+	finalizer := NewFinalizer()
+	finalizer.Watch(base, "abcde234")
+	removed, err := finalizer.SweepStaleAPIs(context.Background(), now)
+	require.ErrorContains(t, err, "syn-api-zzzzz222-1")
+	require.Equal(t, []string{"/rest-apis/syn-api-zzzzz222-2"}, removed, "the API after the refused one still goes")
+	require.Equal(t, []string{"rest-apis/syn-api-zzzzz222-2"}, stub.deleted)
+}
+
+func TestSweepStaleAPIsKeepsAnAPIItCouldNotUnpublish(t *testing.T) {
+	stub, base, now := staleAPIStub(t)
+	stub.failing["/api-portals/ops-portal/apis/rest-api/syn-api-zzzzz222-1/unpublish"] = http.StatusBadGateway
+	finalizer := NewFinalizer()
+	finalizer.Watch(base, "abcde234")
+	removed, err := finalizer.SweepStaleAPIs(context.Background(), now)
+	require.ErrorContains(t, err, "keeping /rest-apis/syn-api-zzzzz222-1")
+	require.Equal(t, []string{"/rest-apis/syn-api-zzzzz222-2"}, removed)
+	require.NotContains(t, stub.deleted, "rest-apis/syn-api-zzzzz222-1", "an API still listed is not deleted")
+}
+
 func TestSweepStaleGatewaysRemovesWhatEarlierRunsLeft(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	now := time.Now()
