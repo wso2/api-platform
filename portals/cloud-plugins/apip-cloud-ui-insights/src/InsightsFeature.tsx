@@ -23,7 +23,7 @@ import { resolveProjectScope } from './api/analyticsApi';
 import ComingSoon from './components/ComingSoon';
 import { ErrorState, LoadingState } from './components/StateViews';
 import { ENABLE_ACP_PROJECT_FILTER } from './config/acpProjectFilter';
-import { SHOW_INSIGHTS_COMING_SOON } from './config/comingSoon';
+import { showInsightsComingSoon } from './config/comingSoon';
 import { INSIGHTS_OPEN } from './featureUsage';
 import type { InsightsHostPort } from './hostPort';
 import InsightsEmbed from './InsightsEmbed';
@@ -171,12 +171,13 @@ const InsightsFeature: FC<InsightsFeatureProps> = ({
   // while the page only says Insights is coming soon: there is nothing to use.
   const { trackFeature } = port;
   const reportedScope = useRef<string | null>(null);
+  const comingSoon = showInsightsComingSoon();
   useEffect(() => {
-    if (!orgHandle || SHOW_INSIGHTS_COMING_SOON) return;
+    if (!orgHandle || comingSoon) return;
     if (reportedScope.current === scopeKey) return;
     reportedScope.current = scopeKey;
     trackFeature?.(INSIGHTS_OPEN, { scope: requestedScopeLevel });
-  }, [orgHandle, requestedScopeLevel, scopeKey, trackFeature]);
+  }, [comingSoon, orgHandle, requestedScopeLevel, scopeKey, trackFeature]);
 
   if (!orgHandle) {
     return withHostPageChrome(
@@ -195,7 +196,7 @@ const InsightsFeature: FC<InsightsFeatureProps> = ({
     );
   }
 
-  if (SHOW_INSIGHTS_COMING_SOON) {
+  if (comingSoon) {
     return withHostPageChrome(embedProfile, <ComingSoon />);
   }
 
