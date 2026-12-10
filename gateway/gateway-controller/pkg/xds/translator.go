@@ -2625,6 +2625,8 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 				AlpnProtocols: []string{"h2"},
 				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
 					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+						// The CA bundle authenticates the chain; the SAN matcher below pins the
+						// certificate to the collector's own name. SNI alone does not.
 						DefaultValidationContext: &tlsv3.CertificateValidationContext{},
 						ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
 							Name: SecretNameUpstreamCA,
@@ -2639,10 +2641,23 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 				},
 			},
 		}
-		// SNI carries a host name, never an IP address.
-		if net.ParseIP(host) == nil {
+		// SNI carries a host name, never an IP address. The SAN matcher accepts the
+		// collector's own name only, DNS for a host name and IP for an address.
+		sanType := tlsv3.SubjectAltNameMatcher_DNS
+		if net.ParseIP(host) != nil {
+			sanType = tlsv3.SubjectAltNameMatcher_IP_ADDRESS
+		} else {
 			tlsContext.Sni = host
 		}
+		tlsContext.CommonTlsContext.GetCombinedValidationContext().DefaultValidationContext.MatchTypedSubjectAltNames =
+			[]*tlsv3.SubjectAltNameMatcher{
+				{
+					SanType: sanType,
+					Matcher: &matcher.StringMatcher{
+						MatchPattern: &matcher.StringMatcher_Exact{Exact: host},
+					},
+				},
+			}
 
 		tlsAny, err := anypb.New(tlsContext)
 		if err != nil {
@@ -2841,8 +2856,14 @@ func SnapshotReferencesSDSSecret(clusters, listeners []types.Resource, secretNam
 		if !ok {
 			continue
 		}
+		// A cluster carries its socket directly (the OTLP collector cluster does) or through
+		// transport socket matches (one per upstream SNI). Both reference secrets.
+		sockets := []*core.TransportSocket{c.GetTransportSocket()}
 		for _, tsm := range c.GetTransportSocketMatches() {
-			typedConfig := tsm.GetTransportSocket().GetTypedConfig()
+			sockets = append(sockets, tsm.GetTransportSocket())
+		}
+		for _, socket := range sockets {
+			typedConfig := socket.GetTypedConfig()
 			if typedConfig == nil {
 				continue
 			}
