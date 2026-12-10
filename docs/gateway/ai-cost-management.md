@@ -257,6 +257,19 @@ With the Helm chart, set `gateway.config.redis.enabled` and `.address`, and give
 password as a Secret in `gateway.controller.redis.passwordSecretRef`. Give each organization its
 own `key_prefix` if several share one Redis.
 
+To reach Redis over TLS, add `[redis.tls]`. It takes the same keys as the rate-limit policies'
+Redis: `ca_file` for a Redis with a private CA (empty uses the system trust store),
+`server_name`, `cert_file` and `key_file` for mutual TLS, and `insecure_skip_verify` for tests.
+
+```toml
+[redis.tls]
+enabled = true
+ca_file = "/etc/gateway/redis/ca.pem"
+```
+
+The gateway-controller and the gateway runtime both read these files; with the Helm chart, set
+`gateway.config.redis.tls` and mount the files at the same path in both pods.
+
 ## Related topics
 
 - [AI cost management REST API](../rest-apis/gateway/ai-cost-management.md) — every operation,

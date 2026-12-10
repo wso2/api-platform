@@ -24,8 +24,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,13 +59,61 @@ const AppliedReportTTL = 10 * time.Minute
 // Config is [redis]: the Redis (or Valkey) every gateway that should see the
 // same totals shares.
 type Config struct {
-	Enabled   bool   `koanf:"enabled"`
-	Address   string `koanf:"address"` // host:port
-	Username  string `koanf:"username"`
-	Password  string `koanf:"password"`
-	DB        int    `koanf:"db"`
-	KeyPrefix string `koanf:"key_prefix"`
-	TLS       bool   `koanf:"tls"`
+	Enabled   bool      `koanf:"enabled"`
+	Address   string    `koanf:"address"` // host:port
+	Username  string    `koanf:"username"`
+	Password  string    `koanf:"password"`
+	DB        int       `koanf:"db"`
+	KeyPrefix string    `koanf:"key_prefix"`
+	TLS       TLSConfig `koanf:"tls"`
+}
+
+// TLSConfig is [redis.tls]: the settings of the rate-limit policies' Redis
+// ([policy_configurations.ratelimit_v1.redis.tls]). The others are not read while Enabled
+// is false.
+type TLSConfig struct {
+	Enabled            bool   `koanf:"enabled"`
+	CAFile             string `koanf:"ca_file"`     // PEM CA bundle; empty = system trust store
+	ServerName         string `koanf:"server_name"` // empty = host of Address
+	InsecureSkipVerify bool   `koanf:"insecure_skip_verify"`
+	CertFile           string `koanf:"cert_file"` // client certificate for mTLS; set together with KeyFile
+	KeyFile            string `koanf:"key_file"`  // client private key for mTLS; set together with CertFile
+}
+
+// clientConfig returns the TLS configuration of the connection, nil without TLS. It reads
+// the files, so ValidateSettings finds a wrong path, a CA file without a certificate or a
+// certificate and key that do not match when the gateway starts.
+func (c TLSConfig) clientConfig() (*tls.Config, error) {
+	if !c.Enabled {
+		return nil, nil
+	}
+	config := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         c.ServerName,
+		InsecureSkipVerify: c.InsecureSkipVerify, // #nosec G402 -- off by default; opt-in warns on connecting
+	}
+	if c.CAFile != "" {
+		caPEM, err := os.ReadFile(c.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading redis.tls.ca_file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("redis.tls.ca_file %q contains no valid PEM certificates", c.CAFile)
+		}
+		config.RootCAs = pool
+	}
+	if c.CertFile != "" || c.KeyFile != "" {
+		if c.CertFile == "" || c.KeyFile == "" {
+			return nil, errors.New("redis.tls.cert_file and redis.tls.key_file must be set together")
+		}
+		pair, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("loading redis.tls.cert_file and redis.tls.key_file: %w", err)
+		}
+		config.Certificates = []tls.Certificate{pair}
+	}
+	return config, nil
 }
 
 // DefaultConfig is [redis] as it is unless configured: not used. Every gateway
@@ -75,6 +126,11 @@ func DefaultConfig() Config {
 func ValidateSettings(c Config) error {
 	if c.Enabled && strings.TrimSpace(c.Address) == "" {
 		return fmt.Errorf("redis.address is required when redis.enabled is true")
+	}
+	if c.Enabled {
+		if _, err := c.TLS.clientConfig(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -271,15 +327,17 @@ func NewRedis(cfg Config, retention time.Duration) (*Redis, error) {
 	if retention <= 0 {
 		retention = DefaultRetention
 	}
+	tlsConfig, err := cfg.TLS.clientConfig()
+	if err != nil {
+		return nil, err
+	}
 	opts := &redis.Options{
 		Addr:        cfg.Address,
 		Username:    cfg.Username,
 		Password:    cfg.Password,
 		DB:          cfg.DB,
 		DialTimeout: dialTimeout,
-	}
-	if cfg.TLS {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		TLSConfig:   tlsConfig,
 	}
 	setRedisLog.Do(func() { redis.SetLogger(redisLog{}) })
 	client := redis.NewClient(opts)
@@ -288,6 +346,10 @@ func NewRedis(cfg Config, retention time.Duration) (*Redis, error) {
 	if err := client.Ping(ctx).Err(); err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("connecting to the counter store at %s: %w", cfg.Address, err)
+	}
+	if tlsConfig != nil && tlsConfig.InsecureSkipVerify {
+		slog.Warn("redis.tls.insecure_skip_verify is on: the Redis server's certificate is not verified. Use it for testing only.",
+			slog.String("address", cfg.Address))
 	}
 	return newRedisWithClient(client, cfg.KeyPrefix, retention), nil
 }

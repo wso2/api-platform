@@ -806,7 +806,17 @@ gateway:
       username: ""
       db: 0
       key_prefix: "{apip}:"
-      tls: false
+      # [redis.tls], as the rate-limit policies' Redis has it. The files are read by both the
+      # controller and the runtime: mount them at the same path in both, with
+      # gateway.controller.deployment.extraVolumes / extraVolumeMounts and
+      # gateway.gatewayRuntime.deployment.extraVolumes / extraVolumeMounts.
+      tls:
+        enabled: false
+        ca_file: ""               # PEM CA bundle; empty = system trust store
+        server_name: ""           # empty = host of address
+        insecure_skip_verify: false
+        cert_file: ""             # client certificate for mTLS; with key_file
+        key_file: ""
 
     # Gateway signing. The JWKS endpoint (/.well-known/jwks on every virtual
     # host) is on by default; set jwks_endpoint_enabled: false to free that path,

@@ -197,9 +197,24 @@ spec:
             - key: redis.key_prefix
               type: string
               default: '"{apip}:"'
-            - key: redis.tls
+            - key: redis.tls.enabled
               type: boolean
               default: false
+            - key: redis.tls.ca_file
+              type: string
+              default: '""'
+            - key: redis.tls.server_name
+              type: string
+              default: '""'
+            - key: redis.tls.insecure_skip_verify
+              type: boolean
+              default: false
+            - key: redis.tls.cert_file
+              type: string
+              default: '""'
+            - key: redis.tls.key_file
+              type: string
+              default: '""'
           action: |
             none - Redis is off: counters live in the gateway-controller's memory, shared
             by its own policy engines and lost when it restarts. To keep them and share
@@ -234,7 +249,7 @@ spec:
             - from: counters.redis.key_prefix
               to: redis.key_prefix
             - from: counters.redis.tls
-              to: redis.tls
+              to: redis.tls.enabled
           action: |
             none - [counters.redis] was never in a release; [redis], under added above,
             is its only name. A file written for an unreleased build must say [redis]:

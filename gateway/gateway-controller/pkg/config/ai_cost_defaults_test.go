@@ -28,14 +28,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// shippedAICostTables returns the [ai_cost.tracking], [ai_cost.budgets] and [redis]
-// tables of the shipped config template, as an operator who copies them gets them.
+// shippedAICostTables returns the [ai_cost.tracking], [ai_cost.budgets], [redis] and
+// [redis.tls] tables of the shipped config template, as an operator who copies them gets them.
 func shippedAICostTables(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "configs", "config-template.toml"))
 	require.NoError(t, err)
 	var out []string
-	for _, header := range []string{"[ai_cost.tracking]", "[ai_cost.budgets]", "[redis]"} {
+	for _, header := range []string{"[ai_cost.tracking]", "[ai_cost.budgets]", "[redis]", "[redis.tls]"} {
 		var lines []string
 		inBlock := false
 		for _, line := range strings.Split(string(raw), "\n") {

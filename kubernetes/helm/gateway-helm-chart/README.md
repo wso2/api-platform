@@ -238,6 +238,12 @@ var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. 
 `config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
 for the controller.
 
+For TLS to Redis, set `gateway.config.redis.tls.enabled`. A CA file (`ca_file`, for a Redis with a
+private CA) or a client certificate (`cert_file` and `key_file`) is read by both the controller
+and the runtime: mount it at the same path in both, with
+`gateway.controller.deployment.extraVolumes`/`extraVolumeMounts` and
+`gateway.gatewayRuntime.deployment.extraVolumes`/`extraVolumeMounts`.
+
 All gateways of one organization must use the same Redis: a budget's limit is enforced on the
 totals in Redis, so separate Redis servers would each allow the whole limit.
 

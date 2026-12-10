@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	commonconstants "github.com/wso2/api-platform/common/constants"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 )
 
@@ -3123,6 +3124,10 @@ enabled = '{{ env "APIP_GW_AI_COST_BUDGETS_ENABLED" "false" }}'
 [redis]
 enabled = '{{ env "APIP_GW_REDIS_ENABLED" "false" }}'
 address = "redis:6379"
+
+[redis.tls]
+enabled = true
+server_name = "redis.internal"
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o644))
 	t.Setenv("APIP_GW_AI_COST_BUDGETS_ENABLED", "true")
@@ -3135,6 +3140,12 @@ address = "redis:6379"
 	assert.True(t, cfg.Redis.Enabled)
 	assert.Equal(t, "redis:6379", cfg.Redis.Address)
 	assert.Equal(t, "{apip}:", cfg.Redis.KeyPrefix, "defaults kept")
+	assert.Equal(t, counterstore.TLSConfig{Enabled: true, ServerName: "redis.internal"}, cfg.Redis.TLS)
+
+	missingCA := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(configPath, []byte(contents+"ca_file = "+strconv.Quote(missingCA)+"\n"), 0o644))
+	_, err = LoadConfig(configPath)
+	assert.ErrorContains(t, err, "redis.tls.ca_file", "a CA file that cannot be read stops the start")
 
 	empty := filepath.Join(t.TempDir(), "empty.toml")
 	require.NoError(t, os.WriteFile(empty, nil, 0o644))

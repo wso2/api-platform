@@ -1081,7 +1081,21 @@ username = '{{ env "APIP_GW_REDIS_USERNAME" "" }}'
 password = '{{ env "APIP_GW_REDIS_PASSWORD" "" }}'
 db = 0
 key_prefix = "{apip}:"
-tls = false
+
+[redis.tls]
+# Connects to Redis over TLS (1.2 or later) when true; the other keys are ignored when false.
+# They are those of the rate-limit policies' Redis (policy_configurations.ratelimit_v1.redis.tls).
+enabled = false
+# PEM CA bundle used to verify the Redis certificate. Empty means the system trust store.
+ca_file = ""
+# Name to verify on the Redis certificate. Empty means the host of address.
+server_name = ""
+# Disables verification of the Redis certificate. For testing only; connecting logs a warning.
+insecure_skip_verify = false
+# Client certificate and key for mTLS, in PEM form. Both or neither; both files are read at
+# startup, so a wrong path or a mismatched pair stops the gateway.
+cert_file = ""
+key_file = ""
 
 # =============================================================================
 # ANALYTICS CONFIGURATION (consumer — enabling it activates the collector)
