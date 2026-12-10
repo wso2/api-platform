@@ -76,7 +76,8 @@ func formatTime(t time.Time) string {
 }
 
 // Handler returns the HTTP handler that serves the health answer. It accepts GET and
-// HEAD only, evaluates the checks (or reuses a recent result) on every request, and
+// HEAD only, answers every request from Evaluate (the background refresher's latest
+// result on a started Checker; otherwise a recent result or a fresh evaluation), and
 // answers 200 when healthy and 503 otherwise. HEAD gets the same status and headers
 // without a body.
 //

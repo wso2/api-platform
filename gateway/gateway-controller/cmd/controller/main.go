@@ -1016,6 +1016,10 @@ func main() {
 	if err := eventHubInstance.Close(); err != nil {
 		log.Warn("Failed to close EventHub cleanly", slog.Any("error", err))
 	}
+	// The health checks stop before any database pool closes, so a last run never pings a
+	// closed pool and reports the database down. The health endpoints keep answering from
+	// the latest result, which already reports the controller stopping.
+	healthChecker.Stop()
 	if eventHubStorage != nil {
 		if err := eventHubStorage.Close(); err != nil {
 			log.Warn("Failed to close EventHub storage cleanly", slog.Any("error", err))

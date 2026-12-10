@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -734,7 +734,8 @@ func (s *sqlStore) UpsertConfig(cfg *models.StoredConfig) (bool, error) {
 	// Portable insert-or-update guarded by deployed_at: only overwrite when the
 	// incoming deployed_at is strictly newer (or the stored value is NULL).
 	// cp_artifact_id and created_at are written on INSERT only — preserved on update
-	// cp_sync_status and cp_sync_info ARE reset on update
+	// cp_sync_status is reset on update; cp_sync_info is kept when the incoming config carries
+	// none, so the APIM id, revision and a previous version still to be undeployed survive an edit
 	didWrite, err := s.upsert(tx, upsertSpec{
 		table: "artifacts",
 		columns: []string{
@@ -753,7 +754,7 @@ func (s *sqlStore) UpsertConfig(cfg *models.StoredConfig) (bool, error) {
 			"display_name = ?", "version = ?", "data_version = ?", "kind = ?", "handle = ?",
 			"desired_state = ?", "deployment_id = ?", "origin = ?",
 			"updated_at = ?", "deployed_at = ?",
-			"cp_sync_status = ?", "cp_sync_info = ?",
+			"cp_sync_status = ?", "cp_sync_info = COALESCE(?, cp_sync_info)",
 		},
 		setValues: []interface{}{
 			cfg.DisplayName, cfg.Version, cfg.DataVersion, cfg.Kind, cfg.Handle,
@@ -1359,6 +1360,39 @@ func scanArtifactMetadataRows(rows *sql.Rows) ([]*models.StoredConfig, error) {
 	return configs, nil
 }
 
+// UpdateCPSyncStatusIfUnchanged is the compare-and-set form of UpdateCPSyncStatus: the row is
+// written only if updated_at still equals expectedUpdatedAt. The new updated_at is truncated to
+// microseconds, which every supported database stores exactly, so the caller can use it as the
+// expected value of its next conditional write without reading the row back.
+func (s *sqlStore) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	query := `
+		UPDATE artifacts
+		SET cp_sync_status = ?, cp_sync_info = ?, cp_artifact_id = ?, updated_at = ?
+		WHERE uuid = ? AND gateway_id = ? AND updated_at = ?
+	`
+	var reasonVal interface{}
+	if reason != "" {
+		reasonVal = reason
+	}
+	var cpArtifactIDVal interface{}
+	if cpArtifactID != "" {
+		cpArtifactIDVal = cpArtifactID
+	}
+	now := time.Now().Truncate(time.Microsecond)
+	result, err := s.exec(query, string(status), reasonVal, cpArtifactIDVal, now, uuid, s.gatewayId, expectedUpdatedAt)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to update cp_sync_status: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return time.Time{}, false, nil
+	}
+	return now, true, nil
+}
+
 // UpdateCPSyncStatus updates the cp_sync_status, cp_sync_info, cp_artifact_id, and updated_at
 // fields for an artifact. Used by the bottom-up sync engine to record sync outcomes without
 // reloading the full config. Pass an empty cpArtifactID when no CP UUID is known (e.g. on
@@ -1456,7 +1490,8 @@ func (s *sqlStore) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredC
 }
 
 // GetPendingBottomUpAPIs returns all RestApi artifacts that originated from the gateway REST API
-// and have a cp_sync_status of 'pending' or 'failed'.
+// and have a cp_sync_status of 'pending' or 'failed', except rows that failed with a
+// permanent error (those are returned again once an update sets them back to 'pending').
 // Used by the bottom-up sync to determine which APIs need to be pushed to the control plane.
 func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	query := fmt.Sprintf(`
@@ -1475,7 +1510,22 @@ func (s *sqlStore) GetPendingBottomUpAPIs() ([]*models.StoredConfig, error) {
 	}
 	defer rows.Close()
 
-	return s.scanConfigRows(rows)
+	configs, err := s.scanConfigRows(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	// Rows that failed with a permanent error stay out of the pending set until the artifact
+	// is updated (an update sets the status back to 'pending'). Filtered here rather than in
+	// SQL so the query stays identical for SQLite and PostgreSQL.
+	pending := configs[:0]
+	for _, cfg := range configs {
+		if cfg.CPSyncStatus == models.CPSyncStatusFailed && models.ParseCPSyncInfo(cfg.CPSyncInfo).Permanent {
+			continue
+		}
+		pending = append(pending, cfg)
+	}
+	return pending, nil
 }
 
 // loadResourceConfig loads the configuration from the correct type table into the StoredConfig.
