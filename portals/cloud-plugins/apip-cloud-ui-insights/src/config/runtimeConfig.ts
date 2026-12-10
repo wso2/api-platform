@@ -18,7 +18,10 @@
 
 /// <reference path="./vite-env.d.ts" />
 
-import { pickAllowlistedMoesifAppUrl } from '../utils/moesifEmbed';
+import {
+  parseMoesifOrigins,
+  pickAllowlistedMoesifAppUrl,
+} from '../utils/moesifEmbed';
 
 export type InsightsRuntimeConfig = {
   /** Same-origin BFF proxy prefix, e.g. "/proxy". */
@@ -26,6 +29,8 @@ export type InsightsRuntimeConfig = {
   platformApiVersion: string;
   /** Moesif wrap host (iframe postMessage origin). Undefined when not configured. */
   moesifAppUrl?: string;
+  /** Shows the Moesif embed; otherwise Insights shows the Coming Soon page. */
+  insightsEnabled: boolean;
 };
 
 type LegacyWindowConfig = Partial<{
@@ -39,6 +44,9 @@ type LegacyWindowConfig = Partial<{
   moesifBasicInsightsUrl: string;
   /** AI Workspace BFF runtime key (`moesif_web_url` → APIP_AIW_MOESIF_WEB_URL). */
   APIP_AIW_MOESIF_WEB_URL: string;
+  /** Comma-separated HTTPS origins trusted in addition to the built-in Moesif hosts. */
+  moesifAllowedOrigins: string;
+  insightsEnabled: boolean | string;
 }>;
 
 const fromWindow = (): LegacyWindowConfig => {
@@ -63,10 +71,26 @@ const configuredMoesifAppUrl = () =>
   import.meta.env.APIP_AIW_MOESIF_WEB_URL ||
   '';
 
+const configuredMoesifAllowedOrigins = () =>
+  parseMoesifOrigins(
+    fromWindow().moesifAllowedOrigins ||
+      import.meta.env.VITE_MOESIF_ALLOWED_ORIGINS ||
+      ''
+  );
+
 const resolveInsightsMoesifAppUrl = (): string | undefined => {
   const configured = configuredMoesifAppUrl().trim();
   if (!configured) return undefined;
-  return pickAllowlistedMoesifAppUrl(configured);
+  return pickAllowlistedMoesifAppUrl(
+    configured,
+    configuredMoesifAllowedOrigins()
+  );
+};
+
+const resolveInsightsEnabled = (): boolean => {
+  const value =
+    fromWindow().insightsEnabled ?? import.meta.env.VITE_INSIGHTS_ENABLED;
+  return value === true || String(value).trim().toLowerCase() === 'true';
 };
 
 /** True when a trusted Moesif wrap origin is available (runtime or Vite env). */
@@ -93,6 +117,7 @@ export const insightsRuntimeConfig: InsightsRuntimeConfig = {
     import.meta.env.VITE_PLATFORM_API_VERSION ||
     'v0.9',
   moesifAppUrl: resolveInsightsMoesifAppUrl(),
+  insightsEnabled: resolveInsightsEnabled(),
 };
 
 export const platformApiRoot = () => {
