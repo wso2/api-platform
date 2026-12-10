@@ -56,15 +56,16 @@ Feature: Publishing an API to an API Portal through the control plane
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "publish-plan" and store it as "planHandle"
     And I create a subscription plan "${CTX:planHandle}" allowing 10000 requests per hour via the control plane
+    # A draft offers only plans attached to its API, so the API offers both plans the draft lists.
+    And I generate a unique resource name from "publish-second-plan" and store it as "secondPlan"
+    And I create a subscription plan "${CTX:secondPlan}" allowing 20 requests per hour via the control plane
     And I generate a unique resource name from "publish-api" and store it as "apiHandle"
     And I generate a unique API context from "/publish" and store it as "apiContext"
     And I generate a unique API version from "v" and store it as "apiVersion"
-    And I create a secured REST API "${CTX:apiHandle}" via the control plane in project "${CTX:projectHandle}" with context "${CTX:apiContext}" offering plan "${CTX:planHandle}"
+    And I create a secured REST API "${CTX:apiHandle}" via the control plane in project "${CTX:projectHandle}" with context "${CTX:apiContext}" offering plans "${CTX:planHandle}" and "${CTX:secondPlan}"
     And I generate a unique resource name from "publish-portal" and store it as "portalHandle"
     And I register the API Portal "${CTX:portalHandle}" with the control plane
     Given the subscription plan "${CTX:planHandle}" is synced to the API Portal
-    And I generate a unique resource name from "publish-second-plan" and store it as "secondPlan"
-    And I create a subscription plan "${CTX:secondPlan}" allowing 20 requests per hour via the control plane
     When I save a publishable draft of the "RestApi" "${CTX:apiHandle}" on the API Portal "${CTX:portalHandle}" with values:
       | displayName         | ${CTX:apiHandle}                           |
       | version             | ${CTX:apiVersion}                          |
