@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud Managed API Portal and Consumer Sign-in (PORTAL).
 #
@@ -174,7 +174,7 @@ scenarios:
     layer: cloud-owned
     cloud:
       status: known-issue
-      issue: "apim-saas: rotating the shared key always fails. portal_secret.go PATCHes the key hash with Content-Type application/json, but secret-manager-api requires application/merge-patch+json and answers 415, so the rotation cannot be undone and the portal reads failed (observed 2026-11-13). No tracker link yet."
+      issue: "apim-saas: rotating the shared key always fails. portal_secret.go PATCHes the key hash with Content-Type application/json, but secret-manager-api requires application/merge-patch+json and answers 415, so the rotation cannot be undone and the portal reads failed (observed 2026-11-13). https://github.com/wso2-enterprise/apim-saas/issues/3749"
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "After the shared key is rotated the control plane still publishes to the portal"
@@ -347,7 +347,7 @@ scenarios:
     layer: cloud-owned
     cloud:
       status: known-issue
-      issue: "apim-saas: PUT and rotate-key on a portal that does not exist answer 500 internal_error instead of 404 not_found; Service.Update and Service.RotateSharedKey return the records client's 404 as is instead of mapping it to NotFoundError as Get and Delete do, so the handler's mapErr falls through to 500 (observed 2026-11-13). No tracker link yet."
+      issue: "apim-saas: PUT and rotate-key on a portal that does not exist answer 500 internal_error instead of 404 not_found; Service.Update and Service.RotateSharedKey return the records client's 404 as is instead of mapping it to NotFoundError as Get and Delete do, so the handler's mapErr falls through to 500 (observed 2026-11-13). https://github.com/wso2-enterprise/apim-saas/issues/3750"
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Changing a portal that does not exist returns not found"
@@ -644,3 +644,463 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The gateway accepts an access token issued with a consumer's OAuth2 keys from the portal, and refuses a request without one or with a forged one"
+  - id: ID_APIP_PORTAL_073
+    title: "Each portal health path, with and without the portal's prefix, answers 200 with no-store and reports its database up."
+    priority: P0
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal health path <path> reports its database up"
+  - id: ID_APIP_PORTAL_074
+    title: "A HEAD probe of the portal's readiness answers 200 with no-store and no body."
+    priority: P1
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A HEAD probe of the portal's readiness gets the status without a body"
+  - id: ID_APIP_PORTAL_075
+    title: "A method other than GET or HEAD on the portal's readiness is refused with 405 and an Allow header naming GET and HEAD."
+    priority: P2
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal's readiness refuses the <method> method and names the allowed ones"
+  - id: ID_APIP_PORTAL_076
+    title: "A portal health probe sets no session cookie."
+    priority: P1
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal health probe starts no session"
+  - id: ID_APIP_PORTAL_077
+    title: "The portal's roots redirect to its organisation's default view, its health checks answer, and a path outside it, a page it does not have and a view that does not exist are not found."
+    priority: P0
+    layer: core-smoke
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal's roots redirect to a view, health checks answer, and unknown paths are not found"
+  - id: ID_APIP_PORTAL_078
+    title: "A consumer's move of a subscription to a plan that does not exist, or to a status other than ACTIVE or INACTIVE, is refused and leaves the subscription as it was, and a subscription that does not exist is not found."
+    priority: P0
+    layer: inherited
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer's invalid change to a subscription is refused and leaves it as it was, and a subscription that does not exist is not found"
+  - id: ID_APIP_PORTAL_079
+    title: "The portal administrator creates, relabels, renames and deletes views, a view is addressed by its handle, and a duplicate view, an unknown label and the consumer's changes are refused, while the consumer can read labels and views."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-010's automated scenario, without its block on API
+      # workflows (an AI portal feature, dropped for now).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages a view's labels and handle, within its deletion and access rules"
+  - id: ID_APIP_PORTAL_080
+    title: "The portal administrator creates, renames and deletes a label; deleting a label takes it off the published APIs and views that carried it, and a duplicate label or one without a display name, without a handle or with an unknown field is refused and stores nothing."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-011; the labelled API is published from the control
+      # plane with the label on its publication draft.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages a label, and deleting it takes it off every API and view"
+  - id: ID_APIP_PORTAL_081
+    title: "The portal administrator creates, updates and deletes a webhook subscriber whose secret is never shown and is kept by an update that sends none, deliveries are signed with it, a subscriber created without a handle gets its own, and only an enabled subscriber is sent an event."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-050's first scenario. Deliveries go to the
+      # scenario's own partition of the testbench webhook mock.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages webhook subscribers, and only enabled ones are sent events"
+  - id: ID_APIP_PORTAL_082
+    title: "A webhook subscriber without a target URL or display name, with a target that is not a URL, with an unknown field or with an existing handle is refused and stores nothing, and only the portal administrator can list or register subscribers."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-050's second scenario; the publisher's checks
+      # have no counterpart, since a managed portal maps only the administrator and subscriber roles.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid webhook subscribers are refused, and only the portal administrator can see or register one"
+  - id: ID_APIP_PORTAL_083
+    title: "An application's and an API key's life is delivered to the webhook subscribers that asked for it, without the key, a subscriber is sent no event it did not ask for, and an action that changes nothing reports nothing."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-052's API-key scenario. A subscriber's delivery
+      # list is checked for the kind of event it did not ask for, since the shared portal also
+      # delivers other scenarios' events.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Application and API key events reach only the webhook subscribers that asked for them"
+  - id: ID_APIP_PORTAL_084
+    title: "A subscription's creation, plan change, suspension and resumption, token regeneration and deletion are each delivered to a webhook subscriber without the token, and a refused plan change sends nothing and leaves the subscription unchanged."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-052's subscription scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A subscription's life is delivered in turn to a webhook subscriber, and a refused plan change sends nothing"
+  - id: ID_APIP_PORTAL_085
+    title: "A webhook delivery is signed with its subscriber's secret and never carries it, carries the hash of that secret (and none without one), repeats its event in its headers and envelope, and carries an API key or subscription token only encrypted with the secret."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-051's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Deliveries are signed, carry their event's envelope, and never carry a credential in plain text"
+  - id: ID_APIP_PORTAL_086
+    title: "A delivery the target refuses is recorded as failed with the status it answered, an event every subscriber accepts is recorded as delivered, and only the portal administrator can read an event, while one that does not exist is not found."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-051's second scenario; the publisher's read has no
+      # counterpart, since a managed portal maps only the administrator and subscriber roles.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Every delivery's outcome is recorded, and only the portal administrator can read an event"
+  - id: ID_APIP_PORTAL_087
+    title: "The portal administrator creates, renames and deletes a key manager; one created without an id gets one and never returns its provisioning credential; discovery refuses a URL without a discovery document; the metadata describes each enabled key manager; the consumer gets a token through an application's mapping only with the right secret; and a disabled key manager is hidden and issues no token until it is enabled again."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages key managers, reads their discovery metadata and controls their token issuance"
+  - id: ID_APIP_PORTAL_088
+    title: "A key manager with a taken id, no token endpoint or an invalid id is refused, an unknown one cannot be updated, a key manager or discovery URL at the cloud metadata address or a local file is refused and stores nothing, and the consumer cannot register a key manager."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid key managers and internal addresses are refused, and the consumer cannot register one"
+  - id: ID_APIP_PORTAL_089
+    title: "A disabled key manager issues no token through an application's client mapping."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's third scenario.
+      status: known-issue
+      issue: https://github.com/wso2/api-platform/issues/4143
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A disabled key manager issues no token through an application's client mapping"
+  - id: ID_APIP_PORTAL_090
+    title: "A deleted key manager issues no more tokens to the applications mapped to it."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-015's fourth scenario.
+      status: known-issue
+      issue: https://github.com/wso2/api-platform/issues/3164
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A deleted key manager issues no more tokens to the applications mapped to it"
+  - id: ID_APIP_PORTAL_091
+    title: "The portal administrator uploads an API's content, replaces its image and removes it; the content gives the API's page its icon and its documents their sections; and a second upload through PUT replaces everything the API held."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-009's first scenario, for an API; its MCP server half
+      # is left out with the portal's MCP servers (an AI portal feature, dropped for now).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator uploads, replaces and removes an API's content, and the consumer sees its icon and documents"
+  - id: ID_APIP_PORTAL_092
+    title: "A content upload holding files the portal does not serve, a request that names no type or file, and a repeated upload are refused and change nothing; only the portal administrator can change an API's content; and only its images are read without a session."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-009's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Unsafe or repeated content is refused, and only the portal administrator can change content"
+  - id: ID_APIP_PORTAL_093
+    title: "The portal administrator applies a theme to one view of the managed portal; the view serves the theme's files, the exported theme holds the same bytes, and a reset removes them; the consumer can neither apply nor reset a theme."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-012's first scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator applies, exports and resets a theme on one view"
+  - id: ID_APIP_PORTAL_094
+    title: "A theme with no theme file, an entry outside its root or a file past the upload limit is refused and leaves the view's theme as it was; scripts in a theme are dropped; and only the portal administrator can change a theme."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-012's second scenario. A managed portal has no publisher
+      # role, so the publisher's refused upload has no counterpart.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid themes are refused, scripts are dropped, and only the portal administrator can change a theme"
+  - id: ID_APIP_PORTAL_095
+    title: "The managed portal's health route, API and pages expose no X-Powered-By header, a refused request gets a generic error naming no internals, and an API definition, content archive or theme past the upload limit is refused without naming the limit while one just under it is accepted."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-035's first scenario. A managed portal has no publisher
+      # role, so the portal administrator creates the API.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Responses name no internals, and uploads are limited without naming the limit"
+  - id: ID_APIP_PORTAL_096
+    title: "The managed portal's try-it proxy refuses a registered metadata or loopback endpoint, a public target the API never registered and an internal host name, without naming the address, while it calls the API's registered public endpoint; a request without browser fetch metadata is refused as cross-site."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-035's second scenario. The signed-in consumer calls
+      # the try-it proxy, which is behind the page's sign-in on a managed portal.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The try-it proxy refuses internal addresses and calls the API's registered public endpoint"
+  - id: ID_APIP_PORTAL_097
+    title: "A consumer creates, reads, renames and deletes applications, under a handle they choose or one derived from the name, within the name and description limits; a missing name or a handle in use is refused; an application lists only the API keys linked to it, without their values; and the portal administrator can neither see nor change the consumer's application."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-014's first scenario, with the consumer for the
+      # developer and the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer manages applications within their limits and sees only their own"
+  - id: ID_APIP_PORTAL_098
+    title: "Deleting an application unlinks its API keys, each reported once with no application, and they stay active; its subscription and key manager are untouched, and an application created again under the same handle has no client mapping."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-014's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Deleting an application unlinks its API keys, which stay active, and leaves its subscription and key manager alone"
+  - id: ID_APIP_PORTAL_099
+    title: "A consumer generates an API key, sees it listed without its value, rotates it to a new value and revokes it, after which it can be neither revoked nor rotated again; keys are issued with an expiry given as an ISO time, epoch seconds or epoch milliseconds and with a 128-character id, a key without an expiry never expires, and both key listings page."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-026's first scenario, with the consumer for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A consumer generates, rotates and revokes API keys, with and without an expiry"
+  - id: ID_APIP_PORTAL_100
+    title: "An API key with an invalid or 129-character id, an expiry without a time zone or after 2100 is refused and nothing is issued; requests without a session, with a bad id or an unknown key are refused; a key is linked to an application and unlinked, and a revoked key cannot be linked."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-026's second scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid API keys are refused, and a key is linked to an application until it is revoked"
+  - id: ID_APIP_PORTAL_101
+    title: "The portal administrator can neither see, rotate, revoke nor link the consumer's API key, and API key requests without a session are refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-027, with the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An API key belongs to its owner and needs a session"
+  - id: ID_APIP_PORTAL_102
+    title: "A subscription to a plan an API does not offer, to an API that does not exist, without a plan, to an API without plans or a second one to the same API is refused; a plan change without a plan or for another API changes nothing; subscriptions are listed per API; and the portal administrator can neither see nor change the consumer's subscription."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-025, with the consumer for the developer and the
+      # portal administrator for the other user; the plans and APIs are the scenario's own.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Subscriptions follow the plans an API offers and belong to their owner"
+  - id: ID_APIP_PORTAL_103
+    title: "The portal administrator creates, reads, changes and deletes a free plan with limits, a plan without an id gets a generated one, and every limit type, time unit, an unlimited count and a limit without a time window are stored as given."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-023's first scenario, without its meters (monetization).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator manages plans and their limits"
+  - id: ID_APIP_PORTAL_104
+    title: "A plan with a zero or negative limit count, a zero time amount, an unknown limit type or time unit is refused with the reason and nothing is stored; the consumer can read a plan but not create, change or delete one; and a plan with a subscription can be neither deleted nor taken off its API until the subscription ends."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-023's second scenario, without the publisher's block
+      # (a managed portal has no publisher role) and without its meters.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid plans are refused, plans are read-only for the consumer, and a plan in use cannot be deleted"
+  - id: ID_APIP_PORTAL_105
+    title: "An application maps a production and a sandbox client and gets a token through each without the secret ever being shown; a token carries the scopes asked for; an application stays readable with both clients mapped; and a revoked mapping issues no token, cannot be revoked twice, leaves its key manager in place and can be made again."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-016's first scenario, with the consumer for the
+      # developer; the key managers issue tokens from the scenario's own partition of the OAuth2 mock.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An application maps production and sandbox clients and gets tokens through them"
+  - id: ID_APIP_PORTAL_106
+    title: "An OAuth2 key imported for an existing client never shows its secret, issues tokens, is listed for its owner and removed with its record; another user can neither read, use nor delete it; and it is linked to and unlinked from its owner's application but cannot be linked to another user's."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-016's second scenario, with the consumer for the
+      # developer and the portal administrator for the other user.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "An OAuth2 key is imported, linked and removed by its owner only"
+  - id: ID_APIP_PORTAL_107
+    title: "The portal administrator creates, filters, searches, renames and deletes a portal API; the listing pages through its results; an updated API's page and specification show its new endpoints; owners and tags are stored, shown and found; a deprecated API stays listed and subscribed and can be published again; and a deleted API is gone from its page, its Markdown and the agent listings."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-001, with the portal administrator for the publisher
+      # and the consumer for the developer. An API's page is opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator lists, edits, deprecates and deletes a portal API, and every portal surface follows"
+  - id: ID_APIP_PORTAL_108
+    title: "A portal API's labels and the plans it offers follow every update, its page shows plans only while it offers some, and a subscription to an API without plans is refused."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-002; the labels and plans are the scenario's own.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal API's labels and offered plans follow every update"
+  - id: ID_APIP_PORTAL_109
+    title: "Catalogue search matches an API's description, tags and definition by whole word only; a search that matches nothing is empty; an empty query is refused through the REST API; and clearing the search on the catalogue page lists the catalogue again."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-007; the catalogue page is opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Catalogue search matches whole words in a portal API's metadata and definition"
+  - id: ID_APIP_PORTAL_110
+    title: "A portal API with an invalid definition, no type, the MCP type, no name, an invalid status or agent visibility, a plan or label that does not exist, or a plan given by its display name is refused and stores nothing, with every missing plan named and a control character in one never echoed; an update that drops or changes its type is refused and keeps it; a second API with an existing id or the same name and version is refused; requests for an API that does not exist are not found; and an API listing with an invalid limit, offset or parameter is refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-003's first scenario, with the portal administrator
+      # for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Invalid, duplicate and unknown portal API requests are refused and store nothing"
+  - id: ID_APIP_PORTAL_111
+    title: "A portal API with a subscription or an active key cannot be deleted until it ends; anonymous callers can neither list nor create portal APIs; and the consumer can read a portal API but not create, change or delete one."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-003's second scenario, with the portal administrator
+      # for the publisher and the consumer for the developer. A managed portal has no publisher role,
+      # so the active key is the consumer's.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal API in use cannot be deleted, and only the portal administrator can change one"
+  - id: ID_APIP_PORTAL_112
+    title: "GraphQL, SOAP, WebSocket and WebSub portal APIs are created, read, renamed and deleted with their own definitions; a GraphQL API's schema is stored and replaced as its definition; each is refused without a definition; and a GraphQL API cannot be changed into a REST API."
+    priority: P1
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-004, with the portal administrator for the publisher.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "GraphQL, WebSocket, WebSub and SOAP portal APIs are managed with their own definitions and refused without one"
+  - id: ID_APIP_PORTAL_113
+    title: "A view lists only the portal APIs that carry its label, and an API with no labels is in no view; an API's page, Markdown and specification and an MCP server's page are served only by a view that holds its label, including after the view drops it; and every API type is listed under APIs with its own badge, MCP servers only under MCP Servers."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-006, with the portal administrator for the publisher
+      # and the administrator. A view's pages are opened with the consumer's session.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A view lists and serves only the portal APIs and MCP servers that carry its label"
+  - id: ID_APIP_PORTAL_114
+    title: "The consumer's portal session cookie is HttpOnly, Secure and scoped to /api-portal and is replaced at sign-in, and a session write with no or an invalid CSRF token is refused and stores nothing, for the portal administrator and the consumer."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-031's session and CSRF checks. A managed portal signs
+      # its users in through its identity provider, so the password login checks do not apply.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal session cookie is protected and replaced at sign-in, and a session write without a valid CSRF token is refused"
+  - id: ID_APIP_PORTAL_115
+    title: "An anonymous visitor is sent to sign in for the applications, subscriptions and api-keys pages and for the settings page, whose redirect never names an undefined view; the consumer opens their applications but is refused the settings page, which the portal administrator opens."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-033's page access. Scope and role modes are
+      # deployment configuration that a managed portal fixes, so they are not checked here.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Portal pages follow sign-in and the administrator role"
+  - id: ID_APIP_PORTAL_116
+    title: "The portal administrator updates the organization's name and contacts and refuses changes to its identity, and the view index is titled with the organization's name; required fields, another organization and the consumer's update are refused; an Organization YAML upserts the organization's labels and views by id, and malformed or mismatched YAML and the consumer's upload are refused."
+    priority: P0
+    layer: inherited
+    cloud:
+      # The cloud counterpart of on-premises APIP-028 without its publisher blocks: a managed
+      # portal has no publisher role. The organization's settings are restored after the scenario.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "The portal administrator updates the organization directly and by YAML, and its identity and access stay protected"

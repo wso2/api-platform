@@ -1,5 +1,5 @@
 -- SQLite Schema for Gateway-Controller API Configurations
--- Version: 7
+-- Version: 8
 
 -- Base table for all artifact types (REST APIs, WebSub APIs, LLM Providers, LLM Proxies, MCP Proxies, Agents)
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -96,6 +96,27 @@ CREATE TABLE IF NOT EXISTS agents (
 -- one-column-identical clone of rest_apis, instead of being owned by a separate
 -- supplemental-DDL module.
 CREATE TABLE IF NOT EXISTS graphql_apis (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Models (added in schema version 7). A Model is served on the model endpoints it
+-- names and compiled into each one's config; the row holds the authored Model as
+-- JSON, like every other per-kind table.
+CREATE TABLE IF NOT EXISTS models (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints (added in schema version 7): the client-facing endpoints that
+-- serve Models, kind 'ModelEndpoint'. The row holds the authored endpoint as JSON.
+CREATE TABLE IF NOT EXISTS model_endpoints (
     uuid TEXT NOT NULL,
     gateway_id TEXT NOT NULL,
     configuration TEXT NOT NULL,
@@ -243,7 +264,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     stop_on_quota_reach INTEGER DEFAULT 1,
     throttle_limit_count INTEGER,
     throttle_limit_unit TEXT,
-    -- The plan's conditions as a JSON array; NULL for a plan synced before conditions.
+    -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
     conditions TEXT,
     expiry_time TIMESTAMP,
     status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
@@ -338,4 +359,4 @@ CREATE TABLE IF NOT EXISTS secrets (
 -- Note: webhook_secrets (per-API HMAC secrets for the websub-hmac-auth policy)
 -- is also owned by event-gateway/gateway-controller/pkg/dbschema — see note above.
 
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;

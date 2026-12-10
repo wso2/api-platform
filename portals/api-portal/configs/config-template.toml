@@ -218,7 +218,11 @@ pool_request_timeout_ms = 30000         # MSSQL only - per-query execution timeo
 # refuses startup.
 
 [api_portal.health]
-cache_ttl = "3s"                # how long an evaluated result is reused
+# The checks run in the background, every cache_ttl, and a probe is answered from
+# the latest result without waiting on the database. Until the first run completes,
+# and once no run has completed for 2 x cache_ttl + check_timeout, both endpoints
+# answer 503.
+cache_ttl = "3s"                # background refresh interval of the checks
 # Clients allowed to call the endpoints: IP addresses or CIDR ranges, as a list
 # or a comma-separated string. Empty, or "*" alone, allows every client; listing
 # addresses or ranges restricts access to them. Only the connection's peer address is checked —

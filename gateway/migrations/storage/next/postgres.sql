@@ -15,5 +15,29 @@
 -- Steps for the next release. Append below; leave this header in place.
 -- Guard every statement: ADD COLUMN IF NOT EXISTS, CREATE ... IF NOT EXISTS.
 
+-- Models: the authored Model as JSON, kind 'Model'.
+CREATE TABLE IF NOT EXISTS models (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+-- Postgres: the creating role owns this table. If a DBA applies the migration
+-- rather than the controller's own database user, grant it to that user or
+-- the gateway cannot read it.
+
+-- Model endpoints: the authored endpoint as JSON, kind 'ModelEndpoint'.
+CREATE TABLE IF NOT EXISTS model_endpoints (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+-- Postgres: the creating role owns this table. If a DBA applies the migration
+-- rather than the controller's own database user, grant it to that user or
+-- the gateway cannot read it.
+
 -- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
 ALTER TABLE subscription_plans ADD COLUMN IF NOT EXISTS conditions TEXT;

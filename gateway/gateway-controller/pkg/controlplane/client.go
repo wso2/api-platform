@@ -287,6 +287,9 @@ func NewClient(
 		policyVersionResolver,
 		policyValidator,
 	)
+	if systemConfig != nil {
+		client.llmDeploymentService.SetModelsConfig(systemConfig.Controller.Models)
+	}
 	client.mcpDeploymentService = utils.NewMCPDeploymentService(
 		store,
 		db,
@@ -530,7 +533,9 @@ func (c *Client) Connect() error {
 			// Sync secrets before deployments so {{ secret "..." }} placeholders
 			// in API configs resolve correctly during the first render pass.
 			c.syncSecrets()
-			if c.config.DeploymentSyncEnabled && !c.IsOnPrem() {
+			// Pull deployments for every control plane, on-prem APIM included, so a controller
+			// that starts with an empty database gets back the APIs deployed to it.
+			if c.config.DeploymentSyncEnabled {
 				c.syncDeployments(gwID)
 			}
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane

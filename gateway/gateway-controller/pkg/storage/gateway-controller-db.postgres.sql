@@ -1,5 +1,5 @@
 -- PostgreSQL Schema for Gateway-Controller API Configurations
--- Version: 7
+-- Version: 8
 
 -- Base table for all artifact types
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -99,6 +99,27 @@ CREATE TABLE IF NOT EXISTS graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- Models (added in schema version 7). A Model is served on the model endpoints it
+-- names and compiled into each one's config; the row holds the authored Model as
+-- JSON, like every other per-kind table.
+CREATE TABLE IF NOT EXISTS models (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints (added in schema version 7): the client-facing endpoints that
+-- serve Models, kind 'ModelEndpoint'. The row holds the authored endpoint as JSON.
+CREATE TABLE IF NOT EXISTS model_endpoints (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Table for custom TLS certificates
 CREATE TABLE IF NOT EXISTS certificates (
     uuid TEXT NOT NULL,
@@ -177,7 +198,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     stop_on_quota_reach BOOLEAN DEFAULT TRUE,
     throttle_limit_count INTEGER,
     throttle_limit_unit TEXT,
-    -- The plan's conditions as a JSON array; NULL for a plan synced before conditions.
+    -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
     conditions TEXT,
     expiry_time TIMESTAMPTZ,
     status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',

@@ -1,5 +1,5 @@
 -- SQL Server Schema for Gateway-Controller API Configurations
--- Version: 7
+-- Version: 8
 --
 -- Portable counterpart of gateway-controller-db.postgres.sql. Type mapping:
 --   TEXT (keyed)      -> NVARCHAR(64)/NVARCHAR(255)  (NVARCHAR(MAX) cannot be indexed;
@@ -133,6 +133,29 @@ CREATE TABLE dbo.graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- Models (added in schema version 7). A Model is served on the model endpoints it
+-- names and compiled into each one's config; the row holds the authored Model as
+-- JSON, like every other per-kind table.
+IF OBJECT_ID(N'dbo.models', N'U') IS NULL
+CREATE TABLE dbo.models (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
+-- Model endpoints (added in schema version 7): the client-facing endpoints that
+-- serve Models, kind 'ModelEndpoint'. The row holds the authored endpoint as JSON.
+IF OBJECT_ID(N'dbo.model_endpoints', N'U') IS NULL
+CREATE TABLE dbo.model_endpoints (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Table for custom TLS certificates
 IF OBJECT_ID(N'dbo.certificates', N'U') IS NULL
 CREATE TABLE dbo.certificates (
@@ -217,7 +240,7 @@ CREATE TABLE dbo.subscription_plans (
     stop_on_quota_reach BIT DEFAULT 1,
     throttle_limit_count INT,
     throttle_limit_unit NVARCHAR(64),
-    -- The plan's conditions as a JSON array; NULL for a plan synced before conditions.
+    -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
     conditions NVARCHAR(MAX) NULL,
     expiry_time DATETIME2(7),
     status NVARCHAR(20) NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',

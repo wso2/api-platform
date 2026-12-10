@@ -75,10 +75,10 @@ func TestSubscriptionPlan_ConditionsRoundTrip(t *testing.T) {
 	assert.Assert(t, !column.Valid, "no conditions recorded is stored as NULL")
 }
 
-// A version 6 database that lacks subscription_plans gets it, with the conditions column, rather than
+// A version 7 database that lacks subscription_plans gets it, with the conditions column, rather than
 // failing the upgrade on the column check.
-func TestSQLite_UpgradeFromV6WithoutPlansTable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "v6-no-plans.db")
+func TestSQLite_UpgradeFromV7WithoutPlansTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v7-no-plans.db")
 	createReleasedV5Database(t, path)
 
 	rawDB, err := sql.Open("sqlite3", path)
@@ -110,11 +110,11 @@ func TestSQLite_UpgradeFromV6WithoutPlansTable(t *testing.T) {
 	assert.Equal(t, hasConditions, 1)
 }
 
-// A version 6 database gets the conditions column; its plans keep their throttle limit and read with
+// A version 7 database gets the conditions column; its plans keep their throttle limit and read with
 // no conditions recorded.
-func TestSQLite_UpgradeFromV6AddsPlanConditions(t *testing.T) {
+func TestSQLite_UpgradeFromV7AddsPlanConditions(t *testing.T) {
 	tmpDir := t.TempDir()
-	path := filepath.Join(tmpDir, "v6.db")
+	path := filepath.Join(tmpDir, "v7.db")
 	createReleasedV5Database(t, path)
 
 	rawDB, err := sql.Open("sqlite3", path)
