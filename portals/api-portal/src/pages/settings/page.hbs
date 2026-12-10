@@ -40,6 +40,7 @@
 <script src='{{basePath}}/technical-scripts/settings-revenue.js' defer></script>
 {{/if}}
 <script src='{{basePath}}/technical-scripts/settings-webhooks.js' defer></script>
+<script src='{{basePath}}/technical-scripts/settings-subscriptions.js' defer></script>
 <script src='{{basePath}}/technical-scripts/settings-keymanagers.js' defer></script>
 {{/pageScripts}}
 
@@ -47,6 +48,8 @@
 <div id="cfg-page-config" data-org-id="{{orgId}}" data-base-url="{{baseUrl}}" hidden></div>
 <script type="application/json" id="cfg-org-apis-data">{{{ json orgAllAPIs }}}</script>
 <script type="application/json" id="cfg-plans-data">{{{ json orgPlans }}}</script>
+<script type="application/json" id="cfg-subscriptions-data">{{{ json orgSubscriptions }}}</script>
+<script type="application/json" id="cfg-subscription-offers-data">{{{ json subscriptionPlanOffers }}}</script>
 <script type="application/json" id="cfg-webhooks-data">{{{ json webhookSubscribers }}}</script>
 <script type="application/json" id="cfg-keymanagers-data">{{{ json keyManagers }}}</script>
 <script type="application/json" id="cfg-views-data">{{{ json views }}}</script>
@@ -92,6 +95,8 @@
       {{> cfg-mcps-panel}}
 
       {{> cfg-plans-panel}}
+
+      {{> cfg-subscriptions-panel}}
 
       {{#if showMonetization}}
       {{> cfg-billing-panel}}

@@ -31,6 +31,24 @@ const subscriptionBillingService = require('./billing/subscriptionBillingService
 // A paid plan starts with a payment, so it is subscribed to through checkout, never directly.
 const PAID_PLAN_CODE = 'PAID_PLAN_REQUIRES_CHECKOUT';
 
+// An admin manages every subscription in the organization; anyone else only their own.
+const SUBSCRIPTION_ADMIN_SCOPE = 'dp:subscription:admin';
+
+/**
+ * Whether the caller manages every subscription in the organization rather than only their own:
+ * a portal administrator's session (the role that opens Settings), or a token granted
+ * dp:subscription:admin. A session of another organization's administrator never is.
+ */
+function managesAllSubscriptions(req) {
+    if (req?.user?.isAdmin === true && !req.foreignOrgSession) return true;
+    return (req?.auth?.scopes || []).includes(SUBSCRIPTION_ADMIN_SCOPE);
+}
+
+/** The owner a subscription query is limited to: none for an admin, else the caller. */
+function subscriptionOwner(req) {
+    return managesAllSubscriptions(req) ? null : util.resolveActor(req);
+}
+
 /** Whether the plan (a subscription_plans row) is paid. */
 async function isPaidPlan(orgId, plan) {
     return Boolean(plan && await planPricingDao.getByPlan(orgId, plan.uuid));
@@ -134,14 +152,22 @@ function endingResponse(endsAt) {
     };
 }
 
-function formatSubscriptionResponse(sub, audit) {
+/**
+ * The REST shape of a subscription. With `viewerId`, the token is only returned to its owner: an
+ * admin sees every subscription in the organization, but not another user's token.
+ */
+function formatSubscriptionResponse(sub, audit, viewerId) {
     const plan = sub.subscription_plan || {};
     const api = sub.api_metadata || {};
+    const ownToken = viewerId === undefined || sub.created_by === viewerId;
     return {
         subscriptionId: sub.uuid,
-        subscriptionToken: sub.token,
+        subscriptionToken: ownToken ? sub.token : null,
         status: sub.status,
         artifactId: api.handle || sub.api_uuid,
+        artifactName: api.name || null,
+        artifactType: api.type || null,
+        subscriptionPlanId: plan.handle || null,
         subscriptionPlanName: plan.display_name || null,
         ...audit,
     };
@@ -238,9 +264,9 @@ const listSubscriptions = async (req, res) => {
             }
         }
 
-        const subs = await subDao.list(orgId, { apiId, createdBy: util.resolveActor(req) });
+        const subs = await subDao.list(orgId, { apiId, createdBy: subscriptionOwner(req) });
         const auditList = await userIdpReferenceDao.buildListAuditFields(subs);
-        return res.status(200).json(util.toPaginatedList(subs.map((sub, i) => formatSubscriptionResponse(sub, auditList[i])), req));
+        return res.status(200).json(util.toPaginatedList(subs.map((sub, i) => formatSubscriptionResponse(sub, auditList[i], util.resolveActor(req))), req));
     } catch (error) {
         logger.error('Error listing subscriptions', {
             error: error.message, orgId,
@@ -254,12 +280,12 @@ const getSubscription = async (req, res) => {
     const subscriptionId = req.params.subId;
 
     try {
-        const sub = await subDao.get(orgId, subscriptionId, util.resolveActor(req));
+        const sub = await subDao.get(orgId, subscriptionId, subscriptionOwner(req));
         if (!sub) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
         const audit = await userIdpReferenceDao.buildSingleAuditFields(sub);
-        return res.status(200).json(formatSubscriptionResponse(sub, audit));
+        return res.status(200).json(formatSubscriptionResponse(sub, audit, util.resolveActor(req)));
     } catch (error) {
         logger.error('Error getting subscription', {
             error: error.message, subscriptionId,
@@ -277,8 +303,9 @@ const updateSubscription = async (req, res) => {
     }
 
     const actorId = util.resolveActor(req);
+    const ownerId = subscriptionOwner(req);
     try {
-        const existing = await subDao.get(orgId, subscriptionId, actorId);
+        const existing = await subDao.get(orgId, subscriptionId, ownerId);
         if (!existing) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
@@ -291,7 +318,7 @@ const updateSubscription = async (req, res) => {
 
         let sub;
         await db.withTransaction(async (t) => {
-            const updated = await subDao.updateStatus(orgId, subscriptionId, status, actorId, t);
+            const updated = await subDao.updateStatus(orgId, subscriptionId, status, ownerId, t, actorId);
             if (!updated) {
                 const err = new Error('Subscription not found');
                 err.status = 404;
@@ -301,9 +328,11 @@ const updateSubscription = async (req, res) => {
                 await buildWebhookPayload({ ...existing, status: status }, existing.api_metadata, existing.subscription_plan),
                 { transaction: t, orgId: orgId, aggregateType: 'subscription', aggregateId: subscriptionId });
         });
-        sub = await subDao.get(orgId, subscriptionId, actorId);
+        logUserAction(status === constants.SUBSCRIPTION_STATUS.ACTIVE ? 'SUBSCRIPTION_RESUMED' : 'SUBSCRIPTION_SUSPENDED', req,
+            { orgId, subscriptionId, status, onBehalfOfOwner: existing.created_by !== actorId, resourceUuid: subscriptionId, resourceType: 'subscription' });
+        sub = await subDao.get(orgId, subscriptionId, ownerId);
         const audit = await userIdpReferenceDao.buildSingleAuditFields(sub);
-        return res.status(200).json(formatSubscriptionResponse(sub, audit));
+        return res.status(200).json(formatSubscriptionResponse(sub, audit, actorId));
     } catch (error) {
         if (error.status === 404) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
@@ -320,9 +349,10 @@ const changePlan = async (req, res) => {
     const subscriptionId = req.params.subId;
     const { artifactId: reqApiHandle, planId: reqPlanHandle } = req.body;
     const actorId = util.resolveActor(req);
+    const ownerId = subscriptionOwner(req);
 
     try {
-        const existing = await subDao.get(orgId, subscriptionId, actorId);
+        const existing = await subDao.get(orgId, subscriptionId, ownerId);
         if (!existing) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
@@ -357,7 +387,7 @@ const changePlan = async (req, res) => {
         }
 
         await db.withTransaction(async (t) => {
-            const updated = await subDao.updatePlan(orgId, subscriptionId, planId, actorId, t);
+            const updated = await subDao.updatePlan(orgId, subscriptionId, planId, actorId, t, ownerId);
             if (!updated) {
                 const err = new Error('Subscription not found');
                 err.status = 404;
@@ -375,10 +405,11 @@ const changePlan = async (req, res) => {
             });
         });
 
-        logUserAction('SUBSCRIPTION_PLAN_CHANGED', req, { orgId, subscriptionId, planId, resourceUuid: subscriptionId, resourceType: 'subscription' });
-        const updated = await subDao.get(orgId, subscriptionId, actorId);
+        logUserAction('SUBSCRIPTION_PLAN_CHANGED', req, { orgId, subscriptionId, planId,
+            onBehalfOfOwner: existing.created_by !== actorId, resourceUuid: subscriptionId, resourceType: 'subscription' });
+        const updated = await subDao.get(orgId, subscriptionId, ownerId);
         const audit = await userIdpReferenceDao.buildSingleAuditFields(updated);
-        return res.status(200).json(formatSubscriptionResponse(updated, audit));
+        return res.status(200).json(formatSubscriptionResponse(updated, audit, actorId));
     } catch (error) {
         if (error.status === 404) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
@@ -433,9 +464,10 @@ const deleteSubscription = async (req, res) => {
     const orgId = req.orgId;
     const subscriptionId = req.params.subId;
     const actorId = util.resolveActor(req);
+    const ownerId = subscriptionOwner(req);
 
     try {
-        const existing = await subDao.get(orgId, subscriptionId, actorId);
+        const existing = await subDao.get(orgId, subscriptionId, ownerId);
         if (!existing) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
@@ -472,11 +504,12 @@ const deleteSubscription = async (req, res) => {
 
         await db.withTransaction(async (t) => {
             const removed = await removeSubscription(orgId, { ...existing, api_metadata: apiMetadata, subscription_plan: plan },
-                actorId, t);
+                ownerId, t);
             if (!removed) throw Object.assign(new Error('Not found'), { statusCode: 404 });
         });
 
-        logUserAction('SUBSCRIPTION_DELETED', req, { orgId: orgId, subscriptionId, resourceUuid: subscriptionId, resourceType: 'subscription' });
+        logUserAction('SUBSCRIPTION_DELETED', req, { orgId: orgId, subscriptionId,
+            onBehalfOfOwner: existing.created_by !== actorId, resourceUuid: subscriptionId, resourceType: 'subscription' });
         return res.status(200).json({ message: 'Subscription deleted successfully' });
     } catch (error) {
         if (error.statusCode === 404) {
@@ -489,7 +522,30 @@ const deleteSubscription = async (req, res) => {
     }
 };
 
+/**
+ * Every subscription in the organization, for Settings > Subscriptions (an admin-only page): the REST
+ * shape without tokens the viewer does not own, plus whether each is paid and when a paid one ends.
+ */
+async function listAllForAdmin(orgId, viewerId) {
+    const subs = await subDao.list(orgId, {});
+    const [auditList, billingBySub] = await Promise.all([
+        userIdpReferenceDao.buildListAuditFields(subs),
+        billingSubscriptionDao.listBySubscriptions(subs.map((sub) => sub.uuid)),
+    ]);
+    return subs.map((sub, i) => {
+        const billing = billingBySub.get(sub.uuid);
+        return {
+            ...formatSubscriptionResponse(sub, auditList[i], viewerId),
+            paid: Boolean(billing),
+            endsAt: billing && billing.ends_at ? new Date(billing.ends_at).toISOString() : null,
+        };
+    });
+}
+
 module.exports = {
+    SUBSCRIPTION_ADMIN_SCOPE,
+    listAllForAdmin,
+    managesAllSubscriptions,
     existingSubscriptionMessage,
     createSubscriptionRecord,
     publishBillingUpdated,
