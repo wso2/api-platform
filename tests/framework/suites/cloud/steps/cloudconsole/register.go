@@ -216,6 +216,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPromotionSteps(sc)
 	s.registerSecretSteps(sc)
 	s.registerProjectSteps(sc)
+	s.registerPlatformProjectSteps(sc)
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
