@@ -278,7 +278,7 @@ scenarios:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "An inactive subscription plan cannot be offered, even when it was active when the draft was saved"
   - id: ID_APIP_PORTAL_033
-    title: "A subscription plan offered by a draft cannot be deleted."
+    title: "Deleting a subscription plan a draft offers deprecates it, and the draft keeps it."
     priority: P2
     layer: inherited
     cloud:

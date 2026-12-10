@@ -72,5 +72,49 @@ scenarios:
     title: "The managed gateway rejects a subscriber's requests over the plan's request-count condition with 429."
     priority: P0
     cloud:
-      # Needs the subscription rate-limit policies that read plan conditions in the cloud's policy hub.
-      status: planned
+      # subscription-validation v1 enforces the request-count condition's limit, which the Platform API
+      # sends gateways as the plan's throttle limit. v1 counts per gateway replica.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "The managed gateway rejects a subscriber's requests over the plan's request-count condition with 429"
+  - id: ID_APIP_PLANS_007
+    title: "Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing"
+  - id: ID_APIP_PLANS_008
+    title: "A plan name can't be reused in the organisation, even the name of a deprecated plan."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "A plan name can't be reused in the organisation, even the name of a deprecated plan"
+  - id: ID_APIP_PLANS_009
+    title: "An API returns the plans it offers with their current names, and shows when a plan changed or was deprecated."
+    priority: P1
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "An API returns the plans it offers with their current names, and shows when a plan changed or was deprecated"
+  - id: ID_APIP_PLANS_010
+    title: "A plan with a subscriber keeps its name and conditions, and a deprecated plan keeps its subscription."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "A plan with a subscriber keeps its name and conditions, and a deprecated plan keeps its subscription"
+  - id: ID_APIP_PLANS_011
+    title: "The managed API Portal's copy of a published plan holds the plan's conditions."
+    priority: P0
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_subscription_plans.feature
+          scenario: "A consumer subscribes on the managed API Portal with a plan that has conditions"

@@ -33,8 +33,8 @@ import (
 )
 
 // planFields are the plan fields a values table may set; each cell is JSON (conditions, limits)
-// or text (description).
-var planFields = map[string]bool{"conditions": true, "limits": true, "description": true}
+// or text (description, displayName).
+var planFields = map[string]bool{"conditions": true, "limits": true, "description": true, "displayName": true}
 
 func (s *Steps) planStepDefinitions() []stepDefinition {
 	return []stepDefinition{
@@ -63,7 +63,7 @@ func planBodyWith(ctx context.Context, id string, table *godog.Table) (map[strin
 		if err != nil {
 			return nil, fmt.Errorf("expanding %q: %w", field, err)
 		}
-		if field == "description" {
+		if field == "description" || field == "displayName" {
 			body[field] = value
 			continue
 		}

@@ -78,7 +78,7 @@ Feature: APIP cloud subscription plan conditions
       | conditions | [{"type":"request-count","params":{"limits":[{"count":10,"timeUnit":"MINUTE"}]}}] |
     Then the cloud API response status code should be 201
 
-  @ID_APIP_PLANS_005
+  @ID_APIP_PLANS_005 @ID_APIP_PLANS_011
   Scenario: A consumer subscribes on the managed API Portal with a plan that has conditions
     Given I obtain an APIP cloud console token
     And I find the APIP test project
@@ -92,7 +92,137 @@ Feature: APIP cloud subscription plan conditions
     And the cloud API response status code should be 201
     And the publication of the synthetic REST API should offer the synthetic subscription plan
     And I sign in to the managed API Portal as the consumer
+    # The managed API Portal's copy of the plan holds its conditions (its database has the conditions table)
+    When the consumer sends a "GET" request to "/subscription-plans/${CTX:cloudSubscriptionPlanID}" on the managed API Portal
+    Then the cloud API response status code should be 200
+    And the cloud API response's "conditions" should hold 2 items
+    And the cloud API response's "conditions" item with "id" "requests" should report:
+      | type | request-count |
+    And the cloud API response's "conditions" item with "id" "region-limit" should report:
+      | type | custom |
     When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
     Then the cloud API response status code should be 201
+    When the consumer reads the synthetic subscription on the managed API Portal
+    Then the cloud API response status code should be 200
+
+  @ID_APIP_PLANS_006
+  Scenario: The managed gateway rejects a subscriber's requests over the plan's request-count condition with 429
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I find an active managed API Portal
+    And I create a synthetic subscription plan with:
+      | conditions | [{"type":"request-count","params":{"limits":[{"count":3,"timeUnit":"MINUTE"}]}}] |
+    And I create a synthetic REST API in the APIP test project with:
+      | policies          | [{"name":"subscription-validation","version":"v1","params":{}}] |
+      | subscriptionPlans | [{"id":"${CTX:cloudSubscriptionPlanID}"}]                       |
+    And I deploy the synthetic REST API to the active gateway
+    And the synthetic REST API deployment should become DEPLOYED
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the cloud API response status code should be 201
+    And I sign in to the managed API Portal as the consumer
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the cloud API response status code should be 201
+    When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" with header "Subscription-Key" set to the subscription token until status 200
+    # v1 counts per gateway replica, so the 429 comes once every replica serving the API has counted 3
+    Then I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" with header "Subscription-Key" set to the subscription token until status 429
+
+  @ID_APIP_PLANS_007
+  Scenario: Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing
+    Given I obtain an APIP cloud console token
+    And I create a synthetic subscription plan with:
+      | description | Deprecated in this scenario |
+      | conditions  | [{"type":"request-count","params":{"limits":[{"count":10,"timeUnit":"MINUTE"}]}}] |
+    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    Then the cloud API response status code should be 204
+    When I read the synthetic subscription plan
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | deprecated  | true                        |
+      | description | Deprecated in this scenario |
+    And the cloud API response field "deprecatedAt" should match "^20[0-9]{2}-"
+    And the cloud API response's "conditions" should hold 1 item
+    When I update the synthetic subscription plan with:
+      | description | Changed after deprecation |
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_DEPRECATED"
+    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    Then the cloud API response status code should be 204
+
+  @ID_APIP_PLANS_008 @type:negative
+  Scenario: A plan name can't be reused in the organisation, even the name of a deprecated plan
+    Given I obtain an APIP cloud console token
+    And I generate a portal handle stored as "planName"
+    And I create a synthetic subscription plan with:
+      | displayName | Synthetic ${CTX:planName} |
+    When I try to create a synthetic subscription plan with:
+      | displayName | Synthetic ${CTX:planName} |
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_NAME_EXISTS"
+    When I generate a portal handle stored as "deprecatedName"
+    And I create a synthetic subscription plan with:
+      | displayName | Synthetic ${CTX:deprecatedName} |
+    And I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    And the cloud API response status code should be 204
+    And I try to create a synthetic subscription plan with:
+      | displayName | Synthetic ${CTX:deprecatedName} |
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_NAME_EXISTS"
+
+  @ID_APIP_PLANS_009
+  Scenario: An API returns the plans it offers with their current names, and shows when a plan changed or was deprecated
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I create a synthetic subscription plan
+    And I create a synthetic REST API in the APIP test project with:
+      | subscriptionPlans | [{"id":"${CTX:cloudSubscriptionPlanID}"}] |
+    When I read the synthetic REST API
+    Then the cloud API response status code should be 200
+    And the cloud API response's "subscriptionPlans" item with "id" "${CTX:cloudSubscriptionPlanID}" should report:
+      | displayName  | Synthetic ${CTX:cloudSubscriptionPlanID} |
+      | sourceStatus | UNCHANGED                                |
+    When I update the synthetic subscription plan with:
+      | displayName | Renamed ${CTX:cloudSubscriptionPlanID} |
+    And I read the synthetic REST API
+    Then the cloud API response's "subscriptionPlans" item with "id" "${CTX:cloudSubscriptionPlanID}" should report:
+      | displayName  | Renamed ${CTX:cloudSubscriptionPlanID} |
+      | sourceStatus | UPDATED                                |
+    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    And I read the synthetic REST API
+    Then the cloud API response's "subscriptionPlans" item with "id" "${CTX:cloudSubscriptionPlanID}" should report:
+      | sourceStatus | DEPRECATED |
+
+  @ID_APIP_PLANS_010
+  Scenario: A plan with a subscriber keeps its name and conditions, and a deprecated plan keeps its subscription
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I create a synthetic subscription plan with:
+      | conditions | [{"type":"request-count","params":{"limits":[{"count":100,"timeUnit":"MINUTE"}]}}] |
+    And I create a synthetic REST API in the APIP test project with:
+      | subscriptionPlans | [{"id":"${CTX:cloudSubscriptionPlanID}"}] |
+    And I save a publication draft of the synthetic REST API
+    And I save a valid definition on the publication draft of the synthetic REST API
+    And I publish the synthetic REST API on the managed API Portal
+    And the cloud API response status code should be 201
+    And I sign in to the managed API Portal as the consumer
+    And the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
+    And the cloud API response status code should be 201
+    When I update the synthetic subscription plan with:
+      | displayName | Renamed ${CTX:cloudSubscriptionPlanID} |
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I update the synthetic subscription plan with:
+      | conditions | [{"type":"request-count","params":{"limits":[{"count":5,"timeUnit":"MINUTE"}]}}] |
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I update the synthetic subscription plan with:
+      | description | Changed while subscribed |
+      | conditions  | [{"type":"request-count","params":{"limits":[{"count":100,"timeUnit":"MINUTE"}]}}] |
+    Then the cloud API response status code should be 200
+    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    Then the cloud API response status code should be 204
     When the consumer reads the synthetic subscription on the managed API Portal
     Then the cloud API response status code should be 200

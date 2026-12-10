@@ -104,10 +104,10 @@ func withKind(path, kind string) string {
 // apiOverrideKeys lists the definition fields a values table may replace: the first three are
 // plain strings, upstreamUrl is the main upstream's URL, paddingBytes adds a field of that many
 // bytes the definition does not define, so a body's size is all that sets it apart, and the rest
-// carry JSON.
+// carry JSON (subscriptionPlans: the plans the API offers, as [{"id": "<plan handle>"}]).
 var apiOverrideKeys = map[string]bool{
 	"displayName": true, "context": true, "version": true, "upstreamUrl": true, "paddingBytes": true,
-	"upstream": true, "operations": true, "policies": true, "security": true,
+	"upstream": true, "operations": true, "policies": true, "security": true, "subscriptionPlans": true,
 }
 
 // tableValues reads a two-column key/value Gherkin table.
@@ -152,7 +152,7 @@ func applyAPIOverrides(ctx context.Context, definition map[string]any, overrides
 			return err
 		}
 		switch key {
-		case "upstream", "operations", "policies", "security":
+		case "upstream", "operations", "policies", "security", "subscriptionPlans":
 			var parsed any
 			if err := json.Unmarshal([]byte(value), &parsed); err != nil {
 				return fmt.Errorf("REST API value %q is not valid JSON: %w", key, err)
