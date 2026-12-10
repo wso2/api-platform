@@ -71,9 +71,16 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	//
 	// An encoded body is kept as written, described or not: replacing it would leave its
 	// Content-Encoding describing bytes that are gone.
+	//
+	// So is a body its policy already wrote as the OpenAI envelope on an LLM route: SDKs read
+	// it as it is, and it may carry more than the gateway renders (a budget refusal lists the
+	// budgets used up). The description still reaches the fault entries.
 	var lifted *policy.FaultDetails
 	switch {
 	case immResp.Body != nil && encodedBody(immResp.Headers):
+		ec.faultBodyAuthored = true
+	case immResp.Body != nil && immResp.Fault != nil && ec.llmOpenAIErrors() &&
+		faultformat.InRouteFormat(string(faultformat.ShapeOpenAI), immResp.Body):
 		ec.faultBodyAuthored = true
 	case immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body):
 		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok {

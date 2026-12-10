@@ -83,6 +83,14 @@ func extractProjectID(cfg *models.StoredConfig) string {
 	return ""
 }
 
+// extractAnnotation returns the value of one annotation, or "" when it is absent.
+func extractAnnotation(cfg *models.StoredConfig, key string) string {
+	if annotations := cfg.GetAnnotations(); annotations != nil {
+		return (*annotations)[key]
+	}
+	return ""
+}
+
 func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployConfig, error) {
 	restCfg, ok := cfg.Configuration.(api.RestAPI)
 	if !ok {
@@ -94,12 +102,14 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 
 	rdc := &models.RuntimeDeployConfig{
 		Metadata: models.Metadata{
-			UUID:        cfg.UUID,
-			Kind:        cfg.Kind,
-			Handle:      cfg.Handle,
-			Version:     apiData.Version,
-			DisplayName: apiData.DisplayName,
-			ProjectID:   projectID,
+			UUID:          cfg.UUID,
+			Kind:          cfg.Kind,
+			Handle:        cfg.Handle,
+			Version:       apiData.Version,
+			DisplayName:   apiData.DisplayName,
+			ProjectID:     projectID,
+			AgentID:       extractAnnotation(cfg, commonconstants.AnnotationAgentID),
+			EnvironmentID: extractAnnotation(cfg, commonconstants.AnnotationEnvironmentID),
 		},
 		Context:             strings.ReplaceAll(apiData.Context, "$version", apiData.Version),
 		PolicyChainResolver: "route-key",
@@ -262,7 +272,7 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			}
 
 			// Build policy chain: API-level + operation-level + system policies
-			chain := t.buildPolicyChain(apiPolicies, op.Policies)
+			chain := t.withBudgets(cfg, t.buildPolicyChain(apiPolicies, op.Policies))
 			injected := utils.InjectSystemPolicies(chain, t.systemConfig, systemPolicyProps)
 			routeChain := sdkChainToModel(injected)
 			// Fault policies: this operation's entries then the API's, which is the order
