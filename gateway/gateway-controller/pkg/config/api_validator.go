@@ -43,7 +43,13 @@ type APIValidator struct {
 	// upstreamTLSValidator validates the tls block on upstreamDefinitions
 	// entries. When nil, tls-block validation is skipped.
 	upstreamTLSValidator *UpstreamTLSValidator
+	// backendExists reports whether a gateway-wide Backend of a name exists. When nil, an
+	// upstream ref must name one of the API's upstream definitions.
+	backendExists BackendLookup
 }
+
+// BackendLookup reports whether a gateway-wide Backend of this name exists.
+type BackendLookup func(name string) (bool, error)
 
 // NewAPIValidator creates a new API configuration validator
 func NewAPIValidator() *APIValidator {
@@ -63,6 +69,12 @@ func (v *APIValidator) SetPolicyValidator(policyValidator *PolicyValidator) {
 // upstreamDefinitions entries.
 func (v *APIValidator) SetUpstreamTLSValidator(u *UpstreamTLSValidator) {
 	v.upstreamTLSValidator = u
+}
+
+// SetBackendLookup lets an upstream ref name a gateway-wide Backend: a name that is not one of
+// the API's upstream definitions is accepted when a Backend of that name exists.
+func (v *APIValidator) SetBackendLookup(lookup BackendLookup) {
+	v.backendExists = lookup
 }
 
 // Validate performs comprehensive validation on a configuration
@@ -120,7 +132,7 @@ func (v *APIValidator) validateRestAPIConfiguration(config *api.RestAPI) []Valid
 }
 
 // validateUpstream validates a single upstream definition (main or sandbox)
-func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstreamDefinitions *[]api.UpstreamDefinition) []ValidationError {
+func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstreamDefinitions *[]api.UpstreamDefinition, undeployed bool) []ValidationError {
 	var errors []ValidationError
 	if up == nil {
 		return errors
@@ -150,7 +162,7 @@ func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstream
 	}
 
 	if up.Ref != nil {
-		errors = append(errors, v.validateUpstreamRef(label, up.Ref, upstreamDefinitions)...)
+		errors = append(errors, v.validateUpstreamRef(label, up.Ref, upstreamDefinitions, undeployed)...)
 	}
 
 	return errors
@@ -193,7 +205,7 @@ func (v *APIValidator) validateUpstreamUrl(label string, upUrl *string) []Valida
 	return errors
 }
 
-func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDefinitions *[]api.UpstreamDefinition) []ValidationError {
+func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDefinitions *[]api.UpstreamDefinition, undeployed bool) []ValidationError {
 	if ref == nil || strings.TrimSpace(*ref) == "" {
 		return []ValidationError{
 			{
@@ -214,17 +226,32 @@ func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDe
 		}
 	}
 
-	// Any other name refers to the gateway-wide Backend of that name. It need not exist yet:
-	// requests get 503 until it does, and the deploy response warns about it.
-	if IsValidBackendName(refName) {
-		return nil
+	notFound := fmt.Sprintf("Referenced upstream definition '%s' not found in upstreamDefinitions", refName)
+	if upstreamDefinitions == nil || len(*upstreamDefinitions) == 0 {
+		notFound = fmt.Sprintf("Referenced upstream definition '%s' not found: no upstreamDefinitions provided", refName)
+	}
+	refused := func(message string) []ValidationError {
+		return []ValidationError{{Field: "spec.upstream." + label + ".ref", Message: message}}
 	}
 
-	return []ValidationError{{
-		Field: "spec.upstream." + label + ".ref",
-		Message: fmt.Sprintf("Referenced upstream '%s' is not an entry of upstreamDefinitions, and it is not a valid "+
-			"Backend name either (3 to 40 lowercase letters, digits and single hyphens)", refName),
-	}}
+	// Any other name refers to the gateway-wide Backend of that name, which must exist, so an API
+	// is never deployed to a Backend it can't reach. An undeploy is not refused for a Backend
+	// removed since: an undeployed API routes nowhere.
+	if v.backendExists == nil || !IsValidBackendName(refName) {
+		return refused(notFound)
+	}
+	if undeployed {
+		return nil
+	}
+	exists, err := v.backendExists(refName)
+	if err != nil {
+		return refused(fmt.Sprintf("%s, and the gateway could not check for a Backend named '%s'; try again",
+			notFound, refName))
+	}
+	if !exists {
+		return refused(fmt.Sprintf("%s, and no Backend named '%s' exists", notFound, refName))
+	}
+	return nil
 }
 
 // validateUpstreamDefinitions validates the upstreamDefinitions array. Delegates to the shared
@@ -447,9 +474,10 @@ func (v *APIValidator) validateRestData(spec *api.APIConfigData) []ValidationErr
 	errors = append(errors, v.validateUpstreamDefinitions(spec.UpstreamDefinitions)...)
 
 	// Validate upstream (main + optional sandbox)
-	errors = append(errors, v.validateUpstream("main", &spec.Upstream.Main, spec.UpstreamDefinitions)...)
+	undeployed := spec.DeploymentState != nil && *spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed
+	errors = append(errors, v.validateUpstream("main", &spec.Upstream.Main, spec.UpstreamDefinitions, undeployed)...)
 	if spec.Upstream.Sandbox != nil {
-		errors = append(errors, v.validateUpstream("sandbox", spec.Upstream.Sandbox, spec.UpstreamDefinitions)...)
+		errors = append(errors, v.validateUpstream("sandbox", spec.Upstream.Sandbox, spec.UpstreamDefinitions, undeployed)...)
 	}
 
 	// Validate API-level resilience block

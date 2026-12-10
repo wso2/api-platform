@@ -305,7 +305,6 @@ Status Code **200**
 |code|TLS_VERIFY_HOSTNAME_DISABLED|
 |code|TLS_IDENTITY_EXPIRED|
 |code|TLS_NO_TRUST_SOURCE|
-|code|BACKEND_NOT_FOUND|
 |code|BACKEND_TEMPLATED|
 
 ## Get LLM proxy by unique identifier

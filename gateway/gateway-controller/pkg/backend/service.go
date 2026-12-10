@@ -255,8 +255,9 @@ func (s *Service) Update(name string, req Request) (*models.StoredBackend, error
 }
 
 // Delete removes a Backend unless a deployed API names it as a fixed target (and has no upstream
-// definition of that name, which would take precedence). Requests that select it through
-// backendExpression afterwards get 400 from the policy and are never misrouted.
+// definition of that name, which would take precedence). A policy that chooses the Backend per
+// request, such as a custom policy's expression, may still name it afterwards; those requests
+// get 503 and are never misrouted.
 func (s *Service) Delete(name, correlationID string) (*models.StoredBackend, error) {
 	existing, err := s.Get(name)
 	if err != nil {
@@ -329,17 +330,15 @@ func (s *Service) Warnings(stored *models.StoredBackend) []clientca.Warning {
 	return s.validator.Warnings(&stored.Configuration)
 }
 
-// Warning codes for an API whose own upstream refers to a Backend that can't serve it yet.
-const (
-	WarningBackendNotFound  = "BACKEND_NOT_FOUND"
-	WarningBackendTemplated = "BACKEND_TEMPLATED"
-)
+// WarningBackendTemplated is the warning code for an API whose own upstream refers to a
+// templated Backend, which can't serve it as the API's upstream.
+const WarningBackendTemplated = "BACKEND_TEMPLATED"
 
 // UpstreamWarnings returns the deploy warnings for an API's own upstream (upstream.main.ref or
-// upstream.sandbox.ref) that refers to a Backend: one that doesn't exist yet, or one that is
-// templated and so needs a key only the dynamic-endpoint policy supplies. Either way the API
-// deploys, and its requests get 503 until the Backend can serve them. A ref that names one of
-// the API's own upstream definitions is not a Backend reference.
+// upstream.sandbox.ref) that refers to a templated Backend: its host needs a key that only a
+// policy can supply, so the API deploys, but requests routed to it as the API's upstream get
+// 503. A Backend that doesn't exist is refused at validation, not warned about. A ref that names
+// one of the API's own upstream definitions is not a Backend reference.
 func (s *Service) UpstreamWarnings(spec api.APIConfigData) []clientca.Warning {
 	var warnings []clientca.Warning
 	for _, slot := range []struct {
@@ -356,16 +355,15 @@ func (s *Service) UpstreamWarnings(spec api.APIConfigData) []clientca.Warning {
 		backend, err := s.Get(name)
 		switch {
 		case errors.Is(err, ErrNotFound):
-			warnings = append(warnings, clientca.Warning{Code: WarningBackendNotFound, Field: slot.field,
-				Message: fmt.Sprintf("Backend '%s' does not exist yet; requests get 503 until it is created", name)})
+			// Only an undeployed API gets here; validation refuses a deployed one.
 		case err != nil:
 			s.logger.Warn("Could not look up the Backend an API's upstream refers to",
 				slog.String("backend", name), slog.Any("error", err))
 		default:
 			if _, templated := backend.EndpointTemplate(); templated {
 				warnings = append(warnings, clientca.Warning{Code: WarningBackendTemplated, Field: slot.field,
-					Message: fmt.Sprintf("Backend '%s' is templated: only the dynamic-endpoint policy can supply "+
-						"the key its host needs, so requests routed to it as the API's upstream get 503", name)})
+					Message: fmt.Sprintf("Backend '%s' is templated: only a policy can supply the key its host "+
+						"needs, so requests routed to it as the API's upstream get 503", name)})
 			}
 		}
 	}
