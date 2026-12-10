@@ -173,8 +173,8 @@ func (s *SQLiteStorage) migrateSchemaStep(from int) error {
 	return nil
 }
 
-// migrateSchemaV6ToV7 adds the models and model_endpoints tables. Both are new
-// tables, so nothing that exists changes; the statements are the same guarded
+// migrateSchemaV6ToV7 adds the models, model_endpoints and budgets tables. All are
+// new tables, so nothing that exists changes; the statements are the same guarded
 // CREATEs the schema file runs on a fresh database.
 func migrateSchemaV6ToV7(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS models (
@@ -194,6 +194,21 @@ func migrateSchemaV6ToV7(tx *sql.Tx) error {
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
 )`); err != nil {
 		return fmt.Errorf("failed to create model_endpoints table: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS budgets (
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    origin VARCHAR(20) NOT NULL,
+    configuration BLOB NOT NULL,
+    cp_updated_at DATETIME,
+    data_version VARCHAR(20) NOT NULL DEFAULT '1.0',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE (gateway_id, handle)
+)`); err != nil {
+		return fmt.Errorf("failed to create budgets table: %w", err)
 	}
 	return nil
 }

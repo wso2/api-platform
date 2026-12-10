@@ -35,3 +35,20 @@ CREATE TABLE IF NOT EXISTS model_endpoints (
 
 -- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
 ALTER TABLE subscription_plans ADD COLUMN conditions TEXT;
+
+-- Budgets: spend limits on LLM traffic.
+-- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
+-- last changed a budget it owns.
+CREATE TABLE IF NOT EXISTS budgets (
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    origin VARCHAR(20) NOT NULL,
+    configuration BLOB NOT NULL,
+    cp_updated_at DATETIME,
+    data_version VARCHAR(20) NOT NULL DEFAULT '1.0',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE (gateway_id, handle)
+);
