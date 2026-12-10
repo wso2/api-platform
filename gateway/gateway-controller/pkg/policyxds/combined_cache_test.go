@@ -978,7 +978,8 @@ func TestCombinedCache_WarnsWhileAResponseWaits(t *testing.T) {
 	go cc.handleCombinedResponses(1, nil, nil, lazyResourceResponseChan, nil, nil, nil, nil, mainResponseChan, done)
 	lazyResourceResponseChan <- &mockResponse{version: "28"}
 
-	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "Still waiting to deliver a cache response") },
+	// The warning repeats at every interval while the response waits, not only once.
+	require.Eventually(t, func() bool { return strings.Count(logs.String(), "Still waiting to deliver a cache response") >= 3 },
 		time.Second, 5*time.Millisecond)
 	assert.Contains(t, logs.String(), "cache=\"lazy resource\"")
 	assert.Contains(t, logs.String(), "version=28")

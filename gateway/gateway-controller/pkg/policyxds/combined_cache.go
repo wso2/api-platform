@@ -265,8 +265,8 @@ func (c *CombinedCache) handleCombinedResponses(watcherID int64, policyResponseC
 	}
 }
 
-// slowResponseWarning is how long a response may wait for the xDS server before forwardResponse
-// warns that the client is slow. It keeps waiting either way.
+// slowResponseWarning is how often forwardResponse warns that the client is slow while a response
+// waits for the xDS server. It keeps waiting either way.
 var slowResponseWarning = 5 * time.Second
 
 // forwardResponse hands one cache's response to the xDS server, unless it repeats the version
@@ -292,7 +292,8 @@ func (c *CombinedCache) forwardResponse(watcherID int64, kind string, response c
 	c.logger.Debug("Forwarding cache response",
 		slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version))
 
-	slow := time.NewTimer(slowResponseWarning)
+	start := time.Now()
+	slow := time.NewTicker(slowResponseWarning)
 	defer slow.Stop()
 	for {
 		select {
@@ -306,7 +307,7 @@ func (c *CombinedCache) forwardResponse(watcherID int64, kind string, response c
 		case <-slow.C:
 			c.logger.Warn("Still waiting to deliver a cache response, client may be slow",
 				slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version),
-				slog.Duration("waited", slowResponseWarning))
+				slog.Duration("waited", time.Since(start).Round(time.Millisecond)))
 		}
 	}
 }
