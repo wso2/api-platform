@@ -57,14 +57,13 @@ func entityIDs(events []eventhub.Event) []string {
 	return ids
 }
 
-// deployTemplateProvider deploys the fixture provider, which uses the acme-llm template, through the control-plane
-// deploy event, so the gateway fetches and holds the template.
+// deployTemplateProvider has the gateway take the acme-llm template from a created event, then deploys the fixture
+// provider, which uses it, through the control-plane deploy event.
 func deployTemplateProvider(t *testing.T, h *agentEventsHarness, cp *templateControlPlane) {
 	t.Helper()
 	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.mu.Lock()
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
-	cp.mu.Unlock()
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
 	ack := deployAndAck(t, h, "dep-1", time.Now().Truncate(time.Millisecond))
 	require.Equal(t, "success", ack.Status, "precondition: the provider deploys (error code %q)", ack.ErrorCode)
 }
@@ -250,4 +249,109 @@ func TestTemplateDeletedEvent_TemplateNotHeld_NoOp(t *testing.T) {
 	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
 
 	assert.Empty(t, h.hub.publishedEvents)
+}
+
+func TestProviderDeploy_DoesNotFetchTemplate(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+
+	ack := deployAndAck(t, h, tmplEvtDeploymentID, time.Now().Truncate(time.Millisecond))
+
+	assert.Equal(t, "failed", ack.Status, "a provider whose template the gateway does not hold fails to deploy")
+	assert.Empty(t, cp.templateFetches(), "templates arrive through template events and full sync, not provider deploys")
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.True(t, storage.IsNotFoundError(err), "nothing is saved (got %v)", err)
+}
+
+func TestProviderRedeploy_HeldTemplate_NotFetchedAgain(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+
+	ack := deployAndAck(t, h, "dep-2", time.Now().Add(time.Second).Truncate(time.Millisecond))
+
+	assert.Equal(t, "success", ack.Status, "error code %q", ack.ErrorCode)
+	assert.Equal(t, []string{tmplEvtHandle}, cp.templateFetches(), "only the template event fetched the template")
+}
+
+func TestTemplateCreatedEvent_ControlPlaneHasNoTemplate_NothingSaved(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+
+	assert.Equal(t, []string{tmplEvtHandle}, cp.templateFetches())
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.True(t, storage.IsNotFoundError(err), "nothing is saved for a template the control plane lacks (got %v)", err)
+}
+
+func TestTemplateEvent_ControlPlaneServesWrongTemplate_Rejected(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML("some-other-template"))
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.True(t, storage.IsNotFoundError(err), "a template whose name differs from the requested handle is not saved")
+	_, err = h.db.GetLLMProviderTemplateByHandle("some-other-template")
+	assert.True(t, storage.IsNotFoundError(err), "nor under its own name")
+}
+
+func TestTemplateEvent_UnsafeHandle_NotFetched(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", "../secrets"))
+
+	assert.Empty(t, cp.templateFetches(), "a handle that is not a single safe path segment is never requested")
+}
+
+func TestTemplateUpdatedEvent_ControlPlaneDropsTemplate_KeepsHeldCopy(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	cp.mu.Lock()
+	delete(cp.templates, tmplEvtHandle)
+	cp.mu.Unlock()
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err, "a refresh that finds nothing keeps the copy the gateway holds")
+}
+
+func TestTemplateEvent_TemplateSecretRefsSyncedBeforeApply(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	syncer := newMockSecretSyncer()
+	h.client.secretSyncer = syncer
+	serveTemplate(cp, tmplEvtHandle, `apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProviderTemplate
+metadata:
+  name: `+tmplEvtHandle+`
+spec:
+  displayName: '{{ secret "acme-display-name" }}'
+  promptTokens:
+    location: payload
+    identifier: $.meta.tokens.in
+`)
+	cp.mu.Lock()
+	cp.secrets["acme-display-name"] = "Acme Inference"
+	cp.mu.Unlock()
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+
+	assert.Equal(t, "Acme Inference", syncer.upserted["acme-display-name"],
+		"a secret the fetched template references is synced before the template is rendered")
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err)
+}
+
+func TestTemplateEvent_TemplateFetchFails_NoSecretSync(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	syncer := newMockSecretSyncer()
+	h.client.secretSyncer = syncer
+	cp.mu.Lock()
+	cp.secrets["acme-display-name"] = "Acme Inference"
+	cp.mu.Unlock()
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+
+	assert.Empty(t, syncer.upserted, "a failed fetch syncs nothing")
 }

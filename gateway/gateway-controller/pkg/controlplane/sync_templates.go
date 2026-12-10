@@ -29,8 +29,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
-// ensureLLMProviderTemplateFromYAML refreshes the template an LLM provider YAML references before the provider is
-// applied. refreshed, when not nil, holds the handles already refreshed in this batch so each is fetched once.
+// ensureLLMProviderTemplateFromYAML refreshes the template an LLM provider YAML references before a full sync applies
+// the provider. refreshed, when not nil, holds the handles already refreshed in this batch so each is fetched once.
 func (c *Client) ensureLLMProviderTemplateFromYAML(yamlData []byte, correlationID string, refreshed map[string]struct{}) {
 	if c.apiUtilsService == nil || c.llmDeploymentService == nil {
 		return

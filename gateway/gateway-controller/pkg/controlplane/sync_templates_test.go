@@ -265,32 +265,6 @@ func tmplEvtTemplateCreateEvents(hub *mockControlPlaneEventHub) []eventhub.Event
 	return tmplEvtTemplateEvents(hub, "CREATE")
 }
 
-func TestProviderDeploy_FetchesMissingTemplateFromControlPlane(t *testing.T) {
-	h, cp, pusher := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	ack := h.nextAck(t)
-	assert.Equal(t, "success", ack.Status, "provider deploy must succeed once its template is fetched (error code %q)", ack.ErrorCode)
-	assert.Equal(t, []string{tmplEvtHandle}, cp.templateFetches())
-
-	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	require.NoError(t, err, "the fetched template must be saved")
-	assert.Equal(t, tmplEvtHandle, stored.GetHandle())
-	assert.Equal(t, "Acme Inference", stored.Configuration.Spec.DisplayName)
-
-	creates := tmplEvtTemplateCreateEvents(h.hub)
-	require.Len(t, creates, 1, "saving the template publishes one CREATE event")
-	assert.NotEqual(t, "corr-provider-"+tmplEvtDeploymentID, creates[0].EventID,
-		"the template event must not reuse the provider's event ID, which the event hub would deduplicate")
-
-	assert.True(t, stored.IsFromControlPlane(), "the gateway marks a template it fetched from the control plane")
-
-	assert.Zero(t, pusher.count(), "a template fetched from the control plane is never pushed back to it")
-}
-
 func TestProviderDeploy_TemplateNotFromControlPlane_NeverFetched(t *testing.T) {
 	h, cp, _ := newTemplateEventsHarness(t)
 	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
@@ -308,45 +282,6 @@ func TestProviderDeploy_TemplateNotFromControlPlane_NeverFetched(t *testing.T) {
 	assert.Equal(t, "success", ack.Status, "error code %q", ack.ErrorCode)
 	assert.Empty(t, cp.templateFetches(),
 		"a template that did not come from the control plane is used as it is, without even a fetch")
-}
-
-func TestProviderDeploy_ControlPlaneHasNoTemplate_FailsAsBefore(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle) // no template served: 404
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	ack := h.nextAck(t)
-	assert.Equal(t, "failed", ack.Status, "without the template the provider deploy fails, as it did before")
-	assert.Equal(t, []string{tmplEvtHandle}, cp.templateFetches())
-	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	assert.True(t, storage.IsNotFoundError(err), "nothing is saved for a template the control plane lacks")
-}
-
-func TestProviderDeploy_ControlPlaneServesWrongTemplate_Rejected(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML("some-other-template")
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	ack := h.nextAck(t)
-	assert.Equal(t, "failed", ack.Status)
-	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	assert.True(t, storage.IsNotFoundError(err), "a template whose name differs from the requested handle is not saved")
-	_, err = h.db.GetLLMProviderTemplateByHandle("some-other-template")
-	assert.True(t, storage.IsNotFoundError(err), "nor under its own name")
-}
-
-func TestProviderDeploy_UnsafeTemplateHandle_NotFetched(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(`"../secrets"`)
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	ack := h.nextAck(t)
-	assert.Equal(t, "failed", ack.Status)
-	assert.Empty(t, cp.templateFetches(), "a handle that is not a single safe path segment is never requested")
 }
 
 func TestProviderSync_FetchesMissingTemplateBeforeProvider(t *testing.T) {
@@ -383,66 +318,6 @@ func deployAndAck(t *testing.T, h *agentEventsHarness, deploymentID string, perf
 	t.Helper()
 	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEventFor(t, deploymentID, performedAt))
 	return h.nextAck(t)
-}
-
-func TestProviderRedeploy_EditedControlPlaneTemplate_IsRefreshed(t *testing.T) {
-	h, cp, pusher := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
-	first := time.Now().Truncate(time.Millisecond)
-	require.Equal(t, "success", deployAndAck(t, h, "dep-1", first).Status, "precondition: first deploy fetches the template")
-
-	// The template is edited in the control plane, then the provider is redeployed.
-	cp.mu.Lock()
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens")
-	cp.mu.Unlock()
-	ack := deployAndAck(t, h, "dep-2", first.Add(time.Second))
-	assert.Equal(t, "success", ack.Status, "error code %q", ack.ErrorCode)
-
-	assert.Equal(t, []string{tmplEvtHandle, tmplEvtHandle}, cp.templateFetches(), "every deploy refreshes a control-plane template")
-	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	require.NoError(t, err)
-	require.NotNil(t, stored.Configuration.Spec.PromptTokens)
-	assert.Equal(t, "$.usage.input_tokens", stored.Configuration.Spec.PromptTokens.Identifier, "the edit reached the gateway")
-	assert.True(t, stored.IsFromControlPlane(), "the refreshed copy keeps its origin mark")
-	assert.Len(t, tmplEvtTemplateEvents(h.hub, "UPDATE"), 1, "the change publishes one UPDATE event")
-	assert.Zero(t, pusher.count(), "a refreshed template is never pushed back to the control plane")
-}
-
-func TestProviderRedeploy_UnchangedControlPlaneTemplate_NoUpdate(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
-	first := time.Now().Truncate(time.Millisecond)
-	require.Equal(t, "success", deployAndAck(t, h, "dep-1", first).Status)
-	before, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	require.NoError(t, err)
-
-	require.Equal(t, "success", deployAndAck(t, h, "dep-2", first.Add(time.Second)).Status)
-
-	assert.Len(t, cp.templateFetches(), 2)
-	assert.Len(t, tmplEvtTemplateCreateEvents(h.hub), 1)
-	assert.Empty(t, tmplEvtTemplateEvents(h.hub, "UPDATE"), "an unchanged template is not rewritten")
-	after, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	require.NoError(t, err)
-	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
-}
-
-func TestProviderRedeploy_ControlPlaneDropsTemplate_KeepsHeldCopy(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = tmplEvtTemplateYAML(tmplEvtHandle)
-	first := time.Now().Truncate(time.Millisecond)
-	require.Equal(t, "success", deployAndAck(t, h, "dep-1", first).Status)
-
-	cp.mu.Lock()
-	delete(cp.templates, tmplEvtHandle)
-	cp.mu.Unlock()
-	ack := deployAndAck(t, h, "dep-2", first.Add(time.Second))
-
-	assert.Equal(t, "success", ack.Status, "a refresh that finds nothing does not break the provider (error code %q)", ack.ErrorCode)
-	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	assert.NoError(t, err, "the gateway keeps the copy it holds")
 }
 
 func TestApplyControlPlaneTemplate_NeverReplacesTemplateFromAnotherOrigin(t *testing.T) {
@@ -489,46 +364,6 @@ func TestProviderSync_SharedTemplateFetchedOncePerBatch(t *testing.T) {
 		_, err := h.db.GetConfig(id)
 		assert.NoError(t, err, "provider %s deployed", id)
 	}
-}
-
-func TestProviderDeploy_TemplateSecretRefsSyncedBeforeApply(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	syncer := newMockSecretSyncer()
-	h.client.secretSyncer = syncer
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle)
-	cp.templates[tmplEvtHandle] = `apiVersion: gateway.api-platform.wso2.com/v1
-kind: LlmProviderTemplate
-metadata:
-  name: ` + tmplEvtHandle + `
-spec:
-  displayName: '{{ secret "acme-display-name" }}'
-  promptTokens:
-    location: payload
-    identifier: $.meta.tokens.in
-`
-	cp.secrets["acme-display-name"] = "Acme Inference"
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	ack := h.nextAck(t)
-	assert.Equal(t, "success", ack.Status, "error code %q", ack.ErrorCode)
-	assert.Equal(t, "Acme Inference", syncer.upserted["acme-display-name"],
-		"a secret the fetched template references is synced before the template is rendered")
-	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
-	assert.NoError(t, err)
-}
-
-func TestProviderDeploy_TemplateFetchFails_NoSecretSync(t *testing.T) {
-	h, cp, _ := newTemplateEventsHarness(t)
-	syncer := newMockSecretSyncer()
-	h.client.secretSyncer = syncer
-	cp.providerYAML = tmplEvtProviderYAML(tmplEvtHandle) // no template served: 404
-	cp.secrets["acme-display-name"] = "Acme Inference"
-
-	h.client.handleLLMProviderDeployedEvent(tmplEvtDeployedEvent(t))
-
-	assert.Equal(t, "failed", h.nextAck(t).Status, "a provider whose template is missing fails as before")
-	assert.Empty(t, syncer.upserted, "a failed fetch syncs nothing")
 }
 
 // templateStorageFault wraps the harness store with template reads and saves
