@@ -2652,8 +2652,9 @@ paths:
         doesn't change where the API sends its requests. A templated Backend, whose
         endpoint host has a placeholder, is reached only through a custom policy that
         supplies a valid key for the request. A REST API whose upstream names a templated
-        Backend deploys with a `BACKEND_TEMPLATED` warning, and the requests it routes to
-        that Backend as its upstream get 503. Each change to the Backend's endpoints,
+        Backend deploys with a `BACKEND_TEMPLATED` warning. Requests that use that upstream
+        (main or sandbox) get 503, unless a custom policy routes them to the Backend with a
+        valid key; requests that use the API's other upstream are not affected. Each change to the Backend's endpoints,
         weights, base path, TLS settings or timeout is a new revision with its own cluster.
       operationId: createBackend
       x-basicauth-roles: [admin]
@@ -2849,7 +2850,9 @@ paths:
         deleted Backend by a name it chooses per request no longer reaches its endpoints,
         and gets 503 unless the policy routes it elsewhere. If sending the withdrawal
         fails, the delete still succeeds, and the Backend's record and cluster stay in
-        service until a later Backend change withdraws them.
+        service until the gateway next sends the policy engine its Backend records, after
+        another Backend change or a configuration update that changes the Backends it
+        serves.
       operationId: deleteBackend
       x-basicauth-roles: [admin]
       tags:
@@ -6207,7 +6210,8 @@ components:
         characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with
         single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref,
         and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional,
-        for organizing Backends; routing does not read them.
+        for organizing Backends. Routing by name, through an upstream ref or targetUpstream, does
+        not read them; a custom policy can read them to choose a Backend.
       properties:
         displayName:
           type: string
@@ -6249,7 +6253,9 @@ components:
                   `https://api-{env}.example.com`. The Backend's author names the placeholder: a
                   lowercase letter, then up to 31 lowercase letters, digits or underscores, in
                   braces. The key that fills it is one lowercase DNS label, so every host the
-                  Backend reaches ends in the template's fixed domain.
+                  Backend reaches ends in the template's fixed domain. The expanded host must
+                  still be a valid DNS name, with a first label of at most 63 characters and at
+                  most 253 characters in all; a request whose key makes it longer gets 503.
                 example: http://prod-backend-1:5000
               weight:
                 type: integer
@@ -6324,13 +6330,16 @@ components:
         ref:
           type: string
           description: >
-            Reference to a predefined upstreamDefinition. In a RestApi, a name that is not
-            one of the API's upstreamDefinitions refers to the gateway-wide Backend of that
-            name, which must exist; otherwise the API is refused (400). Requests go to the
-            Backend's current endpoints. A templated Backend's key comes only from a
-            policy, so an API whose upstream names one deploys with a BACKEND_TEMPLATED
-            warning and its requests get 503. A Backend that a deployed API's upstream
-            refers to cannot be deleted (409).
+            Reference to a predefined upstreamDefinition. Only in a RestApi can it name a
+            gateway-wide Backend: there, a name that is not one of the API's
+            upstreamDefinitions refers to the Backend of that name, which must exist;
+            otherwise the API is refused (400). The other kinds that use this field, such as
+            an MCP proxy, an Agent or an LLM provider, must name one of their own
+            upstreamDefinitions. Requests go to the Backend's current endpoints. A templated
+            Backend's key comes only from a policy, so a RestApi whose upstream names one
+            deploys with a BACKEND_TEMPLATED warning, and requests that use that upstream get
+            503 unless a custom policy routes them to the Backend with a valid key. A Backend
+            that a deployed API's upstream refers to cannot be deleted (409).
         hostRewrite:
           type: string
           enum:
