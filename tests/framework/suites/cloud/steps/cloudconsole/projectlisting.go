@@ -122,8 +122,13 @@ func (s *Steps) assertProjectListing(ctx context.Context, which, verdict, api st
 	if listed != (verdict == "contain") {
 		return fmt.Errorf("the %d REST APIs listed for project %q should %s %q", len(items), project, verdict, id)
 	}
+	// projectId is a required field of a REST API, so an item without it cannot show its project.
 	for _, item := range items {
-		if projectID, ok := item["projectId"].(string); ok && projectID != project {
+		projectID, ok := item["projectId"].(string)
+		if !ok {
+			return fmt.Errorf("the REST APIs listed for project %q hold %v, which names no project", project, item["id"])
+		}
+		if projectID != project {
 			return fmt.Errorf("the REST APIs listed for project %q hold %v of project %q", project, item["id"], projectID)
 		}
 	}

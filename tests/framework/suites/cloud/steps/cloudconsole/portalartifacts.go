@@ -60,7 +60,8 @@ func (s *Steps) uploadPortalArtifact(ctx context.Context, actor, method, kind, p
 		return fmt.Errorf("an artifact is built for the scenario's apiId: %w", err)
 	}
 	labelID := ""
-	if strings.TrimSpace(kind) == "valid-with-label" {
+	// Matched as portalArtifactZip matches it, so every spelling of the kind attaches its label.
+	if strings.ToLower(strings.TrimSpace(kind)) == "valid-with-label" {
 		if labelID, err = requiredValue(ctx, "labelId"); err != nil {
 			return err
 		}

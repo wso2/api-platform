@@ -13811,6 +13811,8 @@ func TestPortalArtifactUploadRegistersItsAPIBeforeTheCall(t *testing.T) {
 	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
 	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
 	require.True(t, strings.HasPrefix(site.consumer.artifactTypes[0], "multipart/form-data"), site.consumer.artifactTypes)
+	// Any spelling of the labelled kind needs the scenario's label, as the archive builder reads it.
+	require.ErrorContains(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "VALID-WITH-LABEL", "/apis"), "labelId")
 
 	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-2"))
 	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
@@ -13870,7 +13872,7 @@ func TestProjectListingHoldsEachProjectsOwnAPIs(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "access-token")
 	var mu sync.Mutex
 	apis := map[string]string{"syn-elsewhere": projectOne}
-	leak := false
+	leak, unnamed := false, false
 	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -13892,7 +13894,11 @@ func TestProjectListingHoldsEachProjectsOwnAPIs(t *testing.T) {
 			list := []map[string]any{}
 			for id, owner := range apis {
 				if owner == project || leak {
-					list = append(list, map[string]any{"id": id, "projectId": owner})
+					item := map[string]any{"id": id, "projectId": owner}
+					if unnamed {
+						delete(item, "projectId")
+					}
+					list = append(list, item)
 				}
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"list": list})
@@ -13919,6 +13925,10 @@ func TestProjectListingHoldsEachProjectsOwnAPIs(t *testing.T) {
 	require.ErrorContains(t, steps.assertProjectListing(ctx, "APIP test project", "contain", "synthetic REST API"),
 		"of project \"apip-test-project-2\"", "a list that holds another project's API fails")
 	leak = false
+	unnamed = true
+	require.ErrorContains(t, steps.assertProjectListing(ctx, "APIP test project", "contain", "synthetic REST API"),
+		"names no project", "an item without its projectId does not show which project it is in")
+	unnamed = false
 
 	require.NoError(t, steps.listAbsentProjectAPIs(ctx))
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNotFound))
