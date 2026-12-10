@@ -35,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/platform-api/config"
 	"github.com/wso2/api-platform/platform-api/internal/client"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
+	"github.com/wso2/api-platform/platform-api/internal/database"
 	"github.com/wso2/api-platform/platform-api/internal/featureusage"
 	"github.com/wso2/api-platform/platform-api/internal/gatewayrelay"
 	"github.com/wso2/api-platform/platform-api/internal/gatewayrelay/egress"
@@ -76,6 +77,8 @@ type Server struct {
 	listeners      *listenerSet    // bound during startup, before the database is reached
 	quit           chan os.Signal  // shutdown signals, caught from the start of startup
 	markStarted    func()          // ends the health check's startup phase once the full API serves
+	stopHealth     func()          // stops the health checker's background refresher
+	db             *database.DB    // the database pool, closed last on shutdown
 	revocations    *service.RevocationCache
 	revocationPoll time.Duration
 	featureUsage   featureusage.Reporter
@@ -275,6 +278,11 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		MetricsLogInterval:       time.Duration(cfg.Listeners.WebSocket.MetricsLogInterval) * time.Second,
 	}
 	wsManager := websocket.NewManager(wsConfig, slogger)
+	defer func() {
+		if !built {
+			wsManager.Shutdown()
+		}
+	}()
 
 	// Initialize EventHub for multi-replica HA event delivery.
 	// Events published here are polled by all platform-api instances; each instance
@@ -288,6 +296,17 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		return nil, fmt.Errorf("failed to initialize event hub: %w", err)
 	}
 	dispatcher := service.NewEventDispatcher(eventHub, wsManager, slogger)
+	// The event hub now polls and cleans up against the pool through its prepared
+	// statements. A startup that fails from here on stops it before the pool is closed
+	// (that deferred release runs after this one), so neither outlives the failure.
+	defer func() {
+		if !built {
+			dispatcher.Shutdown()
+			if err := eventHub.Close(); err != nil {
+				slogger.Error("EventHub close error during failed startup", "error", err)
+			}
+		}
+	}()
 	wsManager.SetConnectionHooks(dispatcher.OnGatewayConnected, dispatcher.OnGatewayDisconnected)
 
 	// Initialize utilities
@@ -1021,6 +1040,8 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		listeners:      serving.listeners,
 		quit:           serving.quit,
 		markStarted:    serving.markStarted,
+		stopHealth:     serving.stopHealth,
+		db:             serving.db,
 		revocations:    revocations,
 		revocationPoll: saCfg.Revocation.PollInterval,
 	}, nil
@@ -1325,37 +1346,50 @@ func (s *Server) Start() error {
 	s.markStarted()
 	s.logger.Info("Platform API started")
 
-	teardown := func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer shutdownCancel()
-		s.listeners.shutdown(shutdownCtx)
-		// After the listeners: no request can record usage any more, so what is
-		// queued is everything left to deliver. It gets only part of what is
-		// left of the shutdown deadline, so a stalled collector cannot leave the
-		// plugins below none.
-		if s.featureUsage != nil {
-			usageCtx, usageCancel := context.WithTimeout(shutdownCtx, featureUsageShutdownBudget(shutdownCtx))
-			if err := s.featureUsage.Close(usageCtx); err != nil {
-				s.logger.Warn("Feature usage reporter shutdown", "error", err)
-			}
-			usageCancel()
-		}
-		for _, p := range s.plugins {
-			if err := p.Shutdown(shutdownCtx); err != nil {
-				s.logger.Error("Plugin shutdown error", "plugin", p.Name(), "error", err)
-			}
-		}
-		s.wsManager.Shutdown()
-		s.dispatcher.Shutdown()
-		if err := s.eventHub.Close(); err != nil {
-			s.logger.Error("EventHub close error", "error", err)
-		}
-	}
-
 	err := s.waitForStop()
 	cancel()
-	teardown()
+	s.teardown()
 	return err
+}
+
+// teardown shuts down everything the server runs, in order: the listeners first, so no
+// request is served any more, then the health refresher, the usage reporter, the
+// plugins, the WebSocket manager, the event dispatcher and the event hub, and last the
+// database pool every one of them may use until it stops.
+func (s *Server) teardown() {
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	s.listeners.shutdown(shutdownCtx)
+	// No probe can be answered any more; stop pinging the database.
+	if s.stopHealth != nil {
+		s.stopHealth()
+	}
+	// After the listeners: no request can record usage any more, so what is
+	// queued is everything left to deliver. It gets only part of what is
+	// left of the shutdown deadline, so a stalled collector cannot leave the
+	// plugins below none.
+	if s.featureUsage != nil {
+		usageCtx, usageCancel := context.WithTimeout(shutdownCtx, featureUsageShutdownBudget(shutdownCtx))
+		if err := s.featureUsage.Close(usageCtx); err != nil {
+			s.logger.Warn("Feature usage reporter shutdown", "error", err)
+		}
+		usageCancel()
+	}
+	for _, p := range s.plugins {
+		if err := p.Shutdown(shutdownCtx); err != nil {
+			s.logger.Error("Plugin shutdown error", "plugin", p.Name(), "error", err)
+		}
+	}
+	s.wsManager.Shutdown()
+	s.dispatcher.Shutdown()
+	if err := s.eventHub.Close(); err != nil {
+		s.logger.Error("EventHub close error", "error", err)
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil {
+			s.logger.Error("Database pool close error", "error", err)
+		}
+	}
 }
 
 // GetMux returns the raw ServeMux for testing purposes.

@@ -934,7 +934,10 @@ type LoggingConfig struct {
 
 // HealthConfig holds health check configuration
 type HealthConfig struct {
-	CacheTTL time.Duration `koanf:"cache_ttl"` // How long an evaluated health result is reused
+	// CacheTTL is the interval at which the health checks run in the background. Probes
+	// are answered from the latest result and never wait for a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
+	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients are the peer addresses (IPs or CIDR ranges) answered by the admin
 	// health endpoints. Empty, or "*" alone, means every client.
 	AllowedClients ClientList `koanf:"allowed_clients"`
