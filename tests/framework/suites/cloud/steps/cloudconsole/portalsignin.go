@@ -680,6 +680,15 @@ func (s *Steps) signInRunnerConsumer(ctx context.Context) error {
 	return keepRunnerSession(ctx, keyRunnerConsumerSession, browser)
 }
 
+// ensureRunnerConsumer makes sure the runner's consumer exists, signing it in once (or up, when the
+// runner has none), so a scenario's own sign-in that follows is a password sign-in.
+func (s *Steps) ensureRunnerConsumer(ctx context.Context) error {
+	if optionalValue(ctx, keyPortalConsumerConfirmed) != "" {
+		return nil
+	}
+	return s.signInRunnerConsumerAfresh(ctx)
+}
+
 // signInRunnerConsumerAfresh signs the runner's consumer in with a new browser, signing it up first
 // when the runner has none.
 func (s *Steps) signInRunnerConsumerAfresh(ctx context.Context) error {
@@ -690,6 +699,11 @@ func (s *Steps) signInRunnerConsumerAfresh(ctx context.Context) error {
 		return s.signInConsumer(ctx)
 	}
 	if err := s.signInConsumer(ctx); err != nil {
+		// Only a refusal shows the saved credentials cannot sign in. A sign-in that failed on the
+		// way keeps them: the account may exist, and the next attempt is its recovery.
+		if !errors.Is(err, errConsumerSignInRefused) {
+			return err
+		}
 		return s.signUpConsumer(ctx)
 	}
 	username, _, err := consumerCredentials(ctx)
@@ -725,6 +739,10 @@ func (s *Steps) trySignInWithWrongPassword(ctx context.Context) error {
 	}}})
 }
 
+// errConsumerSignInRefused is the identity provider refusing a sign-in, as opposed to a sign-in
+// that failed on the way.
+var errConsumerSignInRefused = errors.New("the identity provider refused the consumer's sign-in")
+
 // requireSignInAccepted fails when the identity provider refused the scenario's sign-in.
 func requireSignInAccepted(ctx context.Context) error {
 	browser, err := scenarioBrowser(ctx)
@@ -732,7 +750,7 @@ func requireSignInAccepted(ctx context.Context) error {
 		return err
 	}
 	if browser.refusal != "" {
-		return fmt.Errorf("the identity provider refused the consumer's sign-in: %s", browser.refusal)
+		return fmt.Errorf("%w: %s", errConsumerSignInRefused, browser.refusal)
 	}
 	return nil
 }
@@ -927,6 +945,7 @@ func (s *Steps) registerPortalSignInSteps(sc stepRegistrar) {
 	sc.Step(`^the visitor should be sent to the portal's identity provider to sign in$`, s.assertSentToIdentityProvider)
 	sc.Step(`^I sign up on the managed API Portal as a new consumer$`, s.signUpConsumer)
 	sc.Step(`^I sign in to the managed API Portal as the consumer$`, s.signInRunnerConsumer)
+	sc.Step(`^the runner has signed up its consumer on the managed API Portal$`, s.ensureRunnerConsumer)
 	sc.Step(`^I try to sign in to the managed API Portal as the consumer with a wrong password$`, s.trySignInWithWrongPassword)
 	sc.Step(`^the identity provider should refuse the sign-in$`, s.assertSignInRefused)
 	sc.Step(`^the consumer should be signed in to the managed API Portal$`, s.assertConsumerSignedIn)

@@ -45,6 +45,7 @@ func (s *Steps) registerPortalApplicationSteps(sc stepRegistrar) {
 	sc.Step(`^the (consumer|portal administrator) sends the API key route "(generate|regenerate)" of the portal API "([^"]*)" on the managed API Portal$`,
 		s.sendAPIKeyRouteWithoutBody)
 	sc.Step(`^the API key "([^"]*)" should have a new value$`, s.assertAPIKeyValueChanged)
+	sc.Step(`^the API key "([^"]*)" should have been issued with a value$`, s.assertAPIKeyIssued)
 	sc.Step(`^the consumer's subscriptions to the portal API "([^"]*)" are registered for cleanup$`, s.registerPortalAPISubscriptions)
 	sc.Step(`^I generate a portal handle of (\d+) characters stored as "([^"]*)"$`, s.generatePortalHandleOfLength)
 }
@@ -150,6 +151,19 @@ func redactField(value any, field string) bool {
 }
 
 func apiKeyHashKey(id string) string { return "cloudAPIKeyValueHash:" + id }
+
+// assertAPIKeyIssued checks that the API key route's answer carried a value for the key, which a
+// key field that is null or empty does not.
+func (s *Steps) assertAPIKeyIssued(ctx context.Context, id string) error {
+	id, err := expandCloudValue(ctx, id)
+	if err != nil {
+		return err
+	}
+	if optionalValue(ctx, apiKeyHashKey(id)) == "" {
+		return fmt.Errorf("API key %q was not issued with a value through the API key route step", id)
+	}
+	return nil
+}
 
 // assertAPIKeyValueChanged checks that the key's latest value differs from the one before it.
 func (s *Steps) assertAPIKeyValueChanged(ctx context.Context, id string) error {
