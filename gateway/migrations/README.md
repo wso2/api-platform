@@ -23,7 +23,7 @@ developer setup and unrelated.)
 | `promote-migrations.sh` | release: `storage/next/` into a release directory |
 | `promote-config-changelog.sh` | release: `config/next.yaml` into a release file |
 | `verify-migrations.sh` | builds a 1.0.0 database, applies the whole chain, diffs against a fresh install |
-| `sync-migrations-upstream.sh` | opens the matching PR on the public repo |
+| `sync-migrations-upstream.sh` | opens the matching PR on every target repo |
 | `place-release-in-chain.sh` | works out where a release belongs in the upstream chain |
 
 Each is runnable by hand and anchored to its own location, so it does not care
@@ -88,6 +88,34 @@ Promote** by hand later - the same workflow, the same job, naming the release to
 It stays its own workflow rather than steps inside the release: the promotion runs only after
 the release has shipped, so a failed promotion leaves the tags and images standing and is
 rerun on its own.
+
+### The promotion reaches every repo that carries the chain
+
+A release is cut from one repo, but the registries have to reach the others or
+their chain has a gap: an operator upgrading past the release finds no steps to
+apply and no record of what changed in their config. So the promotion opens a
+PR on each repo named in `sync_upstream`, which defaults to
+`wso2/api-platform` alone - the public repo, where these scripts live.
+
+The private repo is deliberately not in that list. A run in the public repo
+cannot reach it, and a run in the private repo skips itself, so naming it could
+only ever fail. One default therefore works in both: a release cut privately
+syncs out to the public chain, and a release cut publicly syncs nowhere,
+because there is nowhere it has to reach.
+
+Every PR carries four things: the release directory under `storage/`, its
+`config/<release>.yaml`, the `migration.yaml` entry placed in chain order, and
+**the reset `next/` slots**. The last one is not housekeeping. Without it the
+target keeps the statements that were just promoted into `<release>/` and
+promotes them a second time under the next release name.
+
+Replacing a target's `next/` is only safe when it holds nothing the release did
+not promote, so the sync checks before it writes: already reset, or byte-identical
+to what went into `<release>/`, and it proceeds; anything else is work that repo
+has seen and this one has not, and it stops for a human rather than dropping it.
+
+One target failing does not stop the others. The run names what is left at the
+end and exits non-zero; a rerun no-ops on whatever already synced.
 
 **If you fix a schema bug on a release branch, forward-port the step into
 `next/` on the main line too.** Otherwise the chain forks and someone upgrading
