@@ -14171,32 +14171,67 @@ func TestTheCustomPolicyDeleterRemovesEveryVersionOfItsName(t *testing.T) {
 	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}), "nothing left is not an error")
 }
 
-func TestTheCustomPolicySweepKeepsWhatItReadBeforeTheRouteDisappeared(t *testing.T) {
+func TestTheCustomPolicySweepReportsARouteThatDisappearsAfterAListing(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
-	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
-		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
-	}}
-	handler := platform.handler(t)
-	gets := 0
-	steps, _, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
-		gets++
-		if gets > 1 {
-			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
-			return
+	for name, tc := range map[string]struct {
+		policies []map[string]any
+		served   int
+		want     []finalizer.Leftover
+		wantErr  bool
+	}{
+		"after a listing with entries": {
+			policies: []map[string]any{{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"}},
+			served:   1, wantErr: true,
+			want: []finalizer.Leftover{{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}},
+		},
+		"after an empty listing": {served: 1, wantErr: true, want: []finalizer.Leftover{}},
+		"on the first listing":   {served: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform := &customPolicyPlatform{pageSize: 5, policies: tc.policies}
+			handler := platform.handler(t)
+			gets := 0
+			steps, _, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+				if gets++; gets > tc.served {
+					writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+					return
+				}
+				handler(w, r)
+			})
+			base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+			require.NoError(t, err)
+
+			leftovers, err := customPolicySweep(steps.client, base, "console-token").List(context.Background())
+			if !tc.wantErr {
+				require.NoError(t, err, "a route that was never served holds no leftovers")
+				require.Empty(t, leftovers)
+				return
+			}
+			require.ErrorIs(t, err, errCollectionNotServed)
+			require.ErrorIs(t, err, errListingInterrupted, "an incomplete discovery is reported")
+			require.Equal(t, tc.want, leftovers)
+		})
+	}
+}
+
+func TestTheListedCheckStopsAtItsDeadline(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
 		}
-		handler(w, r)
 	})
-	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
-	require.NoError(t, err)
+	steps.policyListing = retry.Options{Timeout: 2 * time.Second, Interval: 10 * time.Millisecond}
+	local.Set(keyCustomPolicyID, "cp-1")
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
 
-	leftovers, err := customPolicySweep(steps.client, base, "console-token").List(context.Background())
-	require.ErrorIs(t, err, errCollectionNotServed, "a 404 after a listing is reported")
-	require.Equal(t, []finalizer.Leftover{{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}}, leftovers)
-
-	gets = 1
-	leftovers, err = customPolicySweep(steps.client, base, "console-token").List(context.Background())
-	require.NoError(t, err, "a route that was never served holds no leftovers")
-	require.Empty(t, leftovers)
+	started := time.Now()
+	require.Error(t, steps.assertCustomPolicyListed(ctx, "list"))
+	require.Less(t, time.Since(started), 10*time.Second, "a hung listing does not outlive the step's deadline")
+	require.Equal(t, customPolicyListingTimeout, (&Steps{}).customPolicyListingWait().Timeout, "the default deadline")
 }
 
 func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T) {
@@ -14231,6 +14266,7 @@ func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T)
 		return []string{"c"}, errors.New("boom")
 	}, id)
 	require.ErrorContains(t, err, "boom")
+	require.ErrorIs(t, err, errListingInterrupted)
 	require.Equal(t, []string{"a", "b", "c"}, got, "every entry read before the failure is kept")
 }
 
@@ -14303,12 +14339,60 @@ func TestTheListedChecksWaitForAListingThatSettles(t *testing.T) {
 		}
 		handler(w, r)
 	})
+	steps.policyListing = retry.Options{Interval: 10 * time.Millisecond}
 	local.Set(keyCustomPolicyID, "cp-1")
 	local.Set(keyCustomPolicyVersion, "v1.0.0")
 
 	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "an unsettled collection is listed again")
 	require.Greater(t, gets, maxStableListings+1)
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
+}
+
+func TestTheCustomPolicyDeleterRemovesWhatItFoundWhenTheListingNeverSettles(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	gets := 0
+	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets++
+			platform.mu.Lock()
+			platform.policies = append(platform.policies, map[string]any{"uuid": fmt.Sprintf("x-%d", gets), "name": "other", "version": "v1.0.0"})
+			platform.mu.Unlock()
+		}
+		handler(w, r)
+	})
+
+	err := customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"})
+	require.ErrorIs(t, err, errListingUnsettled, "a listing that never settled is reported")
+	require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes, "the policy it saw is still deleted")
+}
+
+func TestTheCustomPolicySweepRetriesADeleteThePlatformRefusesForAWhile(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	deletes := 0
+	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			if deletes++; deletes == 1 {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"code": "BAD_GATEWAY"})
+				return
+			}
+		}
+		handler(w, r)
+	})
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	require.NoError(t, customPolicySweep(steps.client, base, "console-token").Delete(ctx, "s-1/versions/v1.0.0"))
+	require.Equal(t, 2, deletes, "the refused delete is retried")
+	require.Empty(t, platform.policies)
+	require.Error(t, customPolicySweep(steps.client, base, "console-token").Delete(ctx, "not-an-id"), "a malformed id is not retried")
 }
 
 func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {

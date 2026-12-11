@@ -249,8 +249,11 @@ func (s *Steps) assertCustomPolicyListed(ctx context.Context, which string) erro
 		return err
 	}
 	httpx.ClearPublished(ctx)
+	wait := s.customPolicyListingWait()
+	ctx, cancel := context.WithTimeout(ctx, wait.Timeout)
+	defer cancel()
 	var items []map[string]any
-	err = retry.Await(ctx, retry.Options{Timeout: customPolicyListingTimeout, Interval: 2 * time.Second},
+	err = retry.Await(ctx, wait,
 		func(ctx context.Context) ([]map[string]any, error) {
 			listing, err := stableListing(ctx, func(ctx context.Context) ([]map[string]any, error) {
 				return listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
@@ -284,6 +287,18 @@ func (s *Steps) assertCustomPolicyListed(ctx context.Context, which string) erro
 		return fmt.Errorf("custom policy %s is listed at version %q, want %q", policyID, got, version)
 	}
 	return nil
+}
+
+// customPolicyListingWait returns the pacing of the waits for a settled custom policy listing.
+func (s *Steps) customPolicyListingWait() retry.Options {
+	wait := s.policyListing
+	if wait.Timeout <= 0 {
+		wait.Timeout = customPolicyListingTimeout
+	}
+	if wait.Interval <= 0 {
+		wait.Interval = 2 * time.Second
+	}
+	return wait
 }
 
 // deleteSyncedCustomPolicy deletes the synced version of the custom policy.
@@ -371,6 +386,21 @@ func customPolicyKey(item map[string]any) string {
 	return firstString(item, []string{"uuid"}) + customPolicyVersionsPart + firstString(item, []string{"version"})
 }
 
+// deleteCustomPolicyVersionRetrying is deleteCustomPolicyVersion retried for finalizerDeleteTimeout,
+// for a platform that refuses or fails a delete for a while.
+func deleteCustomPolicyVersionRetrying(ctx context.Context, client *httpx.Client, base, token, id string) error {
+	if _, _, found := strings.Cut(id, customPolicyVersionsPart); !found {
+		return deleteCustomPolicyVersion(ctx, client, base, token, id)
+	}
+	return retry.Await(ctx, retry.Options{Timeout: finalizerDeleteTimeout, Interval: 5 * time.Second},
+		func(ctx context.Context) (bool, error) {
+			if err := deleteCustomPolicyVersion(ctx, client, base, token, id); err != nil {
+				return false, retry.Transient(err)
+			}
+			return true, nil
+		}, func(deleted bool) bool { return deleted }, "deleting custom policy "+id)
+}
+
 // customPolicySweep is the finalizer's view of the organisation's custom policies.
 func customPolicySweep(client *httpx.Client, base, token string) finalizer.Collection {
 	return finalizer.Collection{
@@ -378,13 +408,13 @@ func customPolicySweep(client *httpx.Client, base, token string) finalizer.Colle
 		Timeout: finalizerCollectionBudget,
 		List: func(ctx context.Context) ([]finalizer.Leftover, error) {
 			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
-			if errors.Is(err, errCollectionNotServed) && len(leftovers) == 0 {
+			if errors.Is(err, errCollectionNotServed) && !errors.Is(err, errListingInterrupted) && len(leftovers) == 0 {
 				return nil, nil
 			}
 			return leftovers, err
 		},
 		Delete: func(ctx context.Context, id string) error {
-			return deleteCustomPolicyVersion(ctx, client, base, token, id)
+			return deleteCustomPolicyVersionRetrying(ctx, client, base, token, id)
 		},
 	}
 }
@@ -401,16 +431,16 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 			return err
 		}
 		for range maxStableListings {
-			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
-			if err != nil {
-				return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
-			}
+			leftovers, listErr := stableCustomPolicyLeftovers(ctx, client, base, token)
 			var errs []error
+			if listErr != nil {
+				errs = append(errs, fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, listErr))
+			}
 			found := false
 			for _, leftover := range leftovers {
 				if leftover.Names[0] == resource.ID {
 					found = true
-					errs = append(errs, deleteCustomPolicyVersion(ctx, client, base, token, leftover.ID))
+					errs = append(errs, deleteCustomPolicyVersionRetrying(ctx, client, base, token, leftover.ID))
 				}
 			}
 			if err := errors.Join(errs...); err != nil || !found {
@@ -428,12 +458,17 @@ const (
 	customPolicyListingTimeout = time.Minute
 )
 
-// errListingUnsettled reports a collection that changed in every listing stableListing read.
-var errListingUnsettled = errors.New("the collection kept changing")
+var (
+	// errListingUnsettled reports a collection that changed in every listing stableListing read.
+	errListingUnsettled = errors.New("the collection kept changing")
+	// errListingInterrupted reports a listing that failed after an earlier listing succeeded.
+	errListingInterrupted = errors.New("a later listing of the collection failed")
+)
 
 // stableListing lists a paged collection until two consecutive listings hold the same entries, as
 // key identifies them, since a collection that changes between pages can be read with an entry
-// skipped. When it cannot settle, it returns every entry it read together with the error.
+// skipped. When it cannot settle, or a listing fails, it returns every entry it read together with
+// the error.
 func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, error), key func(T) string) ([]T, error) {
 	seen := map[string]T{}
 	var previous []string
@@ -445,6 +480,9 @@ func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, 
 			keys = append(keys, key(item))
 		}
 		if err != nil {
+			if previous != nil {
+				err = fmt.Errorf("%w: %w", errListingInterrupted, err)
+			}
 			return sortedValues(seen), err
 		}
 		slices.Sort(keys)

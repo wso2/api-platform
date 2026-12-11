@@ -134,6 +134,8 @@ type Steps struct {
 	funnel               *httpx.Funnel
 	client               *httpx.Client
 	dataPlaneURLResolver func(context.Context, string) (string, error)
+	// policyListing paces the waits for a settled custom policy listing; zero selects the defaults.
+	policyListing retry.Options
 }
 
 // stepDefinition pairs a Gherkin step pattern with its handler.
