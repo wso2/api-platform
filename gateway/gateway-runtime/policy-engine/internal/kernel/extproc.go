@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -324,7 +325,22 @@ func (s *ExternalProcessorServer) startRootSpan(ctx context.Context, req *extpro
 
 // Process implements the bidirectional streaming RPC handler
 // T060: Process(stream) bidirectional streaming RPC handler
-func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
+func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_ProcessServer) (err error) {
+	// grpc-go does not recover a panicking handler, so without this a panic anywhere
+	// in a request's processing would stop the engine for every API. Policy calls
+	// recover their own panics in the executor; this catches the rest. Envoy's
+	// ext_proc filter fails closed, so the request is refused, not let through.
+	defer func() {
+		if r := recover(); r != nil {
+			metrics.PanicRecoveriesTotal.WithLabelValues("ext_proc").Inc()
+			slog.Error("Recovered a panic while processing a request",
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			err = status.Error(grpccodes.Internal, "internal error")
+		}
+	}()
+
 	// Track active streams
 	metrics.ActiveStreams.Inc()
 	defer metrics.ActiveStreams.Dec()
