@@ -1299,7 +1299,8 @@ const updateSubscriptionPlan = async (req, res) => {
         await db.withTransaction(async (t) => {
             await refuseDeprecatedPlanEdit(orgId, subscriptionPlan, !echo, t);
             await refuseSubscribedPlanEdit(orgId, subscriptionPlan, !echo, t);
-            const { subscriptionPlanResponse, statusCode } =  await subscriptionPlanDao.put(orgId, subscriptionPlan, userId, t);
+            const { subscriptionPlanResponse, statusCode, deprecated } =  await subscriptionPlanDao.put(orgId, subscriptionPlan, userId, t, { refuseDeprecated: echo });
+            if (deprecated) throw planDeprecatedError(deprecated, 'can\'t be edited');
             if (statusCode === 201) checkNewPlanHandle(subscriptionPlan);
             if (subscriptionPlanResponse) {
                 updatedPlanUuid = subscriptionPlanResponse.uuid;
@@ -1347,7 +1348,8 @@ const updateSubscriptionPlans = async (req, res) => {
                 normalizePlanHandle(plan);
                 await refuseDeprecatedPlanEdit(orgId, plan, !echo, t);
                 await refuseSubscribedPlanEdit(orgId, plan, !echo, t);
-                const result = await subscriptionPlanDao.put(orgId, plan, userId, t);
+                const result = await subscriptionPlanDao.put(orgId, plan, userId, t, { refuseDeprecated: echo });
+                if (result?.deprecated) throw planDeprecatedError(result.deprecated, 'can\'t be edited');
                 if (result?.statusCode === 201) checkNewPlanHandle(plan);
                 if (!result?.subscriptionPlanResponse) {
                     throw new CustomError(
@@ -1485,6 +1487,12 @@ const deleteSubscriptionPlan = async (req, res) => {
             return;
         }
         if (!subscriptionPlanDao.isDeprecated(existing)) {
+            // The database must be able to record the deprecation before any checkout is ended: on one
+            // not upgraded yet, deprecate answers 503, and the open checkouts are left as they are.
+            if (!(await subscriptionPlanDao.deprecatedAtExists(db))) {
+                throw new CustomError(503, 'Service Unavailable',
+                    'The database has no subscription_plans.deprecated_at column; apply this release\'s database migration steps to deprecate plans.');
+            }
             // A deprecated plan can no longer be bought: its open checkouts are ended first, so a
             // billing provider that can't be reached leaves the plan as it was.
             await endOpenCheckouts(orgId, { planUuid: existing.uuid });

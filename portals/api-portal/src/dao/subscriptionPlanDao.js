@@ -325,18 +325,28 @@ const createMany = async (orgId, plans, createdBy, t) => {
   return rows;
 };
 
-const put = async (orgId, plan, updatedBy, t) => {
+/**
+ * Creates the plan or updates the plan with its handle. With refuseDeprecated, an update applies only
+ * while the plan is current, checked in the UPDATE itself, so a deprecation committed after the
+ * caller's own check isn't overwritten: the result then carries `deprecated` (the plan row) and no
+ * response.
+ */
+const put = async (orgId, plan, updatedBy, t, { refuseDeprecated = false } = {}) => {
   const current = await getByName(orgId, plan.handle, t);
   if (current) {
-    const updated = await update(orgId, current.uuid, plan, updatedBy, t);
+    const updated = await update(orgId, current.uuid, plan, updatedBy, t, { refuseDeprecated });
+    if (updated === DEPRECATED) return { subscriptionPlanResponse: null, statusCode: 409, deprecated: current };
     return { subscriptionPlanResponse: updated, statusCode: 200 };
   }
   const created = await create(orgId, plan, updatedBy, t);
   return { subscriptionPlanResponse: created, statusCode: 201 };
 };
 
-const update = async (orgId, planId, plan, updatedBy, t) => {
+const DEPRECATED = Symbol('deprecated');
+
+const update = async (orgId, planId, plan, updatedBy, t, { refuseDeprecated = false } = {}) => {
   const exec = t || db;
+  const onlyCurrent = refuseDeprecated && await deprecatedAtExists(exec);
   const row = buildSubscriptionPlanRow(orgId, plan);
   const updatedAt = new Date();
 
@@ -354,11 +364,15 @@ const update = async (orgId, planId, plan, updatedBy, t) => {
   params.push(updatedBy, updatedAt);
 
   const { rowCount } = await exec.execute(
-    `UPDATE ${SUBSCRIPTION_PLANS_TABLE} SET ${setCols.join(', ')} WHERE uuid = ? AND org_uuid = ? AND portal_id = ?`,
+    `UPDATE ${SUBSCRIPTION_PLANS_TABLE} SET ${setCols.join(', ')} WHERE uuid = ? AND org_uuid = ? AND portal_id = ?`
+      + (onlyCurrent ? ' AND deprecated_at IS NULL' : ''),
     [...params, planId, orgId, getPortalId()]
   );
 
-  if (rowCount === 0) return null;
+  if (rowCount === 0) {
+    if (onlyCurrent && isDeprecated(await findPlanByUuid(orgId, planId, t))) return DEPRECATED;
+    return null;
+  }
 
   await savePlanDetails(planId, plan, false, t);
 
@@ -604,6 +618,7 @@ module.exports = {
     put,
     update,
     deprecate,
+    deprecatedAtExists,
     deleteUnused,
     isDeprecated,
     getByName,

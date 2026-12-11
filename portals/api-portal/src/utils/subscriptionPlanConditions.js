@@ -141,13 +141,18 @@ function normalizeLimitParams(field, type, params) {
  * takes at least one byte of JSON, so a walk past `maxNodes` values is over the size limit: it stops
  * there and returns null, before a value reached many times (a reused YAML alias) is copied out.
  */
-function sortKeys(value, maxNodes = Infinity) {
-    let nodes = 0;
+function sortKeys(value, maxBytes = Infinity) {
+    // Counts the bytes of every key and scalar as it walks, and stops once past maxBytes, so a YAML
+    // value reused through many aliases is refused before it is ever expanded into a large string.
+    let bytes = 0;
+    const add = (n) => { bytes += n; if (bytes > maxBytes) throw sortKeys.TOO_LARGE; };
     const walk = (v) => {
-        if (++nodes > maxNodes) throw sortKeys.TOO_LARGE;
+        add(1);
+        if (typeof v === 'number' && !Number.isFinite(v)) throw sortKeys.NOT_FINITE;
+        if (typeof v === 'string') add(Buffer.byteLength(v, 'utf8'));
         if (Array.isArray(v)) return v.map(walk);
         if (!isObject(v)) return v;
-        return Object.fromEntries(Object.keys(v).sort().map((k) => [k, walk(v[k])]));
+        return Object.fromEntries(Object.keys(v).sort().map((k) => { add(Buffer.byteLength(k, 'utf8')); return [k, walk(v[k])]; }));
     };
     try {
         return walk(value);
@@ -157,6 +162,7 @@ function sortKeys(value, maxNodes = Infinity) {
     }
 }
 sortKeys.TOO_LARGE = Symbol('too large');
+sortKeys.NOT_FINITE = Symbol('not finite');
 
 function normalizeCustomParams(field, params) {
     if (params === undefined || params === null) {
@@ -168,7 +174,13 @@ function normalizeCustomParams(field, params) {
     if (Object.keys(params).some((k) => k.trim() === '')) {
         throw new ValidationError(`${field}: params has an empty key`);
     }
-    const out = sortKeys(params, MAX_CUSTOM_PARAMS_BYTES);
+    let out;
+    try {
+        out = sortKeys(params, MAX_CUSTOM_PARAMS_BYTES);
+    } catch (e) {
+        if (e === sortKeys.NOT_FINITE) throw new ValidationError(`${field}: params can't hold an infinite or NaN number`);
+        throw e;
+    }
     if (out === null || Buffer.byteLength(JSON.stringify(out), 'utf8') > MAX_CUSTOM_PARAMS_BYTES) {
         throw new ValidationError(`${field}: params must be at most ${MAX_CUSTOM_PARAMS_BYTES} bytes`);
     }
