@@ -19,9 +19,13 @@
 package storage
 
 import (
+	"bytes"
+	"database/sql"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -184,4 +188,40 @@ func TestBackendStorage_RowIsTiedToItsArtifactsRow(t *testing.T) {
 	assert.Equal(t, count(`SELECT COUNT(*) FROM backends WHERE uuid = ?`, "u-2"), 0)
 	_, err = es.GetBackend("u-2")
 	assert.Assert(t, IsNotFoundError(err))
+}
+
+// A version 6 database gains the backends table in the version 7 step itself, so the upgrade
+// does not fall back to creating it as a missing object (which logs a warning).
+func TestSQLite_UpgradeV6AddsBackendsTable(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v6.db")
+	quiet := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	// Create a current database, drop the backends table, and stamp it version 6.
+	fresh, err := NewStorage(BackendConfig{Type: "sqlite", SQLitePath: dbPath, GatewayID: "gw-1"}, quiet)
+	assert.NilError(t, err)
+	assert.NilError(t, fresh.(*sqlStore).db.Close())
+	rawDB, err := sql.Open("sqlite3", dbPath)
+	assert.NilError(t, err)
+	for _, stmt := range []string{`DROP TABLE backends`, fmt.Sprintf("PRAGMA user_version = %d", previousSchemaVersion)} {
+		_, err := rawDB.Exec(stmt)
+		assert.NilError(t, err)
+	}
+	assert.NilError(t, rawDB.Close())
+
+	var logs bytes.Buffer
+	upgraded, err := NewStorage(BackendConfig{Type: "sqlite", SQLitePath: dbPath, GatewayID: "gw-1"},
+		slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	assert.NilError(t, err)
+	s := upgraded.(*sqlStore)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var version int
+	assert.NilError(t, s.db.QueryRow("PRAGMA user_version").Scan(&version))
+	assert.Equal(t, version, currentSchemaVersion)
+	assert.Assert(t, !strings.Contains(logs.String(), "missing from the database"),
+		"the version 7 step creates backends; got: %s", logs.String())
+
+	es, ok := AsBackendStorage(s)
+	assert.Assert(t, ok)
+	assert.NilError(t, es.SaveBackend(storedBackend("u-1", "tenant-b", "/v1")))
 }
