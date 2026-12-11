@@ -87,6 +87,8 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
     'te', 'trailer', 'transfer-encoding', 'upgrade',
     'content-encoding', 'content-length', 'set-cookie',
     'x-powered-by', 'server', 'via',
+    // The portal sets these for its own origin; a relayed value would replace them.
+    'strict-transport-security', 'referrer-policy', 'x-frame-options',
 ]);
 
 const LEAKY_RESPONSE_HEADER_PREFIXES = ['x-amz-', 'x-amzn-', 'x-vercel-', 'cf-', 'x-azure-', 'x-goog-'];
@@ -301,4 +303,5 @@ module.exports = {
     resolveAllowedEndpoints,
     selectAllowedTarget,
     getClient,
+    relayableResponseHeaders,
 };

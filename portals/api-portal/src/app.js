@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
  
 const express = require('express');
 const { engine } = require('express-handlebars');
@@ -52,6 +53,7 @@ const { HealthChecker } = require('./health/checker');
 const { createDatabaseCheck } = require('./health/databaseCheck');
 const { parseAllowedClients } = require('./health/allowedClients');
 const { registerHealthRoutes } = require('./health/routes');
+const { securityHeaders } = require('./middlewares/securityHeaders');
 
 const app = express();
 // Do not advertise Express in response headers.
@@ -60,6 +62,8 @@ app.disable('x-powered-by');
 // server.https.enabled is false). Trusting that one hop lets req.secure and req.protocol
 // follow its X-Forwarded-Proto, which the session and XSRF cookies' Secure flag rely on.
 app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
+// Standard security headers on every response, set before any route can answer.
+app.use(securityHeaders);
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
