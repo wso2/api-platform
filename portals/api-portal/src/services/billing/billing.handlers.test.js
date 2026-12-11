@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -216,23 +216,22 @@ const calls = {
     out.pricingAfterUpdates = await call(pricing.getPlanPricing, as({ params: { planId: 'gold' } }));
     out.silverAfterUpdates = await call(pricing.getPlanPricing, as({ params: { planId: 'silver' } }));
 
-    // --- deleting a plan deletes its pricing --------------------------------
+    // --- deprecating a plan keeps its pricing, so the meter stays in use -----
     const goldUuid = db.prepare('SELECT uuid FROM subscription_plans WHERE handle = ?').get('gold').uuid;
-    out.goldDeleted = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'gold' } }));
-    // The delete answers before its transaction commits; this next call waits for it.
-    out.pricingAfterDelete = await call(pricing.getPlanPricing, as({ params: { planId: 'gold' } }));
+    out.goldDeprecated = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'gold' } }));
+    // The deprecation answers before its transaction commits; this next call waits for it.
+    out.pricingAfterDeprecation = await call(pricing.getPlanPricing, as({ params: { planId: 'gold' } }));
     out.goldPricingRows = count('SELECT COUNT(*) AS n FROM subscription_plan_pricing WHERE subscription_plan_uuid = ?', goldUuid);
-    out.lockedBySilver = await call(meters.updateMeter, as({
+    out.lockedByDeprecated = await call(meters.updateMeter, as({
         params: { meterId: 'successful-calls' }, body: { ...calls, displayName: 'Billed calls' },
     }));
-    out.deleteInUseByOne = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
-    out.silverDeleted = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'silver' } }));
-    out.changedAfterPlansDeleted = await call(meters.updateMeter, as({
-        params: { meterId: 'successful-calls' },
-        body: { ...calls, displayName: 'Billed calls', filterFields: [{ field: 'HTTP method', eventKey: 'request.verb' }, { field: 'API type', eventKey: 'metadata.apiType' }] },
-    }));
-    out.deleted = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
-    out.deletedAgain = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
+    out.deleteInUseByDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
+    out.silverDeprecated = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'silver' } }));
+    out.deleteAfterAllDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
+    // A meter no plan prices can still be deleted.
+    out.spareCreated = await call(meters.createMeter, as({ body: { ...calls, id: 'spare-calls', displayName: 'Spare calls' } }));
+    out.spareDeleted = await call(meters.deleteMeter, as({ params: { meterId: 'spare-calls' } }));
+    out.spareDeletedAgain = await call(meters.deleteMeter, as({ params: { meterId: 'spare-calls' } }));
 
     out.events = db.prepare('SELECT type, aggregate_type, payload FROM events ORDER BY rowid').all()
         .map((e) => ({ type: e.type, aggregateType: e.aggregate_type, payload: JSON.parse(e.payload) }));
@@ -337,7 +336,7 @@ const calls = {
     out.quietMeterDeleted = await call(meters.deleteMeter, platformApi({ params: { meterId: 'quiet-calls' } }));
     out.quietEvents = db.prepare('SELECT type FROM events ORDER BY rowid').all().slice(quietBefore).map((e) => e.type);
 
-    // --- a plan an API offers is not deleted ---
+    // --- a plan an API offers is deprecated, and the API keeps offering it ---
     await call(plans.putSubscriptionPlans, as({ body: [{ id: 'offered', displayName: 'Offered' }] }));
     const offered = db.prepare('SELECT uuid, portal_id FROM subscription_plans WHERE handle = ?').get('offered');
     db.prepare("INSERT INTO api_metadata (uuid, org_uuid, portal_id, name, status, version, type, handle, ref_id, created_by, updated_by) VALUES ('api-offer', ?, ?, 'Offer API', 'PUBLISHED', 'v1', 'REST', 'offer-api', 'offer-api', 'test', 'test')")
@@ -346,6 +345,8 @@ const calls = {
         .run(offered.uuid, offered.portal_id);
     out.offeredDelete = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'offered' } }));
     out.offeredRows = count('SELECT COUNT(*) AS n FROM subscription_plans WHERE handle = ?', 'offered');
+    out.offeredDeprecatedAt = db.prepare('SELECT deprecated_at FROM subscription_plans WHERE handle = ?').get('offered').deprecated_at;
+    out.offeredMappings = count('SELECT COUNT(*) AS n FROM api_subscription_plan_mappings WHERE plan_uuid = ?', offered.uuid);
 
     // --- a new plan's handle is at most 40 characters, the most the Platform API keeps ---
     // A plan save answers before its transaction commits: let it finish before writing to the database here.
@@ -366,7 +367,7 @@ const calls = {
         .run('o'.repeat(50), ${JSON.stringify(ORG)}, offered.portal_id);
     out.oldLongRenamed = await call(plans.putSubscriptionPlans, as({ body: { id: 'o'.repeat(50), displayName: 'Old long renamed' } }));
 
-    // --- a plan stays on an API while it has subscriptions to it ---
+    // --- a plan leaves an API even while it has subscriptions to it; they stay on it ---
     await call(plans.putSubscriptionPlans, as({ body: [{ id: 'kept', displayName: 'Kept' }, { id: 'subscribed', displayName: 'Subscribed' }] }));
     await settled();
     const planUuid = (handle) => db.prepare('SELECT uuid FROM subscription_plans WHERE handle = ?').get(handle).uuid;
@@ -383,10 +384,8 @@ const calls = {
         subscriptionPlans: handles.map((id) => ({ id })) }) } }));
     const offeredOnSubApi = () => db.prepare("SELECT sp.handle FROM api_subscription_plan_mappings m JOIN subscription_plans sp ON sp.uuid = m.plan_uuid WHERE m.api_uuid = 'api-sub' ORDER BY sp.handle").all().map((r) => r.handle);
     out.subscribedTakenOff = await offerOnly(['kept']);
-    out.offeredAfterRefusal = offeredOnSubApi();
-    db.prepare("DELETE FROM subscriptions WHERE uuid = 'sub-1'").run();
-    out.endedTakenOff = await offerOnly(['kept']);
-    out.offeredAfterEnd = offeredOnSubApi();
+    out.offeredAfterRemoval = offeredOnSubApi();
+    out.subscriptionAfterRemoval = db.prepare("SELECT sp.handle FROM subscriptions s JOIN subscription_plans sp ON sp.uuid = s.plan_uuid WHERE s.uuid = 'sub-1'").get();
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
@@ -764,30 +763,30 @@ test('an existing plan updated without pricing keeps its pricing', () => {
 });
 
 // ---------------------------------------------------------------------------
-// deleting a plan
+// deprecating a plan
 // ---------------------------------------------------------------------------
 
-test('deleting a plan deletes its pricing, and the meter is then priced by the plans left', () => {
-    assert.equal(results().goldDeleted.status, 204);
-    assert.equal(results().goldPricingRows, 0);
-    assert.equal(results().pricingAfterDelete.status, 404);
-    const r = results().lockedBySilver;
+test('deprecating a plan keeps its pricing, so the meter it prices stays in use', () => {
+    assert.equal(results().goldDeprecated.status, 204);
+    assert.equal(results().goldPricingRows, 1);
+    assert.equal(results().pricingAfterDeprecation.status, 200);
+    assert.deepEqual(price(results().pricingAfterDeprecation.body), GOLD);
+    const r = results().lockedByDeprecated;
     assert.equal(r.status, 409);
     assert.equal(r.body.message, 'The meter is in use, so it can\'t be updated.');
-    assert.equal(results().deleteInUseByOne.status, 409);
-    assert.equal(results().deleteInUseByOne.body.code, 'METER_IN_USE');
-    assert.equal(results().deleteInUseByOne.body.message, 'The meter is in use, so it can\'t be deleted.');
+    assert.equal(results().deleteInUseByDeprecated.status, 409);
+    assert.equal(results().deleteInUseByDeprecated.body.code, 'METER_IN_USE');
+    assert.equal(results().deleteInUseByDeprecated.body.message, 'The meter is in use, so it can\'t be deleted.');
 });
 
-test('once no plan prices a meter it can change again, and be deleted', () => {
-    assert.equal(results().silverDeleted.status, 204);
-    const r = results().changedAfterPlansDeleted;
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.displayName, 'Billed calls');
-    assert.deepEqual(r.body.filterFields.map((f) => f.field), ['HTTP method', 'API type']);
-    assert.equal(r.body.planCount, 0);
-    assert.equal(results().deleted.status, 204);
-    assert.equal(results().deletedAgain.status, 404);
+// Subscriptions on a deprecated plan are still billed by its prices, so their meters are kept.
+test('a meter that only deprecated plans price still can\'t be deleted; one no plan prices can', () => {
+    assert.equal(results().silverDeprecated.status, 204);
+    assert.equal(results().deleteAfterAllDeprecated.status, 409);
+    assert.equal(results().deleteAfterAllDeprecated.body.code, 'METER_IN_USE');
+    assert.equal(results().spareCreated.status, 201, JSON.stringify(results().spareCreated.body));
+    assert.equal(results().spareDeleted.status, 204);
+    assert.equal(results().spareDeletedAgain.status, 404);
 });
 
 // ---------------------------------------------------------------------------
@@ -809,10 +808,10 @@ test('every successful change leaves exactly one event, in order; refused ones l
         'subscription_plan.updated',
         'subscription_plan.updated',
         'subscription_plan.updated',
-        // A plan's pricing is deleted with the plan.
+        // Deprecating a plan is sent as subscription_plan.deleted; the Platform API deprecates it too.
         'subscription_plan.deleted',
         'subscription_plan.deleted',
-        'meter.updated',
+        'meter.created',
         'meter.deleted',
     ]);
     assert.ok(!results().events.some((e) => e.type.startsWith('plan_pricing.')));
@@ -823,17 +822,19 @@ test('the Platform API\'s own meter, plan and pricing changes are not sent back 
     assert.equal(results().quietMeter.status, 201, JSON.stringify(results().quietMeter.body));
     assert.ok(results().quietPlan.status < 300, JSON.stringify(results().quietPlan.body));
     assert.equal(results().quietPlanDeleted.status, 204, JSON.stringify(results().quietPlanDeleted.body));
+    // The Platform API's DELETE removed the unused quiet plan (its undo of a failed publish), so
+    // nothing prices the meter any more.
     assert.equal(results().quietMeterDeleted.status, 204, JSON.stringify(results().quietMeterDeleted.body));
     assert.deepEqual(results().quietEvents, []);
 });
 
 // Subscribers see a plan that an API offers on that API's page. This also covers a Platform API
-// publish that timed out after its listing was saved: the plans the API offers are kept.
-test('a plan an API offers is not deleted', () => {
-    assert.equal(results().offeredDelete.status, 409);
-    assert.equal(results().offeredDelete.body.code, 'PLAN_IN_USE');
-    assert.equal(results().offeredDelete.body.message, 'The plan Offered is in use and can\'t be deleted.');
+// publish that timed out after its listing was saved: the API keeps offering the plan.
+test('a plan an API offers is deprecated, not deleted, and the API keeps offering it', () => {
+    assert.equal(results().offeredDelete.status, 204, JSON.stringify(results().offeredDelete.body));
     assert.equal(results().offeredRows, 1);
+    assert.ok(results().offeredDeprecatedAt, 'deprecated_at is set');
+    assert.equal(results().offeredMappings, 1);
 });
 
 test('a new plan\'s id is at most 40 characters, the most the Platform API keeps; a plan that has a longer one keeps it', () => {
@@ -856,15 +857,11 @@ test('a new plan\'s id cannot be only dots, which URL clients drop; a dot inside
     assert.equal(r.dottedHandle.status, 201, JSON.stringify(r.dottedHandle));
 });
 
-test('a plan is not removed from an API while it has subscriptions to it; once they have ended it is', () => {
+test('a plan is removed from an API while it has subscriptions to it, and they stay on it', () => {
     const r = results();
-    assert.equal(r.subscribedTakenOff.status, 409, JSON.stringify(r.subscribedTakenOff));
-    assert.equal(r.subscribedTakenOff.body.message, 'ERR_PLAN_SUB_EXIST', JSON.stringify(r.subscribedTakenOff.body));
-    assert.equal(r.subscribedTakenOff.body.errors[0].message,
-        'The plan Subscribed has subscriptions to this API, so it can\'t be removed from the API until they have ended.');
-    assert.deepEqual(r.offeredAfterRefusal, ['kept', 'subscribed'], 'nothing changed');
-    assert.equal(r.endedTakenOff.status, 200, JSON.stringify(r.endedTakenOff));
-    assert.deepEqual(r.offeredAfterEnd, ['kept']);
+    assert.equal(r.subscribedTakenOff.status, 200, JSON.stringify(r.subscribedTakenOff));
+    assert.deepEqual(r.offeredAfterRemoval, ['kept']);
+    assert.deepEqual(r.subscriptionAfterRemoval, { handle: 'subscribed' });
 });
 
 test('meter events carry the full meter, and the delete only its handle', () => {
@@ -878,7 +875,7 @@ test('meter events carry the full meter, and the delete only its handle', () => 
         filter_fields: [{ field: 'HTTP method', event_key: 'request.verb' }],
     });
     assert.equal(events[2].aggregateType, 'meter');
-    assert.deepEqual(events.find((e) => e.type === 'meter.deleted').payload, { handle: 'successful-calls' });
+    assert.deepEqual(events.find((e) => e.type === 'meter.deleted').payload, { handle: 'spare-calls' });
 });
 
 test('a plan\'s created event carries its pricing, naming each price\'s meter by handle; null for a free plan', () => {
