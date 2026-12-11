@@ -55,12 +55,38 @@ has_sql() {
        END { exit !found }' "$1"
 }
 
-# A changelog without its leading comment block. The promotion rewrites that
-# header, so comparing whole files would call every pair different.
+# A changelog's entries, with everything the promotion rewrites removed: the
+# leading comment block, and the release/previous lines it stamps. Without
+# that a target holding exactly what was promoted still compares different -
+# its next.yaml says "release: next" where the promoted file says the version.
 body_of() {
-  awk 'BEGIN { started = 0 }
-       /^[^#]/ { started = 1 }
-       started { print }' "$1"
+  awk '
+    BEGIN { started = 0 }
+    /^[^#]/ { started = 1 }
+    !started { next }
+    /^[[:space:]]*(release|previous):[[:space:]]/ { next }
+    { print }
+  ' "$1"
+}
+
+# Whether a changelog holds any entry at all. Every entry names at least one
+# key - as key:, or as a from:/to: pair - whatever order its other fields are
+# written in. Matching "- keys:" instead would miss the documented retype
+# form, which opens with "- type:", and silently overwrite the target.
+# Whether a chain file already lists a release.
+chain_has() {
+  awk -v want="$2" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    /^[[:space:]]*-[[:space:]]/ {
+      line = trim($0); sub(/^-[[:space:]]*/, "", line)
+      if (line == want) { found = 1 }
+    }
+    END { exit !found }
+  ' "$1"
+}
+
+has_entries() {
+  grep -qE '^[[:space:]]*-?[[:space:]]*(key|from|to):[[:space:]]*[^[:space:]]' "$1"
 }
 
 # Replace the target's next/ slots with ours, which the promotion has just
@@ -94,7 +120,7 @@ carry_next() {
   if [ -f "$repo_root/$NEXT_CFG_REL" ] && [ -f "$NEXT_CFG_REL" ]; then
     # Entries under a section, rather than the file being non-empty: a reset
     # next.yaml still carries its header and "changes: {}".
-    if grep -qE '^[[:space:]]+- (keys|renames):' "$NEXT_CFG_REL"; then
+    if has_entries "$NEXT_CFG_REL"; then
       if [ ! -f "$cfg_src" ] || ! cmp -s <(body_of "$NEXT_CFG_REL") <(body_of "$cfg_src"); then
         echo "error: $NEXT_CFG_REL holds entries this release did not promote." >&2
         echo "       They belong to a later release; promote them under its own" >&2
@@ -151,7 +177,17 @@ sync_one() {
     fi
   fi
 
-  if ! carry_next "$work/repo"; then
+  # A target that already carries this release is finished with it, and any
+  # statements in its next/ now belong to a LATER release. Resetting those
+  # would delete work this repo has never seen, and failing the target would
+  # report a completed sync as broken on every retry for some other target.
+  already=false
+  if [ -z "$(git status --porcelain)" ] && chain_has "$MANIFEST_REL" "$release"; then
+    already=true
+  fi
+  if [ "$already" = true ]; then
+    echo "$target already has $release - leaving its next/ alone"
+  elif ! carry_next "$work/repo"; then
     cd "$repo_root"; rm -rf "$work"; return 1
   fi
 
@@ -177,7 +213,15 @@ sync_one() {
   fi
 
   branch="gateway-migrations-${release}"
-  git checkout -q -b "$branch"
+  # Every git call from here is checked. This script runs without set -e so
+  # one failing target does not abort the rest, which means an unchecked
+  # failure would fall through to the force-push below and reset the remote
+  # branch to the base commit - losing the migration commit an open PR
+  # carries, while still reporting success.
+  if ! git checkout -q -b "$branch"; then
+    echo "error: cannot create branch $branch on $target" >&2
+    cd "$repo_root"; rm -rf "$work"; return 1
+  fi
   git config user.name "github-actions[bot]"
   git config user.email "github-actions[bot]@users.noreply.github.com"
   # Stage only paths that exist: a target may predate either registry, and
@@ -185,8 +229,20 @@ sync_one() {
   to_add=("$MANIFEST_REL")
   if [ -d "$MIGRATIONS_REL" ]; then to_add+=("$MIGRATIONS_REL"); fi
   if [ -d "$CONFIG_REL" ]; then to_add+=("$CONFIG_REL"); fi
-  git add -A "${to_add[@]}"
-  git commit -qm "Add gateway migration steps for ${release}"
+  if ! git add -A "${to_add[@]}"; then
+    echo "error: cannot stage the promotion on $target" >&2
+    cd "$repo_root"; rm -rf "$work"; return 1
+  fi
+  if ! git commit -qm "Add gateway migration steps for ${release}"; then
+    echo "error: cannot commit the promotion on $target" >&2
+    echo "       Nothing was pushed, so an open PR keeps whatever it had." >&2
+    cd "$repo_root"; rm -rf "$work"; return 1
+  fi
+  # Belt and braces: never push a branch whose tip is still the base commit.
+  if [ -z "$(git log --oneline -1 --name-only --format= HEAD)" ]; then
+    echo "error: the promotion commit on $target is empty - refusing to push" >&2
+    cd "$repo_root"; rm -rf "$work"; return 1
+  fi
   # The branch is bot-owned and regenerated from the base every run, so a plain
   # force push is correct. --force-with-lease cannot work here: the clone is
   # shallow and has never seen this branch, so there is no lease to compare.

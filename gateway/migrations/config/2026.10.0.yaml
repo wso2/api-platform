@@ -596,7 +596,7 @@ spec:
             azure_llm_cost_v1 policy reads it.
 
     # Keys that kept their name; the shipped default moved.
-    default-changed:
+    redefaulted:
 
       # A gateway that does nothing behaves exactly as before.
       compatible:

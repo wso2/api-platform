@@ -166,7 +166,7 @@ func changeHeading(change string) string {
 		return "Renamed"
 	case ChangeRetyped:
 		return "Retyped"
-	case ChangeDefaultChanged:
+	case ChangeRedefaulted:
 		return "Default changed"
 	default:
 		return change
@@ -184,7 +184,7 @@ func changeBlurb(change string) string {
 		return "Keys that moved to a new name."
 	case ChangeRetyped:
 		return "Keys that kept their name and changed shape."
-	case ChangeDefaultChanged:
+	case ChangeRedefaulted:
 		return "Keys that kept their name; the value the gateway falls back to moved.\n" +
 			"A key your file pins is unaffected - only an unset one inherits the new default."
 	default:
@@ -245,8 +245,21 @@ func renderChange(c ConfigChange) string {
 		// field names, say - would otherwise render as a column of dashes,
 		// and the prose below already names them.
 		if anyValues(c.Keys) {
-			b.WriteString("| Key | Type | Was | Now |\n|---|---|---|---|\n")
+			// A retype carries was_type on the key itself, so the previous
+			// type gets a column of its own - without it a retyped key shows
+			// the shape it is now and never the one the operator wrote.
+			retyped := anyWasType(c.Keys)
+			if retyped {
+				b.WriteString("| Key | Was type | Type | Was | Now |\n|---|---|---|---|---|\n")
+			} else {
+				b.WriteString("| Key | Type | Was | Now |\n|---|---|---|---|\n")
+			}
 			for _, k := range c.Keys {
+				if retyped {
+					fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s |\n",
+						k.Key, orDash(k.WasType), orDash(k.Type), orDash(k.Was), orDash(k.Default))
+					continue
+				}
 				fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n",
 					k.Key, orDash(k.Type), orDash(k.Was), orDash(k.Default))
 			}
@@ -303,6 +316,16 @@ func isRule(line string) bool {
 func anyValues(keys []Key) bool {
 	for _, k := range keys {
 		if k.Type != "" || k.Was != "" || k.Default != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// anyWasType reports whether any key in the group records a previous type.
+func anyWasType(keys []Key) bool {
+	for _, k := range keys {
+		if k.WasType != "" {
 			return true
 		}
 	}

@@ -360,7 +360,7 @@ spec:
             Helm: the same block under gateway.config_toml.
 
     # Keys that kept their name; the shipped default moved.
-    default-changed:
+    redefaulted:
 
       # Upgrade without acting and the gateway behaves differently,
       # or refuses to start.

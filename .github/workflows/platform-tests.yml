@@ -277,7 +277,13 @@ jobs:
   unit-backend:
     name: Unit tests (backend)
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    # Also on a migrations-only change. The registry's invariants are Go
+    # tests in this job - TestEveryReleaseHasEveryDialect and
+    # TestConfigChangelogMatchesTheChain - and nothing else checks them:
+    # the schema job only wants a step when a schema file moved, and the
+    # PostgreSQL job reads only the Postgres steps. A release missing its
+    # sqlserver.sql would otherwise reach main and fail migrationplan.Build.
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.gateway_migrations == 'true'
     runs-on: ubuntu-24.04
     env:
       CGO_ENABLED: "1"

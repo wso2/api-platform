@@ -79,7 +79,7 @@ spec:
             copy keeps working. Delete them only if you want the fields gone.
 
     # Keys that kept their name; the shipped default moved.
-    default-changed:
+    redefaulted:
 
       # Upgrade without acting and the gateway behaves differently,
       # or refuses to start.

@@ -34,16 +34,16 @@ const (
 	ImpactDeprecated = "deprecated"
 	ImpactCompatible = "compatible"
 
-	ChangeAdded          = "added"
-	ChangeRemoved        = "removed"
-	ChangeRenamed        = "renamed"
-	ChangeRetyped        = "retyped"
-	ChangeDefaultChanged = "default-changed"
+	ChangeAdded       = "added"
+	ChangeRemoved     = "removed"
+	ChangeRenamed     = "renamed"
+	ChangeRetyped     = "retyped"
+	ChangeRedefaulted = "redefaulted"
 )
 
 // The order both the changelogs and this report present things in. Declared
 // once so the two cannot drift apart.
-var changeOrder = []string{ChangeAdded, ChangeRemoved, ChangeRenamed, ChangeRetyped, ChangeDefaultChanged}
+var changeOrder = []string{ChangeAdded, ChangeRemoved, ChangeRenamed, ChangeRetyped, ChangeRedefaulted}
 
 var impactOrder = []string{ImpactBreaking, ImpactDeprecated, ImpactCompatible}
 
@@ -98,7 +98,7 @@ type ConfigChange struct {
 }
 
 // ChangeGroup is one kind of change - added, removed, renamed, retyped,
-// default-changed - and the entries under it, split by what each costs.
+// redefaulted - and the entries under it, split by what each costs.
 type ChangeGroup struct {
 	Change  string
 	Impacts []ImpactGroup
@@ -116,7 +116,7 @@ type ImpactGroup struct {
 // moving between them is not re-learning a structure.
 type ConfigReport struct {
 	// Groups in the registry's own order: added, removed, renamed, retyped,
-	// default-changed, and within each, breaking before compatible.
+	// redefaulted, and within each, breaking before compatible.
 	Groups []ChangeGroup
 
 	// Renames is the net effect of every rename in the span: the name the
@@ -233,32 +233,76 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 			final[origin] = rn.To
 		}
 	}
-	var renames []Rename
-	for from, to := range final {
-		if from != to {
-			renames = append(renames, Rename{From: from, To: to})
+	// Resolve a name to the identity it belongs to, following the rename
+	// chain in both directions: a key can be added under one name, renamed,
+	// and removed under another, and that is still one key.
+	canonical := func(name string) string {
+		seen := map[string]bool{}
+		for {
+			to, ok := final[name]
+			if !ok || to == name || seen[name] {
+				return name
+			}
+			seen[name] = true
+			name = to
 		}
 	}
-	sort.Slice(renames, func(i, j int) bool { return renames[i].From < renames[j].From })
+	identity := func(name string) string {
+		for from, to := range final {
+			if to == name {
+				return canonical(from)
+			}
+		}
+		return canonical(name)
+	}
 
-	// Keys that appeared and disappeared inside the span.
+	// Keys that appeared and disappeared inside the span, by identity.
 	added, removed := map[string]int{}, map[string]int{}
-	for _, c := range all {
+	// The first thing that happened to an identity here. One REMOVED first
+	// was in the operator's file when they started, so its net effect is
+	// real however many times it comes back.
+	firstEvent := map[string]string{}
+	for _, c := range sortedByRelease(all, rank) {
 		for _, k := range c.Keys {
+			id := identity(k.Key)
+			if _, seen := firstEvent[id]; !seen &&
+				(c.Change == ChangeAdded || c.Change == ChangeRemoved) {
+				firstEvent[id] = c.Change
+			}
 			switch c.Change {
 			case ChangeAdded:
-				added[k.Key] = rank[c.Release]
+				added[id] = rank[c.Release]
 			case ChangeRemoved:
-				removed[k.Key] = rank[c.Release]
+				removed[id] = rank[c.Release]
 			}
 		}
 	}
 	vanished := map[string]bool{}
-	for k, addedAt := range added {
-		if removedAt, ok := removed[k]; ok && removedAt >= addedAt {
-			vanished[k] = true
+	for id, addedAt := range added {
+		if firstEvent[id] != ChangeAdded {
+			continue // theirs before the span began
+		}
+		if removedAt, ok := removed[id]; ok && removedAt >= addedAt {
+			vanished[id] = true
 		}
 	}
+
+	// Built here, after removals are known, so a rename whose destination is
+	// gone by the end of the span is not offered as somewhere to rename to.
+	var renames []Rename
+	for from, to := range final {
+		if from == to {
+			continue
+		}
+		if _, gone := removed[identity(to)]; gone {
+			continue // renamed, then deleted: the net effect is a removal
+		}
+		if vanished[identity(to)] || vanished[identity(from)] {
+			continue // the identity came and went inside the span
+		}
+		renames = append(renames, Rename{From: from, To: to})
+	}
+	sort.Slice(renames, func(i, j int) bool { return renames[i].From < renames[j].From })
 
 	report := ConfigReport{Renames: renames}
 	for k := range vanished {
@@ -271,7 +315,7 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 		if c.Keys != nil {
 			kept := c.Keys[:0:0]
 			for _, k := range c.Keys {
-				if !vanished[k.Key] {
+				if !vanished[identity(k.Key)] {
 					kept = append(kept, k)
 				}
 			}
@@ -299,28 +343,50 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
 			}
 		}
-		// An impact the registry grows later must not vanish silently.
-		for impact, entries := range impacts {
-			if !knownImpact(impact) && len(entries) > 0 {
-				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
-			}
-		}
+		group.Impacts = append(group.Impacts, unknownImpactsOf(impacts)...)
 		report.Groups = append(report.Groups, group)
 	}
-	// Same for a change kind this build has not heard of.
-	for change, impacts := range byChange {
-		if knownChange(change) {
-			continue
+	// Same for a change kind this build has not heard of. Sorted, so an
+	// unknown section does not move between runs.
+	var unknown []string
+	for change := range byChange {
+		if !knownChange(change) {
+			unknown = append(unknown, change)
 		}
+	}
+	sort.Strings(unknown)
+	for _, change := range unknown {
+		impacts := byChange[change]
 		group := ChangeGroup{Change: change}
 		for _, impact := range impactOrder {
 			if entries := impacts[impact]; len(entries) > 0 {
 				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
 			}
 		}
+		// An unknown impact under an unknown change: dropping it would lose
+		// the entry and the action with it.
+		group.Impacts = append(group.Impacts, unknownImpactsOf(impacts)...)
 		report.Groups = append(report.Groups, group)
 	}
 	return report
+}
+
+// unknownImpactsOf returns the entries filed under an impact this build does
+// not know, in a stable order. The registry can grow one; a reader that drops
+// it silently is worse than one that shows a heading it cannot explain.
+func unknownImpactsOf(impacts map[string][]ConfigChange) []ImpactGroup {
+	var names []string
+	for impact, entries := range impacts {
+		if !knownImpact(impact) && len(entries) > 0 {
+			names = append(names, impact)
+		}
+	}
+	sort.Strings(names)
+	out := make([]ImpactGroup, 0, len(names))
+	for _, impact := range names {
+		out = append(out, ImpactGroup{Impact: impact, Entries: impacts[impact]})
+	}
+	return out
 }
 
 func knownChange(c string) bool {

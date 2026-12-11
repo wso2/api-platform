@@ -6,7 +6,7 @@
 # Filing an entry is two questions, and the nesting is the two answers, so an
 # entry cannot be filed without answering both:
 #
-#   1. What happened to the key?   added | removed | renamed | retyped | default-changed
+#   1. What happened to the key?   added | removed | renamed | retyped | redefaulted
 #   2. What does it cost?          breaking | deprecated | compatible
 #
 # Question 1 is a fact: diff this release's config-template.toml against the
@@ -245,7 +245,7 @@ spec:
     # key. A pinned key absorbs the move and nothing changes; an unset key
     # inherits the new value and behaves differently.
     # =====================================================================
-    default-changed:
+    redefaulted:
 
       breaking:
         - keys:

@@ -235,7 +235,7 @@ if [ -n "$undeclared" ]; then
   echo "      File each under two headings - what happened to the key, then"
   echo "      what it costs:"
   echo
-  echo "        added | removed | renamed | retyped | default-changed"
+  echo "        added | removed | renamed | retyped | redefaulted"
   echo
   echo "          breaking    upgrade without acting and the gateway behaves"
   echo "                      differently, or refuses to start"

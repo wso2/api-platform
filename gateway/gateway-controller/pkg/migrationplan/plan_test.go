@@ -237,7 +237,7 @@ func TestReportIsNestedChangeThenImpactLikeTheRegistry(t *testing.T) {
 	all := []ConfigChange{
 		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "a.compat"}}},
 		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "a.break"}}},
-		{Release: "1.1.0", Change: ChangeDefaultChanged, Impact: ImpactCompatible, Keys: []Key{{Key: "d.compat"}}},
+		{Release: "1.1.0", Change: ChangeRedefaulted, Impact: ImpactCompatible, Keys: []Key{{Key: "d.compat"}}},
 		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "r.break"}}},
 	}
 	got := collapse(all, []string{"1.1.0", "1.2.0"})
@@ -247,7 +247,7 @@ func TestReportIsNestedChangeThenImpactLikeTheRegistry(t *testing.T) {
 	for _, g := range got.Groups {
 		changes = append(changes, g.Change)
 	}
-	assert.DeepEqual(t, changes, []string{ChangeAdded, ChangeRemoved, ChangeDefaultChanged})
+	assert.DeepEqual(t, changes, []string{ChangeAdded, ChangeRemoved, ChangeRedefaulted})
 
 	// Inner level is what it costs, and the ones that cost a decision lead.
 	assert.Equal(t, got.Groups[0].Impacts[0].Impact, ImpactBreaking)
@@ -277,4 +277,83 @@ func TestRenderedReportShowsBothLevels(t *testing.T) {
 	} {
 		assert.Assert(t, strings.Contains(md, want), "report is missing %q", want)
 	}
+}
+
+func TestTransientKeyIsTrackedThroughARename(t *testing.T) {
+	// Added as x.a, renamed to x.b, removed as x.b. One identity, and the
+	// operator's file never held any spelling of it.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.a"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "2026.10.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0", "2026.10.0"})
+
+	assert.Equal(t, len(got.Renames), 0, "a key that came and went is still offered as a rename")
+	for _, c := range append(append(got.Breaking(), got.Deprecated()...), got.Compatible()...) {
+		for _, k := range c.Keys {
+			assert.Assert(t, k.Key != "x.a" && k.Key != "x.b", "transient key still reported")
+		}
+	}
+}
+
+func TestRenameToAKeyThatIsLaterRemovedIsNotOffered(t *testing.T) {
+	// x.a -> x.b, then x.b deleted. Telling an operator to rename into a key
+	// that no longer exists contradicts the removal entry beside it.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+	assert.Equal(t, len(got.Renames), 0)
+
+	// A chain that ends somewhere still standing is untouched.
+	all = []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "y.a", To: "y.b"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "y.b", To: "y.c"}}},
+	}
+	got = collapse(all, []string{"1.1.0", "1.2.0"})
+	assert.DeepEqual(t, got.Renames, []Rename{{From: "y.a", To: "y.c"}})
+}
+
+func TestAKeyTheOperatorAlreadyHadIsNeverTransient(t *testing.T) {
+	// Present before the span: removed, re-added, removed again. The net
+	// effect is a removal they have to act on - the dangerous direction is
+	// telling them there is nothing to do.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.old"}}},
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.old"}}},
+		{Release: "2026.10.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.old"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0", "2026.10.0"})
+
+	assert.Equal(t, len(got.Vanished), 0, "a key that predates the span was dropped as transient")
+	assert.Assert(t, len(got.Breaking()) > 0, "the removal an operator must act on disappeared")
+}
+
+func TestAnUnknownImpactSurvivesUnderAnUnknownChange(t *testing.T) {
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: "future-change", Impact: "future-impact", Keys: []Key{{Key: "x.new"}}, Action: "set - something"},
+	}
+	got := collapse(all, []string{"1.1.0"})
+	assert.Equal(t, len(got.Groups), 1)
+	assert.Equal(t, got.Groups[0].Change, "future-change")
+	assert.Equal(t, len(got.Groups[0].Impacts), 1)
+	assert.Equal(t, got.Groups[0].Impacts[0].Impact, "future-impact")
+	assert.Equal(t, len(got.Groups[0].Impacts[0].Entries), 1)
+}
+
+func TestARetypedKeyShowsThePreviousType(t *testing.T) {
+	plan := &Plan{From: "1.0.0", To: "1.1.0"}
+	plan.Config.Groups = []ChangeGroup{{
+		Change: ChangeRetyped,
+		Impacts: []ImpactGroup{{Impact: ImpactCompatible, Entries: []ConfigChange{{
+			Release: "1.1.0", Change: ChangeRetyped,
+			Keys:   []Key{{Key: "a.timeout", Type: "duration", WasType: "int", Default: `"10s"`}},
+			Action: "none - the strings you already write parse unchanged.",
+		}}},
+		}}}
+	md := plan.renderConfig()
+	assert.Assert(t, strings.Contains(md, "Was type"), "no previous-type column")
+	assert.Assert(t, strings.Contains(md, "`int`"), "the previous type is not shown")
 }
