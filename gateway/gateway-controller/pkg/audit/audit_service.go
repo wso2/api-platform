@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +50,12 @@ const (
 	OutcomeSucceeded = "succeeded"
 	OutcomeFailed    = "failed"
 )
+
+// maxCorrelationIDBytes bounds what a caller can make each record hold: the
+// correlation ID is the client's X-Correlation-ID header, which nothing else
+// limits, and the http output queues every record in memory. IDs the gateway
+// generates are 36-byte UUIDs.
+const maxCorrelationIDBytes = 64
 
 // AuditService records changes made through the management API as a JSON line
 // on every sink.
@@ -135,6 +142,9 @@ func newSinks(cfg config.AuditConfig, logger *slog.Logger) ([]sink, error) {
 func (s *AuditService) Record(action, resourceUUID, resourceName, resourceType, outcome, performedBy, correlationID string) {
 	if s == nil || !s.enabled || len(s.sinks) == 0 {
 		return
+	}
+	if len(correlationID) > maxCorrelationIDBytes {
+		correlationID = strings.ToValidUTF8(correlationID[:maxCorrelationIDBytes], "")
 	}
 	record := recordJSON{
 		Time:          time.Now().UTC(),

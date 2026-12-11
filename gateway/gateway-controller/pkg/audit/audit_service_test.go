@@ -161,6 +161,51 @@ func TestAuditServiceMasksSensitiveFields(t *testing.T) {
 	}
 }
 
+func TestAuditServiceCutsALongCorrelationID(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	s, err := NewAuditService("gw-1", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: logPath},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewAuditService error = %v", err)
+	}
+
+	uuid := "7b0e4f6a-2d7c-4a8e-b1f3-6c9d2e5a8f10"
+	long := strings.Repeat("a", 512<<10)
+	// 63 ASCII bytes then a 3-byte rune: the 64-byte cut falls inside the rune.
+	split := strings.Repeat("b", 63) + "€tail"
+	for _, id := range []string{uuid, long, split} {
+		s.Record("CREATE", "res-1", "petstore", "rest_api", OutcomeSucceeded, "admin", id)
+	}
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close error = %v", err)
+	}
+
+	out, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, raw := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		var line recordJSON
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("output line is not a JSON object: %v: %q", err, raw)
+		}
+		got = append(got, line.CorrelationID)
+	}
+	want := []string{uuid, long[:64], strings.Repeat("b", 63)}
+	if len(got) != len(want) {
+		t.Fatalf("output lines = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("correlationId %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestNewAuditServiceFailsOnABadOutput(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, tc := range []struct {
