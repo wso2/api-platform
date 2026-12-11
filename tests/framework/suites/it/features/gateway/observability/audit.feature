@@ -16,7 +16,7 @@
 # under the License.
 # --------------------------------------------------------------------
 
-@audit
+@GWAUD @audit
 Feature: Audit records of management API changes
   As a gateway operator
   I want every change made through the management API recorded
@@ -31,6 +31,7 @@ Feature: Audit records of management API changes
     And I generate a unique value from "audit-correlation" and store it as "correlationId"
     And I set header "X-Correlation-ID" to "${CTX:correlationId}"
 
+  @GWAUD-001
   Scenario: Every change is recorded in every output
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}           |
@@ -68,6 +69,7 @@ Feature: Audit records of management API changes
       | UPDATE | rest_api     | succeeded | admin       | ${CTX:correlationId} |
       | DELETE | rest_api     | succeeded | admin       | ${CTX:correlationId} |
 
+  @GWAUD-002
   Scenario: Reads and rejected requests are not recorded
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}           |

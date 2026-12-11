@@ -16,7 +16,7 @@
 # under the License.
 # --------------------------------------------------------------------
 
-@audit-masked
+@GWAUD @audit-masked
 Feature: Audit records with mask_sensitive_fields
   As a gateway operator
   I want the user hidden in the audit outputs I ship elsewhere
@@ -31,6 +31,7 @@ Feature: Audit records with mask_sensitive_fields
     And I generate a unique value from "audit-correlation" and store it as "correlationId"
     And I set header "X-Correlation-ID" to "${CTX:correlationId}"
 
+  @GWAUD-003
   Scenario: The outputs show the user masked
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}           |

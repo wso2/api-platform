@@ -511,6 +511,7 @@ blocks:
         overlay: tests/framework/core/catalog/overlays/gateway-audit.toml
       - name: testbench
     runners:
+      # Scenarios GWAUD (scenarios/on-prem/GWAUD.yaml).
       - name: audit
         tags: "gateway-version>1.2.0"
         features:
@@ -523,6 +524,7 @@ blocks:
         overlay: tests/framework/core/catalog/overlays/gateway-audit-masked.toml
       - name: testbench
     runners:
+      # Scenarios GWAUD (scenarios/on-prem/GWAUD.yaml).
       - name: audit-masked
         tags: "gateway-version>1.2.0"
         features:
