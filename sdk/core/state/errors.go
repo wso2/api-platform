@@ -49,6 +49,12 @@ var (
 	// timeout. Nothing is cached.
 	ErrLoadTimeout = errors.New("state: loader timed out")
 
+	// ErrLoaderPanic means a GetOrLoad loader panicked. The store recovers the panic,
+	// so the Policy Engine keeps running, and returns this error to every caller
+	// waiting on that load. Nothing is cached, and nothing from the panic is in the
+	// error, since it could hold a key or a value.
+	ErrLoaderPanic = errors.New("state: loader panicked")
+
 	// ErrUnavailable means the distributed store is degraded and the operator chose
 	// the fail_closed failure mode. The policy decides how to respond.
 	ErrUnavailable = errors.New("state: store unavailable")

@@ -78,8 +78,8 @@ type ObjectCache interface {
 	// GetOrLoad returns the cached object, or runs load once for all concurrent
 	// callers that miss the same key. load runs with its own context,
 	// bounded by the operator's loader timeout (default 5 s). On timeout every waiter
-	// gets ErrLoadTimeout. An error, panic or timeout caches nothing. ctx bounds only
-	// this caller's wait. Under read-only access every call returns ErrPermission,
+	// gets ErrLoadTimeout; when load panics every waiter gets ErrLoaderPanic. An
+	// error, panic or timeout caches nothing. ctx bounds only this caller's wait. Under read-only access every call returns ErrPermission,
 	// whether or not the object is cached, and load never runs; a read-only
 	// caller reads objects with Get.
 	GetOrLoad(ctx context.Context, key Key, load Loader, opts ...EntryOption) (any, error)
