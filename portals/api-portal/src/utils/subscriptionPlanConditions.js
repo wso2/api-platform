@@ -61,7 +61,12 @@ const isBuiltInId = (id) => Object.values(BUILT_IN_IDS).includes(id);
  * is multiplied exactly (BigInt), so lengths past Number's exact range still compare by their real length.
  */
 function windowKey(amount, unit) {
-    return unit in WINDOW_MINUTES ? `m${BigInt(WINDOW_MINUTES[unit]) * BigInt(amount)}` : `M${amount}`;
+    if (!(unit in WINDOW_MINUTES)) return `M${amount}`;
+    // A whole amount is multiplied exactly. A fractional one (an earlier release could store 1.5) is
+    // only read, never written now, and stays readable with plain arithmetic.
+    return Number.isInteger(amount)
+        ? `m${BigInt(WINDOW_MINUTES[unit]) * BigInt(amount)}`
+        : `m${WINDOW_MINUTES[unit] * amount}`;
 }
 
 function checkKnownKeys(field, obj, allowed) {
