@@ -87,7 +87,8 @@ func (c caller) value(valueType string) string {
 }
 
 // maxUsagesPerBudget caps the usages one request can charge for one budget. List
-// claims allocated separately multiply; a request beyond the cap is not covered.
+// claims allocated separately multiply; a request beyond the cap is charged to its first
+// values (in sorted order) only.
 const maxUsagesPerBudget = 64
 
 // maxExpressionCost caps the work one expression may do per request, in CEL cost units: a
@@ -206,10 +207,13 @@ func (b *budget) matches(provider string, who caller, activation func() map[stri
 		if !ok {
 			return nil, false
 		}
-		if len(combinations)*len(values) > maxUsagesPerBudget {
-			slog.Warn("Budget not applied: the request would charge too many usages",
+		// room is at least 1: the combinations so far never exceed the cap.
+		if room := maxUsagesPerBudget / len(combinations); len(values) > room {
+			slog.Warn("Budget charged to the first values only: the request would charge too many usages",
 				slog.String("budget", b.name), slog.Int("limit", maxUsagesPerBudget))
-			return nil, false
+			values = slices.Clone(values)
+			slices.Sort(values)
+			values = values[:room]
 		}
 		next := make([][]allocated, 0, len(combinations)*len(values))
 		for _, combination := range combinations {
