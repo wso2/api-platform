@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,9 +19,12 @@
 package policyxds
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,84 +736,6 @@ func TestCombinedCache_CreateDeltaResponseHandler(t *testing.T) {
 		close(responseChan)
 	})
 
-	t.Run("handles policy response timeout", func(t *testing.T) {
-		policyCache := newMockCache()
-		apiKeyCache := newMockCache()
-		lazyResourceCache := newMockCache()
-		subscriptionCache := newMockCache()
-		cc := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, nil, nil, nil, logger).(*CombinedCache)
-
-		policyResponseChan := make(chan cache.Response, 1)
-		apiKeyResponseChan := make(chan cache.Response, 1)
-		lazyResourceResponseChan := make(chan cache.Response, 1)
-		subscriptionResponseChan := make(chan cache.Response, 1)
-		// Create unbuffered channel to trigger timeout
-		mainResponseChan := make(chan cache.Response)
-		done := make(chan struct{})
-
-		go cc.handleCombinedResponses(1, policyResponseChan, apiKeyResponseChan, lazyResourceResponseChan, subscriptionResponseChan, nil, nil, nil, mainResponseChan, done)
-
-		// Send a policy response (should timeout since mainResponseChan is unbuffered and no one reading)
-		policyResponseChan <- &mockResponse{version: "v1"}
-
-		// Give time for timeout
-		time.Sleep(150 * time.Millisecond)
-
-		close(done)
-	})
-
-	t.Run("handles api key response timeout", func(t *testing.T) {
-		policyCache := newMockCache()
-		apiKeyCache := newMockCache()
-		lazyResourceCache := newMockCache()
-		subscriptionCache := newMockCache()
-		cc := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, nil, nil, nil, logger).(*CombinedCache)
-
-		policyResponseChan := make(chan cache.Response, 1)
-		apiKeyResponseChan := make(chan cache.Response, 1)
-		lazyResourceResponseChan := make(chan cache.Response, 1)
-		subscriptionResponseChan := make(chan cache.Response, 1)
-		// Create unbuffered channel to trigger timeout
-		mainResponseChan := make(chan cache.Response)
-		done := make(chan struct{})
-
-		go cc.handleCombinedResponses(1, policyResponseChan, apiKeyResponseChan, lazyResourceResponseChan, subscriptionResponseChan, nil, nil, nil, mainResponseChan, done)
-
-		// Send an API key response (should timeout since mainResponseChan is unbuffered)
-		apiKeyResponseChan <- &mockResponse{version: "v1"}
-
-		// Give time for timeout
-		time.Sleep(150 * time.Millisecond)
-
-		close(done)
-	})
-
-	t.Run("handles lazy resource response timeout", func(t *testing.T) {
-		policyCache := newMockCache()
-		apiKeyCache := newMockCache()
-		lazyResourceCache := newMockCache()
-		subscriptionCache := newMockCache()
-		cc := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, nil, nil, nil, logger).(*CombinedCache)
-
-		policyResponseChan := make(chan cache.Response, 1)
-		apiKeyResponseChan := make(chan cache.Response, 1)
-		lazyResourceResponseChan := make(chan cache.Response, 1)
-		subscriptionResponseChan := make(chan cache.Response, 1)
-		// Create unbuffered channel to trigger timeout
-		mainResponseChan := make(chan cache.Response)
-		done := make(chan struct{})
-
-		go cc.handleCombinedResponses(1, policyResponseChan, apiKeyResponseChan, lazyResourceResponseChan, subscriptionResponseChan, nil, nil, nil, mainResponseChan, done)
-
-		// Send a lazy resource response (should timeout since mainResponseChan is unbuffered)
-		lazyResourceResponseChan <- &mockResponse{version: "v1"}
-
-		// Give time for timeout
-		time.Sleep(150 * time.Millisecond)
-
-		close(done)
-	})
-
 	t.Run("exits when api key channel closed", func(t *testing.T) {
 		policyCache := newMockCache()
 		apiKeyCache := newMockCache()
@@ -1004,4 +929,108 @@ func (m *mockResponseWithVersionError) GetReturnedResources() map[string]string 
 
 func (m *mockResponseWithVersionError) GetContext() context.Context {
 	return context.Background()
+}
+
+// A response the xDS server takes late is still delivered, for every cache. The cache's watch
+// fires once, so a response dropped here would never be sent again and the client would keep its
+// previous state until it reconnects.
+func TestCombinedCache_ForwardsAResponseTheServerTakesLate(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for i, kind := range []string{"policy", "api key", "lazy resource", "subscription", "route config", "event channel", "webhook secret"} {
+		t.Run(kind, func(t *testing.T) {
+			cc := NewCombinedCache(newMockCache(), newMockCache(), newMockCache(), newMockCache(), nil, nil, nil, logger).(*CombinedCache)
+			sources := make([]chan cache.Response, 7)
+			sources[i] = make(chan cache.Response, 1)
+			// Unbuffered and read late: the server is busy, as under CPU starvation.
+			mainResponseChan := make(chan cache.Response)
+			done := make(chan struct{})
+			defer close(done)
+
+			go cc.handleCombinedResponses(1, sources[0], sources[1], sources[2], sources[3], sources[4], sources[5], sources[6], mainResponseChan, done)
+			sources[i] <- &mockResponse{version: "v1"}
+
+			time.Sleep(150 * time.Millisecond) // longer than the 100ms the forwarder used to wait
+			select {
+			case resp := <-mainResponseChan:
+				version, _ := resp.GetVersion()
+				assert.Equal(t, "v1", version)
+			case <-time.After(time.Second):
+				t.Fatal("the response was dropped")
+			}
+		})
+	}
+}
+
+// A slow server gets a warning, and the response is still delivered.
+func TestCombinedCache_WarnsWhileAResponseWaits(t *testing.T) {
+	var logs syncBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	previous := slowResponseWarning
+	slowResponseWarning = 20 * time.Millisecond
+	defer func() { slowResponseWarning = previous }()
+
+	cc := NewCombinedCache(newMockCache(), newMockCache(), newMockCache(), newMockCache(), nil, nil, nil, logger).(*CombinedCache)
+	lazyResourceResponseChan := make(chan cache.Response, 1)
+	mainResponseChan := make(chan cache.Response)
+	done := make(chan struct{})
+	defer close(done)
+
+	go cc.handleCombinedResponses(1, nil, nil, lazyResourceResponseChan, nil, nil, nil, nil, mainResponseChan, done)
+	lazyResourceResponseChan <- &mockResponse{version: "28"}
+
+	// The warning repeats at every interval while the response waits, not only once.
+	require.Eventually(t, func() bool { return strings.Count(logs.String(), "Still waiting to deliver a cache response") >= 3 },
+		time.Second, 5*time.Millisecond)
+	assert.Contains(t, logs.String(), "cache=\"lazy resource\"")
+	assert.Contains(t, logs.String(), "version=28")
+
+	select {
+	case resp := <-mainResponseChan:
+		version, _ := resp.GetVersion()
+		assert.Equal(t, "28", version)
+	case <-time.After(time.Second):
+		t.Fatal("the response was dropped")
+	}
+}
+
+// A watch cancelled while its response waits ends the forwarder; nothing is left blocked.
+func TestCombinedCache_ExitsWhenCancelledWhileAResponseWaits(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cc := NewCombinedCache(newMockCache(), newMockCache(), newMockCache(), newMockCache(), nil, nil, nil, logger).(*CombinedCache)
+	policyResponseChan := make(chan cache.Response, 1)
+	mainResponseChan := make(chan cache.Response) // never read
+	done := make(chan struct{})
+
+	exited := make(chan struct{})
+	go func() {
+		cc.handleCombinedResponses(1, policyResponseChan, nil, nil, nil, nil, nil, nil, mainResponseChan, done)
+		close(exited)
+	}()
+	policyResponseChan <- &mockResponse{version: "v1"}
+	time.Sleep(50 * time.Millisecond)
+	close(done)
+
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("the forwarder stayed blocked after its watch was cancelled")
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for a logger and a test reading it at once.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

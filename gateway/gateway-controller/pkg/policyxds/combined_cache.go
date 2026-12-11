@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -213,274 +213,44 @@ func (c *CombinedCache) handleCombinedResponses(watcherID int64, policyResponseC
 	var lastPolicyVersion, lastApiKeyVersion, lastLazyResourceVersion, lastSubscriptionVersion, lastRouteConfigVersion, lastEventChannelVersion, lastWebhookSecretVersion string
 
 	for {
+		var (
+			response    cache.Response
+			ok          bool
+			kind        string
+			lastVersion *string
+		)
 		select {
 		case <-done:
 			c.logger.Debug("Watcher cancelled, exiting response handler", slog.Int64("watcher_id", watcherID))
 			return
-
-		case response, ok := <-policyResponseChan:
-			if !ok {
-				c.logger.Debug("Policy response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			// Handle nil response only if we haven't sent initial response yet
-			if response == nil {
-				// Don't create continuous empty responses - this causes the loop
-				c.logger.Debug("Policy cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			// Check if this is a duplicate response
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastPolicyVersion {
-				lastPolicyVersion = version
-				c.logger.Debug("Forwarding policy cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-					// Successfully sent
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending policy response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate policy response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-apiKeyResponseChan:
-			if !ok {
-				c.logger.Debug("API key response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			// Handle nil response only if we haven't sent initial response yet
-			if response == nil {
-				// Don't create continuous empty responses - this causes the loop
-				c.logger.Debug("API key cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			// Check if this is a duplicate response
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastApiKeyVersion {
-				lastApiKeyVersion = version
-				c.logger.Debug("Forwarding API key cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-					// Successfully sent
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending API key response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate API key response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-lazyResourceResponseChan:
-			if !ok {
-				c.logger.Debug("Lazy resource response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			// Handle nil response only if we haven't sent initial response yet
-			if response == nil {
-				// Don't create continuous empty responses - this causes the loop
-				c.logger.Debug("Lazy resource cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			// Check if this is a duplicate response
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastLazyResourceVersion {
-				lastLazyResourceVersion = version
-				c.logger.Debug("Forwarding lazy resource cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-					// Successfully sent
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending lazy resource response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate lazy resource response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-subscriptionResponseChan:
-			if !ok {
-				c.logger.Debug("Subscription response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			if response == nil {
-				c.logger.Debug("Subscription cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastSubscriptionVersion {
-				lastSubscriptionVersion = version
-				c.logger.Debug("Forwarding subscription cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending subscription response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate subscription response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-routeConfigResponseChan:
-			if !ok {
-				c.logger.Debug("Route config response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			if response == nil {
-				c.logger.Debug("Route config cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastRouteConfigVersion {
-				lastRouteConfigVersion = version
-				c.logger.Debug("Forwarding route config cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending route config response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate route config response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-eventChannelResponseChan:
-			if !ok {
-				c.logger.Debug("Event channel response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			if response == nil {
-				c.logger.Debug("Event channel cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastEventChannelVersion {
-				lastEventChannelVersion = version
-				c.logger.Debug("Forwarding event channel cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending event channel response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate event channel response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
-
-		case response, ok := <-webhookSecretResponseChan:
-			if !ok {
-				c.logger.Debug("Webhook secret response channel closed", slog.Int64("watcher_id", watcherID))
-				return
-			}
-
-			if response == nil {
-				c.logger.Debug("Webhook secret cache has no data, skipping nil response",
-					slog.Int64("watcher_id", watcherID))
-				continue
-			}
-
-			version, err := response.GetVersion()
-			if err != nil {
-				version = "unknown"
-			}
-
-			if version != lastWebhookSecretVersion {
-				lastWebhookSecretVersion = version
-				c.logger.Debug("Forwarding webhook secret cache response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-
-				select {
-				case mainResponseChan <- response:
-				case <-time.After(100 * time.Millisecond):
-					c.logger.Warn("Timeout sending webhook secret response, client may be slow",
-						slog.Int64("watcher_id", watcherID),
-						slog.String("version", version))
-				}
-			} else {
-				c.logger.Debug("Skipping duplicate webhook secret response",
-					slog.Int64("watcher_id", watcherID),
-					slog.String("version", version))
-			}
+		case response, ok = <-policyResponseChan:
+			kind, lastVersion = "policy", &lastPolicyVersion
+		case response, ok = <-apiKeyResponseChan:
+			kind, lastVersion = "API key", &lastApiKeyVersion
+		case response, ok = <-lazyResourceResponseChan:
+			kind, lastVersion = "lazy resource", &lastLazyResourceVersion
+		case response, ok = <-subscriptionResponseChan:
+			kind, lastVersion = "subscription", &lastSubscriptionVersion
+		case response, ok = <-routeConfigResponseChan:
+			kind, lastVersion = "route config", &lastRouteConfigVersion
+		case response, ok = <-eventChannelResponseChan:
+			kind, lastVersion = "event channel", &lastEventChannelVersion
+		case response, ok = <-webhookSecretResponseChan:
+			kind, lastVersion = "webhook secret", &lastWebhookSecretVersion
+		}
+		if !ok {
+			c.logger.Debug("Cache response channel closed",
+				slog.Int64("watcher_id", watcherID), slog.String("cache", kind))
+			return
+		}
+		if response == nil {
+			// Don't create continuous empty responses - this causes the loop
+			c.logger.Debug("Cache has no data, skipping nil response",
+				slog.Int64("watcher_id", watcherID), slog.String("cache", kind))
+			continue
+		}
+		if !c.forwardResponse(watcherID, kind, response, lastVersion, mainResponseChan, done) {
+			return
 		}
 
 		// Check if watcher still exists
@@ -491,6 +261,53 @@ func (c *CombinedCache) handleCombinedResponses(watcherID int64, policyResponseC
 		if !exists {
 			c.logger.Debug("Watcher removed, exiting response handler", slog.Int64("watcher_id", watcherID))
 			return
+		}
+	}
+}
+
+// slowResponseWarning is how often forwardResponse warns that the client is slow while a response
+// waits for the xDS server. It keeps waiting either way.
+var slowResponseWarning = 5 * time.Second
+
+// forwardResponse hands one cache's response to the xDS server, unless it repeats the version
+// this watcher already delivered. It reports false when the watch was cancelled first.
+//
+// The send blocks until the server takes the response or the watch is cancelled; it never gives
+// up. The underlying cache's watch fires once, and the client asks again only after it receives
+// a response, so a response dropped here is never sent again: the client would keep its previous
+// state (for example a Backend record naming a cluster Envoy no longer has) until it reconnects.
+// The server's channel is a fresh one-slot buffer per request, so waiting is the normal case only
+// while the process is starved of CPU. A version counts as delivered only once the server has it.
+func (c *CombinedCache) forwardResponse(watcherID int64, kind string, response cache.Response, lastVersion *string,
+	mainResponseChan chan cache.Response, done chan struct{}) bool {
+	version, err := response.GetVersion()
+	if err != nil {
+		version = "unknown"
+	}
+	if version == *lastVersion {
+		c.logger.Debug("Skipping duplicate cache response",
+			slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version))
+		return true
+	}
+	c.logger.Debug("Forwarding cache response",
+		slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version))
+
+	start := time.Now()
+	slow := time.NewTicker(slowResponseWarning)
+	defer slow.Stop()
+	for {
+		select {
+		case mainResponseChan <- response:
+			*lastVersion = version
+			return true
+		case <-done:
+			c.logger.Debug("Watcher cancelled before its response was delivered",
+				slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version))
+			return false
+		case <-slow.C:
+			c.logger.Warn("Still waiting to deliver a cache response, client may be slow",
+				slog.Int64("watcher_id", watcherID), slog.String("cache", kind), slog.String("version", version),
+				slog.Duration("waited", time.Since(start).Round(time.Millisecond)))
 		}
 	}
 }
