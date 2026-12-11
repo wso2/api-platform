@@ -538,7 +538,8 @@ type ModelEndpointConfig struct {
 	Provision bool `koanf:"provision"`
 
 	// Context is the path the provisioned default endpoint (`openai`) is served at.
-	// The startup check refuses to start when another artifact already uses it.
+	// While another artifact serves it, startup neither provisions the endpoint there
+	// nor moves it there, and logs a warning naming the artifact.
 	Context string `koanf:"context"`
 
 	// MaxRequestBodyBytes is the largest request body any model endpoint accepts

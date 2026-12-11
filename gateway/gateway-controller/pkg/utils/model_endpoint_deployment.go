@@ -223,10 +223,12 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 
 // applyDefaultEndpointRules enforces what the provisioned endpoint does not let the
 // API change. While provisioning is on, `openai` is the gateway's: the API can
-// neither create it nor move it off controller.models.endpoint.context. Its context is
-// configuration, so a write that omits it keeps the configured one. With
-// provisioning off it is an ordinary endpoint, still defaulting to the configured
-// context.
+// neither create it nor move it. Its context is configuration, applied at startup, so
+// a write keeps the context it is served at, and one that omits it gets that context.
+// That is controller.models.endpoint.context, unless startup left the endpoint where
+// it was because another artifact serves the configured context (see
+// CheckModelEndpointStartup). With provisioning off it is an ordinary endpoint, still
+// defaulting to the configured context.
 func (s *LLMDeploymentService) applyDefaultEndpointRules(endpoint *api.ModelEndpointConfiguration,
 	existing *models.StoredConfig, provisioning bool) error {
 	if endpoint.Metadata.Name != models.DefaultModelEndpointHandle {
@@ -237,14 +239,21 @@ func (s *LLMDeploymentService) applyDefaultEndpointRules(endpoint *api.ModelEndp
 		return fmt.Errorf("%w: the model endpoint '%s' is provisioned by the gateway and cannot be created "+
 			"through the API", ErrModelEndpointReserved, models.DefaultModelEndpointHandle)
 	}
-	configured := s.modelsConfig.EffectiveContext()
+	served := s.modelsConfig.EffectiveContext()
+	if reserved && existing != nil && !provisioning {
+		if stored, ok := existing.SourceConfiguration.(api.ModelEndpointConfiguration); ok {
+			if context := trimmedOrEmpty(stored.Spec.Context); context != "" {
+				served = context
+			}
+		}
+	}
 	if endpoint.Spec.Context == nil || strings.TrimSpace(*endpoint.Spec.Context) == "" {
-		endpoint.Spec.Context = &configured
+		endpoint.Spec.Context = &served
 		return nil
 	}
-	if reserved && strings.TrimSpace(*endpoint.Spec.Context) != configured {
-		return fmt.Errorf("%w: the model endpoint '%s' is served at '%s', set by controller.models.endpoint.context",
-			ErrModelEndpointReserved, models.DefaultModelEndpointHandle, configured)
+	if reserved && strings.TrimSpace(*endpoint.Spec.Context) != served {
+		return fmt.Errorf("%w: the model endpoint '%s' is served at '%s'; only controller.models.endpoint.context "+
+			"moves it, at startup", ErrModelEndpointReserved, models.DefaultModelEndpointHandle, served)
 	}
 	return nil
 }

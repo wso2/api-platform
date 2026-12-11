@@ -554,6 +554,42 @@ func TestModelEndpointService_DefaultEndpointRules(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// While another artifact serves the configured context, startup leaves `openai` at
+// the context it already serves. The API can still edit it there, and still cannot
+// move it.
+func TestModelEndpointService_DefaultEndpointLeftInPlaceStaysEditable(t *testing.T) {
+	f := newModelServiceFixture(t)
+	require.NoError(t, f.svc.ProvisionModelEndpoint(f.logger))
+	_, err := f.svc.CreateModelEndpoint(f.params(endpointBody("partners", "/partners/v1")))
+	require.NoError(t, err)
+	f.svc.SetModelsConfig(config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: "/partners/v1"}})
+
+	// An edit that leaves the context out keeps the one it is served at.
+	stepPastLastWrite()
+	_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", "", func(spec map[string]any) {
+		spec["displayName"] = "Renamed Endpoint"
+	})))
+	require.NoError(t, err)
+	cfg, err := f.db.GetConfigByKindAndHandle(models.KindModelEndpoint, "openai")
+	require.NoError(t, err)
+	assert.Equal(t, config.DefaultModelsContext, *cfg.SourceConfiguration.(api.ModelEndpointConfiguration).Spec.Context)
+	assert.Equal(t, "Renamed Endpoint", cfg.DisplayName)
+
+	// So does one that names it.
+	stepPastLastWrite()
+	_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", config.DefaultModelsContext)))
+	require.NoError(t, err)
+
+	// Neither the configured context nor any other is reachable through the API.
+	for _, context := range []string{"/partners/v1", "/elsewhere"} {
+		stepPastLastWrite()
+		_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", context)))
+		require.Error(t, err, context)
+		assert.True(t, errors.Is(err, ErrModelEndpointReserved), "%s: %v", context, err)
+		assert.Contains(t, err.Error(), "served at '"+config.DefaultModelsContext+"'", context)
+	}
+}
+
 func TestModelEndpointService_DeleteRefusedWhileAModelNamesIt(t *testing.T) {
 	f := newModelServiceFixture(t)
 	f.createDirectProvider("openai")
