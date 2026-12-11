@@ -118,6 +118,10 @@ func (s *APIServer) SetAuditService(auditService *audit.AuditService) {
 	s.mcpDeploymentService.SetAuditService(auditService)
 	s.llmDeploymentService.SetAuditService(auditService)
 	s.getSubscriptionResourceService().SetAuditService(auditService)
+	// Nil when budgets are off.
+	if s.budgetService != nil {
+		s.budgetService.SetAuditService(auditService)
+	}
 }
 
 // NewAPIServer creates a new API server with dependencies

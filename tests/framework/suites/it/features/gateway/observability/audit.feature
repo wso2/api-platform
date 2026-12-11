@@ -103,3 +103,40 @@ Feature: Audit records of management API changes
       | action | outcome   |
       | CREATE | succeeded |
       | DELETE | succeeded |
+
+  @GWAUD-004
+  Scenario: Budget changes are recorded in every output
+    Given I generate a unique resource name from "audit-budget" and store it as "budgetName"
+    When I create Budget from "resources/templates/budget.yaml" with values:
+      | apiVersion   | ${CTX:budgetSpecVersion} |
+      | name         | ${CTX:budgetName}        |
+      | amount       | "500.00"                 |
+      | period       | month                    |
+      | action       | block                    |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 201
+    When I update Budget "${CTX:budgetName}" from "resources/templates/budget.yaml" with values:
+      | apiVersion   | ${CTX:budgetSpecVersion} |
+      | name         | ${CTX:budgetName}        |
+      | amount       | "650.00"                 |
+      | period       | month                    |
+      | action       | block                    |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the response status code should be 200
+    When I delete the Budget "${CTX:budgetName}"
+    Then the response should be successful
+    And the gateway-controller log should have exactly these audit records for "${CTX:budgetName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | budget       | succeeded | admin       | ${CTX:correlationId} |
+    And the gateway audit file should have exactly these audit records for "${CTX:budgetName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | budget       | succeeded | admin       | ${CTX:correlationId} |
+    And the gateway audit receiver should have exactly these audit records for "${CTX:budgetName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | budget       | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | budget       | succeeded | admin       | ${CTX:correlationId} |
