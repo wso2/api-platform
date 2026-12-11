@@ -111,6 +111,7 @@ func (s *Steps) publicationStepDefinitions() []stepDefinition {
 		{`^the publication of the synthetic REST API should have a landing page and a thumbnail$`, s.assertPublicationLandingPageAndThumbnail},
 		{`^the publication draft of the ` + subjectPattern + ` should still exist$`, s.assertDraftExists},
 		{`^the publication draft of the synthetic REST API should keep its details and definition$`, s.assertDraftDetails},
+		{`^the publication draft of the synthetic REST API should offer the synthetic subscription plan$`, s.assertDraftOffersPlan},
 		{`^the landing page of the publication draft of the synthetic REST API should have no raw HTML$`, s.assertDraftLandingPageSanitized},
 	}
 }
@@ -938,6 +939,27 @@ func (s *Steps) assertDraftExists(ctx context.Context, subject string) error {
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("expected the draft of %q to exist, got %s", target.api, resp.Describe())
+	}
+	return nil
+}
+
+// assertDraftOffersPlan reads the synthetic REST API's draft and requires it to offer the synthetic
+// plan, and only that plan.
+func (s *Steps) assertDraftOffersPlan(ctx context.Context) error {
+	plan, err := requiredValue(ctx, keyPlanID)
+	if err != nil {
+		return err
+	}
+	resp, err := s.readDraftPart(ctx, "/draft")
+	if err != nil {
+		return err
+	}
+	var draft map[string]any
+	if err := json.Unmarshal(resp.Body, &draft); err != nil {
+		return fmt.Errorf("decoding the draft: %w", err)
+	}
+	if plans := selectionIDs(draft, "subscriptionPlans"); !slices.Equal(plans, []string{plan}) {
+		return fmt.Errorf("draft offers %v, want [%s]", plans, plan)
 	}
 	return nil
 }

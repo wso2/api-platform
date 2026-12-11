@@ -631,6 +631,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I read the synthetic subscription plan
     Then the cloud API response should report:
       | deprecated | true |
+    And the publication draft of the synthetic REST API should offer the synthetic subscription plan
 
   @TC_APIP_PUBV_007 @ID_APIP_PORTAL_034 @layer:inherited
   Scenario: A GraphQL draft is published only through its own route, and only with a GraphQL definition

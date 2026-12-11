@@ -20,6 +20,7 @@ package cloudconsole
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -30,6 +31,7 @@ import (
 	corecatalog "github.com/wso2/api-platform/tests/framework/core/catalog/cloudconsole"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
 // planFields are the plan fields a values table may set; each cell is JSON (conditions, limits)
@@ -42,19 +44,26 @@ func (s *Steps) planStepDefinitions() []stepDefinition {
 		{`^I try to create a synthetic subscription plan with:$`, s.tryCreatePlanWith},
 		{`^I update the synthetic subscription plan with:$`, s.updatePlanWith},
 		{`^I read the synthetic subscription plan$`, s.readConditionsPlan},
+		{`^I remember the cloud API response field "([^"]*)" as "([^"]*)"$`, s.rememberResponseField},
 		{`^every subscription plan of the organisation should list its request limits as the windows of its request-count condition$`,
 			s.assertPlansLimitsMatchConditions},
 	}
 }
 
-// planBodyWith is the body of a synthetic plan with the fields a values table sets. A table that
-// sets neither conditions nor limits leaves the plan unlimited.
+// planBodyWith is the body that creates a synthetic plan: an active plan named after its id, with
+// the fields a values table sets. A table that sets neither conditions nor limits leaves the plan
+// unlimited.
 func planBodyWith(ctx context.Context, id string, table *godog.Table) (map[string]any, error) {
+	return planFieldsInto(ctx, map[string]any{"id": id, "displayName": publicationTitle + id, "status": "ACTIVE"}, table)
+}
+
+// planFieldsInto sets the fields a values table names on body. An update starts from an empty body,
+// so a field the table leaves out is left out of the request and keeps its stored value.
+func planFieldsInto(ctx context.Context, body map[string]any, table *godog.Table) (map[string]any, error) {
 	values, err := tableValues(table)
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{"id": id, "displayName": publicationTitle + id, "status": "ACTIVE"}
 	for field, raw := range values {
 		if !planFields[field] {
 			return nil, fmt.Errorf("a subscription plan table cannot set %q", field)
@@ -129,7 +138,7 @@ func (s *Steps) updatePlanWith(ctx context.Context, table *godog.Table) error {
 	if err != nil {
 		return err
 	}
-	body, err := planBodyWith(ctx, id, table)
+	body, err := planFieldsInto(ctx, map[string]any{}, table)
 	if err != nil {
 		return err
 	}
@@ -147,6 +156,30 @@ func (s *Steps) readConditionsPlan(ctx context.Context) error {
 	return err
 }
 
+// rememberResponseField stores a field of the last response under key, so a later step can compare
+// a value the platform chose (a timestamp) with what it reports afterwards.
+func (s *Steps) rememberResponseField(ctx context.Context, path, key string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	value, present := documentPath(document, path)
+	text, ok := value.(string)
+	if !present || !ok || text == "" {
+		return fmt.Errorf("the response has no text field %q (%s)", path, response.Describe())
+	}
+	local, ok := tcontext.LocalOf(ctx)
+	if !ok || local == nil {
+		return fmt.Errorf("cannot store %q without runner context", key)
+	}
+	local.Set(key, text)
+	return nil
+}
+
 // assertPlansLimitsMatchConditions reads every plan of the organisation, including the plans it had
 // before plans had conditions, and checks each one lists a conditions array and limits that are
 // the windows of its request-count condition. Read only.
@@ -159,7 +192,7 @@ func (s *Steps) assertPlansLimitsMatchConditions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	plans, err := listCollection(ctx, s.client, base, token, "/subscription-plans")
+	plans, err := listCollectionPages(ctx, s.client, base, token, "/subscription-plans", nil, s.funnel)
 	if err != nil {
 		return fmt.Errorf("listing subscription plans: %w", err)
 	}
