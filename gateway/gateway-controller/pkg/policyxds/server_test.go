@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,14 +21,19 @@ package policyxds
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"io"
 	"log/slog"
+	"net"
 	"testing"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discoverygrpc "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
@@ -190,4 +195,48 @@ func TestServerCallbacks_OnStreamOpen_RejectsUnauthorizedPeer(t *testing.T) {
 	// not silently allowed through, once an identity allowlist is configured.
 	err := cb.OnStreamOpen(context.Background(), 999, "test-type-url")
 	assert.Error(t, err)
+}
+
+// peerContext returns a context carrying a verified TLS peer whose client
+// certificate presents the given identity (Subject CommonName).
+func peerContext(identity string) context.Context {
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: identity}}
+	return peer.NewContext(context.Background(), &peer.Peer{
+		Addr: &net.TCPAddr{},
+		AuthInfo: credentials.TLSInfo{
+			State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}},
+		},
+	})
+}
+
+// Every stream/fetch entry point (SotW, delta and REST fetch) must enforce
+// the identity allowlist, not only OnStreamOpen.
+func TestServerCallbacks_AllEntryPoints_EnforcePeerIdentity(t *testing.T) {
+	const allowed = "spiffe://cluster.local/ns/gw/sa/policy-engine"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cb := &serverCallbacks{
+		logger:            logger,
+		allowedIdentities: map[string]bool{allowed: true},
+	}
+	req := &discoverygrpc.DiscoveryRequest{TypeUrl: "test-type-url"}
+
+	entryPoints := map[string]func(ctx context.Context) error{
+		"OnStreamOpen": func(ctx context.Context) error {
+			return cb.OnStreamOpen(ctx, 1, "test-type-url")
+		},
+		"OnDeltaStreamOpen": func(ctx context.Context) error {
+			return cb.OnDeltaStreamOpen(ctx, 2, "test-type-url")
+		},
+		"OnFetchRequest": func(ctx context.Context) error {
+			return cb.OnFetchRequest(ctx, req)
+		},
+	}
+
+	for name, call := range entryPoints {
+		t.Run(name, func(t *testing.T) {
+			assert.Error(t, call(context.Background()), "no peer info must be rejected")
+			assert.Error(t, call(peerContext("spiffe://cluster.local/ns/other/sa/intruder")), "unlisted identity must be rejected")
+			assert.NoError(t, call(peerContext(allowed)), "allowlisted identity must be accepted")
+		})
+	}
 }
