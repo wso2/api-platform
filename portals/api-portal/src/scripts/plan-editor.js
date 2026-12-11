@@ -148,7 +148,12 @@
 
   /* A typed value: a number, true or false, a JSON object or list, or else the text as it is. */
   function parseValue(text) {
-    if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+    if (/^-?\d+(\.\d+)?$/.test(text)) {
+      var n = Number(text);
+      // A number JSON can't carry exactly (past 2^53, or out of range) is kept as the text typed.
+      if (!isFinite(n) || (/^-?\d+$/.test(text) && !Number.isSafeInteger(n))) return text;
+      return n;
+    }
     if (text === 'true' || text === 'false') return text === 'true';
     if (/^[[{]/.test(text)) { try { return JSON.parse(text); } catch (e) { /* plain text */ } }
     return text;
@@ -245,6 +250,8 @@
       var policyName = document.createElement('input');
       policyName.type = 'text'; policyName.id = bodyId + '-policy'; policyName.className = 'cfg-form-input cfg-form-input--mono pln-policy-name';
       policyName.placeholder = 'region-guard'; policyName.setAttribute('aria-label', 'Policy name'); policyName.value = named ? named.name : '';
+      // The whole saved policy object, so fields the editor doesn't show (such as owner) are kept.
+      if (named) policyName.dataset.savedPolicy = JSON.stringify(params[POLICY_KEY]);
       var policyVersion = document.createElement('input');
       policyVersion.type = 'text'; policyVersion.className = 'cfg-form-input cfg-form-input--mono pln-policy-version';
       policyVersion.placeholder = 'v1'; policyVersion.setAttribute('aria-label', 'Policy version'); policyVersion.value = named ? named.version : '';
@@ -413,12 +420,14 @@
         var pName = el.querySelector('.pln-policy-name').value.trim();
         var pVersion = el.querySelector('.pln-policy-version').value.trim();
         el.querySelectorAll('.pln-pair').forEach(function (row) {
-          var k = row.querySelector('.pln-pair-key').value.trim();
+          var rawKey = row.querySelector('.pln-pair-key').value;
           var raw = row.querySelector('.pln-pair-value').value;
           var val = raw.trim();
-          // A saved pair left as it was goes back as it was saved, spaces and type included.
-          var untouched = row.dataset.savedText !== undefined && row.dataset.savedKey === k
+          // A saved pair left as it was goes back as it was saved, its key's spaces, the value's
+          // spaces and its type included; only edited or new keys are trimmed.
+          var untouched = row.dataset.savedText !== undefined && row.dataset.savedKey === rawKey
             && raw === row.dataset.savedText;
+          var k = untouched ? rawKey : rawKey.trim();
           if (!k && !val) return;
           if (!k) throw new Error('Each value of the condition ' + id + ' needs a key.');
           // A saved policy value that isn't a named policy is kept while the policy fields are empty.
@@ -431,7 +440,11 @@
         if (pName || pVersion) {
           if (!POLICY_NAME.test(pName)) throw new Error('Enter the policy name, for example region-guard.');
           if (pVersion && !POLICY_VERSION.test(pVersion)) throw new Error('Enter a version such as v1.');
-          params[POLICY_KEY] = { name: pName, version: pVersion || 'v1' };
+          var savedPolicy = el.querySelector('.pln-policy-name').dataset.savedPolicy;
+          var policy = savedPolicy ? JSON.parse(savedPolicy) : {};
+          policy.name = pName;
+          policy.version = pVersion || policy.version || 'v1';
+          params[POLICY_KEY] = policy;
         }
         return { id: id, type: 'custom', params: params };
       }
@@ -1140,6 +1153,15 @@
   // Whether a save is in flight: the form stays open until it settles, and the page reloads with
   // the saved plan, so leaving for another plan meanwhile would lose that one's draft.
   var savingPlan = false;
+  // Whether the conditions were changed since the form opened: untouched conditions of a saved plan
+  // are left out of the save without being read or checked again.
+  var conditionsChanged = false;
+  ['input', 'change'].forEach(function (type) {
+    document.getElementById('pln-conditions-card').addEventListener(type, function () { conditionsChanged = true; });
+  });
+  document.getElementById('pln-conditions-card').addEventListener('click', function (e) {
+    if (e.target.closest('button') && !e.target.closest('.pln-cond-toggle')) conditionsChanged = true;
+  });
 
   function showPlanForm(saved) {
     if (savingPlan) return;
@@ -1166,6 +1188,7 @@
     refresh();
     lockSubscribedPlan(!!plan && plan.subscriptionCount > 0);
     openedConditions = null;
+    conditionsChanged = false;
     if (plan) {
       try { openedConditions = JSON.stringify(readConditions()); } catch (e) { openedConditions = null; }
     }
@@ -1252,17 +1275,22 @@
 
   /* Disable save until the plan Name is filled. */
   var syncPlanSave = bindFormValidity(document.getElementById('pol-save'), ['pol-display'], function() {
-    return document.getElementById('pol-display').value.trim() !== '';
+    return !savingPlan && document.getElementById('pol-display').value.trim() !== '';
   });
 
   /* ── save ── */
   document.getElementById('pol-save').addEventListener('click', async function() {
-    var displayName = v('pol-display');
+    // One save at a time: a second click (the button can be re-enabled by editing the name) is ignored.
+    if (savingPlan) return;
+    // A subscribed plan's locked fields go back as stored, so they compare equal to what is saved.
+    var locked = conditionsLocked && plan;
+    var displayName = locked ? plan.displayName : v('pol-display');
     if (!displayName) { await showAlert('Name is required.', 'error'); return; }
 
     var conditions, pricing;
+    var keepConditions = editPlanId && (conditionsLocked || !conditionsChanged);
     try {
-      conditions = readConditions();
+      conditions = keepConditions ? undefined : readConditions();
       // Editing never sends pricing: it can't change once a plan is created.
       pricing = editPlanId ? null : readPricing();
     } catch (e) {
@@ -1280,7 +1308,7 @@
       displayName: displayName,
       description: v('pol-desc') || undefined,
       conditions:  conditions,
-      refId:       v('pol-refid') || undefined,
+      refId:       locked ? (plan.refId || undefined) : (v('pol-refid') || undefined),
     };
     // On create, send the handle only when the user entered one; otherwise the server generates a
     // UUID handle. On edit, send the existing handle so the update targets the right plan (it is not
@@ -1288,7 +1316,7 @@
     if (editPlanId) body.id = editPlanId;
     else if (newPlanId) body.id = newPlanId;
     // Conditions left as they were are not sent, so the server keeps them as stored.
-    if (editPlanId && openedConditions !== null && JSON.stringify(conditions) === openedConditions) {
+    if (keepConditions || (editPlanId && openedConditions !== null && JSON.stringify(conditions) === openedConditions)) {
       delete body.conditions;
     }
     // A paid plan is created in one request with its pricing: both are saved, or neither is.
@@ -1305,6 +1333,7 @@
     }
 
     savingPlan = true;
+    syncPlanSave();
     await withButtonBusy(this, editPlanId ? 'Saving…' : 'Adding…', async function() {
       try {
         var res = await fetch(window.apiPortalApi.root('/subscription-plans'), {
@@ -1318,7 +1347,7 @@
         window.location.hash = 'cfg-plans';
         window.location.reload();
       } catch(e) { await showAlert('The portal could not be reached. Check your connection and try again.', 'error'); }
-    }).finally(function () { savingPlan = false; });
+    }).finally(function () { savingPlan = false; syncPlanSave(); });
   });
 
   function refresh() {
