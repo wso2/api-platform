@@ -1087,14 +1087,37 @@ const deleteAPIFile = async (req, res) => {
     }
 };
 
+/**
+ * Sets req.body to the plans a POST or PUT /subscription-plans carries: the JSON body, or the YAML in
+ * the `subscriptionPlan` part. Throws ValidationError (400) for a multipart request without that part
+ * and for a plan without a displayName, which the plan cannot be saved without.
+ */
+function readSubscriptionPlanRequest(req) {
+    const yamlFile = req.files?.subscriptionPlan?.[0];
+    if (yamlFile) {
+        const plans = parseSubscriptionPlansFromYamlFile(yamlFile.buffer);
+        req.body = plans.length === 1 ? plans[0] : plans;
+    } else if (/^multipart\/form-data/i.test(req.headers?.['content-type'] || '')) {
+        throw new ValidationError("Send the plan YAML file in the 'subscriptionPlan' field");
+    }
+    const plans = Array.isArray(req.body) ? req.body : [req.body];
+    const missing = plans
+        .map((plan, i) => (plan && typeof plan === 'object' && typeof plan.displayName === 'string'
+            && plan.displayName.trim() ? null : i))
+        .filter((i) => i !== null);
+    if (missing.length) {
+        const field = yamlFile ? 'spec.displayName' : 'displayName';
+        throw new ValidationError(`Subscription plan ${field} is required`, Array.isArray(req.body)
+            ? missing.map((i) => ({ message: `[${i}]: ${field} is required` }))
+            : undefined);
+    }
+}
+
 const addSubscriptionPlans = async (req, res) => {
-    if (req.files?.subscriptionPlan?.[0]) {
-        try {
-            const plans = parseSubscriptionPlansFromYamlFile(req.files.subscriptionPlan[0].buffer);
-            req.body = plans.length === 1 ? plans[0] : plans;
-        } catch (error) {
-            return util.handleError(res, error);
-        }
+    try {
+        readSubscriptionPlanRequest(req);
+    } catch (error) {
+        return util.handleError(res, error);
     }
     if (Array.isArray(req.body)) {
         await createSubscriptionPlans(req, res);
@@ -1104,13 +1127,10 @@ const addSubscriptionPlans = async (req, res) => {
 }
 
 const putSubscriptionPlans = async (req, res) => {
-    if (req.files?.subscriptionPlan?.[0]) {
-        try {
-            const plans = parseSubscriptionPlansFromYamlFile(req.files.subscriptionPlan[0].buffer);
-            req.body = plans.length === 1 ? plans[0] : plans;
-        } catch (error) {
-            return util.handleError(res, error);
-        }
+    try {
+        readSubscriptionPlanRequest(req);
+    } catch (error) {
+        return util.handleError(res, error);
     }
     if (Array.isArray(req.body)) {
         await updateSubscriptionPlans(req, res);

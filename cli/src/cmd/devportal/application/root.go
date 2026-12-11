@@ -23,7 +23,7 @@ import "github.com/spf13/cobra"
 const (
 	ApplicationCmdLiteral = "application"
 	ApplicationCmdExample = `# Create an application
-ap devportal application create --name "Weather App" --type WEB
+ap devportal application create --name "Weather App"
 
 # List applications
 ap devportal application get
@@ -32,7 +32,7 @@ ap devportal application get
 ap devportal application get --app-id app_1
 
 # Update an application
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB
+ap devportal application update --app-id app_1 --name "Weather App"
 
 # Delete an application
 ap devportal application delete --app-id app_1`

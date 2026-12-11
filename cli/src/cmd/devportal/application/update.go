@@ -34,13 +34,13 @@ import (
 const (
 	UpdateCmdLiteral = "update"
 	UpdateCmdExample = `# Update an application
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB
+ap devportal application update --app-id app_1 --name "Weather App"
 
 # Update with a description
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB --description "Calls the Weather APIs"
+ap devportal application update --app-id app_1 --name "Weather App" --description "Calls the Weather APIs"
 
 # Update using a specific devportal
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB --display-name my-portal --platform eu`
+ap devportal application update --app-id app_1 --name "Weather App" --display-name my-portal --platform eu`
 )
 
 var (
@@ -57,7 +57,7 @@ var updateCmd = &cobra.Command{
 	Use:     UpdateCmdLiteral,
 	Aliases: []string{"edit"},
 	Short:   "Update a DevPortal application",
-	Long:    "Updates an existing application in the selected DevPortal. Only --name and --type are required in the body.",
+	Long:    "Updates an existing application in the selected DevPortal. Only --name is required in the body.",
 	Example: UpdateCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runUpdateCommand(); err != nil {
@@ -70,14 +70,14 @@ var updateCmd = &cobra.Command{
 func init() {
 	utils.AddStringFlag(updateCmd, utils.FlagAppID, &updateAppID, "", "Application ID")
 	utils.AddStringFlag(updateCmd, utils.FlagPropertyName, &updateAppName, "", "Application name")
-	utils.AddStringFlag(updateCmd, utils.FlagType, &updateType, "", "Application type (e.g. WEB)")
-	utils.AddStringFlag(updateCmd, utils.FlagDescription, &updateDescription, "", "Application description (optional)")
+	utils.AddStringFlag(updateCmd, utils.FlagType, &updateType, "", "Unused; the API Portal has no application type")
+	utils.AddStringFlag(updateCmd, utils.FlagDescription, &updateDescription, "", "Application description (optional; replaces the current one, so leaving it out clears it)")
 	utils.AddStringFlag(updateCmd, utils.FlagName, &updateName, "", "DevPortal display name")
 	utils.AddStringFlag(updateCmd, utils.FlagPlatform, &updatePlatform, "", "Platform name")
 	utils.AddBoolFlag(updateCmd, utils.FlagInsecure, &updateInsecure, false, "Skip TLS certificate verification")
 	_ = updateCmd.MarkFlagRequired(utils.FlagAppID)
 	_ = updateCmd.MarkFlagRequired(utils.FlagPropertyName)
-	_ = updateCmd.MarkFlagRequired(utils.FlagType)
+	_ = updateCmd.Flags().MarkDeprecated(utils.FlagType, "the API Portal has no application type; the flag is ignored")
 }
 
 func runUpdateCommand() error {
@@ -86,7 +86,7 @@ func runUpdateCommand() error {
 		return fmt.Errorf("application ID is required")
 	}
 
-	payload, err := buildApplicationPayload(updateAppName, updateType, updateDescription)
+	payload, err := buildApplicationPayload(updateAppName, updateDescription)
 	if err != nil {
 		return err
 	}
