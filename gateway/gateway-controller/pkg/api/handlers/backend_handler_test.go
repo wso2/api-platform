@@ -21,6 +21,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,6 +40,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/backend"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 )
 
@@ -288,14 +291,8 @@ func TestBackendHandlers_RecordChangesInTheAuditLog(t *testing.T) {
 
 // A change the gateway failed to make (here, the database is gone) is recorded as failed.
 func TestBackendHandlers_RecordAFailedChange(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db, err := storage.NewStorage(storage.BackendConfig{Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: "gw"}, logger)
-	require.NoError(t, err)
-	es, _ := storage.AsBackendStorage(db)
-	store := storage.NewBackendStore()
-	syncer := backend.NewSyncer(es, store, nil, backend.NewPublisher(store, nil), logger)
-	s := &APIServer{logger: logger}
-	s.SetBackendService(backend.NewService(backend.ServiceConfig{DB: es, Syncer: syncer, Logger: logger}))
+	s, db := newBackendTestServerWithDB(t)
+	logger := s.logger
 	auditPath := filepath.Join(t.TempDir(), "audit.log")
 	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
 		Enabled: true,
@@ -328,4 +325,144 @@ func TestBackendServiceStatus_MatchesTheResponseCode(t *testing.T) {
 		assert.Equal(t, want, w.Code, "%v", err)
 		assert.Equal(t, want, backendServiceStatus(err), "%v", err)
 	}
+}
+
+// newBackendTestServerWithDB is newBackendTestServer that also returns the database, for tests
+// that make it fail by closing it.
+func newBackendTestServerWithDB(t *testing.T) (*APIServer, storage.Storage) {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := storage.NewStorage(storage.BackendConfig{Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: "gw"}, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	es, _ := storage.AsBackendStorage(db)
+	store := storage.NewBackendStore()
+	syncer := backend.NewSyncer(es, store, nil, backend.NewPublisher(store, nil), logger)
+	s := &APIServer{logger: logger}
+	s.SetBackendService(backend.NewService(backend.ServiceConfig{DB: es, Syncer: syncer, Logger: logger}))
+	return s, db
+}
+
+func TestBackendHandlers_EveryOperationNeedsTheService(t *testing.T) {
+	s := &APIServer{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for name, call := range map[string]func(w http.ResponseWriter){
+		"create": func(w http.ResponseWriter) {
+			s.CreateBackend(w, backendRequest(http.MethodPost, "/backends", backendYAML))
+		},
+		"get": func(w http.ResponseWriter) {
+			s.GetBackendById(w, backendRequest(http.MethodGet, "/backends/a", ""), "a")
+		},
+		"update": func(w http.ResponseWriter) {
+			s.UpdateBackend(w, backendRequest(http.MethodPut, "/backends/a", backendYAML), "a")
+		},
+		"delete": func(w http.ResponseWriter) {
+			s.DeleteBackend(w, backendRequest(http.MethodDelete, "/backends/a", ""), "a")
+		},
+	} {
+		w := httptest.NewRecorder()
+		call(w)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, name)
+	}
+}
+
+func TestBackendHandlers_UnreadableBodyIs400(t *testing.T) {
+	s := newBackendTestServer(t)
+	for _, update := range []bool{false, true} {
+		r := httptest.NewRequest(http.MethodPost, "/backends", iotest.ErrReader(errors.New("connection reset")))
+		r.Header.Set("Content-Type", "application/yaml")
+		w := httptest.NewRecorder()
+		if update {
+			s.UpdateBackend(w, r, "tenant-a")
+		} else {
+			s.CreateBackend(w, r)
+		}
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "Failed to read request body")
+	}
+}
+
+func TestBackendHandlers_UpdateOfAMissingBackendIs404(t *testing.T) {
+	s := newBackendTestServer(t)
+	w := httptest.NewRecorder()
+	s.UpdateBackend(w, backendRequest(http.MethodPut, "/backends/tenant-a", backendYAML), "tenant-a")
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "Backend 'tenant-a' not found")
+}
+
+// A database failure answers 500 without exposing the error.
+func TestBackendHandlers_DatabaseFailureIs500(t *testing.T) {
+	s, db := newBackendTestServerWithDB(t)
+	require.NoError(t, db.Close())
+
+	w := httptest.NewRecorder()
+	s.ListBackends(w, backendRequest(http.MethodGet, "/backends", ""))
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "Failed to list backends")
+
+	w = httptest.NewRecorder()
+	s.UpdateBackend(w, backendRequest(http.MethodPut, "/backends/tenant-a", backendYAML), "tenant-a")
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "Failed to update backend")
+	assert.NotContains(t, w.Body.String(), "closed")
+
+	// A certificate's delete check fails closed when the Backends cannot be read.
+	resp, status, blocked := s.certificateDeleteConflict("billing-ca", false, api.ErrorResponse{}, 0, false)
+	require.True(t, blocked)
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Equal(t, "Failed to verify certificate references", resp.Message)
+}
+
+// A refused delete lists each referencing API, naming the kind when it is not a REST API and the
+// field when known.
+func TestBackendHandlers_InUseListsEachReference(t *testing.T) {
+	s := newBackendTestServer(t)
+	w := httptest.NewRecorder()
+	s.writeBackendServiceError(w, s.logger, "delete", "billing-eu", &backend.InUseError{Name: "billing-eu", References: []backend.Reference{
+		{APIHandle: "orders", Kind: models.KindRestApi, FieldPath: "spec.upstream.main.ref"},
+		{APIHandle: "assistant", Kind: models.KindMcp},
+	}})
+	require.Equal(t, http.StatusConflict, w.Code)
+	var resp api.ErrorResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.Errors)
+	require.Len(t, *resp.Errors, 2)
+	assert.Equal(t, "spec.upstream.main.ref", *(*resp.Errors)[0].Field)
+	assert.Equal(t, "referenced by API 'orders'", *(*resp.Errors)[0].Message)
+	assert.Nil(t, (*resp.Errors)[1].Field)
+	assert.Equal(t, "referenced by "+models.KindMcp+" 'assistant'", *(*resp.Errors)[1].Message)
+}
+
+// A certificate a Backend's tls block names cannot be deleted: as a trusted CA or as the identity,
+// each Backend listed once with the field that names it.
+func TestBackendHandlers_CertificateNamedByABackendIsInUse(t *testing.T) {
+	s := newBackendTestServer(t)
+	for _, doc := range []string{
+		strings.NewReplacer("tenant-a", "billing-eu", "http://orders-tenant-a:9080", "https://billing-eu:9443").Replace(backendYAML) +
+			"  tls:\n    trustedCAs: [other-ca, billing-ca, billing-ca]\n    identity: billing-client\n",
+		strings.NewReplacer("tenant-a", "billing-us", "http://orders-tenant-a:9080", "https://billing-us:9443").Replace(backendYAML) +
+			"  tls:\n    trustedCAs: [other-ca]\n",
+	} {
+		w := httptest.NewRecorder()
+		s.CreateBackend(w, backendRequest(http.MethodPost, "/backends", doc))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	}
+
+	resp, status, blocked := s.certificateDeleteConflict("billing-ca", false, api.ErrorResponse{}, 0, false)
+	require.True(t, blocked)
+	assert.Equal(t, http.StatusConflict, status)
+	require.NotNil(t, resp.Errors)
+	require.Len(t, *resp.Errors, 1)
+	assert.Equal(t, "spec.tls.trustedCAs[1]", *(*resp.Errors)[0].Field)
+	assert.Equal(t, "referenced by global backend 'billing-eu'", *(*resp.Errors)[0].Message)
+
+	resp, status, blocked = s.certificateDeleteConflict("billing-client", true, api.ErrorResponse{}, 0, false)
+	require.True(t, blocked)
+	assert.Equal(t, http.StatusConflict, status)
+	require.Len(t, *resp.Errors, 1)
+	assert.Equal(t, "spec.tls.identity", *(*resp.Errors)[0].Field)
+
+	_, _, blocked = s.certificateDeleteConflict("billing-client", false, api.ErrorResponse{}, 0, false)
+	assert.False(t, blocked, "an identity is not a trusted CA")
+	_, _, blocked = s.certificateDeleteConflict("other-ca", true, api.ErrorResponse{}, 0, false)
+	assert.False(t, blocked, "a trusted CA is not an identity")
 }
