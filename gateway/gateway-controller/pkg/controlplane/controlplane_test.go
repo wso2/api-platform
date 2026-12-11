@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -540,6 +541,32 @@ func TestClient_handleMessage_MissingType(t *testing.T) {
 
 	// Message without type field should be handled gracefully
 	client.handleMessage(1, []byte(`{"payload": "test"}`))
+}
+
+func TestClient_handleMessage_LogsNoPayloadAtInfo(t *testing.T) {
+	const secret = "s3cr3t-payload-value"
+	cases := map[string]string{
+		"event":         `{"type": "unknown.event", "correlationId": "corr-123", "payload": {"token": "` + secret + `"}}`,
+		"handled event": `{"type": "api.deleted", "correlationId": "corr-123", "payload": {"apiId": "api-1", "token": "` + secret + `"}}`,
+		"invalid JSON":  `{"type": "unknown.event", "payload": {"token": "` + secret + `"`,
+		"missing type":  `{"payload": {"token": "` + secret + `"}}`,
+	}
+	for name, msg := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := createTestClient(t)
+			var buf bytes.Buffer
+			client.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+			client.handleMessage(1, []byte(msg)) // websocket.TextMessage = 1
+
+			if strings.Contains(buf.String(), secret) {
+				t.Errorf("INFO+ logs contain the message payload:\n%s", buf.String())
+			}
+			if name != "invalid JSON" && name != "missing type" && !strings.Contains(buf.String(), "correlation_id=corr-123") {
+				t.Errorf("INFO log should carry the event's correlation ID:\n%s", buf.String())
+			}
+		})
+	}
 }
 
 func TestClient_handleMessage_ConnectionAck(t *testing.T) {

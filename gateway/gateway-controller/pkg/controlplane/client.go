@@ -1505,9 +1505,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Parse as generic event to extract type
 	var event map[string]interface{}
 	if err := json.Unmarshal(message, &event); err != nil {
+		// The raw message may carry secrets (API keys, subscription tokens); log only its size.
 		c.logger.Error("Failed to parse WebSocket message",
 			slog.Any("error", err),
-			slog.String("message", string(message)),
+			slog.Int("message_length", len(message)),
 		)
 		return
 	}
@@ -1516,23 +1517,30 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	eventType, ok := event["type"].(string)
 	if !ok {
 		c.logger.Warn("Message missing 'type' field",
-			slog.String("message", string(message)),
+			slog.Int("message_length", len(message)),
 		)
 		return
 	}
 
-	// Log the event to console (skip payload for events with sensitive data)
+	// Log only the event type and correlation ID at INFO; the payload goes to DEBUG
+	// (and is never logged for events with sensitive data).
+	correlationID, _ := event["correlationId"].(string)
+	c.logger.Info("Received WebSocket event",
+		slog.String("type", eventType),
+		slog.String("correlation_id", correlationID),
+	)
 	isSensitiveEvent := eventType == "apikey.created" || eventType == "apikey.updated" || eventType == "apikey.revoked" ||
 		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted"
 	if isSensitiveEvent {
-		redactMsg := redactSensitiveEventPayload(eventType)
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
-			slog.String("payload", redactMsg),
+			slog.String("correlation_id", correlationID),
+			slog.String("payload", redactSensitiveEventPayload(eventType)),
 		)
 	} else {
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
+			slog.String("correlation_id", correlationID),
 			slog.String("payload", string(message)),
 		)
 	}
@@ -1716,7 +1724,7 @@ func (c *Client) fetchAndDeployGraphQLAPI(apiID, deploymentID string, deployedAt
 
 // handleGraphQLAPIDeployedEvent handles GraphQL API deployment events
 func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deployment Event",
+	c.logger.Debug("GraphQL API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1783,7 +1791,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIUndeployedEvent handles GraphQL API undeployment events
 func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Undeployment Event",
+	c.logger.Debug("GraphQL API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1901,7 +1909,7 @@ func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIDeletedEvent handles GraphQL API deletion events
 func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deletion Event",
+	c.logger.Debug("GraphQL API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1985,7 +1993,7 @@ func (c *Client) updatePolicyForDeployment(apiID, correlationID string, result *
 
 // handleAPIDeployedEvent handles API deployment events
 func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deployment Event",
+	c.logger.Debug("API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2056,7 +2064,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 
 // handleAPIUndeployedEvent handles API undeployment events
 func (c *Client) handleAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Undeployment Event",
+	c.logger.Debug("API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2407,7 +2415,7 @@ func (c *Client) performFullAPIDeletion(apiID string, apiConfig *models.StoredCo
 
 // handleAPIDeletedEvent handles API deletion events
 func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deletion Event",
+	c.logger.Debug("API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2466,7 +2474,7 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 
 // handleLLMProxyDeployedEvent handles LLM proxy deployment events
 func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deployment Event",
+	c.logger.Debug("LLM Proxy Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2578,7 +2586,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 
 // handleLLMProviderDeployedEvent handles LLM provider deployment events
 func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deployment Event",
+	c.logger.Debug("LLM Provider Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2693,7 +2701,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Undeployment Event",
+	c.logger.Debug("LLM Provider Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2814,7 +2822,7 @@ func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) 
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Undeployment Event",
+	c.logger.Debug("LLM Proxy Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2934,7 +2942,7 @@ func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
 // handleLLMProviderDeletedEvent handles LLM provider deletion events.
 // This performs a hard delete, permanently removing the provider and all related resources.
 func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deletion Event",
+	c.logger.Debug("LLM Provider Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -3025,7 +3033,7 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 // handleLLMProxyDeletedEvent handles LLM proxy deletion events.
 // This performs a hard delete, permanently removing the proxy and all related resources.
 func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deletion Event",
+	c.logger.Debug("LLM Proxy Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
