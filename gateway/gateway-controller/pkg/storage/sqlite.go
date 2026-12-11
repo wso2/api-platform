@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -168,7 +168,7 @@ func (s *SQLiteStorage) migrateSchemaStep(from int) error {
 	return nil
 }
 
-// migrateSchemaV6ToV7 adds the models, model_endpoints and budgets tables. All are
+// migrateSchemaV6ToV7 adds the models, model_endpoints, budgets and backends tables. All are
 // new tables, so nothing that exists changes; the statements are the same guarded
 // CREATEs the schema file runs on a fresh database.
 func migrateSchemaV6ToV7(tx *sql.Tx) error {
@@ -204,6 +204,19 @@ func migrateSchemaV6ToV7(tx *sql.Tx) error {
     UNIQUE (gateway_id, handle)
 )`); err != nil {
 		return fmt.Errorf("failed to create budgets table: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS backends (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+)`); err != nil {
+		return fmt.Errorf("failed to create backends table: %w", err)
 	}
 	return nil
 }
