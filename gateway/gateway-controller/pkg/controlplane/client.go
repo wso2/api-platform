@@ -1560,6 +1560,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
+		c.handleLLMProviderTemplateChangedEvent(event)
+	case "llmprovidertemplate.deleted":
+		c.handleLLMProviderTemplateDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":
@@ -2651,6 +2655,10 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 	// storage before rendering. Secrets created after the last startup/reconnect
 	// sync are not yet cached, so we fetch them on demand here.
 	c.syncSecretRefsFromYAML(yamlData, deployedEvent.CorrelationID)
+
+	// The provider's template is not fetched here: the control plane sends
+	// llmprovidertemplate.* events when a template changes, and a full sync
+	// fetches the templates its providers use.
 
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced provider so
 	// the control-plane deploy is an in-place update
