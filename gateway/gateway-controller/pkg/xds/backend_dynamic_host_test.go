@@ -311,6 +311,22 @@ func TestBackendDNSCache_FiltersAddressesAccessControlRefuses(t *testing.T) {
 	assert.NotEqual(t, disabled.GetName(), enabled.GetName(), "the filter is part of the settings the name follows")
 }
 
+// An access control the gateway cannot build fails the DNS cache, and with it every templated
+// Backend's cluster and the filter, instead of leaving the cache unfiltered.
+func TestBackendDNSCache_BrokenAccessControlIsAnError(t *testing.T) {
+	cfg := testConfig()
+	cfg.Controller.Server.NetworkSecurity.AccessControl = config.AccessControlConfig{Enabled: true, MaxRedirects: -1}
+	translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	_, err = translator.backendDNSCacheConfig()
+	require.ErrorContains(t, err, "access_control")
+	_, err = translator.createDynamicHostCluster("backend_env-router_0123456789ab", &models.UpstreamCluster{}, "")
+	require.ErrorContains(t, err, "access_control")
+	_, err = translator.dynamicForwardProxyFilter()
+	require.ErrorContains(t, err, "access_control")
+}
+
 func itoa(v uint32) string {
 	const digits = "0123456789"
 	if v == 0 {

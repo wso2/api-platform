@@ -245,7 +245,7 @@ const backendSelectColumns = `
 
 // GetBackend returns a Backend by UUID.
 func (s *sqlStore) GetBackend(id string) (*models.StoredBackend, error) {
-	backend, err := scaBackend(s.queryRow(backendSelectColumns+` WHERE e.uuid = ? AND e.gateway_id = ?`,
+	backend, err := scanBackend(s.queryRow(backendSelectColumns+` WHERE e.uuid = ? AND e.gateway_id = ?`,
 		string(models.KindBackend), id, s.gatewayId))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: uuid=%s", ErrNotFound, id)
@@ -255,7 +255,7 @@ func (s *sqlStore) GetBackend(id string) (*models.StoredBackend, error) {
 
 // GetBackendByHandle returns a Backend by name.
 func (s *sqlStore) GetBackendByHandle(handle string) (*models.StoredBackend, error) {
-	backend, err := scaBackend(s.queryRow(backendSelectColumns+` WHERE e.gateway_id = ? AND e.handle = ?`,
+	backend, err := scanBackend(s.queryRow(backendSelectColumns+` WHERE e.gateway_id = ? AND e.handle = ?`,
 		string(models.KindBackend), s.gatewayId, handle))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: name=%s", ErrNotFound, handle)
@@ -274,7 +274,7 @@ func (s *sqlStore) GetAllBackends() ([]*models.StoredBackend, error) {
 
 	backends := []*models.StoredBackend{}
 	for rows.Next() {
-		backend, err := scaBackend(rows)
+		backend, err := scanBackend(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +290,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scaBackend(row rowScanner) (*models.StoredBackend, error) {
+func scanBackend(row rowScanner) (*models.StoredBackend, error) {
 	var backend models.StoredBackend
 	var configJSON string
 	var origin sql.NullString
@@ -298,7 +298,7 @@ func scaBackend(row rowScanner) (*models.StoredBackend, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("failed to sca backend: %w", err)
+		return nil, fmt.Errorf("failed to scan backend: %w", err)
 	}
 	if err := json.Unmarshal([]byte(configJSON), &backend.Configuration); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal backend configuration: %w", err)

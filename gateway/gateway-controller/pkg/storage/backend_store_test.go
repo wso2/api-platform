@@ -225,3 +225,40 @@ func TestSQLite_UpgradeV6AddsBackendsTable(t *testing.T) {
 	assert.Assert(t, ok)
 	assert.NilError(t, es.SaveBackend(storedBackend("u-1", "tenant-b", "/v1")))
 }
+
+// Every operation reports a database failure as an error of its own, not as not-found or conflict.
+func TestBackendStorage_ReportsADatabaseFailure(t *testing.T) {
+	db := newBackendTestStore(t)
+	es, ok := AsBackendStorage(db)
+	assert.Assert(t, ok)
+	assert.NilError(t, es.SaveBackend(storedBackend("u-1", "tenant-b", "/v1")))
+	assert.NilError(t, db.Close())
+
+	_, err := es.GetBackend("u-1")
+	assert.Assert(t, err != nil && !IsNotFoundError(err), "got %v", err)
+	_, err = es.GetBackendByHandle("tenant-b")
+	assert.Assert(t, err != nil && !IsNotFoundError(err), "got %v", err)
+	_, err = es.GetAllBackends()
+	assert.ErrorContains(t, err, "failed to query backends")
+	for name, err := range map[string]error{
+		"save":   es.SaveBackend(storedBackend("u-2", "tenant-c", "/v2")),
+		"update": es.UpdateBackend(storedBackend("u-1", "tenant-b", "/v9")),
+		"delete": es.DeleteBackend("u-1"),
+	} {
+		assert.Assert(t, err != nil && !IsNotFoundError(err) && !IsConflictError(err), "%s: got %v", name, err)
+	}
+}
+
+// A stored configuration that no longer parses is an error, not an empty Backend.
+func TestBackendStorage_UnreadableConfigurationIsAnError(t *testing.T) {
+	db := newBackendTestStore(t)
+	es, _ := AsBackendStorage(db)
+	assert.NilError(t, es.SaveBackend(storedBackend("u-1", "tenant-b", "/v1")))
+	_, err := db.db.Exec(`UPDATE backends SET configuration = '{' WHERE uuid = 'u-1'`)
+	assert.NilError(t, err)
+
+	_, err = es.GetBackend("u-1")
+	assert.ErrorContains(t, err, "failed to unmarshal backend configuration")
+	_, err = es.GetAllBackends()
+	assert.ErrorContains(t, err, "failed to unmarshal backend configuration")
+}

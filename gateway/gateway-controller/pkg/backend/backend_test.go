@@ -1563,3 +1563,97 @@ func TestService_RevisionsInServiceIncludeOneKeptAfterAFailedSnapshot(t *testing
 	assert.True(t, clusters[first.ClusterName()], "the installed previous revision is still served")
 	assert.True(t, clusters[second.ClusterName()])
 }
+
+func TestValidationError_NamesEachField(t *testing.T) {
+	err := &ValidationError{Errors: []config.ValidationError{
+		{Field: "metadata.name", Message: "must be a DNS label"},
+		{Message: "the document is empty"},
+	}}
+	assert.Equal(t, "backend configuration invalid: metadata.name: must be a DNS label; the document is empty", err.Error())
+	assert.True(t, errors.Is(err, ErrValidation))
+}
+
+// A body that is not a Backend document is refused as invalid on create and on update, and
+// nothing is published.
+func TestService_UnparsableBodyIsAValidationError(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq("metadata: [unclosed"))
+	var invalid *ValidationError
+	require.True(t, errors.As(err, &invalid), "got %v", err)
+	assert.Contains(t, err.Error(), "failed to parse Backend configuration")
+
+	_, err = f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	f.rec.take()
+	_, err = f.svc.Update("tenant-a", yamlReq("metadata: [unclosed"))
+	require.True(t, errors.As(err, &invalid), "got %v", err)
+	assert.Empty(t, f.rec.take(), "nothing is published for an invalid update")
+}
+
+// A policy that names no version is checked against the latest definition of that policy, and a
+// policy without params cannot name a Backend.
+func TestService_DeleteGuardReadsAPolicyWithoutAVersionAtItsLatestDefinition(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	fixed := map[string]interface{}{"targetUpstream": "tenant-a"}
+	f.deployed = []*models.StoredConfig{
+		restAPIWithPolicies("orders-v1.0", []api.Policy{{Name: "dynamic-endpoint"}, {Name: "dynamic-endpoint", Params: &fixed}}, nil),
+	}
+	_, err = f.svc.Delete("tenant-a", "corr-2")
+	var inUse *InUseError
+	require.True(t, errors.As(err, &inUse), "got %v", err)
+	require.Len(t, inUse.References, 1)
+	assert.Equal(t, "spec.policies[1].params.targetUpstream", inUse.References[0].FieldPath)
+}
+
+type failingEvents struct{}
+
+func (failingEvents) PublishEvent(string, eventhub.Event) error { return errors.New("event hub down") }
+
+// Telling the other replicas is best effort: a failed publish is logged, and the change this
+// replica made stands.
+func TestService_AFailedReplicaEventDoesNotFailTheChange(t *testing.T) {
+	f := newFixture(t)
+	f.svc.events = failingEvents{}
+	created, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	_, ok := f.store.Get("tenant-a")
+	assert.True(t, ok)
+	_, err = f.svc.Delete(created.GetHandle(), "corr-2")
+	require.NoError(t, err)
+}
+
+func TestService_WithoutASyncerServesOnlyTheStoredRevisions(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+
+	svc := NewService(ServiceConfig{DB: f.db})
+	revisions, err := svc.RevisionsInService()
+	require.NoError(t, err)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, "tenant-a", revisions[0].GetHandle())
+	assert.Nil(t, svc.Warnings(nil))
+}
+
+// A replica ignores an event it does not understand, and keeps what it serves when the database
+// cannot be read: the next event or sync converges it.
+func TestSyncer_UnknownEventsAndUnreadableDatabaseChangeNothing(t *testing.T) {
+	f := newFixture(t)
+	stored, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	f.rec.take()
+	syncer := f.svc.syncer
+
+	syncer.HandleBackendEvent(eventhub.Event{Action: "PATCH", EntityID: stored.UUID, EventID: "e1"})
+	assert.Empty(t, f.rec.take(), "an unknown action changes nothing")
+
+	require.NoError(t, f.configs.Close())
+	syncer.HandleBackendEvent(eventhub.Event{Action: "UPDATE", EntityID: stored.UUID, EventID: "e2"})
+	_, ok := f.store.Get("tenant-a")
+	assert.True(t, ok, "a database failure does not withdraw a served Backend")
+	assert.Empty(t, f.rec.take())
+	assert.ErrorContains(t, syncer.LoadAll(), "loading backends")
+}
