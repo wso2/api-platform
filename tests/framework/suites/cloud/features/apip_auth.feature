@@ -209,8 +209,13 @@ Feature: APIP cloud access and identity
     Then the cloud API response status code should be 403
     When I send an authenticated "GET" request to the APIP cloud path "/rest-apis/${CTX:cloudAPIID}" as the no-APIP-scope caller
     Then the cloud API response status code should be 403
-    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis" as the no-APIP-scope caller
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis?projectId=${CTX:cloudProjectID}" as the no-APIP-scope caller
     Then the cloud API response status code should be 403
-    # Positive control: the API is still there, and the console user reads it
+    # Positive control: the API is still there, and the console user reads it, lists it and deletes it
     When I read the synthetic REST API
     Then the cloud API response status code should be 200
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis?projectId=${CTX:cloudProjectID}"
+    Then the cloud API response status code should be 200
+    When I delete the synthetic REST API
+    Then the cloud API response status code should be 204
+    And the synthetic REST API should eventually be absent

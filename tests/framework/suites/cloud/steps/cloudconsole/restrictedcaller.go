@@ -128,25 +128,33 @@ func checkCallerScopes(caller, token string) error {
 
 // holdCallerToken checks the environment supplies the caller's token, with the scopes the caller
 // is named for, and skips the scenario when it supplies none.
-func (s *Steps) holdCallerToken(ctx context.Context, caller string) error {
+func (s *Steps) holdCallerToken(_ context.Context, caller string) error {
+	_, err := checkedCallerToken(caller)
+	return err
+}
+
+// checkedCallerToken reads the caller's token once and returns it only when it holds the scopes the
+// caller is named for, so the token checked is the token sent. It returns godog.ErrSkip when the
+// environment supplies none.
+func checkedCallerToken(caller string) (string, error) {
 	token, err := callerToken(caller)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if token == "" {
 		slog.Warn("skipping: no restricted caller token supplied", "caller", caller)
-		return godog.ErrSkip
+		return "", godog.ErrSkip
 	}
-	return checkCallerScopes(caller, token)
+	if err := checkCallerScopes(caller, token); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // asCaller runs a request step with the caller's token in place of the console token, and puts the
 // console token back after it, so no later step or cleanup sends the caller's token.
 func (s *Steps) asCaller(ctx context.Context, caller string, step func(context.Context) error) error {
-	if err := s.holdCallerToken(ctx, caller); err != nil {
-		return err
-	}
-	token, err := callerToken(caller)
+	token, err := checkedCallerToken(caller)
 	if err != nil {
 		return err
 	}

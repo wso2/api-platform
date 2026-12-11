@@ -254,7 +254,14 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the APIP cloud console token should be a JWT that has not expired$`, s.assertTokenIsLiveJWT)
 	sc.Step(`^the APIP cloud console token should carry an organisation claim$`, s.assertTokenCarriesOrganisation)
-	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`, s.sendAuthenticatedRequest)
+	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`,
+		func(ctx context.Context, method, path string) error {
+			path, err := expandCloudValue(ctx, path)
+			if err != nil {
+				return err
+			}
+			return s.sendAuthenticatedRequest(ctx, method, path)
+		})
 	sc.Step(`^a "([^"]*)" request to the APIP cloud path "([^"]*)" should give the same result when the "([^"]*)" header names another organisation$`,
 		s.assertForeignOrganisationHeaderIgnored)
 	sc.Step(`^I send a "([^"]*)" request to the APIP cloud path "([^"]*)" without an Authorization header$`, s.sendWithoutAuthorization)
