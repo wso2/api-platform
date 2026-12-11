@@ -1113,3 +1113,56 @@ func TestCallerAgentFromSharedContext(t *testing.T) {
 		t.Errorf("caller = %+v", who)
 	}
 }
+
+// A split by an expression keeps counters for a bounded number of values per period; the values
+// beyond it are charged together, a value already charged stays its own, and a split by a project
+// is never capped.
+func TestExpressionValuesBeyondTheCapAreChargedTogether(t *testing.T) {
+	b := &budget{name: "per-team"}
+	b.valueCap.max = 2
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	usageOf := func(project, team string) usage {
+		values := []allocated{{valueTypeProject, project}, {valueTypeAttribute, team}}
+		return usage{id: usageID(values), values: values}
+	}
+	overflow := func(project string) string {
+		return usageID([]allocated{{valueTypeProject, project}, {valueTypeAttribute, overflowValue}})
+	}
+
+	for _, team := range []string{"a", "b"} {
+		if got := b.capped(usageOf("p", team), start); got.id != usageOf("p", team).id {
+			t.Errorf("team %s was charged as %s, within the cap", team, got.id)
+		}
+	}
+	if got := b.capped(usageOf("p", "c"), start); got.id != overflow("p") {
+		t.Errorf("a third value was charged as %s, want the shared value", got.id)
+	}
+	if got := b.capped(usageOf("p", "d"), start); got.id != overflow("p") {
+		t.Errorf("a fourth value was charged as %s, want the same shared value", got.id)
+	}
+	if got := b.capped(usageOf("p", "a"), start); got.id != usageOf("p", "a").id {
+		t.Errorf("a value charged earlier moved to %s", got.id)
+	}
+	if got := b.capped(usageOf("other-project", "c"), start); got.id != overflow("other-project") {
+		t.Errorf("the project was changed along with the value: %s", got.id)
+	}
+	if got := b.capped(usageOf("p", "c"), start.AddDate(0, 0, 1)); got.id != usageOf("p", "c").id {
+		t.Errorf("a new period did not start with room again: %s", got.id)
+	}
+}
+
+// Values charged together beyond the cap are one usage: a request that carries several of them
+// is charged to the shared value once, as it would be to any other usage.
+func TestValuesChargedTogetherAreChargedOncePerRequest(t *testing.T) {
+	p, _, _ := testPolicy(t, budgetBody("per-team", testBudgetUUID, "10", "day", "block", allProviders,
+		consumers(attribute("separate", `request.Auth.Claims["groups"]`))))
+	p.catalog.current()[0].valueCap.max = 1
+
+	send(t, p, call{provider: "openai", subject: "alice", claims: map[string]any{"groups": []any{"a", "b", "c"}}}, "1")
+
+	start := periodStart(periodDay, wednesdayNoon)
+	shared := usageID([]allocated{{valueTypeAttribute, overflowValue}})
+	if got := p.tracker.spentIn(spendKey{"per-team", shared, start}); got != 1 {
+		t.Fatalf("the shared value was charged %v for one request of cost 1, want 1", got)
+	}
+}

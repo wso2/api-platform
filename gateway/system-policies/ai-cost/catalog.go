@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
@@ -91,6 +92,76 @@ func (c caller) value(valueType string) string {
 // values (in sorted order) only.
 const maxUsagesPerBudget = 64
 
+// maxSplitValues caps the distinct values a budget keeps counters for, per period, in one
+// engine, over its splits by an expression: an expression can read a value that differs on
+// every request, so without a cap every request could create a counter. It is high enough for
+// a split by a verified token's claim over a large organization. A value beyond it is charged to
+// overflowValue, so its spend still counts and the budget is still enforced.
+const maxSplitValues = 100000
+
+// overflowValue is the value a split value beyond maxSplitValues is charged to.
+const overflowValue = "(other)"
+
+// valueCap remembers the expression values a budget has charged in the current period.
+type valueCap struct {
+	mu     sync.Mutex
+	period time.Time
+	seen   map[string]struct{}
+	full   bool
+	max    int // 0 is maxSplitValues; tests set a small one
+}
+
+// admit reports whether the value at position i of an usage may be charged as itself in the
+// period starting at start: it was charged already, or there is room for it. The second result
+// is true once per period, on the first value refused.
+func (c *valueCap) admit(start time.Time, i int, value string) (admitted, first bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.period.Equal(start) {
+		c.period, c.seen, c.full = start, map[string]struct{}{}, false
+	}
+	key := strconv.Itoa(i) + "/" + value
+	if _, ok := c.seen[key]; ok {
+		return true, false
+	}
+	limit := c.max
+	if limit == 0 {
+		limit = maxSplitValues
+	}
+	if len(c.seen) >= limit {
+		first, c.full = !c.full, true
+		return false, first
+	}
+	c.seen[key] = struct{}{}
+	return true, false
+}
+
+// capped charges the expression values of an usage beyond maxSplitValues to overflowValue.
+func (b *budget) capped(a usage, start time.Time) usage {
+	var values []allocated
+	for i, v := range a.values {
+		if v.valueType != valueTypeAttribute {
+			continue
+		}
+		admitted, first := b.valueCap.admit(start, i, v.value)
+		if admitted {
+			continue
+		}
+		if first {
+			slog.Warn("Budget split reached its limit of distinct values: the others are charged together",
+				slog.String("budget", b.name), slog.Int("limit", maxSplitValues))
+		}
+		if values == nil {
+			values = slices.Clone(a.values)
+		}
+		values[i].value = overflowValue
+	}
+	if values == nil {
+		return a
+	}
+	return usage{id: usageID(values), values: values}
+}
+
 // maxExpressionCost caps the work one expression may do per request, in CEL cost units: a
 // claim or header check costs a few units; walking big lists in nested macros costs more.
 const maxExpressionCost = 10000
@@ -125,6 +196,9 @@ type budget struct {
 	// splits are the separate consumers: each value of one gets its own usage.
 	splits     []consumer
 	exemptions []consumer
+
+	// valueCap bounds the values the splits by an expression may create counters for.
+	valueCap valueCap
 }
 
 // consumer is one consumer or exemption. An attribute is a CEL expression: a condition
