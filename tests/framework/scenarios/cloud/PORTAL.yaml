@@ -167,7 +167,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/cloud/features/apip_portal.feature
-          scenario: "A portal's name and description change in place"
+          scenario: "A portal's name and description change in place, and the edit is its last operation"
   - id: ID_APIP_PORTAL_014
     title: "After the shared key is rotated the control plane still publishes to the portal."
     priority: P1
@@ -1126,3 +1126,21 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "Unsafe artifacts are refused, and only the portal administrator can upload to a portal API that exists"
+  - id: ID_APIP_PORTAL_119
+    title: "An edit of a portal's name or description is reported as its last operation, an update that succeeded."
+    priority: P2
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "A portal's name and description change in place, and the edit is its last operation"
+  - id: ID_APIP_PORTAL_120
+    title: "A background change to a portal is reported as its last operation: in progress when it is accepted, and succeeded once the portal is active again."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_portal.feature
+          scenario: "Turning self sign-up off is accepted and finishes, it cannot be combined with a login environment change, and it can be turned on again"

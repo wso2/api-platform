@@ -133,8 +133,8 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I request "/api-portal/api/v0.9/webhook-subscribers" from the managed API Portal with a wrong shared key
     Then the cloud API response status code should be 401
 
-  @TC_APIP_PORTAL_004 @ID_APIP_PORTAL_013 @layer:cloud-owned
-  Scenario: A portal's name and description change in place
+  @TC_APIP_PORTAL_004 @ID_APIP_PORTAL_013 @ID_APIP_PORTAL_119 @layer:cloud-owned
+  Scenario: A portal's name and description change in place, and the edit is its last operation
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
     When I update the managed API Portal with:
@@ -142,14 +142,20 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | description | Changed by the APIP cloud test. |
     Then the cloud API response status code should be 200
     And the cloud API response should report:
-      | id          | ${CTX:cloudAPIPortalID}          |
-      | name        | Renamed ${CTX:cloudAPIPortalID}  |
-      | description | Changed by the APIP cloud test. |
+      | id                   | ${CTX:cloudAPIPortalID}          |
+      | name                 | Renamed ${CTX:cloudAPIPortalID}  |
+      | description          | Changed by the APIP cloud test. |
+      | lastOperation.type   | update                           |
+      | lastOperation.action | edit                             |
+      | lastOperation.state  | succeeded                        |
     And the managed API Portal should still be active
     When I read the managed API Portal
     Then the cloud API response should report:
-      | name        | Renamed ${CTX:cloudAPIPortalID}  |
-      | description | Changed by the APIP cloud test. |
+      | name                 | Renamed ${CTX:cloudAPIPortalID}  |
+      | description          | Changed by the APIP cloud test. |
+      | lastOperation.type   | update                           |
+      | lastOperation.action | edit                             |
+      | lastOperation.state  | succeeded                        |
 
   @ID_APIP_PORTAL_039 @layer:cloud-owned
   Scenario Outline: An update that breaks the rules is refused and leaves the portal as it was
@@ -201,7 +207,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 201
     And the synthetic REST API should be PUBLISHED on the managed API Portal
 
-  @ID_APIP_PORTAL_041 @layer:cloud-owned
+  @ID_APIP_PORTAL_041 @ID_APIP_PORTAL_120 @layer:cloud-owned
   Scenario: Turning self sign-up off is accepted and finishes, it cannot be combined with a login environment change, and it can be turned on again
     Given I obtain an APIP cloud console token
     And I find an active managed API Portal
@@ -215,9 +221,12 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | selfSignup | false |
     Then the cloud API response status code should be 202
     And the cloud API response should report:
-      | status | pending |
+      | status               | pending    |
+      | lastOperation.type   | update     |
+      | lastOperation.action | selfSignup |
+      | lastOperation.state  | inProgress |
     When the managed API Portal should become active
-    And the managed API Portal should report no failed change
+    And the managed API Portal should report that its last change succeeded
     And I read the managed API Portal
     Then the cloud API response should report:
       | selfSignup | false |
@@ -225,7 +234,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | selfSignup | true |
     Then the cloud API response status code should be 202
     And the managed API Portal should become active
-    And the managed API Portal should report no failed change
+    And the managed API Portal should report that its last change succeeded
     When I read the managed API Portal
     Then the cloud API response should report:
       | selfSignup | true |
@@ -343,13 +352,13 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | selfSignup | false |
     Then the cloud API response status code should be 202
     And the managed API Portal should become active
-    And the managed API Portal should report no failed change
+    And the managed API Portal should report that its last change succeeded
     And the sign-in of the managed API Portal should not offer sign-up
     When I update the managed API Portal with:
       | selfSignup | true |
     Then the cloud API response status code should be 202
     And the managed API Portal should become active
-    And the managed API Portal should report no failed change
+    And the managed API Portal should report that its last change succeeded
     And the sign-in of the managed API Portal should offer sign-up
 
   @TC_APIP_PORTALRT_024 @ID_APIP_PORTAL_006 @layer:cloud-owned
