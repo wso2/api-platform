@@ -1283,9 +1283,15 @@ paths:
         returned as binary content with a media type derived from the file extension.
 
         Image files (`type=IMAGE`) are publicly readable so that an API's icon renders on the public
-        listing and landing pages without a session; the organization is then this instance's own
-        configured one (mirrors `GET /views/{viewId}/asset`). All other content categories require a
-        session: an anonymous request for a non-image type is rejected.
+        listing and landing pages without a session (mirrors `GET /views/{viewId}/asset`). In
+        single-organization mode the image is read from the session's organization, or from this
+        instance's configured one when there is no session. In multi-organization mode `orgId`
+        selects the organization (see the parameter), falling back to the session's and then to the
+        configured one. Unless the session belongs to the organization being read, the API is
+        resolved as the public pages resolve it: it must be published or deprecated and belong to at
+        least one of that organization's views, or the response is `404`, as for an unknown handle.
+        All other content categories require a session: an anonymous request for a non-image type
+        is rejected.
       operationId: getApiContentFile
       security: []
       parameters:
@@ -1294,15 +1300,16 @@ paths:
         - name: orgId
           in: query
           required: false
-          deprecated: true
           schema:
             type: string
           description: >-
-            DEPRECATED and ignored. Accepted only so existing callers (the portal's own image-URL
-            rewrite appends it) are not rejected. The organization is always this instance's own —
-            from the session when there is one, otherwise from `organization.handle` configuration.
-            It was previously honoured on this unauthenticated endpoint, which made it a selector
-            for any organization's API icons in a shared database.
+            Organization uuid of the image to read. Used only for `type=IMAGE`. In multi-organization
+            mode, an `orgId` that names an existing organization selects it, even when the session
+            belongs to another organization. An unknown `orgId` falls back to the session's
+            organization, then to this instance's configured one. In single-organization mode it is
+            ignored: the session's organization is used, or the configured one when there is no
+            session, so on this unauthenticated endpoint it cannot select another organization's
+            icons from a shared database. The portal's own image-URL rewrite appends it.
       responses:
         "200":
           $ref: "#/components/responses/ContentAssetResponse"

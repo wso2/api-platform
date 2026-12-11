@@ -53,6 +53,7 @@ function renderProvider() {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  window.localStorage.clear();
 });
 
 describe('AuthProvider', () => {
@@ -232,5 +233,59 @@ describe('AuthProvider', () => {
     // non-empty-base-path case is covered at the unit level by
     // normalizeBasePath's own tests in config/runtime.test.ts.
     expect(assign).toHaveBeenCalledWith('/login');
+  });
+
+  // The GraphQL Test console persists its tabs under keys that name the API,
+  // not the user, so sign-out removes them before the browser leaves — on the
+  // IDP path and on the file-based fallback alike — and leaves every other
+  // entry as it is.
+  it('logout removes the GraphQL console entries before leaving for the IDP', async () => {
+    server.use(
+      http.get('/api/session', () =>
+        HttpResponse.json({ authenticated: true, user: { name: 'Alice', email: 'alice@example.com' } })
+      ),
+      http.post('/api/logout', () =>
+        HttpResponse.json({ logoutUrl: 'https://idp.example.com/logout' })
+      )
+    );
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    window.localStorage.setItem('wso2-graphql-console:v3:pets:tabState', '{"tabs":[]}');
+    window.localStorage.setItem('apicp.test.callMode', 'direct');
+    renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId('status')).toHaveTextContent('authenticated')
+    );
+
+    fireEvent.click(screen.getByText('logout'));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://idp.example.com/logout')
+    );
+    expect(window.localStorage.getItem('wso2-graphql-console:v3:pets:tabState')).toBeNull();
+    expect(window.localStorage.getItem('apicp.test.callMode')).toBe('direct');
+  });
+
+  it('logout removes the GraphQL console entries on the login-path fallback too', async () => {
+    server.use(
+      http.get('/api/session', () =>
+        HttpResponse.json({ authenticated: true, user: { name: 'Alice', email: 'alice@example.com' } })
+      ),
+      http.post('/api/logout', () => new HttpResponse(null, { status: 204 }))
+    );
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    window.localStorage.setItem('wso2-graphql-console:v3:pets:tabState', '{"tabs":[]}');
+    window.localStorage.setItem('apicp.test.callMode', 'direct');
+    renderProvider();
+    await waitFor(() =>
+      expect(screen.getByTestId('status')).toHaveTextContent('authenticated')
+    );
+
+    fireEvent.click(screen.getByText('logout'));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'));
+    expect(window.localStorage.getItem('wso2-graphql-console:v3:pets:tabState')).toBeNull();
+    expect(window.localStorage.getItem('apicp.test.callMode')).toBe('direct');
   });
 });
