@@ -422,6 +422,30 @@ type TrafficLoggingConfig struct {
 	// generically for any authenticated request; other values are emitted as
 	// literal strings.
 	Properties map[string]string `koanf:"properties"`
+	// GatewayID, Organization and Environment identify the emitting gateway on
+	// every line, under a top-level "gateway" object ({id, organization,
+	// environment}). Static operator-supplied labels, typically injected per
+	// deployment via {{ env }} interpolation; each defaults to "" and the whole
+	// object is omitted when all three are empty.
+	GatewayID    string `koanf:"gateway_id"`
+	Organization string `koanf:"organization"`
+	Environment  string `koanf:"environment"`
+	// AuditClaims lists the custom auth claims (AuthContext.Properties: every
+	// non-standard JWT claim, e.g. email, groups) emitted under auth.claims on each
+	// line. Claims are personal data, so this is an allowlist: only listed names are
+	// emitted, and an empty list emits none. Defaults to ["act"], the RFC 8693
+	// delegation chain, which an audit trail needs to name the acting agent.
+	AuditClaims []string `koanf:"audit_claims"`
+	// TokenFingerprintKey keys the HMAC that protects credential fingerprints in
+	// auth.tokenId. api-key-auth (and opaque-token validation) report the token id as
+	// the unsalted SHA-256 of the raw credential — the same value a key store keeps as
+	// its verifier — so logging it as-is would put the verifiers into widely read logs.
+	// When set (at least 32 bytes; supply it with {{ file }} or {{ env }} interpolation),
+	// such ids are emitted as "hmac-sha256:<hex>" = HMAC-SHA256(key, <the SHA-256 hex>),
+	// which an audit consumer holding the same key and the stored key hashes can still
+	// join on. When empty, credential fingerprints are omitted. Token ids that are not
+	// SHA-256 digests (a JWT jti) are emitted unchanged.
+	TokenFingerprintKey string `koanf:"token_fingerprint_key"`
 }
 
 // TrafficLogFileConfig configures the "file" traffic-log sink
@@ -1297,6 +1321,12 @@ func defaultResolvableConfig() map[string]interface{} {
 	}
 }
 
+// defaultAuditClaims returns the auth claims traffic logging emits by default: only
+// the delegation (act) chain.
+func defaultAuditClaims() []string {
+	return []string{"act"}
+}
+
 // defaultMaskedHeaders returns the header names whose values traffic logging redacts
 func defaultMaskedHeaders() []string {
 	return []string{"authorization", "x-api-key", "x-jwt-assertion"}
@@ -1504,6 +1534,10 @@ func defaultConfig() *Config {
 			ResponseBody:    false,
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
+			GatewayID:       "",
+			Organization:    "",
+			Environment:     "",
+			AuditClaims:     defaultAuditClaims(),
 		},
 		Counters: CountersConfig{
 			Redis: counterstore.DefaultConfig(),
@@ -1756,6 +1790,9 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateCollectorConfig(); err != nil {
 		return err
+	}
+	if k := c.TrafficLogging.TokenFingerprintKey; k != "" && len(k) < 32 {
+		return fmt.Errorf("traffic_logging.token_fingerprint_key must be at least 32 bytes when set, got %d", len(k))
 	}
 	if c.TrafficLogging.MaxPayloadSize < 0 {
 		return fmt.Errorf("traffic_logging.max_payload_size must be >= 0, got %d", c.TrafficLogging.MaxPayloadSize)

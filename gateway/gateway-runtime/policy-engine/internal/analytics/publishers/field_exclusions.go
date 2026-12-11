@@ -71,6 +71,46 @@ var trafficLogFieldClearers = map[string]func(*TrafficLogEvent){
 	"properties":      func(tl *TrafficLogEvent) { tl.Properties = nil },
 	"errorType":       func(tl *TrafficLogEvent) { tl.ErrorType = "" },
 	"error":           func(tl *TrafficLogEvent) { tl.Error = nil },
+	"eventId":         func(tl *TrafficLogEvent) { tl.EventID = "" },
+	"seq":             func(tl *TrafficLogEvent) { tl.Seq = 0 },
+	"gateway":         func(tl *TrafficLogEvent) { tl.Gateway = nil },
+	"auth":            func(tl *TrafficLogEvent) { tl.Auth = nil },
+	"decision":        func(tl *TrafficLogEvent) { tl.Decision = nil },
+	"guardrail":       func(tl *TrafficLogEvent) { tl.Guardrail = nil },
+	"ai":              func(tl *TrafficLogEvent) { tl.AI = nil },
+	"mcp":             func(tl *TrafficLogEvent) { tl.MCP = nil },
+	"a2a":             func(tl *TrafficLogEvent) { tl.A2A = nil },
+	"graphql":         func(tl *TrafficLogEvent) { tl.GraphQL = nil },
+	"subscription":    func(tl *TrafficLogEvent) { tl.Subscription = nil },
+}
+
+// auditTrailFields are the top-level keys of TrafficLogEvent that make up the audit
+// trail: the per-line identity (eventId, seq, gateway) and the audit blocks. Excluding any
+// of them — or a dotted path inside one — is honoured, but degrades the audit record, so
+// NewLog warns about it at startup.
+var auditTrailFields = map[string]bool{
+	"eventId": true, "seq": true, "gateway": true,
+	"auth": true, "decision": true, "guardrail": true,
+	"ai": true, "mcp": true, "a2a": true, "graphql": true, "subscription": true,
+	"error": true, "errorType": true,
+}
+
+// auditTrailPaths are audit fields nested in a non-audit top-level key: client.peerIp,
+// the TCP peer that shows whether client.ip came from X-Forwarded-For. Excluding the path
+// or its parent drops it.
+var auditTrailPaths = map[string]bool{"client": true, "client.peerIp": true}
+
+// excludedAuditFields returns, in configured order, the exclude_fields entries that drop
+// an audit-trail field or a path inside one. Nil when none does.
+func excludedAuditFields(exclude []string) []string {
+	var out []string
+	for _, name := range exclude {
+		top, _, _ := strings.Cut(name, ".")
+		if auditTrailFields[top] || auditTrailPaths[name] || strings.HasPrefix(name, "client.peerIp.") {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // compileFieldExclusions splits the configured exclude list into struct-level and

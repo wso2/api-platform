@@ -555,6 +555,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	event.UserAgentHeader = userAgent
 	event.UserName = userName
 	event.UserIP = userIP
+	event.DownstreamPeerIP = directRemoteIP
 	event.ProxyResponseCode = int(logEntry.GetResponse().GetResponseCode().GetValue())
 	event.RequestTimestamp = logEntry.GetCommonProperties().GetStartTime().AsTime()
 	event.Properties = make(map[string]interface{}, 0)
@@ -574,14 +575,18 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 
 	// Auth-context metadata (type, issuer, credential/token IDs, audience, scopes, custom
 	// claims), stamped generically by the collector system policy for any authenticated
-	// request regardless of auth type; plus PropKeyMetadata, the JSON-encoded raw
-	// SharedContext.Metadata bag (see dto.PropKeyMetadata doc comment). Key names match
-	// the raw metadata 1:1 (see dto.PropKeyAuth* doc comment), so no case translation is
-	// needed here.
+	// request regardless of auth type (and by the kernel on a policy short-circuit, where
+	// that policy's response phases never run); plus PropKeyMetadata, the JSON-encoded raw
+	// SharedContext.Metadata bag (see dto.PropKeyMetadata doc comment); plus the kernel's
+	// terminal-reason and denied-by attribution. Key names match the raw metadata 1:1
+	// (see dto.PropKeyAuth* doc comment), so no case translation is needed here.
 	for _, key := range []string{
 		dto.PropKeyAuthType, dto.PropKeyAuthIssuer, dto.PropKeyAuthCredentialID,
 		dto.PropKeyAuthTokenID, dto.PropKeyAuthAudience, dto.PropKeyAuthScopes, dto.PropKeyAuthProperties,
 		dto.PropKeyAuthAuthorized, dto.PropKeyMetadata, dto.PropKeyOperationPath,
+		// Engine attribution of a short-circuited request (see dto.PropKeyTerminalReason).
+		dto.PropKeyTerminalReason, dto.PropKeyDeniedByPolicy, dto.PropKeyDeniedByPolicyVersion,
+		dto.PropKeyDeniedPhase,
 	} {
 		if v, exists := keyValuePairsFromMetadata[key]; exists && v != "" {
 			event.Properties[key] = v
@@ -1127,9 +1132,10 @@ func isA2APreChainRefusal(terminalReason string) bool {
 //  5. A success status whose body was *not* read: undetermined, unless the transport
 //     itself makes the status authoritative. See a2aSuccessStatusOutcome.
 //
-// Known gap: a response-phase policy denial is not covered by rule 1 — only
-// request-phase short-circuits stamp the terminal reason — so it lands in rule 2 or 3
-// and is attributed to the upstream the request did reach.
+// Known gap: a response-phase policy that rejects by overriding the status (rather than
+// returning an ImmediateResponse, which the kernel attributes like a request-phase
+// short-circuit) is not covered by rule 1 — no terminal reason is stamped for it — so it
+// lands in rule 2 or 3 and is attributed to the upstream the request did reach.
 func a2aOutcome(a2a *dto.A2AAnalytics, terminalReason string, statusCode int, upstreamContacted bool) (string, string) {
 	switch terminalReason {
 	case constants.TerminalReasonPolicyDenied:

@@ -37,16 +37,24 @@ const trafficLogComponent = "pol"
 type TrafficLogEvent struct {
 	// Component names the emitting process, not the record type: the policy
 	// engine's application logs carry the same value.
-	Component     string                   `json:"component,omitempty"`
-	Timestamp     string                   `json:"timestamp,omitempty"`
-	CorrelationID string                   `json:"correlationId,omitempty"`
-	Status        int                      `json:"status,omitempty"`
-	API           *TrafficLogAPI           `json:"api,omitempty"`
-	Operation     *TrafficLogOperation     `json:"operation,omitempty"`
-	Target        *TrafficLogTarget        `json:"target,omitempty"`
-	Application   *TrafficLogApplication   `json:"application,omitempty"`
-	Client        *TrafficLogClient        `json:"client,omitempty"`
-	Latencies     *dto.TrafficLogLatencies `json:"latencies,omitempty"`
+	Component string `json:"component,omitempty"`
+	// EventID (UUIDv7), Seq and Gateway are stamped per emitted line by Log.Publish,
+	// not by toTrafficLogEvent: they describe the line, not the request.
+	EventID       string                 `json:"eventId,omitempty"`
+	Seq           uint64                 `json:"seq,omitempty"`
+	Timestamp     string                 `json:"timestamp,omitempty"`
+	CorrelationID string                 `json:"correlationId,omitempty"`
+	Gateway       *TrafficLogGateway     `json:"gateway,omitempty"`
+	Status        int                    `json:"status,omitempty"`
+	API           *TrafficLogAPI         `json:"api,omitempty"`
+	Operation     *TrafficLogOperation   `json:"operation,omitempty"`
+	Target        *TrafficLogTarget      `json:"target,omitempty"`
+	Application   *TrafficLogApplication `json:"application,omitempty"`
+	Client        *TrafficLogClient      `json:"client,omitempty"`
+	// Audit blocks, each nil (omitted) when the event carries none of its facts.
+	// None depends on [collector] request_body/response_body.
+	Auth     *TrafficLogAuth     `json:"auth,omitempty"`
+	Decision *TrafficLogDecision `json:"decision,omitempty"`
 	// ErrorType and Error describe the failure, and are absent on a successful request.
 	//
 	// Structural fields like these are always on, guarded only by presence — the per-flow
@@ -60,13 +68,20 @@ type TrafficLogEvent struct {
 	// dto.Event carries: errorType is the flat category field. Mirroring the
 	// canonical event keeps the two outputs comparable and avoids a third error struct to
 	// keep in step.
-	ErrorType       string                 `json:"errorType,omitempty"`
-	Error           *dto.Error             `json:"error,omitempty"`
-	RequestHeaders  map[string]string      `json:"requestHeaders,omitempty"`
-	ResponseHeaders map[string]string      `json:"responseHeaders,omitempty"`
-	RequestBody     string                 `json:"requestBody,omitempty"`
-	ResponseBody    string                 `json:"responseBody,omitempty"`
-	Properties      map[string]interface{} `json:"properties,omitempty"`
+	ErrorType       string                   `json:"errorType,omitempty"`
+	Error           *dto.Error               `json:"error,omitempty"`
+	Guardrail       *TrafficLogGuardrail     `json:"guardrail,omitempty"`
+	AI              *TrafficLogAI            `json:"ai,omitempty"`
+	MCP             *TrafficLogMCP           `json:"mcp,omitempty"`
+	A2A             *dto.A2AAnalytics        `json:"a2a,omitempty"`
+	GraphQL         *TrafficLogGraphQL       `json:"graphql,omitempty"`
+	Subscription    *TrafficLogSubscription  `json:"subscription,omitempty"`
+	Latencies       *dto.TrafficLogLatencies `json:"latencies,omitempty"`
+	RequestHeaders  map[string]string        `json:"requestHeaders,omitempty"`
+	ResponseHeaders map[string]string        `json:"responseHeaders,omitempty"`
+	RequestBody     string                   `json:"requestBody,omitempty"`
+	ResponseBody    string                   `json:"responseBody,omitempty"`
+	Properties      map[string]interface{}   `json:"properties,omitempty"`
 }
 
 // TrafficLogAPI identifies the API that processed the request.
@@ -104,7 +119,14 @@ type TrafficLogApplication struct {
 
 // TrafficLogClient holds downstream caller information.
 type TrafficLogClient struct {
-	IP        string `json:"ip,omitempty"`
+	// IP is Envoy's downstream remote address. With use_remote_address unset on the
+	// listener, Envoy takes it from the last X-Forwarded-For entry when one is present,
+	// so a caller connecting directly can choose it.
+	IP string `json:"ip,omitempty"`
+	// PeerIP is the physical TCP peer of the downstream connection, which no header can
+	// change: the caller itself, or the proxy in front of the gateway. A PeerIP that
+	// differs from IP means IP came from X-Forwarded-For.
+	PeerIP    string `json:"peerIp,omitempty"`
 	UserAgent string `json:"userAgent,omitempty"`
 }
 
@@ -173,19 +195,42 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 		}
 	}
 
-	if event.UserIP != "" || event.UserAgentHeader != "" {
+	if event.UserIP != "" || event.UserAgentHeader != "" || event.DownstreamPeerIP != "" {
 		tl.Client = &TrafficLogClient{
 			IP:        event.UserIP,
+			PeerIP:    event.DownstreamPeerIP,
 			UserAgent: event.UserAgentHeader,
 		}
 	}
 
+	// Audit facts the collector already computed into the event.
+	tl.Auth = buildAuthBlock(event.Properties, l.auditClaims)
+	if tl.Auth != nil {
+		tl.Auth.TokenID = protectTokenID(tl.Auth.TokenID, l.tokenFingerprintKey)
+		// mtls-auth reports the client certificate's SHA-256 thumbprint as the credential
+		// id; only then is the clientId protected like a token fingerprint. Any other
+		// layer's credential id (an OAuth client_id, an application id) is logged as-is,
+		// whatever its shape.
+		if tl.Auth.Type == authTypeMTLS {
+			tl.Auth.ClientID = protectTokenID(tl.Auth.ClientID, l.tokenFingerprintKey)
+		}
+	}
+	tl.Decision = buildDecisionBlock(event.Properties)
 	// Shared, not copied: dto.Error is treated as immutable once prepareAnalyticEvent has
 	// built it, and every publisher gets the same pointer. Nothing downstream mutates it,
 	// and the alternative — a per-publisher copy — would silently diverge the moment a
 	// field is added to dto.Error.
 	tl.ErrorType = event.ErrorType
 	tl.Error = event.Error
+	tl.Guardrail = buildGuardrailBlock(event.Properties)
+	// The fault flow's error object fills decision/guardrail only where the kernel's own
+	// attribution is absent; see reconcileFaultAttribution for the precedence.
+	reconcileFaultAttribution(tl, event.Error)
+	tl.AI = buildAIBlock(event.Properties)
+	tl.MCP = buildMCPBlock(event.Properties)
+	tl.A2A = buildA2ABlock(event.Properties)
+	tl.GraphQL = buildGraphQLBlock(event.Properties)
+	tl.Subscription = buildSubscriptionBlock(event.Subscription)
 
 	// fields.exclude only trims fields/sub-keys that the per-flow Headers/Payload
 	// booleans below already turned on — it is a subtractive projection over the

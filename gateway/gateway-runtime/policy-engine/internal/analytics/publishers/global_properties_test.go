@@ -18,11 +18,13 @@
 package publishers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 )
 
 func TestNewGlobalPropertyEvaluator_EmptyConfig(t *testing.T) {
@@ -317,6 +319,58 @@ func TestGlobalPropertyEvaluator_NoPropertiesReturnsNilNotEmptyMap(t *testing.T)
 	assert.Nil(t, e.resolve(createBaseEvent()))
 }
 
+// api-key-auth authenticates without a subject; the collector still exports its layer
+// (with x-wso2-auth-authorized), so auth.authenticated is true while auth.subject is "".
+func TestGlobalPropertyEvaluator_AuthenticatedWithoutSubject(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{
+		"authenticated": "$ctx:auth.authenticated",
+		"subject":       "$ctx:auth.subject",
+		"type":          "$ctx:auth.type",
+	}, nil)
+	event := &dto.Event{Properties: map[string]interface{}{
+		dto.PropKeyAuthType:       "apikey",
+		dto.PropKeyAuthTokenID:    "fp",
+		dto.PropKeyAuthAuthorized: "false",
+	}}
+	resolved := e.resolve(event)
+	assert.Equal(t, true, resolved["authenticated"])
+	assert.Equal(t, "", resolved["subject"])
+	assert.Equal(t, "apikey", resolved["type"])
+}
+
+// "$ctx:auth.token_id" must not re-expose what auth.tokenId protects: an api-key layer
+// reports the unsalted SHA-256 of the raw key, which resolves to the same
+// "hmac-sha256:" fingerprint as the auth block (or "" without a key), while a JWT jti
+// passes through. Checked through NewLog, which hands the key to the evaluator.
+func TestGlobalPropertyEvaluator_TokenIDCredentialFingerprintIsProtected(t *testing.T) {
+	const keyHash = "524b2519787bffeb1942018be9403b48b7e32b9bc7a93f0c8050176af8c1e43c"
+	fingerprintKey := strings.Repeat("k", 32)
+	props := map[string]string{"tokenId": "$ctx:auth.token_id"}
+	apiKeyEvent := func() *dto.Event {
+		return &dto.Event{Properties: map[string]interface{}{
+			dto.PropKeyAuthType:       "apikey",
+			dto.PropKeyAuthTokenID:    keyHash,
+			dto.PropKeyAuthAuthorized: "true",
+		}}
+	}
+
+	withKey, err := NewLog(&config.TrafficLoggingConfig{Properties: props, TokenFingerprintKey: fingerprintKey})
+	require.NoError(t, err)
+	got := withKey.globalProperties.resolve(apiKeyEvent())["tokenId"]
+	assert.Equal(t, protectTokenID(keyHash, []byte(fingerprintKey)), got)
+	assert.NotContains(t, got, keyHash)
+	assert.True(t, strings.HasPrefix(got.(string), "hmac-sha256:"))
+
+	withoutKey, err := NewLog(&config.TrafficLoggingConfig{Properties: props})
+	require.NoError(t, err)
+	assert.Equal(t, "", withoutKey.globalProperties.resolve(apiKeyEvent())["tokenId"])
+
+	jwtEvent := &dto.Event{Properties: map[string]interface{}{
+		dto.PropKeyAuthUserID: "alice", dto.PropKeyAuthTokenID: "jti-abc", dto.PropKeyAuthAuthorized: "true",
+	}}
+	assert.Equal(t, "jti-abc", withoutKey.globalProperties.resolve(jwtEvent)["tokenId"])
+}
+
 // Task 2 (CEL variable binding): a config that references no request.header/response.header
 // expression must never pay for header parsing/lowercasing/masking at all -- not just "not use
 // the result". referencedVars is what buildGlobalPropertyEvalCtx consults to decide this, so
@@ -340,7 +394,7 @@ func TestGlobalPropertyEvaluator_NoHeaderReference_HeadersNeverParsed(t *testing
 	assert.Equal(t, "test-api", resolved["apiName"])
 	assert.Equal(t, float64(200), resolved["status"])
 
-	ctx := buildGlobalPropertyEvalCtx(event, e.referencedVars, nil)
+	ctx := buildGlobalPropertyEvalCtx(event, e.referencedVars, nil, nil)
 	_, hasReqHeader := ctx["request.header"]
 	_, hasRespHeader := ctx["response.header"]
 	assert.False(t, hasReqHeader, "request.header key must be absent from the eval context, not just unused")
@@ -360,7 +414,7 @@ func TestGlobalPropertyEvaluator_HeaderReference_MarksReferencedAndParses(t *tes
 	event := createBaseEvent()
 	event.Properties["requestHeaders"] = `{"X-Tenant-Id":"acme","Authorization":"Bearer secret"}`
 
-	ctx := buildGlobalPropertyEvalCtx(event, e.referencedVars, map[string]bool{"authorization": true})
+	ctx := buildGlobalPropertyEvalCtx(event, e.referencedVars, map[string]bool{"authorization": true}, nil)
 	headers, ok := ctx["request.header"].(map[string]string)
 	if assert.True(t, ok, "request.header must be a map[string]string in the eval context") {
 		assert.Equal(t, "acme", headers["x-tenant-id"], "keys must be lower-cased")

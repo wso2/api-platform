@@ -36,9 +36,12 @@ import (
 // through the JSON projection.
 func projectedReferenceLine(t *testing.T, l *Log, event *dto.Event, exclude []string) []byte {
 	t.Helper()
-	ref := *l
-	ref.exclusions = nil
-	data, err := json.Marshal(ref.toTrafficLogEvent(event, ref.resolveGlobalDirective(event)))
+	// Log holds an atomic line counter, so it is not copied: the exclusions are
+	// switched off for the reference render and restored afterwards.
+	saved := l.exclusions
+	l.exclusions = nil
+	defer func() { l.exclusions = saved }()
+	data, err := json.Marshal(l.toTrafficLogEvent(event, l.resolveGlobalDirective(event)))
 	require.NoError(t, err)
 	var m map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &m))
@@ -79,7 +82,9 @@ func TestLog_Publish_StructExclusionsMatchJSONProjection(t *testing.T) {
 
 			want := projectedReferenceLine(t, l, event, exclude)
 			l.Publish(event)
-			assert.JSONEq(t, string(want), strings.TrimSpace(buf.String()))
+			// eventId and seq are stamped per published line (stampLineIdentity), so the
+			// reference render cannot reproduce them; compare everything else.
+			assert.JSONEq(t, string(want), withoutLineIdentity(t, strings.TrimSpace(buf.String())))
 		})
 	}
 }
@@ -156,6 +161,8 @@ func TestTrafficLogFieldClearersClearTheirField(t *testing.T) {
 			RequestHeaders: map[string]string{"a": "b"}, ResponseHeaders: map[string]string{"c": "d"},
 			RequestBody: "rq", ResponseBody: "rs", Properties: map[string]interface{}{"k": "v"},
 			ErrorType: "upstream", Error: &dto.Error{},
+			GraphQL:      &TrafficLogGraphQL{OperationName: "GetBooks"},
+			Subscription: &TrafficLogSubscription{PlanName: "Gold"},
 		}
 		clear(tl)
 		out, err := json.Marshal(tl)
@@ -164,4 +171,19 @@ func TestTrafficLogFieldClearersClearTheirField(t *testing.T) {
 		require.NoError(t, json.Unmarshal(out, &line))
 		assert.NotContains(t, line, name)
 	}
+}
+
+// withoutLineIdentity drops the per-line eventId (a fresh UUIDv7) and seq from a
+// serialized traffic-log line, after checking the line carries an eventId, so two
+// renders of the same request can be compared.
+func withoutLineIdentity(t *testing.T, line string) string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(line), &m))
+	require.NotEmpty(t, m["eventId"], "every published line carries an eventId")
+	delete(m, "eventId")
+	delete(m, "seq")
+	out, err := json.Marshal(m)
+	require.NoError(t, err)
+	return string(out)
 }

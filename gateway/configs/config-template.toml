@@ -1245,8 +1245,12 @@ outputs = ["stdout"]
 # "stdout" and "file" write straight to their fd and have nothing to flush.
 shutdown_timeout = "5s"
 # Header names (case-insensitive) whose values are redacted as "****" in the
-# logged requestHeaders/responseHeaders.
+# logged requestHeaders/responseHeaders. Only these names are masked: a
+# deployment that authenticates with a custom credential header (for example
+# "x-amp-api-key") must add it here, or its value is logged in clear whenever
+# request_headers is on.
 masked_headers = ["authorization", "x-api-key", "x-jwt-assertion"]
+# masked_headers = ["authorization", "x-api-key", "x-jwt-assertion", "x-amp-api-key"]
 # Max bytes of request/response payload written to each log line (0 = no limit).
 # Applied output-side, so the collector still captures full bodies and other
 # consumers are unaffected.
@@ -1269,12 +1273,109 @@ response_body = false
 # it is not a standalone switch. Setting only exclude_fields, with every
 # request_*/response_* toggle left at its false default, still logs no headers
 # or bodies at all.
+# Excluding an audit field (eventId, seq, gateway, auth, decision, guardrail, ai,
+# mcp, a2a, graphql, subscription, error, errorType, client.peerIp), or a path
+# inside one (or "client", which holds peerIp), is honoured, but the policy
+# engine logs a WARN at startup naming those entries: the audit trail is degraded.
 exclude_fields = []
 # exclude_fields = ["requestBody", "responseBody"]
 # A multi-level path is useful when a properties entry below exposes a whole CEL
 # map wholesale (e.g. `claims = "$ctx:auth.property"`, whose keys vary per token)
 # instead of one flattened property per claim — reach into it to drop just one:
 # exclude_fields = ["properties.claims.internal_debug"]
+
+# Gateway identity stamped on every line as a top-level "gateway" object
+# ({"id", "organization", "environment"}), omitted when all three are empty.
+# Static labels; inject per deployment, e.g. gateway_id = '{{ env "GATEWAY_ID" "" }}'.
+#
+# Every line also carries:
+#   eventId  a UUIDv7 unique to the line
+#   seq      a counter that starts at 1 and increases by one per line,
+#            per policy-engine process (each replica and each restart counts
+#            independently; a gap means a line was not delivered)
+# and, when the gateway computed them, these audit blocks — each omitted when
+# empty, none dependent on [collector] request_body/response_body, and each
+# droppable by name in exclude_fields above (e.g. exclude_fields = ["auth"]):
+#   auth       caller identity: subject, authenticated, type, issuer,
+#              clientId, tokenId, audience, scopes, authorized, and claims
+#              (only those named in audit_claims below). tokenId is a token
+#              identifier: a JWT jti as-is; a credential fingerprint (the
+#              SHA-256 of an API key or opaque token) only as an HMAC keyed by
+#              token_fingerprint_key below, and omitted when no key is set.
+#              Drop it entirely with exclude_fields = ["auth.tokenId"] (the
+#              startup log then warns that the audit trail loses the field;
+#              an audit consumer cannot tie API-key calls to their key).
+#              For mtls-auth (auth.type "mtls") the clientId is the client
+#              certificate's SHA-256 thumbprint, so it is HMAC-keyed the same
+#              way or omitted; every other layer's clientId (an OAuth
+#              client_id, an application id) is logged as-is.
+#              "$ctx:auth.token_id" is protected the same way, and
+#              "$ctx:auth.credential_id" when the layer is mtls-auth.
+#              Identity is also present on lines for requests a policy denied.
+#   decision   engine attribution: terminalReason, and deniedBy {policy,
+#              version, phase} for a request a policy denied (phase is one of
+#              request_headers, request_body, response_headers, response_body,
+#              response_body_stream). response_body_stream is a policy that
+#              ended a streamed response mid-flight: the client may already
+#              have received a 2xx status, so decision, not status, is the
+#              record of the refusal. When the engine stamped no attribution
+#              (e.g. a response guardrail that rejected by overriding the
+#              status) deniedBy {policy, phase} is taken from error.policy /
+#              error.policyPhase for a gateway-side policy failure that turned
+#              a non-error response into an error (errorCode >= 400 and no
+#              originalStatus >= 400; a policy relabelling a backend error, or
+#              declaring a fault on a response it let through, denied
+#              nothing), with no terminalReason or version; the engine's own
+#              stamps always win.
+#   errorType / error   gateway fault classification
+#   guardrail  {hit, name}; when no guardrail policy reported one, taken from
+#              error.guardrail (hit true, its name)
+#   ai         provider, providerVersion, model, requestModel, token counts, cost;
+#              on a model endpoint also modelHandle, modelName, modelTarget,
+#              providerHandle and providerTemplate (the configured Model, the
+#              target that served the call and the LlmProvider behind it)
+#   mcp        JSON-RPC method, id, capability, name, resourceUri, sessionId,
+#              clientInfo, isError, errorCode, resultType, serverInfo
+#   a2a        the A2A dimensions of an Agent request
+#   graphql    a GraphQLApi request's operationName (only when it is a valid
+#              GraphQL name), operationType, requestType, isBatched, isError;
+#              never the query, variable names or variable values
+#   subscription  the subscription subscription-validation admitted the
+#              request under: billingSubscriptionId, billingCustomerId (the
+#              billing system's opaque ids), planName, status; never the
+#              subscription token. Also present when a later policy (a plan
+#              quota, say) denied the request and the analytics collector ran
+#              in its fault chain. billingCustomerId joins to the billing
+#              customer's records, so treat it as personal data; drop it with
+#              exclude_fields = ["subscription.billingCustomerId"].
+# The client object carries ip — Envoy's downstream remote address, which the
+# router takes from the last X-Forwarded-For entry when one is present, so a
+# caller connecting directly can choose it — and peerIp, the TCP peer of the
+# connection, which no header can change (the caller, or the proxy in front of
+# the gateway). An ip that differs from peerIp came from X-Forwarded-For.
+gateway_id = ""
+organization = ""
+environment = ""
+
+# Custom auth claims emitted under auth.claims. Claims are personal data (a JWT
+# typically carries email, username, given/family name, groups, ...), so this is
+# an allowlist: only the claim names listed here are emitted, and [] emits none.
+# The default keeps only "act", the RFC 8693 delegation chain naming the agent
+# acting for the user, decoded into nested objects. A listed claim whose value
+# is a JSON object or array (as auth policies flatten structured claims) is
+# decoded too.
+audit_claims = ["act"]
+# audit_claims = ["act", "client_id", "ApplicationID"]
+
+# Key for the HMAC that protects credential fingerprints in auth.tokenId and
+# auth.clientId. API-key and opaque-token auth report the token id as the unsalted
+# SHA-256 of the raw credential (the verifier a key store keeps), and mtls-auth the
+# credential id as the certificate's SHA-256 thumbprint, so neither is logged as-is: with a
+# key (>= 32 bytes) it is emitted as "hmac-sha256:" + hex(HMAC-SHA256(key, <sha256
+# hex>)), which a consumer holding the same key and the stored key hashes can join
+# on; without a key it is omitted. Supply the key from a secret, e.g.
+# token_fingerprint_key = '{{ file "/etc/policy-engine/secrets/token-fingerprint-key" }}'
+token_fingerprint_key = ""
 
 # -----------------------------------------------------------------------------
 # "file" sink — read only when outputs contains "file".
@@ -1495,6 +1596,11 @@ insecure_skip_verify = false
 # zero-value rules as auth.* — metadata itself is always bound to an empty map, but
 # indexing a specific key needs the same `in` guard shown above, e.g.
 # `'applicationId' in metadata ? metadata['applicationId'] : ''`.
+#
+# auth.* and metadata also resolve on lines for requests a policy denied: the
+# engine carries the caller identity and the shared metadata written before the
+# denial onto those lines. That metadata can hold values a policy derived from
+# the (possibly unauthenticated) request, so treat it as untrusted input.
 [traffic_logging.properties]
 # env = "prod"
 # apiName = "$ctx:api.name"

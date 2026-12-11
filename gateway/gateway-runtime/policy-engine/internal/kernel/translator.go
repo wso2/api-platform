@@ -214,36 +214,11 @@ func translateRequestActionsCore(result *executor.RequestExecutionResult, execCt
 	if result.ShortCircuited && result.FinalAction != nil {
 		if immResp, ok := result.FinalAction.(policy.ImmediateResponse); ok {
 			// Preserve request-phase analytics metadata from policies executed before
-			// the short-circuit action so immediate responses still include it.
-			shortCircuitAnalyticsData := make(map[string]any)
-			for key, value := range execCtx.analyticsMetadata {
-				shortCircuitAnalyticsData[key] = value
-			}
-			for _, policyResult := range result.Results {
-				if policyResult.Skipped || policyResult.Action == nil {
-					continue
-				}
-				mods, ok := policyResult.Action.(policy.UpstreamRequestModifications)
-				if !ok {
-					continue
-				}
-				if mods.AnalyticsMetadata != nil {
-					for key, value := range mods.AnalyticsMetadata {
-						shortCircuitAnalyticsData[key] = value
-					}
-				}
-
-				dropAction := mods.AnalyticsHeaderFilter
-				if dropAction.Action != "" || len(dropAction.Headers) > 0 {
-					originalHeaders := execCtx.requestBodyCtx.Headers.GetAll()
-					shortCircuitAnalyticsData[analytics.RequestHeadersKey] = finalizeAnalyticsHeaders(dropAction, originalHeaders)
-				}
-			}
-			if immResp.AnalyticsMetadata != nil {
-				for key, value := range immResp.AnalyticsMetadata {
-					shortCircuitAnalyticsData[key] = value
-				}
-			}
+			// the short-circuit action so immediate responses still include it. Routed
+			// through the same collector as every other request-phase short-circuit so
+			// the terminal reason, the denying policy and the caller identity are
+			// stamped here too.
+			shortCircuitAnalyticsData := collectShortCircuitAnalytics(execCtx, nil, result.Results, immResp)
 
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
@@ -523,21 +498,7 @@ func collectShortCircuitAnalytics(
 		}
 	}
 
-	// The rejecting policy wins on any key it also sets.
-	maps.Copy(out, immResp.AnalyticsMetadata)
-
-	// Attribute the outcome to the policy layer. This is the one place where being
-	// short-circuited by a policy is known as a fact rather than inferred from a
-	// status code: an auth denial and an upstream's own 401 are indistinguishable
-	// downstream otherwise, and a success-rate dashboard that cannot separate them
-	// blames the agent for the gateway's rejections. Written last, and not
-	// overridable by a policy, because it describes what the engine did rather than
-	// anything a policy observed.
-	//
-	// Which of the two policy-layer reasons it is depends on the status: a policy
-	// can answer a request as well as refuse it, and a managed Agent Card served
-	// with a 200 or a conditional-GET 304 is not a denial.
-	out[TerminalReasonKey] = terminalReasonForImmediateResponse(immResp.StatusCode)
+	finishShortCircuitAnalytics(execCtx, out, immResp, deniedByRequestPolicy(headerResults, bodyResults))
 	return out
 }
 
@@ -1008,7 +969,10 @@ func TranslateResponseHeaderActions(result *executor.ResponseHeaderExecutionResu
 					ImmediateResponse: buildImmediateResponse(immResp),
 				},
 			}
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
+			// The ImmediateResponse's analytics replace every earlier phase's on the
+			// access log, so carry them, then attribute the rejection.
+			analyticsStruct, err := buildAnalyticsStruct(
+				collectResponseShortCircuitAnalytics(execCtx, result.Results, nil, immResp), execCtx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
 			}
@@ -1110,7 +1074,10 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 					ImmediateResponse: buildImmediateResponse(immResp),
 				},
 			}
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
+			// The header policies ran in this same callback and their analytics have
+			// not been emitted on any earlier response, so both passes count.
+			analyticsStruct, err := buildAnalyticsStruct(
+				collectResponseShortCircuitAnalytics(execCtx, headerResult.Results, bodyResult.Results, immResp), execCtx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
 			}
@@ -1352,8 +1319,10 @@ func translateResponseActionsCore(result *executor.ResponseExecutionResult, exec
 				},
 			}
 
-			// Handle analytics metadata for immediate response
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
+			// Handle analytics metadata for immediate response: carry what earlier
+			// phases collected, then attribute the rejection.
+			analyticsStruct, err := buildAnalyticsStruct(
+				collectResponseShortCircuitAnalytics(execCtx, nil, result.Results, immResp), execCtx)
 			if err != nil {
 				return nil, nil, nil, nil, nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
 			}
@@ -1888,6 +1857,15 @@ func TranslateStreamingResponseChunkAction(result *executor.StreamingResponseExe
 		}
 		mergeDynamicMetadata(dynamicMetadata, dm)
 		mergeDynamicMetadata(execCtx.dynamicMetadata, dm)
+	}
+
+	// A policy that terminates the stream refuses the response even though the client
+	// may already have seen a 2xx. Attribute it on this (final) chunk's analytics and on
+	// the execution context, so the access-log line carries the denying policy.
+	if result.StreamTerminated {
+		denied := deniedByStreamTermination(result.Results)
+		stampStreamTermination(analyticsData, denied)
+		stampStreamTermination(execCtx.analyticsMetadata, denied)
 	}
 
 	resp := &extprocv3.ProcessingResponse{
