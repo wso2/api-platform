@@ -970,7 +970,9 @@ func (s *LLMDeploymentService) UpdateLLMProviderTemplate(handle string, params L
 
 	// Update DB
 	if err := s.db.UpdateLLMProviderTemplate(updated); err != nil {
-		s.auditService.Record("UPDATE", updated.UUID, updated.GetHandle(), "llm_provider_template", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("UPDATE", updated.UUID, updated.GetHandle(), "llm_provider_template", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return nil, fmt.Errorf("failed to update template in database: %w", err)
 	}
 

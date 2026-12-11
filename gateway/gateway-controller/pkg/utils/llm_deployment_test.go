@@ -1756,6 +1756,10 @@ func TestLLMDeploymentService_RecordsAuditForFailedWrites(t *testing.T) {
 			_, err := s.UpdateLLMProviderTemplate("openai", llmTemplateAuditParams("openai"))
 			return err
 		}, []string{"UPDATE", "openai", "llm_provider_template"}},
+		{"update template already gone", "UpdateLLMProviderTemplate", storage.ErrNotFound, func(s *LLMDeploymentService) error {
+			_, err := s.UpdateLLMProviderTemplate("openai", llmTemplateAuditParams("openai"))
+			return err
+		}, nil},
 		{"delete template", "DeleteLLMProviderTemplate", diskErr, deleteTemplate, []string{"DELETE", "openai", "llm_provider_template"}},
 		{"delete template already gone", "DeleteLLMProviderTemplate", storage.ErrNotFound, deleteTemplate, nil},
 		{"deploy proxy", "UpsertConfig", diskErr, func(s *LLMDeploymentService) error {
