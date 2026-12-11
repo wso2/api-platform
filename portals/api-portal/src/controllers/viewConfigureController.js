@@ -44,6 +44,7 @@ const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
+const subscriptionService = require('../services/subscriptionService');
 const util = require('../utils/util');
 const { renderGivenTemplate, loadLayoutFromAPI } = require('../utils/util');
 const { getSessionCsrfToken } = require('../middlewares/csrfProtection');
@@ -175,6 +176,8 @@ const loadSettingsPage = async (req, res) => {
         }));
 
         let orgPlans = [];
+        // Whether the plans, and so their pricing, loaded: until they do, no plan counts as free.
+        let plansLoaded = false;
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
@@ -202,10 +205,35 @@ const loadSettingsPage = async (req, res) => {
                 })),
                 pricing: p.pricing ? new PlanPricingDTO(p.pricing) : null,
             })).map(p => ({ ...p, pricingText: pricingSummary(p.pricing, metersByHandle) }));
+            plansLoaded = true;
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
         templateContent.orgPlans = orgPlans;
+
+        // Settings > Subscriptions: every subscription in the organization (the page is admin only), and
+        // the plans each API offers, which its Change plan dialog lists.
+        let orgSubscriptions = [];
+        const subscriptionPlanOffers = {};
+        try {
+            const pricedPlans = new Set(orgPlans.filter(p => p.pricing).map(p => p.planId));
+            for (const api of allAPIs) {
+                subscriptionPlanOffers[api.handle] = (api.subscription_plans || []).map(p => ({
+                    id: p.handle,
+                    name: p.display_name,
+                    paid: pricedPlans.has(p.handle),
+                    // Pricing that didn't load is unknown, not free: the plan can't be picked.
+                    pricingUnknown: !plansLoaded,
+                }));
+            }
+            orgSubscriptions = await subscriptionService.listAllForAdmin(orgId, util.resolveActor(req));
+        } catch (err) {
+            logger.warn('Failed to load subscriptions for settings page', { error: err.message });
+            // Shown as a load error with a reload, not as an empty list.
+            templateContent.subscriptionsLoadError = true;
+        }
+        templateContent.orgSubscriptions = orgSubscriptions;
+        templateContent.subscriptionPlanOffers = subscriptionPlanOffers;
 
         try {
             templateContent.billingConfiguration = await billingConfigurationService.describeConfiguration(orgId);

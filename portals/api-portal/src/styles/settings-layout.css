@@ -3058,3 +3058,31 @@
 #wz-content-chip.cfg-spec-chip--error { border-color: var(--danger-surface); background: var(--danger-surface); }
 #wz-content-chip.cfg-spec-chip--error .cfg-spec-sub { color: var(--danger); font-weight: 600; }
 .cfg-spec-chip .cfg-action-btn[hidden] { display: none; }
+
+/* Settings > Subscriptions: the filters sit on their own row under the title. */
+.cfg-plan-deprecated-badge {
+  flex: none; border-radius: 6px; padding: 2px 7px; font-size: .688rem; font-weight: 600;
+  background: var(--surface-sunken); color: var(--text-muted); border: 1px solid var(--border);
+}
+.cfg-subs-header { flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 14px; }
+.cfg-subs-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* .form-select is width: 100% (Bootstrap); a filter is only as wide as its longest option. */
+.cfg-subs-controls .form-select.cfg-subs-filter { width: auto; max-width: 240px; min-height: 38px; font-size: 0.8125rem; }
+.cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
+.cfg-subs-type { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+.cfg-subs-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.875rem; }
+/* Filters (settings-subscriptions.js): one menu style for all; about ten options, then the list scrolls. */
+.cfg-subs-filter-combo { position: relative; }
+.cfg-subs-filter-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
+.cfg-subs-filter-combo .cfg-view-combo-menu { left: 0; right: auto; width: max(100%, 240px); }
+.cfg-subs-filter-combo .cfg-view-combo-list { max-height: 356px; }
+.cfg-subs-filter-combo .cfg-view-combo-option[hidden] { display: none; }
+.cfg-subs-table td:nth-child(6) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
+.cfg-subs-table .cfg-row-actions { flex-wrap: nowrap; }
+.cfg-subs-table .cfg-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+@media (max-width: 720px) {
+  .cfg-subs-controls .cfg-revenue-search,
+  .cfg-subs-controls .cfg-revenue-search .form-control,
+  .cfg-subs-controls .form-select.cfg-subs-filter,
+  .cfg-subs-controls .cfg-subs-filter-combo { width: 100%; max-width: none; }
+}
