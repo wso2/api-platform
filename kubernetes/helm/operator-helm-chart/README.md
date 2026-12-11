@@ -506,6 +506,8 @@ helm upgrade apip-operator ./operator-helm-chart \
 
 > **Note:** CRDs in `crds/` are **not** re-applied on `helm upgrade` (a Helm limitation). If a chart upgrade includes CRD schema changes, apply the updated CRDs manually with `kubectl apply -f crds/`. Because the operator requires the `v1` version to be served, do this **before** rolling out an operator image that expects it.
 >
+> **New CRDs are not created on upgrade either.** `helm upgrade` does not install a CRD the previous release lacked, such as `Backend` (`gateway.choreolabs.com`). Apply it before upgrading: `kubectl apply --server-side -f crds/gateway.choreolabs.com_backends.yaml`. An operator started without a CRD it watches waits for it, exits after `cache.sync_timeout` (two minutes by default) and restarts, and reconciles nothing meanwhile, including existing gateways and APIs.
+>
 > **Upgrading to the release that adds `APIGateway` `v2alpha1`:** upgrade the chart first, then apply the CRDs with `kubectl apply --server-side --force-conflicts -f crds/`. `--force-conflicts` is needed because the operator owns the live `APIGateway` CRD's `spec.conversion` webhook Service and `caBundle`: without it the apply fails with field-ownership conflicts. The apply puts back the shipped placeholder (a `system/webhook` Service that does not exist), and the operator restores its own Service and CA as soon as it sees the change. Until then, requests through `v1alpha1` or `v2alpha1` that need conversion fail; requests through `v1` are not affected. This interruption is accepted: it is the same one Flux `crds: CreateReplace` causes on every chart upgrade, and in a test on kind no request failed at a one-second probe interval, because the operator restored the CRD first. Clients retry such failures, as OpenChoreo and Flux do on their next reconcile. The new `APIGateway` CRD converts through the operator's webhook, which only the new operator serves. Applying it before the upgrade makes `v1alpha1` requests fail until the new operator is ready. Requests through `v1` are not affected. The operator replaces the CRD's placeholder webhook Service within seconds.
 
 ### Upgrade with New Values
@@ -526,6 +528,16 @@ What changes on a rollback:
 - Gateways using `spec.adminCredentials` or a generated credential are redeployed by the older operator with the `admin`/`admin` user from its base values; it cannot read the `conversion-data` annotation or Secret references. Other gateways are not redeployed.
 - The annotation, the generated `<gateway>-admin-credentials` Secrets and the webhook certificate Secret are left in place. Upgrading again restores each gateway's credential.
 
+### Roll Back to an Operator Without `Backend`
+
+Delete the `Backend` resources you no longer need before rolling back, while the current operator can still remove them from their gateways. An older operator does not manage `Backend`s: a `Backend` deleted after the rollback stays `Terminating`, because nothing removes its `gateway.choreolabs.com/backend-finalizer`. To delete one anyway, remove the finalizer:
+
+```bash
+kubectl patch backend <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":[]}}'
+```
+
+This deletes the resource only. The Backend stays on its gateway until it is deleted through the gateway's management API, which refuses with `409` while an API still routes to it. A `RestApi` whose `upstream.main.ref` or `sandbox.ref` names a Backend that is missing on its gateway stays `Invalid` after the rollback until it is changed.
+
 ## Uninstallation
 
 ### Uninstall the Release
@@ -533,6 +545,8 @@ What changes on a rollback:
 ```bash
 helm uninstall apip-operator --namespace gateway-operator-system
 ```
+
+Delete the `Backend` resources first, while the operator can still remove them from their gateways. The uninstall job clears the finalizers of `APIGateway`s and `RestApi`s only, so a `Backend` left behind stays `Terminating` when it or its CRD is deleted later; remove its finalizer as shown under [Roll Back to an Operator Without `Backend`](#roll-back-to-an-operator-without-backend).
 
 **Note:** This does not delete the CRDs (Helm never removes CRDs installed from `crds/`). The `APIGateway` CRD then still points at the removed conversion webhook: requests through `v1` keep working (including the chart's finalizer cleanup job), while `v1alpha1` and `v2alpha1` requests fail until the operator is reinstalled or the CRDs are deleted. To delete them manually:
 
