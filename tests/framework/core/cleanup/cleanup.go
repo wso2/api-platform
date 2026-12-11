@@ -82,6 +82,8 @@ var (
 	KindModel = Kind{Name: "model", Order: 81}
 	// A model endpoint deletes after the Models that name it, and its API keys with it.
 	KindModelEndpoint = Kind{Name: "model-endpoint", Order: 83}
+	// A budget names an LLM provider by handle, so it deletes before LLM proxies and providers.
+	KindBudget = Kind{Name: "budget", Order: 81}
 	// LLMProxy and LLMProvider both delete before Secret: either can hold a credential as a
 	// {{ secret "handle" }} placeholder, and platform-api refuses to delete a secret still
 	// referenced by one (409 SECRET_IN_USE). LLMProxy also deletes before LLMProvider, since
@@ -112,6 +114,12 @@ type Resource struct {
 
 	// Description is optional context for a leak warning — a name, a tenant.
 	Description string
+
+	// Replica is the zero-based ordinal of the component replica that holds the resource,
+	// used when ByOrdinal is set: a block running more than one replica addresses each by
+	// ordinal.
+	Replica   int
+	ByOrdinal bool
 
 	cleanupFailures int
 }
@@ -199,7 +207,7 @@ func (r *Registry) RegisterScoped(scope Scope, res Resource) error {
 	defer r.mu.Unlock()
 	resources := r.resourcesForScopeLocked(scope)
 	for _, registered := range *resources {
-		if registered.Kind.Name == res.Kind.Name && registered.ID == res.ID {
+		if sameResource(registered, res) {
 			r.logger().Warn("duplicate cleanup registration ignored",
 				"kind", res.Kind.Name, "id", res.ID,
 				"existing_failures", registered.cleanupFailures)
@@ -208,7 +216,7 @@ func (r *Registry) RegisterScoped(scope Scope, res Resource) error {
 	}
 	otherScope := r.resourcesForScopeLocked(otherScope(scope))
 	for i, registered := range *otherScope {
-		if registered.Kind.Name != res.Kind.Name || registered.ID != res.ID {
+		if !sameResource(registered, res) {
 			continue
 		}
 		if scope == RunnerScope {
@@ -223,6 +231,12 @@ func (r *Registry) RegisterScoped(scope Scope, res Resource) error {
 	}
 	*resources = append(*resources, res)
 	return nil
+}
+
+// sameResource reports whether a and b are one resource: the same kind and id on the same
+// replica. One name on two gateway replicas is two resources, each deleted on its own.
+func sameResource(a, b Resource) bool {
+	return a.Kind.Name == b.Kind.Name && a.ID == b.ID && a.Replica == b.Replica && a.ByOrdinal == b.ByOrdinal
 }
 
 func otherScope(scope Scope) Scope {
@@ -375,7 +389,7 @@ func (r *Registry) sweep(ctx context.Context, scope Scope) error {
 		r.mu.Lock()
 		for _, res := range failed {
 			resources := r.resourcesForScopeLocked(scope)
-			if hasResource(*resources, res.Kind.Name, res.ID) {
+			if hasResource(*resources, res) {
 				log.Warn("failed cleanup resource already registered; retry retained",
 					"kind", res.Kind.Name, "id", res.ID,
 					"attempt", res.cleanupFailures, "max_attempts", maxAttempts)
@@ -400,9 +414,9 @@ func (r *Registry) resourcesForScopeLocked(scope Scope) *[]Resource {
 	return &r.scenarioResources
 }
 
-func hasResource(resources []Resource, kind, id string) bool {
+func hasResource(resources []Resource, res Resource) bool {
 	for _, resource := range resources {
-		if resource.Kind.Name == kind && resource.ID == id {
+		if sameResource(resource, res) {
 			return true
 		}
 	}

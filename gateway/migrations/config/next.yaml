@@ -179,40 +179,55 @@ spec:
             Helm: gateway.config.ai_cost. The chart mounts the pricing file
             into both.
         - keys:
-            - key: counters.redis.enabled
+            - key: redis.enabled
               type: boolean
               default: false
-            - key: counters.redis.address
+            - key: redis.address
               type: string
               default: '"localhost:6379"'
-            - key: counters.redis.username
+            - key: redis.username
               type: string
               default: '""'
-            - key: counters.redis.password
+            - key: redis.password
               type: string
               default: '""'
-            - key: counters.redis.db
+            - key: redis.db
               type: int
               default: 0
-            - key: counters.redis.key_prefix
+            - key: redis.key_prefix
               type: string
               default: '"{apip}:"'
-            - key: counters.redis.tls
+            - key: redis.tls.enabled
               type: boolean
               default: false
+            - key: redis.tls.ca_file
+              type: string
+              default: '""'
+            - key: redis.tls.server_name
+              type: string
+              default: '""'
+            - key: redis.tls.insecure_skip_verify
+              type: boolean
+              default: false
+            - key: redis.tls.cert_file
+              type: string
+              default: '""'
+            - key: redis.tls.key_file
+              type: string
+              default: '""'
           action: |
             none - Redis is off: counters live in the gateway-controller's memory, shared
             by its own policy engines and lost when it restarts. To keep them and share
             them between gateways:
 
-              [counters.redis]
+              [redis]
               enabled = true
               address = "redis:6379"
 
             Keep Redis persistence on and eviction off, and give the gateways of each
             organization their own Redis or key_prefix.
 
-            Helm: gateway.config.counters.redis, with the password from
+            Helm: gateway.config.redis, with the password from
             gateway.controller.redis.passwordSecretRef.
         - keys:
             - key: controller.audit.enabled
@@ -304,6 +319,28 @@ spec:
 
     # Keys that moved to a new name.
     renamed:
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - renames:
+            - from: counters.redis.enabled
+              to: redis.enabled
+            - from: counters.redis.address
+              to: redis.address
+            - from: counters.redis.username
+              to: redis.username
+            - from: counters.redis.password
+              to: redis.password
+            - from: counters.redis.db
+              to: redis.db
+            - from: counters.redis.key_prefix
+              to: redis.key_prefix
+            - from: counters.redis.tls
+              to: redis.tls.enabled
+          action: |
+            none - [counters.redis] was never in a release; [redis], under added above,
+            is its only name. A file written for an unreleased build must say [redis]:
+            the old table is not read.
 
       # The old name is still read and warns. Breaks in a later release.
       deprecated:

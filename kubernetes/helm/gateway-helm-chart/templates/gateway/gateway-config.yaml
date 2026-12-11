@@ -1022,10 +1022,9 @@ data:
     enabled = {{ (default (dict) .budgets).enabled | default false }}
     {{- end }}
 
-    {{- with .Values.gateway.config.counters }}
-    {{- with .redis }}
+    {{- with .Values.gateway.config.redis }}
 
-    [counters.redis]
+    [redis]
     enabled = {{ .enabled | default false }}
     address = {{ .address | default "localhost:6379" | quote }}
     username = {{ .username | default "" | quote }}
@@ -1037,8 +1036,15 @@ data:
     {{- end }}
     db = {{ .db | default 0 | int }}
     key_prefix = {{ .key_prefix | default "{apip}:" | quote }}
-    tls = {{ .tls | default false }}
-    {{- end }}
+    {{- $redisTls := default (dict) .tls }}
+
+    [redis.tls]
+    enabled = {{ $redisTls.enabled | default false }}
+    ca_file = {{ $redisTls.ca_file | default "" | quote }}
+    server_name = {{ $redisTls.server_name | default "" | quote }}
+    insecure_skip_verify = {{ $redisTls.insecure_skip_verify | default false }}
+    cert_file = {{ $redisTls.cert_file | default "" | quote }}
+    key_file = {{ $redisTls.key_file | default "" | quote }}
     {{- end }}
 
     {{- with .Values.gateway.config.signing }}
@@ -1083,7 +1089,7 @@ data:
     {{- end }}
     {{- if and $redisSecret.inUse (eq $redisSecret.source "file") }}
 
-    [counters.redis]
+    [redis]
     password = {{ $redisSecret.token }}
     {{- end }}
     {{- if $basicAuthInSecretsFile }}

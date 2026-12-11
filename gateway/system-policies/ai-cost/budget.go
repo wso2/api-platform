@@ -40,6 +40,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -276,8 +277,11 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		start := periodStart(b.period, now)
 		used := false
 		for _, a := range usages {
+			a = b.capped(a, start)
 			key := spendKey{budget: b.key, usage: a.id, periodStart: start}
-			keys = append(keys, key)
+			if !slices.Contains(keys, key) { // values charged together are one usage
+				keys = append(keys, key)
+			}
 			if b.action == actionBlock && p.tracker.spentIn(key) >= b.blockPoint() {
 				used = true
 			}

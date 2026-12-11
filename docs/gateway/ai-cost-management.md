@@ -139,8 +139,10 @@ EOF
 Filters of different types must all match. Several filters of one type are alternatives, except
 `attribute` filters, which must all hold.
 
-A header a caller sets is only as trustworthy as the caller. To enforce a limit, prefer a token
-claim or an API key.
+A header a caller sets is only as trustworthy as the caller, and a caller can send a different
+value with every request, each getting its own allowance. To enforce a limit, prefer a token claim
+or an API key. A split by an expression keeps counters for at most 100,000 different values in a
+period in each gateway runtime; the spend of values beyond that is counted together.
 
 ## What a caller gets at the limit
 
@@ -240,6 +242,14 @@ Spend is counted under the budget's name, so a budget you create again with the 
 same period continues from what was spent. To start from zero, use another name, or set a
 different `spec.budgetKey`.
 
+## Budgets on Kubernetes
+
+The gateway operator turns a `Budget` resource (`gateway.choreolabs.com/v1`) into a call to a
+gateway's budget API. It sends the budget to a gateway whose `apiSelector` accepts the resource's
+namespace. The default scope, `Cluster`, accepts every namespace, so on a gateway that several
+teams share, set the gateway's `apiSelector.scope` to `Namespaced` and list the namespaces that may
+create its budgets.
+
 ## Share spend through Redis
 
 Without Redis, spend is held in the gateway-controller's memory: gateways don't share it, and a
@@ -247,15 +257,28 @@ restart loses it. Use Redis (or Valkey) outside a first try-out, the same one fo
 of an organization, with persistence on and eviction off.
 
 ```toml
-[counters.redis]
+[redis]
 enabled = true
 address = "redis.example.internal:6379"
-password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
+password = '{{ env "APIP_GW_REDIS_PASSWORD" "" }}'
 ```
 
-With the Helm chart, set `gateway.config.counters.redis.enabled` and `.address`, and give the
+With the Helm chart, set `gateway.config.redis.enabled` and `.address`, and give the
 password as a Secret in `gateway.controller.redis.passwordSecretRef`. Give each organization its
 own `key_prefix` if several share one Redis.
+
+To reach Redis over TLS, add `[redis.tls]`. It takes the same keys as the rate-limit policies'
+Redis: `ca_file` for a Redis with a private CA (empty uses the system trust store),
+`server_name`, `cert_file` and `key_file` for mutual TLS, and `insecure_skip_verify` for tests.
+
+```toml
+[redis.tls]
+enabled = true
+ca_file = "/etc/gateway/redis/ca.pem"
+```
+
+The gateway-controller and the gateway runtime both read these files; with the Helm chart, set
+`gateway.config.redis.tls` and mount the files at the same path in both pods.
 
 ## Related topics
 

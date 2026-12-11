@@ -660,3 +660,37 @@ func TestContextCleanupScopes(t *testing.T) {
 	require.NoError(t, SweepRunner(ctx))
 	require.Zero(t, r.Count())
 }
+
+// A resource made under one name on two gateway replicas is two resources: each is deleted
+// on its own replica. The same one registered twice is kept once.
+func TestOneNameOnTwoReplicasIsCleanedUpOnBoth(t *testing.T) {
+	r := NewRegistry(nil)
+	first := Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 0, ByOrdinal: true}
+	second := Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 1, ByOrdinal: true}
+	require.NoError(t, r.Register(first))
+	require.NoError(t, r.Register(second))
+	require.NoError(t, r.Register(second))
+	require.ElementsMatch(t, []Resource{first, second}, r.Pending())
+}
+
+// A delete that fails on both replicas is retried on both.
+func TestOneNameOnTwoReplicasIsRetriedOnBoth(t *testing.T) {
+	failing := true
+	var deleted []int
+	r := NewRegistry(nil, configuredMaxCleanupAttempts)
+	require.NoError(t, r.RegisterDeleter(KindBudget, func(_ context.Context, res Resource) error {
+		if failing {
+			return errors.New("temporary failure")
+		}
+		deleted = append(deleted, res.Replica)
+		return nil
+	}))
+	require.NoError(t, r.Register(Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 0, ByOrdinal: true}))
+	require.NoError(t, r.Register(Resource{Kind: KindBudget, ID: "shared", Actor: "admin", Replica: 1, ByOrdinal: true}))
+
+	require.Error(t, r.Sweep(context.Background()))
+	require.Equal(t, 2, r.Count(), "each replica's resource stays to be retried")
+	failing = false
+	require.NoError(t, r.Sweep(context.Background()))
+	require.ElementsMatch(t, []int{0, 1}, deleted)
+}

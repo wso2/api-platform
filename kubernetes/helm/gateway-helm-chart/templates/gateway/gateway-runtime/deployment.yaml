@@ -137,7 +137,7 @@ spec:
             - name: ROUTER_ADMIN_ENABLED
               value: {{ default false $deployment.env.routerAdminEnabled | quote }}
             {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
-            - name: APIP_GW_COUNTERS_REDIS_PASSWORD
+            - name: APIP_GW_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ $redisSecret.name | quote }}

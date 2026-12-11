@@ -55,7 +55,7 @@ type Syncer struct {
 	Credentials func() (credentials.TransportCredentials, error)
 	Interval    time.Duration
 	// Redis connects to the Redis counters are synced with; nil when none is set up
-	// ([counters.redis]).
+	// ([redis]).
 	Redis func(ctx context.Context) (RedisStore, error)
 	// RedisRetry is the wait between attempts to reach Redis again.
 	RedisRetry counterstore.RetryConfig

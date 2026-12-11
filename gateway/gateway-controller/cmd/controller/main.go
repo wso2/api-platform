@@ -1459,13 +1459,13 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 	var shared counters.Store
 	var inRedis func() *counterstore.Redis
 	var memory *counters.Memory
-	if !cfg.Counters.Redis.Enabled {
+	if !cfg.Redis.Enabled {
 		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
 		memory = counters.NewMemory(counters.DefaultRetention)
 		shared = memory
 	} else {
-		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
-		redisStore := counters.NewRedisStore(cfg.Counters.Redis, counters.DefaultRetention, log)
+		log.Info("Counters are kept in Redis", slog.String("address", cfg.Redis.Address))
+		redisStore := counters.NewRedisStore(cfg.Redis, counters.DefaultRetention, log)
 		shared, inRedis = redisStore, redisStore.Redis
 	}
 	if !cfg.AICost.Tracking.Enabled {
