@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -416,29 +417,35 @@ const maxStableListings = 4
 
 // stableListing lists a paged collection until two consecutive listings hold the same entries, as
 // key identifies them, since a collection that changes between pages can be read with an entry
-// skipped.
+// skipped. When it cannot settle, it returns every entry it read together with the error.
 func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, error), key func(T) string) ([]T, error) {
-	keys := func(items []T) []string {
-		out := make([]string, 0, len(items))
-		for _, item := range items {
-			out = append(out, key(item))
-		}
-		slices.Sort(out)
-		return out
-	}
-	previous, err := list(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for range maxStableListings - 1 {
+	seen := map[string]T{}
+	var previous []string
+	for range maxStableListings {
 		current, err := list(ctx)
-		if err != nil {
-			return nil, err
+		keys := make([]string, 0, len(current))
+		for _, item := range current {
+			seen[key(item)] = item
+			keys = append(keys, key(item))
 		}
-		if slices.Equal(keys(current), keys(previous)) {
+		if err != nil {
+			return sortedValues(seen), err
+		}
+		slices.Sort(keys)
+		if previous != nil && slices.Equal(keys, previous) {
 			return current, nil
 		}
-		previous = current
+		previous = keys
 	}
-	return nil, fmt.Errorf("the collection kept changing over %d listings", maxStableListings)
+	return sortedValues(seen), fmt.Errorf("the collection kept changing over %d listings", maxStableListings)
+}
+
+// sortedValues returns the values of entries in the order of their keys.
+func sortedValues[T any](entries map[string]T) []T {
+	keys := slices.Sorted(maps.Keys(entries))
+	values := make([]T, 0, len(keys))
+	for _, k := range keys {
+		values = append(values, entries[k])
+	}
+	return values
 }

@@ -13317,15 +13317,24 @@ func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T)
 	require.Equal(t, 3, calls, "a listing of the same size but other entries is read again")
 
 	calls = 0
-	_, err = stableListing(ctx, func(context.Context) ([]string, error) {
+	got, err = stableListing(ctx, func(context.Context) ([]string, error) {
 		calls++
 		return []string{fmt.Sprint(calls)}, nil
 	}, id)
 	require.ErrorContains(t, err, "kept changing")
 	require.Equal(t, maxStableListings, calls, "the rescans are bounded")
+	require.Equal(t, []string{"1", "2", "3", "4"}, got, "every entry read is kept")
 
-	_, err = stableListing(ctx, func(context.Context) ([]string, error) { return nil, errors.New("boom") }, id)
+	calls = 0
+	got, err = stableListing(ctx, func(context.Context) ([]string, error) {
+		calls++
+		if calls == 1 {
+			return []string{"a", "b"}, nil
+		}
+		return []string{"c"}, errors.New("boom")
+	}, id)
 	require.ErrorContains(t, err, "boom")
+	require.Equal(t, []string{"a", "b", "c"}, got, "every entry read before the failure is kept")
 }
 
 func TestTheCustomPolicyCleanupRescansWhenARecordIsDeletedBetweenPages(t *testing.T) {

@@ -96,12 +96,20 @@ func TestLaunchComposeInstanceRefusesWhatItCannotStart(t *testing.T) {
 			require.Nil(t, stack)
 		})
 	}
-	for _, path := range []string{"api-platform.env", "config.toml", "./config.toml", "dir/../api-platform.env", "../escape", "/abs", ""} {
+	for path, want := range map[string]string{
+		"api-platform.env":        "is generated for every instance of platform-gateway",
+		"config.toml":             "is generated for every instance of platform-gateway",
+		"./config.toml":           "is generated for every instance of platform-gateway",
+		"dir/../api-platform.env": "is generated for every instance of platform-gateway",
+		"../escape":               "escapes the staging directory",
+		"/abs":                    "must be relative and non-empty",
+		"":                        "must be relative and non-empty",
+	} {
 		topo := &Topology{Block: block}
 		stack, err := topo.LaunchComposeInstanceWithFiles(context.Background(), "platform-gateway", "-x",
 			nil, map[string][]byte{path: []byte("x")})
 		require.Nil(t, stack)
-		require.Error(t, err, path)
+		require.ErrorContains(t, err, want, path)
 		require.NoError(t, topo.claimSuffix("platform-gateway", "-x", 0), "a refused launch claims no suffix")
 	}
 }
