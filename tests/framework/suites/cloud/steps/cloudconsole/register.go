@@ -228,6 +228,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalApplicationSteps(sc)
 	s.registerPortalOrganizationSteps(sc)
 	s.registerPortalArtifactSteps(sc)
+	s.registerTwoGatewaySteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)
@@ -236,7 +237,9 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
 	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should not report "([^"]*)"$`, s.assertListItemOmits)
 	sc.Step(`^the cloud API response's "([^"]*)" should hold (\d+) items?$`, s.assertListLength)
-	sc.Step(`^the cloud API response field "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
+	sc.Step(`^the cloud API response (field|number) "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
+	sc.Step(`^I note the "([^"]*)" of every item of the cloud API response's "([^"]*)" under "([^"]*)"$`, s.noteListField)
+	sc.Step(`^the values noted under "([^"]*)" should be "([^"]*)", each once$`, s.assertNotedValues)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
 	sc.Step(`^the synthetic APIP project should be retrievable by handle$`, s.getProject)

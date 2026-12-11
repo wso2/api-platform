@@ -2900,6 +2900,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When the consumer sends a "GET" request to "/apis/${CTX:pagedApiId}/api-keys?limit=2" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response's "list" should hold 2 items
+    And I note the "id" of every item of the cloud API response's "list" under "pagedKeyIds"
     And the cloud API response should report:
       | pagination.total | 3 |
       | pagination.limit | 2 |
@@ -2908,12 +2909,14 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API response's "list" should hold 1 item
     And the cloud API response should report:
       | pagination.offset | 2 |
+    And I note the "id" of every item of the cloud API response's "list" under "pagedKeyIds"
+    And the values noted under "pagedKeyIds" should be "${CTX:firstKeyId},${CTX:secondKeyId},${CTX:thirdKeyId}", each once
     When the consumer sends a "GET" request to "/api-keys?limit=1" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response's "list" should hold 1 item
     And the cloud API response should report:
       | pagination.limit | 1 |
-    And the cloud API response field "pagination.total" should match "([3-9]|[1-9][0-9]+)"
+    And the cloud API response number "pagination.total" should match "([3-9]|[1-9][0-9]+)"
 
   # The cloud counterpart of on-premises APIP-026's second scenario, with the consumer for the
   # publisher and the developer. The request without a session goes to the portal without the
@@ -3515,19 +3518,19 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | type        | PRODUCTION      |
       | consumerKey | test-client     |
     Then the cloud API response status code should be 200
-    And the cloud API response should report:
-      | type | PRODUCTION |
     And I store the response field "keyMappingId" as "prodMappingId"
     And the consumer's key mapping "${CTX:prodMappingId}" of the application "${CTX:appId}" is registered for cleanup
+    And the cloud API response should report:
+      | type | PRODUCTION |
     When the consumer sends a "POST" request to "/applications/${CTX:appId}/generate-keys" on the managed API Portal with:
       | keyManager  | ${CTX:sandboxKmId} |
       | type        | SANDBOX            |
       | consumerKey | test-client        |
     Then the cloud API response status code should be 200
-    And the cloud API response should report:
-      | type | SANDBOX |
     And I store the response field "keyMappingId" as "sandboxMappingId"
     And the consumer's key mapping "${CTX:sandboxMappingId}" of the application "${CTX:appId}" is registered for cleanup
+    And the cloud API response should report:
+      | type | SANDBOX |
     When the consumer sends a "GET" request to "/applications/${CTX:appId}" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response body should not contain "test-secret"
@@ -4790,10 +4793,15 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 302
     And the portal answer should send the visitor to the identity provider for a silent sign-in
     And the portal answer header "Location" should not contain "undefined"
-    # The consumer opens their applications but is refused the settings page, which the portal administrator opens
+    # The consumer opens their applications, subscriptions and api-keys pages but is refused the settings
+    # page, which the portal administrator opens
     Given I sign in to the managed API Portal as the consumer
     And I sign in to the managed API Portal as the portal administrator
     When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/applications" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/subscriptions" from the managed API Portal
+    Then the cloud API response status code should be 200
+    When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/views/${CTX:cloudPortalView}/api-keys" from the managed API Portal
     Then the cloud API response status code should be 200
     When the consumer requests "/api-portal/${CTX:cloudPortalOrg}/settings" from the managed API Portal
     Then the cloud API response status code should be 403
