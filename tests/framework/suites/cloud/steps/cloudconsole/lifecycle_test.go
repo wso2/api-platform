@@ -12888,14 +12888,18 @@ func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1,"total":12,"page":{"x":1}}`)
 	uuid := "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-	require.NoError(t, steps.assertFieldMatches(ctx, "id", uuid))
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "does not match")
-	require.NoError(t, steps.assertFieldMatches(ctx, "total", "([3-9]|[1-9][0-9]+)"), "a number is matched as it is written")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", "([3-9]|[1-9][0-9]+)"), "does not match")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "page", ".*"), "has no text or number page")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text or number missing")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
+	require.NoError(t, steps.assertFieldMatches(ctx, "field", "id", uuid))
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
+	require.NoError(t, steps.assertFieldMatches(ctx, "number", "total", "([3-9]|[1-9][0-9]+)"), "a number is matched as it is written")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "n", "([3-9]|[1-9][0-9]+)"), "does not match")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "total", ".*"), "has no text total", "a number is not text")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "id", ".*"), "has no number id", "text is not a number")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "page", ".*"), "has no text page")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "missing", uuid), "has no text missing")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "id", "("), "invalid pattern")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"pagination":{"total":"12"}}`)
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "pagination.total", "([3-9]|[1-9][0-9]+)"), "has no number",
+		"a total sent as text is a type regression")
 }
 
 func TestUpstreamURLOverrideKeepsTheUpstreamsOtherSettings(t *testing.T) {
@@ -13442,6 +13446,9 @@ func TestPortalAdministratorCreatesAnMCPServerAndListingsAreReadAcrossPages(t *t
 	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "contain", "syn-api-100"), "the last API is on the second page")
 	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-missing"))
 	require.ErrorContains(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-api-000"), "should not contain")
+	site.consumer.failEvery = map[string]int{http.MethodGet + " /apis": http.StatusNotFound}
+	require.ErrorContains(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-missing"), "answered 404",
+		"a listing that answered 404 does not show the API is absent")
 }
 
 func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {
@@ -13560,9 +13567,14 @@ func TestSessionCookieChecks(t *testing.T) {
 		"replaced none":    {callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
 		"kept the session": {page("connect.sid=first; Path=/api-portal"), page("connect.sid=after; Path=/api-portal"), callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
 		"callback set no":  {before, page("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
+		// The callback's second header undoes its first, and the browser keeps the second.
+		"kept the session ": {before, callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure"),
+			callback("connect.sid=before; Path=/api-portal; HttpOnly; Secure")},
+		"not HttpOnly ": {before, callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure"),
+			callback("connect.sid=after; Path=/api-portal; Secure")},
 	} {
 		browser.setCookies["connect.sid"] = lines
-		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), name)
+		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), strings.TrimSpace(name))
 	}
 	delete(browser.setCookies, "connect.sid")
 	require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), "set no session cookie")
@@ -13671,8 +13683,8 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 	require.Len(t, records, 1)
 	var record portalOrganizationRestore
 	require.NoError(t, json.Unmarshal([]byte(records[0]), &record))
-	require.Equal(t, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1",
-		"configuration": map[string]any{"theme": "dark"}}, record.Settings, "empty fields and read-only ones are left out")
+	require.Equal(t, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1", "businessOwner": "",
+		"configuration": map[string]any{"theme": "dark"}}, record.Settings, "an empty field is kept, and read-only ones are left out")
 
 	require.NoError(t, steps.uploadOrganizationYAML(ctx, "portal administrator", "acme", valuesTable(t, []string{"name", "acme"}, []string{"displayName", "Renamed"})))
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusBadRequest), "the answer is published")
@@ -13853,6 +13865,40 @@ func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
 	defer cancel()
 	require.ErrorContains(t, steps.readPortalUntilReported(short, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
 		"labels is []")
+}
+
+func TestTwoGatewayStepsKeepTheFirstGatewayAndDeployment(t *testing.T) {
+	var query string
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		writeJSON(w, http.StatusOK, map[string]any{"list": []any{}})
+	})
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	require.ErrorContains(t, steps.keepFirstGateway(ctx), "no gateway to keep")
+	local.Set(keyGatewayID, "managed")
+	local.Set(keyGatewayEnv, "development")
+	local.Set(keyGatewayEndpoint, "https://managed.example.test")
+	require.NoError(t, steps.keepFirstGateway(ctx))
+	local.Set(keyGatewayID, "self-hosted")
+	local.Set(keyGatewayEndpoint, "http://localhost:9090")
+	require.NoError(t, steps.useFirstGateway(ctx))
+	require.Equal(t, "managed", optionalValue(ctx, keyGatewayID))
+	require.Equal(t, "https://managed.example.test", optionalValue(ctx, keyGatewayEndpoint))
+
+	require.ErrorContains(t, steps.keepDeployment(ctx, "synthetic REST API", "deployedId"), "no deployment to keep")
+	require.ErrorContains(t, steps.deploySameBuild(ctx, "synthetic REST API"), "no deployed build")
+	local.Set(keyDeploymentID, "dep-1")
+	require.NoError(t, steps.keepDeployment(ctx, "synthetic REST API", "deployedId"))
+	require.Equal(t, "dep-1", optionalValue(ctx, "deployedId"))
+
+	local.Set(keyAPIID, "syn-api-1")
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "", ""))
+	require.Empty(t, query)
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "gatewayId", "${CTX:cloudGatewayID}"))
+	require.Equal(t, "gatewayId=managed", query)
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "status", "RUNNING"))
+	require.Equal(t, "status=RUNNING", query)
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the list is published")
 }
 
 // newTagOf builds an element of a godog tag list without naming the messages type.
@@ -14358,6 +14404,53 @@ func TestSubscriptionToAMissingAPIIsFoundAndRemoved(t *testing.T) {
 	require.Contains(t, site.consumer.subs, "sub-kept", "another API's subscription is left alone")
 }
 
+// A consumer's application or key mapping that a scenario deletes through the generic request
+// step is dropped from cleanup; a refused delete keeps the entry.
+func TestGenericDeleteDeregistersTheConsumersResource(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	registry := cleanup.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, cleanup.Install(ctx, registry))
+	require.NoError(t, registerApplication(ctx, "app-1"))
+	require.NoError(t, registerConsumerResource(ctx, cleanup.Resource{Kind: kindConsumerKeyMapping, ID: "app-1/map-1", Actor: consumerActor}))
+
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1/oauth-keys/map-1")
+	require.Equal(t, []string{"portal-application:app-1"}, scenarioPending(registry))
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1/api-keys")
+	require.Equal(t, []string{"portal-application:app-1"}, scenarioPending(registry), "another path drops nothing")
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1")
+	require.Empty(t, scenarioPending(registry))
+}
+
+func TestNotedValuesMustEachAppearOnce(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"a"},{"id":"b"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "paged"))
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"a"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "paged"))
+	require.ErrorContains(t, steps.assertNotedValues(ctx, "paged", "a,b,c"), "each once", "a page that repeats a key hides the third")
+
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"c"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "fresh"))
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"b"},{"id":"a"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "fresh"))
+	require.NoError(t, steps.assertNotedValues(ctx, "fresh", "a,b,c"), "any order")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"name":"x"}]}`)
+	require.ErrorContains(t, steps.noteListField(ctx, "id", "list", "fresh"), `has no text "id"`)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"items":[]}`)
+	require.ErrorContains(t, steps.noteListField(ctx, "id", "list", "fresh"), `has no list "list"`)
+}
+
+func TestListItemOmitsChecksEveryMatchingRow(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"k-1"},{"id":"k-1","key":"secret"}]}`)
+	err := steps.assertListItemOmits(ctx, "list", "id", "k-1", "key")
+	require.ErrorContains(t, err, "reports key")
+	require.NotContains(t, err.Error(), "secret")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"k-1"},{"id":"k-2","key":"other"}]}`)
+	require.NoError(t, steps.assertListItemOmits(ctx, "list", "id", "k-1", "key"))
+	require.ErrorContains(t, steps.assertListItemOmits(ctx, "list", "id", "k-9", "key"), "holds no item")
+}
+
 // A request that fails while the portal is still answering with the old value stops the wait with
 // that failure, not with the earlier mismatch.
 func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
@@ -14387,4 +14480,33 @@ func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "after 2s", "the stop is not reported as the wait running out")
 	require.ErrorContains(t, err, "the answer before it")
+}
+
+// The restore puts back what the organization had, as the portal writes an update: every field it
+// names, an absent one as NULL, and the configuration only when it is sent.
+func TestOrganizationRestoreKeepsEmptyAndNullSettings(t *testing.T) {
+	var org map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"acme","displayName":"Acme","businessOwner":"","businessOwnerEmail":null,`+
+		`"configuration":null,"createdAt":"2026-12-07"}`), &org))
+	settings := organizationRestoreSettings(org)
+	require.Equal(t, map[string]any{"id": "acme", "displayName": "Acme", "businessOwner": "", "configuration": nil}, settings,
+		"an empty string is restored as empty, a null configuration as null, and a null field is left for the portal to write as NULL")
+	raw, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"configuration":null`, "the null configuration is sent, so the portal writes it back")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"acme","configuration":"not an object"}`), &org))
+	require.NotContains(t, organizationRestoreSettings(org), "configuration", "a configuration of another shape is not sent back")
+}
+
+func TestPortalAnswerHeaderChecksEveryValue(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	headers := http.Header{}
+	headers.Add("Link", "</a>; rel=first")
+	headers.Add("Link", "</undefined/b>; rel=second")
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Headers: headers}))
+	require.ErrorContains(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "undefined"), "want it to not contain",
+		"a later value of a repeated header counts too")
+	require.NoError(t, steps.assertPortalAnswerHeader(ctx, "Link", "/UNDEFINED/b"))
+	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "/c"))
 }

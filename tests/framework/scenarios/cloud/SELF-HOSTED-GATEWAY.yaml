@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud Self-Hosted Gateway Lifecycle (SELF-HOSTED-GATEWAY).
 #
@@ -80,6 +80,36 @@ scenarios:
         - feature: suites/cloud/features/apip_self_hosted_gateway.feature
           scenario: "A self-hosted gateway names the console user as its creator"
   - id: ID_APIP_SELF_HOSTED_GATEWAY_007
+    title: "With a REST API deployed on the managed gateway and undeployed from a local self-hosted gateway, its deployments are listed with each gateway and status, a filter by gateway or by status lists only the matching one, and an invalid status is refused with DEPLOYMENT_INVALID_STATUS."
+    priority: P2
+    cloud:
+      # The cloud counterpart of on-premises DEPLC-007's RestApi example, with the managed gateway and
+      # a self-hosted gateway as the two gateways.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A REST API's deployments on two gateways are listed, and filtered by gateway and by status"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_008
+    title: "With a GraphQL API deployed on the managed gateway and undeployed from a local self-hosted gateway, its deployments are listed with each gateway and status, a filter by gateway or by status lists only the matching one, and an invalid status is refused with DEPLOYMENT_INVALID_STATUS."
+    priority: P2
+    cloud:
+      # The cloud counterpart of on-premises DEPLC-007's GraphQL example, with the managed gateway and
+      # a self-hosted gateway as the two gateways.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A GraphQL API's deployments on two gateways are listed, and filtered by gateway and by status"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_009
+    title: "A REST API deployed to the managed gateway and to a local self-hosted gateway is served by both, and undeploying it from the self-hosted gateway stops only that gateway serving it."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "An API deployed to two gateways is served by both, and
+      # undeploy is isolated" (multigateway.feature), which has no scenario ID.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "An API deployed to two gateways is served by both, and an undeploy from one leaves the other serving it"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_010
     title: "A self-hosted gateway that connects with custom policies in its build reports them in its manifest as custom, with their definitions, and its built-in policies as built in, without one."
     priority: P1
     cloud:
@@ -88,7 +118,7 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
           scenario: "A local gateway's custom policies are reported in its manifest, synced into the organisation and deleted from it"
-  - id: ID_APIP_SELF_HOSTED_GATEWAY_008
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_011
     title: "A custom policy synced from a connected self-hosted gateway's manifest is stored in the organisation with its name, version, display name and definition, is listed, and is no longer listed once deleted."
     priority: P1
     cloud:
