@@ -23,7 +23,11 @@
 // dispatch and streaming capability validation at chain-build time.
 package policyv1alpha2
 
-import "context"
+import (
+	"context"
+
+	"github.com/wso2/api-platform/sdk/core/state"
+)
 
 // Policy is the base interface all policies must implement.
 // Mode declares the policy's processing requirements for each phase; the kernel
@@ -56,6 +60,11 @@ type PolicyMetadata struct {
 
 	// AttachedTo indicates where the policy is attached (e.g., LevelAPI, LevelRoute).
 	AttachedTo Level
+
+	// State is the policy's handle to the state store, bound to the policy's name and
+	// major version. The Policy Engine sets it before calling the factory. It is nil
+	// only when a test builds PolicyMetadata by hand.
+	State state.Store
 }
 
 // Level defines the attachment level of a policy.

@@ -1,0 +1,141 @@
+/*
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ */
+
+package state
+
+import (
+	"context"
+	"time"
+)
+
+// Store is a policy's handle to the state store, PolicyMetadata.State. It is bound to
+// one policy name and major version. It is safe for concurrent use and lives as long
+// as the process.
+type Store interface {
+	// Private returns the policy's private state: one area per policy and major
+	// version, across every API and route the policy is attached to.
+	Private() State
+
+	// Shared returns a shared state the policy owns or lists in GetStateDeclarations.
+	// Any other name returns an error matching ErrPermission. Access is
+	// resolved when the policy loads; this call never grants access.
+	Shared(name string) (State, error)
+
+	// Degraded reports whether the distributed store is degraded (circuit open or
+	// change feed down). The policy uses it to apply its own security posture.
+	// Always false in local mode.
+	Degraded() bool
+}
+
+// State is one unit of quota and access: a private state or one shared state.
+type State interface {
+	// Objects returns the state's object cache, held in replica memory only.
+	Objects() ObjectCache
+	// KV returns the state's key-value store.
+	KV() KeyValue
+	// Counters returns the state's window counters.
+	Counters() Counters
+}
+
+// ObjectCache holds live Go values in replica memory. Objects are
+// never serialized and never leave the replica, in either mode. They are charged by
+// entry count, not bytes.
+//
+// Stored objects are read-only. Every caller that reads a key gets the same object,
+// so no caller, the policy that stored it included, may change an object after
+// storing it or after reading it; to change an entry, build a new object and Set it.
+// The store does not enforce this. A change would be seen by every caller on the
+// replica but not by other replicas, and a change made while other requests read
+// the object is a data race. In a shared state every policy with access holds the
+// same object; read-only access governs store operations, not an object's contents.
+type ObjectCache interface {
+	// Get returns the live object without copying it. ok is false when the key is
+	// absent or expired. The caller must not change the object.
+	Get(ctx context.Context, key Key) (value any, ok bool, err error)
+
+	// Set stores a live object. A TTL <= 0 applies the operator default; a TTL above
+	// the operator maximum is clamped. The caller must not change value
+	// after the call.
+	Set(ctx context.Context, key Key, value any, opts ...EntryOption) error
+
+	// Delete removes the object. Deleting an absent key is not an error.
+	Delete(ctx context.Context, key Key) error
+
+	// GetOrLoad returns the cached object, or runs load once for all concurrent
+	// callers that miss the same key. load runs with its own context,
+	// bounded by the operator's loader timeout (default 5 s). On timeout every waiter
+	// gets ErrLoadTimeout; when load panics every waiter gets ErrLoaderPanic. An
+	// error, panic or timeout caches nothing. ctx bounds only this caller's wait. Under read-only access every call returns ErrPermission,
+	// whether or not the object is cached, and load never runs; a read-only
+	// caller reads objects with Get.
+	GetOrLoad(ctx context.Context, key Key, load Loader, opts ...EntryOption) (any, error)
+}
+
+// Loader returns the object to cache. It may also return a TTL that overrides the
+// one in the entry options; a return of 0 keeps the options' TTL.
+type Loader func(ctx context.Context) (value any, ttl time.Duration, err error)
+
+// KeyValue holds byte values with a time-to-live.
+type KeyValue interface {
+	// Get returns a copy of the value. In redis mode it is served from the local copy
+	// when one exists, otherwise from Redis (and then copied locally while the change
+	// feed is healthy).
+	Get(ctx context.Context, key Key) (value []byte, ok bool, err error)
+
+	// Set writes the value with a TTL (default and clamp as for ObjectCache.Set). It
+	// returns ErrValueTooLarge when the value exceeds the maximum value size
+	// (default 64 KB). The store keeps its own copy, so the caller may reuse or
+	// change value after the call without changing the stored value.
+	Set(ctx context.Context, key Key, value []byte, opts ...EntryOption) error
+
+	// Delete removes the value. Deleting an absent key is not an error.
+	Delete(ctx context.Context, key Key) error
+
+	// SetIfAbsent writes only when the key is absent and reports whether it wrote. It
+	// is atomic across the fleet in redis mode and usable as an exclusive lease. Like
+	// Set, it keeps its own copy of value.
+	SetIfAbsent(ctx context.Context, key Key, value []byte, opts ...EntryOption) (written bool, err error)
+}
+
+// Consistency selects how a counter increment reaches the store.
+type Consistency int
+
+const (
+	// Strict applies every increment immediately in the store.
+	Strict Consistency = iota
+	// Batched accumulates increments locally and flushes them every flush interval.
+	// The fleet-wide total can overshoot by at most replicas × increments per
+	// replica in one flush interval.
+	Batched
+)
+
+// Window is a fixed counting window aligned to the Unix epoch.
+type Window struct {
+	Size time.Duration
+}
+
+// Counters count within fixed windows. A counter lives until its
+// window ends plus a random 0 to 5 seconds, whatever the operator's maximum TTL.
+type Counters interface {
+	// IncrBy adds n to the counter for the window that contains now, and returns the
+	// window total as this replica knows it: exact for Strict; the last flushed total
+	// plus this replica's pending increments for Batched.
+	IncrBy(ctx context.Context, key Key, w Window, n int64, c Consistency) (total int64, err error)
+
+	// Get returns the current window total, on the same basis as IncrBy.
+	Get(ctx context.Context, key Key, w Window, c Consistency) (total int64, err error)
+}
