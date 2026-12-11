@@ -4439,6 +4439,11 @@ func TestAuditExpectationMatchComparesTheListedFieldsInAnyOrder(t *testing.T) {
 	require.Error(t, want.match([]map[string]string{created, deleted, created}))
 	require.Error(t, want.match([]map[string]string{created, {"action": "DELETE", "performedBy": "****"}}))
 	require.NoError(t, auditExpectation{columns: []string{"action"}}.match(nil))
+
+	// Values that contain the separator still have to match field by field.
+	split := auditExpectation{columns: []string{"performedBy", "correlationId"}, rows: [][]string{{"admin", "x | y"}}}
+	require.Error(t, split.match([]map[string]string{{"performedBy": "admin | x", "correlationId": "y"}}))
+	require.NoError(t, split.match([]map[string]string{{"performedBy": "admin", "correlationId": "x | y"}}))
 }
 
 func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {

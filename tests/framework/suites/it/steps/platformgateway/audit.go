@@ -198,24 +198,31 @@ func auditExpectations(ctx context.Context, table *godog.Table) (auditExpectatio
 	return want, nil
 }
 
+// match compares the field values row by row, not joined into one string: a value
+// may itself contain the separator, such as a correlation ID sent by the caller.
 func (want auditExpectation) match(records []map[string]string) error {
-	got := make([]string, len(records))
+	got := make([][]string, len(records))
 	for i, record := range records {
-		values := make([]string, len(want.columns))
+		got[i] = make([]string, len(want.columns))
 		for j, column := range want.columns {
-			values[j] = record[column]
+			got[i][j] = record[column]
 		}
-		got[i] = strings.Join(values, " | ")
 	}
-	expected := make([]string, len(want.rows))
-	for i, row := range want.rows {
-		expected[i] = strings.Join(row, " | ")
-	}
-	slices.Sort(got)
-	slices.Sort(expected)
-	if !slices.Equal(got, expected) {
+	expected := slices.Clone(want.rows)
+	slices.SortFunc(got, slices.Compare)
+	slices.SortFunc(expected, slices.Compare)
+	if !slices.EqualFunc(got, expected, slices.Equal) {
 		return fmt.Errorf("audit records (%s) are [%s], want [%s]",
-			strings.Join(want.columns, " | "), strings.Join(got, "; "), strings.Join(expected, "; "))
+			strings.Join(want.columns, " | "), joinAuditRows(got), joinAuditRows(expected))
 	}
 	return nil
+}
+
+// joinAuditRows formats rows for an error message only.
+func joinAuditRows(rows [][]string) string {
+	joined := make([]string, len(rows))
+	for i, row := range rows {
+		joined[i] = strings.Join(row, " | ")
+	}
+	return strings.Join(joined, "; ")
 }
