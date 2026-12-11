@@ -768,11 +768,11 @@ func (r *PublicationRepo) RemovePlansFromDrafts(artifactUUID, orgUUID string, pl
 	for _, h := range planHandles {
 		args = append(args, h)
 	}
-	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
 	if err != nil {
 		return 0, fmt.Errorf("failed to remove plans from the publication drafts: %w", err)
 	}
-	return result.RowsAffected()
+	return n, nil
 }
 
 // RemovePlansFromDraftsExcept takes every plan but those named by keepHandles out of every publication draft
@@ -796,11 +796,43 @@ func (r *PublicationRepo) RemovePlansFromDraftsExcept(artifactUUID, orgUUID stri
 	for _, h := range keepHandles {
 		args = append(args, h)
 	}
-	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
 	if err != nil {
 		return 0, fmt.Errorf("failed to remove unlisted plans from the publication drafts: %w", err)
 	}
-	return result.RowsAffected()
+	return n, nil
+}
+
+// changeDraftSelections runs a change to the artifact's draft plan selections and, when it changed any,
+// advances those drafts' updated_at in the same transaction, so a publish that read a draft before the
+// change is refused instead of promoting its older selection.
+//
+// The draft rows are updated before their mapping rows, the order SaveDraftDetails uses, so the two
+// can't deadlock. When nothing changed, the transaction is rolled back and updated_at stays.
+func (r *PublicationRepo) changeDraftSelections(artifactUUID, orgUUID, query string, args []any) (int64, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(r.db.Rebind(`
+		UPDATE api_publications SET updated_at = ?
+		WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1
+	`), time.Now().UTC(), orgUUID, artifactUUID); err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec(r.db.Rebind(query), args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // AddPlansToDrafts selects the plans named by planHandles in the artifact's first publication drafts (a draft
@@ -832,11 +864,11 @@ func (r *PublicationRepo) AddPlansToDrafts(artifactUUID, orgUUID, actor string, 
 	for _, h := range planHandles {
 		args = append(args, h)
 	}
-	result, err := r.db.Exec(r.db.Rebind(query), args...)
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
 	if err != nil {
 		return 0, fmt.Errorf("failed to add plans to the publication drafts: %w", err)
 	}
-	return result.RowsAffected()
+	return n, nil
 }
 
 // UnpublishPublication is PromoteDraftToPublication's mirror, called only
