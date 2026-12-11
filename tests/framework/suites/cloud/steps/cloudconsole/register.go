@@ -225,12 +225,17 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalContentSteps(sc)
 	s.registerPortalThemeSteps(sc)
 	s.registerPortalAPISteps(sc)
+	s.registerPortalApplicationSteps(sc)
+	s.registerPortalOrganizationSteps(sc)
+	s.registerPortalArtifactSteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
 	sc.Step(`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`, s.assertListHoldsItem)
 	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should not report "([^"]*)"$`, s.assertListItemOmits)
+	sc.Step(`^the cloud API response's "([^"]*)" should hold (\d+) items?$`, s.assertListLength)
 	sc.Step(`^the cloud API response field "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
@@ -402,6 +407,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 		return err
 	}
 	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalOrganization, portalOrganizationDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {

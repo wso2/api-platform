@@ -116,6 +116,10 @@ func repoRoot(t *testing.T) string {
 // removes what it could not.
 const staleGatewaySweepBudget = 5 * time.Minute
 
+// staleAPISweepBudget bounds the end-of-run sweep of APIs earlier runs left in the suite's
+// projects; a later run removes what it could not.
+const staleAPISweepBudget = 5 * time.Minute
+
 func TestCloudSuite(t *testing.T) {
 	if selection.CloudEnvironment == "" {
 		t.Skip("cloud suite requires -cloud-env; external cloud coverage is opt-in")
@@ -203,6 +207,17 @@ func TestCloudSuite(t *testing.T) {
 		}
 		if err != nil {
 			t.Logf("cloud run gateway sweep could not remove every stale gateway: %v", err)
+		}
+		// The same holds for the APIs its scenarios created in the suite's projects. This sweep has
+		// a budget of its own too, and an API it cannot remove is reported and does not fail the run.
+		apiCtx, cancelAPIs := context.WithTimeout(context.Background(), staleAPISweepBudget)
+		defer cancelAPIs()
+		staleAPIs, err := finalizer.SweepStaleAPIs(apiCtx, time.Now())
+		for _, resource := range staleAPIs {
+			t.Logf("cloud run API sweep removed an API an earlier run left: %s", resource)
+		}
+		if err != nil {
+			t.Logf("cloud run API sweep could not remove every stale API: %v", err)
 		}
 	})
 

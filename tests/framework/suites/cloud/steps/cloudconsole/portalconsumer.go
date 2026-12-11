@@ -114,8 +114,27 @@ func (s *Steps) registerPortalConsumerSteps(sc stepRegistrar) {
 	sc.Step(`^the consumer's (applications|subscriptions|API keys|API keys for the synthetic REST API|API keys of the synthetic application|OAuth2 keys|OAuth2 keys of the synthetic application) on the managed API Portal should (include|not include) the (synthetic application|synthetic subscription|API key|OAuth2 keys)(?: as (ACTIVE|REVOKED))?$`, s.assertConsumerListing)
 }
 
+// csrfMode is the CSRF header a session write sends: the session's own token, none, or a token no
+// portal session issued.
+type csrfMode int
+
+const (
+	csrfSession csrfMode = iota
+	csrfNone
+	csrfForged
+)
+
+// forgedCSRFToken is a CSRF token no portal session issued.
+const forgedCSRFToken = "forged-csrf-token-0123456789abcdef"
+
 // apiRequest calls the portal's REST API with the browser's session.
 func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, body any) (*httpx.Response, error) {
+	return b.apiRequestCSRF(ctx, method, path, body, csrfSession)
+}
+
+// apiRequestCSRF is apiRequest with the CSRF header csrf chooses. A write still needs a session
+// with a CSRF token of its own, so a refusal can only come from the header.
+func (b *portalBrowser) apiRequestCSRF(ctx context.Context, method, path string, body any, csrf csrfMode) (*httpx.Response, error) {
 	target, err := b.portal.Parse(portalAPIBasePath + path)
 	if err != nil {
 		return nil, fmt.Errorf("the portal API path %q does not parse: %w", path, err)
@@ -129,7 +148,12 @@ func (b *portalBrowser) apiRequest(ctx context.Context, method, path string, bod
 		if token == "" {
 			return nil, errNoConsumerSession
 		}
-		headers[portalCSRFHeader] = token
+		switch csrf {
+		case csrfSession:
+			headers[portalCSRFHeader] = token
+		case csrfForged:
+			headers[portalCSRFHeader] = forgedCSRFToken
+		}
 	}
 	var raw []byte
 	if body != nil {
@@ -243,16 +267,28 @@ func answerError(resp *httpx.Response) error {
 
 // registerConsumerResource registers a resource for cleanup unless it is already registered.
 func registerConsumerResource(ctx context.Context, resource cleanup.Resource) error {
+	if resourcePending(ctx, resource) {
+		return nil
+	}
 	registry, err := cleanup.Of(ctx)
 	if err != nil {
 		return err
 	}
+	return registry.Register(resource)
+}
+
+// resourcePending reports whether a resource of the same kind and id is waiting to be cleaned up.
+func resourcePending(ctx context.Context, resource cleanup.Resource) bool {
+	registry, err := cleanup.Of(ctx)
+	if err != nil {
+		return false
+	}
 	for _, pending := range registry.Pending() {
 		if pending.Kind.Name == resource.Kind.Name && pending.ID == resource.ID {
-			return nil
+			return true
 		}
 	}
-	return registry.Register(resource)
+	return false
 }
 
 // listPages reads every page of a portal list through call. found is false when the portal answers
@@ -994,9 +1030,17 @@ func (c consumerSession) removeSubscriptions(ctx context.Context, api string) er
 	if api != "" {
 		query.Set("artifactId", api)
 	}
-	items, _, err := listPages(ctx, c.call, "/subscriptions", query)
+	items, found, err := listPages(ctx, c.call, "/subscriptions", query)
+	if err == nil && !found && api != "" {
+		// The portal answers 404 to a filter on an API it does not hold, so a subscription it
+		// stored for one anyway is found in the whole list.
+		items, _, err = listPages(ctx, c.call, "/subscriptions", nil)
+	}
 	failed := []error{err}
 	for _, item := range items {
+		if artifact, _ := item["artifactId"].(string); api != "" && artifact != "" && artifact != api {
+			continue
+		}
 		if id, _ := item["subscriptionId"].(string); id != "" {
 			failed = append(failed, c.remove(ctx, http.MethodDelete, subscriptionPath(id), nil, false))
 		}

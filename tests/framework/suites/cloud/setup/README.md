@@ -12,6 +12,22 @@ run honest about it:
 
 `cmd/cloudsetup` runs both by hand, outside a suite run.
 
+## One run per organisation at a time
+
+Runs against the same organisation must not overlap. The starter and the scenarios share the
+organisation's portal and its administrator, and some of what a scenario checks is the portal's
+alone, not the scenario's:
+
+- the starter makes the portal administrator again, with a new password, so an earlier run still
+  holding the old one can no longer sign in, even to clean up;
+- the portal sends every event to every matching webhook subscriber, and the sweep removes
+  subscribers by age, so another run's subscribers can fail or vanish under a scenario;
+- the organisation-settings scenario changes the portal's organisation and restores it after,
+  which another run could change in between.
+
+Nothing enforces this yet. The scheduled cloud job and a manual run on the same organisation need to
+be kept apart by hand.
+
 ## What the starter checks
 
 The starter does not read a list of runners. A scenario's steps say what it needs: each step that
@@ -185,6 +201,18 @@ with a suffix of **this run**:
 | secrets, service accounts, self-hosted gateways, managed gateways, projects | the run's entries |
 
 Whatever the finalizer removes is a leak the per-scenario cleanup missed and is logged as one.
+
+A run that is killed never reaches its finalizer, and no later run carries its suffix. So after
+the finalizer, each run also removes what **earlier** runs left, once it is older than 2 hours and
+so no running run's:
+
+| Collection | What the stale sweep removes |
+|---|---|
+| managed gateways | a gateway a scenario requested (`sg-`, with the suite's description), never an environment's default |
+| REST APIs and GraphQL APIs | an API a scenario created (`syn-api-`, `syn-graphql-`), in `apip-test-project-1` and `apip-test-project-2`, after its listings in the active portals; an API whose listings cannot all be removed stays |
+
+Each sweep has a budget of its own. What it cannot remove is reported and does not fail the run; a
+later run tries again.
 
 The finalizer **never** deletes:
 

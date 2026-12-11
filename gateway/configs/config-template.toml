@@ -409,7 +409,7 @@ format = "text"
 # port can see whether the database is up and since when.
 [controller.health]
 allowed_clients = '{{ env "APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS" "*" }}'
-# cache_ttl     = '{{ env "APIP_GW_CONTROLLER_HEALTH_CACHE_TTL" "3s" }}'    # how long an evaluated health result is reused
+# cache_ttl     = '{{ env "APIP_GW_CONTROLLER_HEALTH_CACHE_TTL" "3s" }}'    # how often the checks run in the background; probes get the latest result and never wait; a result older than 2 x cache_ttl + check_timeout answers 503
 
 # The database check decides from the outcomes of the controller's own database
 # operations, so it adds no database calls while traffic flows. When there are fewer than
@@ -1047,6 +1047,43 @@ max_payload_bytes = 262144
 max_body_bytes = 16777216
 
 # =============================================================================
+# AI COST MANAGEMENT CONFIGURATION (LLM cost tracking and budgets)
+# =============================================================================
+# Budget spend and AI cost are counted in the shared counters ([counters]). Their totals
+# go to the control plane about every second, and in full on every (re)connect; it keeps
+# the highest total of each source and adds the sources up. With Redis the totals are kept
+# there; without it only in the gateway-controller's memory, so a crash loses what was not
+# sent. Without a control plane token, nothing is sent.
+[ai_cost.tracking]
+# Collect and report LLM costs to the control plane, independently of budget enforcement:
+# every LLM request's cost is counted per month and per project, agent, API key, user,
+# provider and model. This places the AI cost system policy (and llm-cost) on every LLM
+# route. Off (the default), nothing is counted.
+enabled = '{{ env "APIP_GW_AI_COST_TRACKING_ENABLED" "false" }}'
+
+[ai_cost.budgets]
+# Enable budget enforcement, gateway budget APIs, and synchronization with the control
+# plane: LLM provider routes and single-provider LLM proxy routes carry the AI cost system
+# policy. Off (the default), none of this runs and LLM routes stay exactly as configured.
+enabled = '{{ env "APIP_GW_AI_COST_BUDGETS_ENABLED" "false" }}'
+
+# =============================================================================
+# SHARED COUNTERS CONFIGURATION
+# =============================================================================
+[counters.redis]
+# Budgets and cost tracking count in Redis (or Valkey) when enabled, shared by every gateway
+# using it; otherwise in the gateway-controller's memory, lost on restart. All gateways of one
+# organization must use the same one, with persistence on and eviction off. Give each
+# organization its own key_prefix; the braces keep every key in one Redis Cluster slot.
+enabled = '{{ env "APIP_GW_COUNTERS_REDIS_ENABLED" "false" }}'
+address = '{{ env "APIP_GW_COUNTERS_REDIS_ADDRESS" "localhost:6379" }}'
+username = '{{ env "APIP_GW_COUNTERS_REDIS_USERNAME" "" }}'
+password = '{{ env "APIP_GW_COUNTERS_REDIS_PASSWORD" "" }}'
+db = 0
+key_prefix = "{apip}:"
+tls = false
+
+# =============================================================================
 # ANALYTICS CONFIGURATION (consumer — enabling it activates the collector)
 # =============================================================================
 [analytics]
@@ -1471,6 +1508,10 @@ insecure_skip_verify = false
 # POLICY CONFIGURATIONS
 # =============================================================================
 
+# The gateway-controller reads this same file too: when [ai_cost.tracking] or
+# [ai_cost.budgets] is on, it posts the file, unchanged, to the control plane each
+# time it connects (so after every start), for the console's Pricing page. Mount the file
+# into both the gateway-controller and the gateway-runtime.
 [policy_configurations.llm_cost_v1]
 pricing_file = "/etc/policy-engine/llm-pricing/model_prices.json"
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -32,12 +33,14 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/counters"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/immutable"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/logger"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/policyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/budget"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
@@ -446,6 +449,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Publish the stored active budgets so a restart enforces them before any
+	// request is served, with or without the control plane.
+	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
+	if cfg.AICost.Budgets.Enabled {
+		if err := budgets.Publish(""); err != nil {
+			log.Error("Refusing to start: budgets could not be published", slog.Any("error", err))
+			os.Exit(1)
+		}
+	} else {
+		log.Info("Budgets are disabled (ai_cost.budgets.enabled): LLM routes carry no AI cost policy")
+	}
+
 	// The SDS secret manager serves the listener certificate, gateway
 	// identities and the upstream trust bundle from the certificate store.
 	// Without an encryption provider, gateway identity secrets fail to build
@@ -647,6 +662,28 @@ func main() {
 		}
 		serverOpts = append(serverOpts, policyxds.WithMTLS(policyXDSTLSConfig, cfg.Controller.PolicyServer.TLS.AllowedClientIdentities))
 	}
+	// The counter store: budget spend in the configured store (Redis or memory), AI cost
+	// counters reported to this controller only in its process memory. With Redis, policy
+	// engines write both there themselves.
+	counterStore, costStore, inRedis, memory := newCounterStore(cfg, log)
+	if counterStore != nil {
+		defer func() { _ = counterStore.Close() }()
+		serverOpts = append(serverOpts, policyxds.WithCounterStore(counterStore))
+	}
+	// Budget spend is reported to the control plane only when budgets are on. AI cost is
+	// reported separately (cpClient.ReportCost below).
+	var budgetUsage *controlplane.BudgetUsageReporter
+	if cfg.AICost.Budgets.Enabled {
+		budgetUsage = controlplane.NewBudgetUsageReporter(log)
+		budgetUsage.SetBudgets(budgets)
+		if inRedis != nil {
+			budgetUsage.SetRedis(inRedis)
+		}
+		if memory != nil {
+			budgetUsage.SetSources(memory.SourceOf)
+		}
+		serverOpts = append(serverOpts, policyxds.WithCounterObserver(budgetUsage))
+	}
 	policyXDSServer := policyxds.NewServer(policySnapshotManager, apiKeySnapshotManager, lazyResourceSnapshotManager, subscriptionSnapshotManager, nil, cfg.Controller.PolicyServer.Port, log, serverOpts...)
 	go func() {
 		if err := policyXDSServer.Start(); err != nil {
@@ -724,6 +761,15 @@ func main() {
 		nil,
 		sharedHTTPClient,
 	)
+	if budgetUsage != nil {
+		cpClient.SetBudgetUsageReporter(budgetUsage)
+	}
+	if costStore != nil {
+		cpClient.ReportCost(costStore)
+		if inRedis != nil {
+			cpClient.ReportStoredCost(inRedis)
+		}
+	}
 	if err := cpClient.Start(); err != nil {
 		log.Error("Failed to start control plane client", slog.Any("error", err))
 		// Don't fail startup - gateway can run in degraded mode without control plane
@@ -775,6 +821,7 @@ func main() {
 		apiKeyXDSManager,
 		lazyResourceXDSManager,
 		clientAuthorities,
+		budgets,
 		policyManager,
 		&cfg.Router,
 		log,
@@ -783,6 +830,9 @@ func main() {
 		secretsService,
 		policyVersionResolver,
 	)
+	if budgetUsage != nil {
+		evtListener.SetBudgetResender(budgetUsage)
+	}
 	if err := evtListener.Start(); err != nil {
 		log.Error("Failed to start event listener", slog.Any("error", err))
 		os.Exit(1)
@@ -806,6 +856,7 @@ func main() {
 		policyManager,
 		lazyResourceXDSManager,
 		clientAuthorities,
+		budgets,
 		log,
 		cpClient,
 		policyDefinitions,
@@ -826,6 +877,14 @@ func main() {
 	}
 	// Without an encryption provider, gateway identity uploads are refused.
 	apiServer.SetEncryptionManager(encryptionProviderManager)
+	if cfg.AICost.Budgets.Enabled {
+		// Budget usage reads spend from the counter store.
+		var reported budget.UsageResender
+		if budgetUsage != nil {
+			reported = budgetUsage
+		}
+		apiServer.SetBudgetSpend(counterStore, reported)
+	}
 
 	// Recompute certificate metrics and expiry warnings at startup and then
 	// every 24h.
@@ -833,6 +892,7 @@ func main() {
 	go certmetrics.Sweep(certSweepCtx, db, log)
 
 	// Load immutable gateway artifacts from the filesystem (no-op when immutable mode is disabled).
+	igw.SetBudgetService(apiServer.BudgetService())
 	if err := igw.LoadArtifacts(log); err != nil {
 		log.Error("Failed to load immutable gateway artifacts", slog.Any("error", err))
 		os.Exit(1)
@@ -1016,6 +1076,10 @@ func main() {
 	if err := eventHubInstance.Close(); err != nil {
 		log.Warn("Failed to close EventHub cleanly", slog.Any("error", err))
 	}
+	// The health checks stop before any database pool closes, so a last run never pings a
+	// closed pool and reports the database down. The health endpoints keep answering from
+	// the latest result, which already reports the controller stopping.
+	healthChecker.Stop()
 	if eventHubStorage != nil {
 		if err := eventHubStorage.Close(); err != nil {
 			log.Warn("Failed to close EventHub storage cleanly", slog.Any("error", err))
@@ -1217,6 +1281,14 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"PUT /subscription-plans/{planId}":    {"admin"},
 		"DELETE /subscription-plans/{planId}": {"admin"},
 
+		// Budget endpoints
+		"POST /budgets":           {"admin"},
+		"GET /budgets":            {"admin"},
+		"GET /budgets/{id}":       {"admin"},
+		"PUT /budgets/{id}":       {"admin"},
+		"DELETE /budgets/{id}":    {"admin"},
+		"GET /budgets/{id}/usage": {"admin"},
+
 		"POST /secrets":        {"admin"},
 		"GET /secrets":         {"admin"},
 		"GET /secrets/{id}":    {"admin"},
@@ -1342,4 +1414,39 @@ func deprecatedManagementPathMiddleware(newBasePath string) api.MiddlewareFunc {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// newCounterStore returns the counter store. Budget spend is in Redis when it is enabled:
+// policy engines count there themselves, and this controller reads it and clears deleted
+// budgets, reconnecting while Redis cannot be reached. Without Redis it is in memory shared
+// only by this controller's policy engines, which report to it. With cost tracking on, the
+// AI cost counters engines report here go to separate running totals in this controller
+// process's memory (the second result), never to Redis or the controller database, and are
+// sent to the control plane from there. With Redis enabled, the third result returns the
+// store in Redis while it can be reached, for sending on what engines wrote there;
+// otherwise it is nil. Without Redis, the fourth result is the memory store budget spend is in,
+// which tells each counter's source; otherwise it is nil. With neither budgets nor cost
+// tracking on, there is no store and every result is nil.
+func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis, *counters.Memory) {
+	if !cfg.AICost.AnyEnabled() {
+		return nil, nil, nil, nil
+	}
+	var shared counters.Store
+	var inRedis func() *counterstore.Redis
+	var memory *counters.Memory
+	if !cfg.Counters.Redis.Enabled {
+		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
+		memory = counters.NewMemory(counters.DefaultRetention)
+		shared = memory
+	} else {
+		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
+		redisStore := counters.NewRedisStore(cfg.Counters.Redis, counters.DefaultRetention, log)
+		shared, inRedis = redisStore, redisStore.Redis
+	}
+	if !cfg.AICost.Tracking.Enabled {
+		return shared, nil, inRedis, memory
+	}
+	costStore := counters.NewCostStore(log)
+	log.Info("AI cost counters reported to this controller are kept only in its memory")
+	return counters.NewRouting(shared, costStore), costStore, inRedis, memory
 }
