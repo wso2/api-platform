@@ -59,7 +59,7 @@ curl -k -X POST https://localhost:9543/api-portal/api/v0.9/subscription-plans \
 |---|---|---|
 | `metadata.name` | Yes | Unique plan identifier (used in API `subscriptionPlans` lists) |
 | `spec.displayName` | Yes | Human-friendly name shown to developers in the portal |
-| `spec.type` | Yes | `requestcount` (rate-limited) |
+| `spec.type` | No | `requestcount` (rate-limited): with `spec.requestCount`, the legacy per-minute shorthand. A plan that sets `spec.conditions` doesn't need it |
 | `spec.requestCount` | No | Maximum requests per minute, with `type: requestcount`. Use `-1` for unlimited. For other windows, use `spec.conditions` |
 | `spec.description` | No | Additional description shown to developers |
 | `spec.conditions` | No | The plan's limits; see [Conditions](#conditions) |

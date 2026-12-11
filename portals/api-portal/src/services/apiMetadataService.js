@@ -1500,7 +1500,7 @@ const deleteSubscriptionPlan = async (req, res) => {
         // repeats this, so a sweep that fails here can be retried.
         await endCheckoutsOfDeprecatedPlan(orgId, existing.uuid);
         res.status(204).send();
-        logUserAction('SUBSCRIPTION_PLAN_DEPRECATED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
+        logUserAction('SUBSCRIPTION_PLAN_DEPRECATED', req, { orgId, planId, resourceUuid: existing.uuid, resourceType: 'subscription_plan' });
     } catch (error) {
         logger.error('subscription plan deprecate error failed', {
             error: error.message,

@@ -308,3 +308,9 @@ test('custom params that expand past the size limit through reused YAML aliases 
         (e) => e instanceof ValidationError && /at most 4096 bytes/.test(e.message));
     assert.ok(Date.now() - started < 1000, 'refused before the expansion');
 });
+
+test('a fractional window an earlier release stored is still readable', () => {
+    const limits = [{ limitType: 'REQUEST_COUNT', limitCount: 10, timeUnit: 'HOUR', timeAmount: 1.5 }];
+    assert.doesNotThrow(() => windowsFromLimits(limits));
+    assert.equal(windowsFromLimits(limits).length, 1);
+});
