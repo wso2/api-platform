@@ -349,6 +349,9 @@ const loadAPIContent = async (req, res, next) => {
                         // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
                         policyName: sub.subscription_plan?.handle || '',
                         subscriptionPlanName: sub.subscription_plan?.display_name || '',
+                        // A user may hold several subscriptions to one plan; the name tells them apart.
+                        name: sub.display_name || null,
+                        createdAt: sub.created_at || null,
                         status: sub.status,
                         subscriptionToken: sub.token,
                         maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
@@ -414,6 +417,7 @@ const loadAPIContent = async (req, res, next) => {
                 apiMetadata: metaData,
                 subscriptionPlans: subscriptionPlans,
                 subscriptions: subscriptions,
+                subscriptionNamesEnabled: subDao.supportsSubscriptionNames(),
                 baseUrl: constants.ROUTE.BASE_PATH + '/' + orgName + constants.ROUTE.VIEWS_PATH + viewName,
                 schemaUrl: schemaUrl,
                 loadDefault: loadDefault,

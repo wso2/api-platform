@@ -47,6 +47,17 @@ document.addEventListener('keydown', function (e) {
     });
 });
 
+// The user's subscriptions to an API: every page, through subscription.js. A theme page that loads
+// this script without subscription.js gets the first page, as this dialog always fetched.
+async function listApiSubscriptions(apiRefId) {
+    if (typeof fetchAllSubscriptions === 'function') return fetchAllSubscriptions(apiRefId);
+    const resp = await fetch(apiPortalApi.root(`/subscriptions?artifactId=${encodeURIComponent(apiRefId)}`),
+        { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
+    if (!resp.ok) throw new Error('Failed to fetch subscriptions');
+    const data = await resp.json();
+    return { ...data, list: (data && data.list) || [] };
+}
+
 async function prepareSubscriptionModal(modalId) {
     const modal = document.getElementById(modalId);
     if (!modal) return;
@@ -77,12 +88,10 @@ async function prepareSubscriptionModal(modalId) {
     }
 
     try {
-        const resp = await fetch(apiPortalApi.root(`/subscriptions?artifactId=${encodeURIComponent(apiRefId)}`), { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() } });
-        if (!resp.ok) throw new Error('Failed to fetch subscriptions');
-        const data = await resp.json();
+        const data = await listApiSubscriptions(apiRefId);
 
         // data may contain list (existing subscriptions) and subscriptionPlans
-        const existing = data.list || data || [];
+        const existing = data.list;
         const plans = data.subscriptionPlans || data.plans || [];
 
         // expose token meta and org id for other helpers
@@ -96,6 +105,7 @@ async function prepareSubscriptionModal(modalId) {
                 <thead>
                     <tr>
                         <th>Plan</th>
+                        <th>Name</th>
                         <th>Status</th>
                         <th>Subscription Token</th>
                         <th>Actions</th>
@@ -115,6 +125,11 @@ async function prepareSubscriptionModal(modalId) {
                 const tdPlan = document.createElement('td');
                 tdPlan.textContent = sub.subscriptionPlanName || '';
                 tr.appendChild(tdPlan);
+
+                // Name cell: a user may hold several subscriptions to one plan. User input, so text only.
+                const tdName = document.createElement('td');
+                tdName.textContent = sub.name || '\u2014';
+                tr.appendChild(tdName);
 
                 // Status cell
                 const tdStatus = document.createElement('td');
@@ -232,10 +247,10 @@ async function prepareSubscriptionModal(modalId) {
             if (plansBody) plansBody.style.display = '';
         }
 
-        // Store existing subscriptions for plan-change confirmation flow
+        // Store existing subscriptions; the subscribe dialog uses them to suggest a name.
         if (existing && existing.length > 0) {
             window.existingSubscriptions = existing.map(function(sub) {
-                return { subscriptionId: sub.subscriptionId, subscriptionPlanName: sub.subscriptionPlanName, status: sub.status };
+                return { subscriptionId: sub.subscriptionId, subscriptionPlanName: sub.subscriptionPlanName, name: sub.name || null, status: sub.status };
             });
         } else {
             window.existingSubscriptions = [];

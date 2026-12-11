@@ -11,6 +11,7 @@
           <th>Version</th>
           <th>Type</th>
           <th>Plan</th>
+          <th>Name</th>
           <th>Billing</th>
           <th>Status</th>
           <th style="text-align:right;">Actions</th>
@@ -22,6 +23,7 @@
             data-sub-id="{{this.id}}"
             data-api-name="{{this.apiName}}"
             data-plan-name="{{this.planName}}"
+            data-sub-name="{{this.name}}"
             data-status="{{this.status}}"
             data-paid="{{#if this.paid}}true{{else}}false{{/if}}">
           <td>
@@ -32,6 +34,7 @@
             <span class="sub-type-pill">Token-based</span>
           </td>
           <td>{{this.planName}}</td>
+          <td>{{#if this.name}}{{this.name}}{{else}}<span class="text-muted">—</span>{{/if}}</td>
           <td class="{{#unless this.paid}}sub-billing-free{{/unless}}">{{this.billingText}}</td>
           <td>
             <span class="sub-status-pill sub-status-pill--{{this.statusTone}}">

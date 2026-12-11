@@ -130,6 +130,7 @@ func (u *Steps) Register(sc *godog.ScenarioContext) {
 	u.registerWorkflowSteps(sc)
 	u.registerContentSteps(sc)
 	u.registerDeveloperSteps(sc)
+	u.registerNamedSubscriptionSteps(sc)
 	u.registerIntegrationSteps(sc)
 	u.registerPlanSteps(sc)
 }

@@ -786,8 +786,6 @@
   padding: 0.5625rem 0.6875rem;
 }
 .aov-plan-error--visible { display: flex; }
-/* Under a plan's button that is off: why, and what to do (subscription.js applyPlanSwitchRules). */
-.aov-plan-hint { margin: 0.5rem 0 0; font-size: 0.75rem; line-height: 1.4; text-align: center; color: var(--text-muted); }
 .aov-plan-error-title { font-size: 0.75rem; font-weight: 600; line-height: 1.3; color: var(--danger); }
 .aov-plan-error-desc  { margin-top: 0.125rem; font-size: 0.71875rem; line-height: 1.4; color: color-mix(in srgb, var(--danger) 72%, var(--ink)); }
 

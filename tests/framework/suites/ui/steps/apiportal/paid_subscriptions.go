@@ -75,9 +75,6 @@ const (
 	stripeBillingAddress = "https://billing.stripe.test/**"
 )
 
-// paidSwitchHint is what a plan card says when its plan can't be bought beside a paid subscription.
-const paidSwitchHint = "To switch to or from a paid plan, unsubscribe first."
-
 func (u *Steps) registerPaidSubscriptionSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the (administrator|developer) signs in to the API Portal$`, u.signInAs)
 	sc.Step(`^the API Portal has an API with a free plan and a paid flat rate plan$`, u.createPaidAPI)
@@ -503,8 +500,9 @@ func (u *Steps) startPayingUsagePlan(ctx context.Context) error {
 }
 
 // payForPlan pays for the open checkout in Stripe and completes Stripe's form: the portal makes the
-// subscription, shows its token, and the plan's card then offers the subscription. On an API page
-// the free plan can no longer be chosen beside the paid one.
+// subscription, shows its token, and the page then lists it, with the plan's card marked
+// subscribed. A paid subscription is never switched to another plan, so its Manage dialog offers
+// no Switch plan.
 func (u *Steps) payForPlan(ctx context.Context) error {
 	page, err := u.page(ctx)
 	if err != nil {
@@ -557,14 +555,21 @@ func (u *Steps) payForPlan(ctx context.Context) error {
 	if err := page.Locator("#" + prefix + "TokenModalDone").Click(); err != nil {
 		return err
 	}
-	view := page.Locator(`.` + prefix + `-view-sub-btn[data-policy-name="` + planID + `"]`)
-	if err := u.expect.Locator(view).ToBeVisible(); err != nil {
-		return fmt.Errorf("the paid plan's card should offer the subscription: %w", err)
+	if err := u.expect.Locator(subscriptionListRow(page, subscription)).ToBeVisible(); err != nil {
+		return fmt.Errorf("the page should list the paid subscription: %w", err)
 	}
-	if prefix == "mcp" {
-		return nil
+	card := page.Locator(`#subscriptionPlans .aov-plan-card[data-policy-name="` + planID + `"]`)
+	if err := u.expect.Locator(card).ToHaveClass(regexp.MustCompile(`aov-plan-card--subscribed`)); err != nil {
+		return fmt.Errorf("the paid plan's card should be marked subscribed: %w", err)
 	}
-	return u.expect.Locator(page.Locator("#subscriptionPlans .aov-plan-hint").First()).ToHaveText(paidSwitchHint)
+	modal := "#" + prefix + "ManageModal"
+	return wizardAll(
+		func() error { return u.openPaidSubscriptionDialog(page, subscriptionManageButton(page, subscription)) },
+		u.wizardVisible(page, modal),
+		u.wizardHidden(page, modal+" .sub-manage-action-btn"),
+		wizardClick(page, "#"+prefix+"ManageClose"),
+		u.wizardHidden(page, modal),
+	)
 }
 
 // paidSubscription waits for the portal to make the subscription of the paid checkout, and
@@ -775,10 +780,6 @@ func (u *Steps) openPaidSubscriptionDialog(page playwright.Page, open playwright
 // unsubscribeAndEndNow unsubscribes from the flat rate plan on the API's page, where it keeps
 // running to the end of the paid month, then ends it at once from Subscriptions.
 func (u *Steps) unsubscribeAndEndNow(ctx context.Context) error {
-	planID, err := resolveText(ctx, keyPaidPlan)
-	if err != nil {
-		return err
-	}
 	subscription, err := resolveText(ctx, keyPaidSubscription)
 	if err != nil {
 		return err
@@ -787,7 +788,7 @@ func (u *Steps) unsubscribeAndEndNow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.openPaidSubscriptionDialog(page, page.Locator(`.api-view-sub-btn[data-policy-name="`+planID+`"]`)); err != nil {
+	if err := u.openPaidSubscriptionDialog(page, subscriptionManageButton(page, subscription)); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#apiManageSuspendBtn")).ToBeHidden(); err != nil {
@@ -977,7 +978,7 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.openPaidSubscriptionDialog(page, page.Locator(`.mcp-view-sub-btn[data-policy-name="`+planID+`"]`)); err != nil {
+	if err := u.openPaidSubscriptionDialog(page, subscriptionManageButton(page, subscription)); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#mcpManageSuspendBtn")).ToBeHidden(); err != nil {
@@ -998,6 +999,11 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	}
 	if err := page.Locator("#mcpUnsubConfirmBtn").Click(); err != nil {
 		return err
+	}
+	// The page reloads once the subscription is deleted. Its row is what shows the deletion: the
+	// plan's Subscribe button is there either way, since a user may hold several subscriptions.
+	if err := u.expect.Locator(subscriptionListRow(page, subscription)).ToHaveCount(0); err != nil {
+		return fmt.Errorf("the subscription should be removed: %w", err)
 	}
 	if err := u.expect.Locator(paidSubscribeButton(page, planID)).ToBeVisible(); err != nil {
 		return fmt.Errorf("the plan should be offered again: %w", err)

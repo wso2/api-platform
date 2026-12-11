@@ -20,7 +20,6 @@
 const crypto = require('crypto');
 const db = require('../db/driver');
 const { indexBy } = require('../db/rows');
-const { NotFoundError } = require('../utils/errors/customErrors');
 const { createCryptoUtil } = require('../utils/cryptoUtil');
 const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
@@ -103,57 +102,114 @@ async function attachApiAndPlan(subs) {
     return subs;
 }
 
+/*
+ * Columns added to `subscriptions` after it first shipped:
+ * - `display_name` is the name the subscriber gives the subscription.
+ * checkSubscriptionColumns() looks for them once at startup. SQLite always has them, because the
+ * portal adds them itself (src/db/sqliteAddedColumns.js). On PostgreSQL and SQL Server the
+ * operator applies the release's migration step, so a column can be missing. Without it the
+ * portal starts with that feature disabled: subscriptions are stored and listed without the
+ * column, and a request that needs it is refused. Applying the step and restarting the portal
+ * enables it.
+ */
+const ADDED_COLUMNS = ['display_name'];
+const ADDED_COLUMN_LIST = ADDED_COLUMNS.map((c) => `'${c}'`).join(', ');
+const ADDED_COLUMN_QUERIES = {
+    postgres: `SELECT column_name FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = '${SUBSCRIPTIONS_TABLE}' AND column_name IN (${ADDED_COLUMN_LIST})`,
+    mssql: `SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('dbo.${SUBSCRIPTIONS_TABLE}') AND name IN (${ADDED_COLUMN_LIST})`,
+};
+
+/** The startup warning for each added column the subscriptions table lacks. */
+const COLUMN_DISABLED_MESSAGES = {
+    display_name: 'naming subscriptions is disabled: the subscriptions table is missing the display_name column. '
+        + 'Apply the database migration step of this release and restart the API Portal',
+};
+
+let subscriptionNamesUnavailable = false;
+
+/**
+ * Looks for the added subscriptions columns on PostgreSQL and SQL Server, and disables the
+ * feature of each one that is missing. Called once at startup; a failed check fails startup.
+ */
+async function checkSubscriptionColumns() {
+    const sql = ADDED_COLUMN_QUERIES[db.getDialect()];
+    if (!sql) return;
+    let rows;
+    try {
+        rows = await db.query(sql);
+    } catch (err) {
+        throw new Error(`failed to read the subscriptions table columns: ${err.message}`, { cause: err });
+    }
+    const present = new Set(rows.map((r) => String(r.column_name || r.name || '').toLowerCase()));
+    subscriptionNamesUnavailable = !present.has('display_name');
+    for (const column of ADDED_COLUMNS) {
+        if (!present.has(column)) logger.warn(COLUMN_DISABLED_MESSAGES[column]);
+    }
+}
+
+/** Whether subscriptions can be named: false when the display_name column is missing. */
+function supportsSubscriptionNames() {
+    return !subscriptionNamesUnavailable;
+}
+
+/** The error create() and updateName() throw for a name they cannot store. */
+class SubscriptionNameUnsupportedError extends Error {
+    constructor() {
+        super('subscriptions.display_name is missing, so the subscription cannot be named');
+        this.name = 'SubscriptionNameUnsupportedError';
+    }
+}
+
+/**
+ * Creates a subscription. `opts.subToken` supplies the token instead of generating one, and
+ * `opts.name` names it (null when absent). A user may hold any number of subscriptions to the same
+ * API and plan.
+ */
 async function create(orgId, apiId, planId, createdBy, transaction, opts = {}) {
     const exec = transaction || db;
     const now = new Date();
+    const name = opts.name || null;
+    const withName = supportsSubscriptionNames();
+    if (name && !withName) throw new SubscriptionNameUnsupportedError();
+
+    const columns = ['uuid', 'created_by', 'updated_by', 'org_uuid', 'portal_id', 'api_uuid', 'plan_uuid', 'token',
+        ...(withName ? ['display_name'] : []), 'status', 'created_at', 'updated_at'];
+    const insert = (uuid, token) => exec.execute(
+        `INSERT INTO ${SUBSCRIPTIONS_TABLE}
+            (${columns.join(', ')})
+         VALUES (${columns.map(() => '?').join(', ')})`,
+        [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(token),
+            ...(withName ? [name] : []), 'ACTIVE', now, now]
+    );
+    // Expose the plaintext token to callers (never the encrypted form).
+    const created = (uuid, token) => ({
+        uuid,
+        created_by: createdBy,
+        updated_by: createdBy,
+        org_uuid: orgId,
+        api_uuid: apiId,
+        plan_uuid: planId || null,
+        token,
+        display_name: name,
+        status: 'ACTIVE',
+        created_at: now,
+        updated_at: now,
+    });
 
     // If a token is provided externally (e.g. from Platform API), use it directly.
     if (opts.subToken) {
         const uuid = crypto.randomUUID();
-        await exec.execute(
-            `INSERT INTO ${SUBSCRIPTIONS_TABLE}
-                (uuid, created_by, updated_by, org_uuid, portal_id, api_uuid, plan_uuid, token, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(opts.subToken), 'ACTIVE', now, now]
-        );
-        return {
-            uuid,
-            created_by: createdBy,
-            updated_by: createdBy,
-            org_uuid: orgId,
-            api_uuid: apiId,
-            plan_uuid: planId || null,
-            // Expose the plaintext token to callers (never the encrypted form).
-            token: opts.subToken,
-            status: 'ACTIVE',
-            created_at: now,
-            updated_at: now,
-        };
+        await insert(uuid, opts.subToken);
+        return created(uuid, opts.subToken);
     }
 
     for (let attempt = 0; attempt < 3; attempt++) {
         const subToken = generateSubToken();
         const uuid = crypto.randomUUID();
         try {
-            await exec.execute(
-                `INSERT INTO ${SUBSCRIPTIONS_TABLE}
-                    (uuid, created_by, updated_by, org_uuid, portal_id, api_uuid, plan_uuid, token, status, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [uuid, createdBy, createdBy, orgId, getPortalId(), apiId, planId || null, encryptToken(subToken), 'ACTIVE', now, now]
-            );
-            // Expose the plaintext token to callers (never the encrypted form).
-            return {
-                uuid,
-                created_by: createdBy,
-                updated_by: createdBy,
-                org_uuid: orgId,
-                api_uuid: apiId,
-                plan_uuid: planId || null,
-                token: subToken,
-                status: 'ACTIVE',
-                created_at: now,
-                updated_at: now,
-            };
+            await insert(uuid, subToken);
+            return created(uuid, subToken);
         } catch (err) {
             const isTokenCollision = db.isDuplicateKeyError(err);
             if (isTokenCollision && attempt < 2) continue;
@@ -174,21 +230,11 @@ async function list(orgId, { apiId, createdBy } = {}) {
         params.push(createdBy);
     }
     const rows = await db.query(
-        `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE ${where.join(' AND ')} ORDER BY uuid ASC`,
+        `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE ${where.join(' AND ')} ORDER BY created_at ASC, uuid ASC`,
         params
     );
     await attachApiAndPlan(rows);
     return rows.map(decryptSubRecord);
-}
-
-/** The uuid of the user's subscription to the API, or null. One user has at most one per API. */
-async function findForUser(orgId, apiId, createdBy, t) {
-    const exec = t || db;
-    const row = await exec.queryOne(
-        `SELECT uuid FROM ${SUBSCRIPTIONS_TABLE} WHERE org_uuid = ? AND portal_id = ? AND api_uuid = ? AND created_by = ?`,
-        [orgId, getPortalId(), apiId, createdBy]
-    );
-    return row ? row.uuid : null;
 }
 
 async function get(orgId, subId, createdBy) {
@@ -215,6 +261,23 @@ async function updateStatus(orgId, subId, status, createdBy, transaction) {
     const { rowCount } = await exec.execute(
         `UPDATE ${SUBSCRIPTIONS_TABLE} SET status = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
         [status, createdBy, new Date(), ...params]
+    );
+    return rowCount > 0;
+}
+
+/** Sets or clears (null) a subscription's name. The token, plan and status are unchanged. */
+async function updateName(orgId, subId, name, updatedBy, transaction) {
+    if (!supportsSubscriptionNames()) throw new SubscriptionNameUnsupportedError();
+    const exec = transaction || db;
+    const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
+    const params = [subId, orgId, getPortalId()];
+    if (updatedBy) {
+        where.push('created_by = ?');
+        params.push(updatedBy);
+    }
+    const { rowCount } = await exec.execute(
+        `UPDATE ${SUBSCRIPTIONS_TABLE} SET display_name = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
+        [name || null, updatedBy, new Date(), ...params]
     );
     return rowCount > 0;
 }
@@ -306,31 +369,20 @@ const listByUser = async (orgId, userId) => {
     }
 };
 
-const findByKey = async (orgId, apiId, planId, t) => {
-    const exec = t || db;
-    try {
-        return await exec.queryOne(
-            `SELECT * FROM ${SUBSCRIPTIONS_TABLE} WHERE org_uuid = ? AND portal_id = ? AND api_uuid = ? AND plan_uuid = ?`,
-            [orgId, getPortalId(), apiId, planId]
-        );
-    } catch (error) {
-        if (error instanceof NotFoundError) return null;
-        throw error;
-    }
-};
-
 module.exports = {
+    checkSubscriptionColumns,
+    supportsSubscriptionNames,
+    SubscriptionNameUnsupportedError,
     create,
     list,
-    findForUser,
     get,
     getById,
     updateStatus,
+    updateName,
     updatePlan,
     regenerateToken,
     delete: deleteSubscription,
     listByApi,
     listByOrg,
     listByUser,
-    findByKey,
 };

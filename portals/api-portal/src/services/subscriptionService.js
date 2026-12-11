@@ -31,6 +31,35 @@ const subscriptionBillingService = require('./billing/subscriptionBillingService
 // A paid plan starts with a payment, so it is subscribed to through checkout, never directly.
 const PAID_PLAN_CODE = 'PAID_PLAN_REQUIRES_CHECKOUT';
 
+const SUBSCRIPTION_NAMES_DISABLED = 'naming subscriptions is disabled on this API Portal';
+const SUBSCRIPTION_NAMES_DISABLED_DETAIL = 'naming subscriptions is disabled on this API Portal. '
+    + 'The database has not been updated. Subscriptions without a name can still be created. '
+    + "Apply the API Portal's database migration step for this release and restart the API Portal to enable it";
+
+// The longest subscription name the subscriptions table stores (display_name).
+const SUBSCRIPTION_NAME_MAX_LENGTH = 255;
+
+/**
+ * Reads the optional name of a create or update request. A subscription's name is a label the
+ * subscriber chooses to tell subscriptions apart: it need not be unique. It returns the trimmed
+ * value, null when the field is absent or null, or an error message for any other value.
+ */
+function parseSubscriptionName(value) {
+    if (value === undefined || value === null) return { value: null };
+    if (typeof value !== 'string' || !value.trim()) {
+        return { error: 'name must be a non-empty string' };
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > SUBSCRIPTION_NAME_MAX_LENGTH) {
+        return { error: `name must be at most ${SUBSCRIPTION_NAME_MAX_LENGTH} characters` };
+    }
+    return { value: trimmed };
+}
+
+function sendNamesDisabled(res) {
+    return util.sendError(res, 400, SUBSCRIPTION_NAMES_DISABLED, { errors: [{ message: SUBSCRIPTION_NAMES_DISABLED_DETAIL }] });
+}
+
 /** Whether the plan (a subscription_plans row) is paid. */
 async function isPaidPlan(orgId, plan) {
     return Boolean(plan && await planPricingDao.getByPlan(orgId, plan.uuid));
@@ -58,10 +87,13 @@ async function resolveSubscriberId(createdBy) {
     return userIdpReferenceDao.resolveDisplay(createdBy);
 }
 
+// name is the subscriber's label for the subscription, or null when it has none. A subscriber may
+// hold several subscriptions to the same API and plan, so subscription_id is what identifies one.
 async function buildWebhookPayload(sub, apiMetadata, plan) {
     return {
         subscription_id: sub.uuid,
         subscriber_id: await resolveSubscriberId(sub.created_by),
+        name: sub.display_name || null,
         status: sub.status,
         subscription_plan: {
             ref_id: plan ? (plan.ref_id || null) : null,
@@ -78,12 +110,13 @@ async function buildWebhookPayload(sub, apiMetadata, plan) {
 
 /**
  * Creates a subscription inside the caller's transaction and publishes subscription.created.
- * `billing` ({ status, customer_id, subscription_id }) is set for a paid subscription, which is
- * created only after checkout, and travels with the event so the Platform API and gateways never
- * hold a paid subscription without its billing state.
+ * `name` is the subscriber's optional label for it. `billing` ({ status, customer_id,
+ * subscription_id }) is set for a paid subscription, which is created only after checkout, and
+ * travels with the event so the Platform API and gateways never hold a paid subscription without
+ * its billing state. A user may hold any number of subscriptions to the same API and plan.
  */
-async function createSubscriptionRecord({ orgId, apiId, apiMetadata, plan, createdBy, billing }, t) {
-    const newSub = await subDao.create(orgId, apiId, plan.uuid, createdBy, t);
+async function createSubscriptionRecord({ orgId, apiId, apiMetadata, plan, createdBy, name, billing }, t) {
+    const newSub = await subDao.create(orgId, apiId, plan.uuid, createdBy, t, { name: name || null });
     const payload = await buildWebhookPayload(newSub, apiMetadata, plan);
     if (billing) payload.billing = billing;
     await safePublish('subscription.created', payload, {
@@ -142,20 +175,11 @@ function formatSubscriptionResponse(sub, audit) {
         subscriptionToken: sub.token,
         status: sub.status,
         artifactId: api.handle || sub.api_uuid,
+        name: sub.display_name || null,
+        subscriptionPlanId: plan.handle || null,
         subscriptionPlanName: plan.display_name || null,
         ...audit,
     };
-}
-
-/**
- * Why a user who already has `subscriptionUuid` cannot subscribe to the API again: a paid plan that
- * runs to the end of its period still counts until then.
- */
-async function existingSubscriptionMessage(subscriptionUuid) {
-    const billing = await billingSubscriptionDao.getBySubscription(subscriptionUuid).catch(() => null);
-    return billing && billing.ends_at
-        ? `Your subscription to this API ends on ${endDateText(billing.ends_at)}. You can subscribe again after that.`
-        : 'A subscription for this API already exists';
 }
 
 const createSubscription = async (req, res) => {
@@ -167,6 +191,11 @@ const createSubscription = async (req, res) => {
     if (!apiHandle || typeof apiHandle !== 'string' || !apiHandle.trim()) {
         return util.sendError(res, 400, 'Bad Request', { errors: [{ message: 'artifactId is required' }] });
     }
+    const { value: name, error: nameError } = parseSubscriptionName(req.body.name);
+    if (nameError) {
+        return util.sendError(res, 400, 'Bad Request', { errors: [{ message: nameError }] });
+    }
+    if (name && !subDao.supportsSubscriptionNames()) return sendNamesDisabled(res);
 
     try {
         apiId = await apiDao.getId(orgId, apiHandle);
@@ -193,24 +222,11 @@ const createSubscription = async (req, res) => {
             return util.sendError(res, 409, 'This is a paid plan. Subscribe to it through checkout.', { code: PAID_PLAN_CODE });
         }
 
-        // One subscription per user per API.
-        const existing = await subDao.findForUser(orgId, apiId, createdBy);
-        if (existing) {
-            return util.sendError(res, 409, 'Conflict', { errors: [{ message: await existingSubscriptionMessage(existing) }] });
-        }
-
-        // An open checkout for a paid plan of the API is ended first, so it can no longer be paid.
-        // Loaded here: checkoutService loads this module, so loading it at the top would be circular.
-        const checkoutService = require('./billing/checkoutService');
-        try {
-            await checkoutService.endOpenCheckout(orgId, createdBy, apiId);
-        } catch (error) {
-            return checkoutService.sendCheckoutError(res, error, 'Error while ending an open checkout');
-        }
-
+        // Every request creates a new subscription with its own token: a user may hold any number
+        // of subscriptions to the same API and plan, told apart by their names.
         let newSub;
         await db.withTransaction(async (t) => {
-            newSub = await createSubscriptionRecord({ orgId, apiId, apiMetadata, plan: matchedPlan, createdBy }, t);
+            newSub = await createSubscriptionRecord({ orgId, apiId, apiMetadata, plan: matchedPlan, createdBy, name }, t);
         });
 
         const created = await subDao.get(orgId, newSub.uuid, createdBy);
@@ -268,13 +284,26 @@ const getSubscription = async (req, res) => {
     }
 };
 
+// Updates a subscription's status, its name, or both. A name-only change publishes no webhook
+// event: the Platform API and the gateways do not use the name.
 const updateSubscription = async (req, res) => {
     const orgId = req.orgId;
     const subscriptionId = req.params.subId;
-    const { status } = req.body;
-    if (!Object.values(constants.SUBSCRIPTION_STATUS).includes(status)) {
+    const body = req.body || {};
+    const hasStatus = body.status !== undefined;
+    const hasName = Object.prototype.hasOwnProperty.call(body, 'name');
+    if (!hasStatus && !hasName) {
+        return util.sendError(res, 400, 'Bad Request', { errors: [{ message: 'Provide status, name, or both' }] });
+    }
+    const { status } = body;
+    if (hasStatus && !Object.values(constants.SUBSCRIPTION_STATUS).includes(status)) {
         return util.sendError(res, 400, 'Bad Request', { errors: [{ message: `Invalid status. Must be one of: ${Object.values(constants.SUBSCRIPTION_STATUS).join(', ')}.` }] });
     }
+    const { value: name, error: nameError } = parseSubscriptionName(body.name);
+    if (nameError) {
+        return util.sendError(res, 400, 'Bad Request', { errors: [{ message: nameError }] });
+    }
+    if (hasName && !subDao.supportsSubscriptionNames()) return sendNamesDisabled(res);
 
     const actorId = util.resolveActor(req);
     try {
@@ -284,23 +313,27 @@ const updateSubscription = async (req, res) => {
         }
         // Stripe keeps charging a paid subscription regardless of its status here, and the gateway
         // reads an inactive paid subscription as unpaid; a paid one is stopped by unsubscribing.
-        if (await billingSubscriptionDao.getBySubscription(subscriptionId)) {
+        // It can still be renamed.
+        if (hasStatus && await billingSubscriptionDao.getBySubscription(subscriptionId)) {
             return util.sendError(res, 409, 'A paid subscription cannot be suspended. Unsubscribe to stop it.',
                 { code: PAID_PLAN_CODE });
         }
 
         let sub;
         await db.withTransaction(async (t) => {
+            const notFound = () => Object.assign(new Error('Subscription not found'), { status: 404 });
+            if (hasName && !(await subDao.updateName(orgId, subscriptionId, name, actorId, t))) throw notFound();
+            if (!hasStatus) return;
             const updated = await subDao.updateStatus(orgId, subscriptionId, status, actorId, t);
-            if (!updated) {
-                const err = new Error('Subscription not found');
-                err.status = 404;
-                throw err;
-            }
+            if (!updated) throw notFound();
+            const current = { ...existing, status, ...(hasName ? { display_name: name } : {}) };
             await publishWebhookEvent('subscription.updated',
-                await buildWebhookPayload({ ...existing, status: status }, existing.api_metadata, existing.subscription_plan),
+                await buildWebhookPayload(current, existing.api_metadata, existing.subscription_plan),
                 { transaction: t, orgId: orgId, aggregateType: 'subscription', aggregateId: subscriptionId });
         });
+        if (hasName) {
+            logUserAction('SUBSCRIPTION_RENAMED', req, { orgId, subscriptionId, resourceUuid: subscriptionId, resourceType: 'subscription' });
+        }
         sub = await subDao.get(orgId, subscriptionId, actorId);
         const audit = await userIdpReferenceDao.buildSingleAuditFields(sub);
         return res.status(200).json(formatSubscriptionResponse(sub, audit));
@@ -490,7 +523,7 @@ const deleteSubscription = async (req, res) => {
 };
 
 module.exports = {
-    existingSubscriptionMessage,
+    parseSubscriptionName,
     createSubscriptionRecord,
     publishBillingUpdated,
     removeSubscription,

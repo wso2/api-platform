@@ -29,18 +29,20 @@
  *      the provider), or the provider's checkout event.
  * No subscription exists before the payment is confirmed.
  *
- * A user has at most one subscription and one open checkout per API (checked in code, under a lock
- * on the user's customer row):
+ * A user may hold any number of subscriptions to an API, paid or free, but has at most one open
+ * checkout per API (checked in code, under a lock on the user's customer row):
  *   - Starting a checkout for the same plan again shows the open one.
- *   - Starting one for another plan of the API, or subscribing to a free plan of it, ends the open
- *     checkout first; if that checkout was paid meanwhile, the request is refused (409).
- *   - If a second checkout is paid anyway, no second subscription is created: its provider
- *     subscription is cancelled and the payment refunded.
+ *   - Starting one for another plan of the API ends the open checkout first.
+ *   - If the open checkout turns out to have been paid meanwhile, its subscription is created and
+ *     the start is refused (409 EARLIER_CHECKOUT_PAID), so a user whose payment the page has not
+ *     confirmed yet learns of it instead of being asked to pay again. Starting again then opens a
+ *     new checkout.
+ *   - Every paid checkout creates its own subscription, which starts without a name; the subscriber
+ *     names it afterwards.
  */
 
 const db = require('../../db/driver');
 const apiDao = require('../../dao/apiDao');
-const subDao = require('../../dao/subscriptionDao');
 const orgDao = require('../../dao/organizationDao');
 const viewDao = require('../../dao/viewDao');
 const subscriptionPlanDao = require('../../dao/subscriptionPlanDao');
@@ -68,9 +70,8 @@ const EXPIRED = 'EXPIRED';
 // API, and when such a start counts as abandoned (the request died before reaching the provider).
 const START_WAIT_MS = 5000;
 const START_ABANDONED_MS = 2 * 60 * 1000;
-const ALREADY_SUBSCRIBED = 'You already have a subscription to this API.';
 const BEING_STARTED = 'A checkout for this API is being started. Try again in a moment.';
-const CHECKOUT_NOT_ENDED = 'Your open checkout for this API could not be ended. Try again in a moment.';
+const EARLIER_CHECKOUT_PAID = 'EARLIER_CHECKOUT_PAID';
 const CHECKOUTS_NOT_ENDED = 'A subscriber\'s open checkout could not be ended in Stripe, so nothing was changed. '
     + 'Try again in a few minutes.';
 
@@ -235,7 +236,8 @@ async function endOpenCheckoutsFor(orgId, { apiUuid, planUuid, planUuids } = {})
  * The user's open checkout for the API, settled against the payment provider. Resolves to an open
  * checkout for the same plan for the browser to mount again ({ id, clientSecret, status }), or null when a new
  * checkout can start (there was none, it had ended, or it was for another plan and has been ended).
- * Throws a 409 when the open checkout turns out to be paid.
+ * Throws a 409 EARLIER_CHECKOUT_PAID when the open checkout turns out to be paid: its subscription
+ * is created, and the user is told so rather than shown a second payment.
  */
 async function reusableCheckout(orgId, userUuid, apiUuid, planUuid, payments) {
     const open = await startedOpenCheckout(orgId, userUuid, apiUuid);
@@ -248,31 +250,19 @@ async function reusableCheckout(orgId, userUuid, apiUuid, planUuid, payments) {
         if (provider.state === 'OPEN') throw new CheckoutError(409, BEING_STARTED, 'CONFLICT');
     }
     if (provider.state === 'OPEN') return { id: open.uuid, clientSecret: provider.clientSecret, status: STATUS.OPEN };
+    // Paid meanwhile: settling creates its subscription. The page may not have confirmed that payment
+    // yet (the tab closed, or the confirmation failed), so the user is told it went through instead
+    // of being asked to pay again. They may hold several subscriptions, so starting again opens a
+    // new checkout: by then there is no open one.
     const settled = await settle(open, provider);
-    if (settled.status === STATUS.COMPLETED) throw new CheckoutError(409, ALREADY_SUBSCRIBED, 'CONFLICT');
-    return null;
-}
-
-/**
- * Ends the user's open checkout for the API before they subscribe to a free plan of it, so the
- * checkout can no longer be paid. Throws a 409 when it was paid meanwhile (the paid subscription is
- * activated instead) or the payment provider would not end it.
- */
-async function endOpenCheckout(orgId, userUuid, apiUuid) {
-    const open = await startedOpenCheckout(orgId, userUuid, apiUuid);
-    if (!open) return;
-    const conn = await billingConfigurationDao.getWithSecrets(orgId);
-    if (!conn) {
-        // Billing is gone: nothing can activate the checkout any more.
-        await billingCheckoutDao.deleteOpenCheckout(open.uuid);
-        return;
+    if (settled.status === STATUS.COMPLETED) {
+        const paidPlan = await subscriptionPlanDao.getByUuid(orgId, open.plan_uuid).catch(() => null);
+        const planText = paidPlan && (paidPlan.display_name || paidPlan.handle)
+            ? `the ${paidPlan.display_name || paidPlan.handle} plan` : 'this API';
+        throw new CheckoutError(409, `Your earlier payment for ${planText} went through, and its subscription is ready. `
+            + 'Subscribe again to add another subscription.', EARLIER_CHECKOUT_PAID);
     }
-    const { payments } = billingProvider.forConfiguration(conn);
-    let provider = await payments.getCheckout(open.checkout_ref);
-    if (provider.state === 'OPEN') provider = await payments.expireCheckout(open.checkout_ref);
-    if (provider.state === 'OPEN') throw new CheckoutError(409, CHECKOUT_NOT_ENDED, 'CONFLICT');
-    const settled = await settle(open, provider);
-    if (settled.status === STATUS.COMPLETED) throw new CheckoutError(409, ALREADY_SUBSCRIBED, 'CONFLICT');
+    return null;
 }
 
 /** Starts a checkout: POST /checkout-sessions { artifactId, subscriptionPlanId, viewName? }. */
@@ -298,16 +288,6 @@ async function startCheckout(req) {
     if (!(await billingVisibility.canSellPlan(orgId, apiUuid, plan.uuid))) {
         throw new CheckoutError(409, 'This plan cannot be bought right now.', 'PLAN_NOT_AVAILABLE');
     }
-    const current = await subDao.list(orgId, { apiId: apiUuid, createdBy: userUuid });
-    if (current.length > 0) {
-        // A plan that runs to the end of its paid period still counts until then.
-        const billing = await billingSubscriptionDao.getBySubscription(current[0].uuid);
-        throw new CheckoutError(409, billing && billing.ends_at
-            ? `Your subscription to this API ends on ${new Date(billing.ends_at).toLocaleDateString('en-US',
-                { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })}. You can subscribe again after that.`
-            : ALREADY_SUBSCRIBED, 'CONFLICT');
-    }
-
     const conn = await billingConfigurationDao.getWithSecrets(orgId);
     const apiPlan = await billingApiPlanDao.getApiPlan(orgId, apiUuid, plan.uuid);
     const prices = await checkoutPrices(apiPlan);
@@ -377,8 +357,8 @@ async function activate(checkout, providerCheckout) {
     const plan = await subscriptionPlanDao.getByUuid(checkout.org_uuid, checkout.plan_uuid);
     if (!api || !plan) {
         // Paid for an API or plan deleted after the checkout started: no subscription can be made, so
-        // the provider's subscription is ended and its payment refunded, as for a second paid checkout,
-        // and the checkout ends without one. A provider refusal is thrown, so the event is retried.
+        // the provider's subscription is ended and its payment refunded, and the checkout ends
+        // without one. A provider refusal is thrown, so the event is retried.
         const refunded = await billingProvider.forConfiguration(conn).payments.cancelAndRefund(providerSub.ref);
         await billingCheckoutDao.deleteOpenCheckout(checkout.uuid);
         logger.warn('Paid checkout for an API or plan that no longer exists: its subscription was cancelled and refunded', {
@@ -389,35 +369,10 @@ async function activate(checkout, providerCheckout) {
     const apiPlan = await billingApiPlanDao.getApiPlan(checkout.org_uuid, checkout.api_uuid, checkout.plan_uuid);
     if (!apiPlan) throw new Error('The paid plan of the checkout has no billing API plan.');
 
-    // One subscription per user per API: a second paid checkout does not create another. Its provider
-    // subscription bills for nothing the user does not already have, so it is ended and its payment
-    // refunded before the checkout is completed; a provider refusal is thrown, so the event is retried.
-    const kept = await subDao.findForUser(checkout.org_uuid, checkout.api_uuid, checkout.user_uuid);
-    if (kept) {
-        // Read after it: a subscription this checkout created (another call activated it meanwhile) is
-        // committed with the checkout's completion, so it is never taken for a second one.
-        const current = await billingCheckoutDao.getCheckout(checkout.uuid);
-        if (!current) return { ...checkout, status: EXPIRED };
-        if (current.status !== STATUS.OPEN) return current;
-        const refunded = await billingProvider.forConfiguration(conn).payments.cancelAndRefund(providerSub.ref);
-        logger.warn('Second paid checkout for an API: its subscription was cancelled and refunded', {
-            checkoutId: checkout.uuid, keptSubscriptionId: kept, refunded,
-        });
-    }
+    // Every paid checkout creates its own subscription: a user may hold several to the same API and
+    // plan. It starts without a name, which the subscriber can give it afterwards.
     try {
         await db.withTransaction(async (t) => {
-            const existing = await subDao.findForUser(checkout.org_uuid, checkout.api_uuid, checkout.user_uuid, t);
-            if (Boolean(existing) !== Boolean(kept)) {
-                // The user subscribed or unsubscribed since the check above.
-                throw Object.assign(new Error('subscription changed'), { subscriptionChanged: true });
-            }
-            if (existing) {
-                // The checkout points at the subscription the user keeps.
-                if (!(await billingCheckoutDao.markCompleted(checkout.uuid, existing, t))) {
-                    throw Object.assign(new Error('already activated'), { alreadyActivated: true });
-                }
-                return;
-            }
             const sub = await subscriptionService.createSubscriptionRecord({
                 orgId: checkout.org_uuid,
                 apiId: checkout.api_uuid,
@@ -439,16 +394,9 @@ async function activate(checkout, providerCheckout) {
                 currentPeriodEnd: providerSub.periodEnd,
             }, t);
         });
-        if (!kept) logger.info('Paid subscription activated', { checkoutId: checkout.uuid });
+        logger.info('Paid subscription activated', { checkoutId: checkout.uuid });
     } catch (err) {
         if (err.alreadyActivated) return billingCheckoutDao.getCheckout(checkout.uuid);
-        // Subscribed meanwhile: activate again, so the payment is refunded before the checkout completes.
-        if (err.subscriptionChanged && !kept) return activate(checkout, providerCheckout);
-        if (err.subscriptionChanged) {
-            // Unsubscribed meanwhile: the payment is already refunded, so the checkout ends without a subscription.
-            await billingCheckoutDao.deleteOpenCheckout(checkout.uuid);
-            return { ...checkout, status: EXPIRED };
-        }
         throw err;
     }
     return billingCheckoutDao.getCheckout(checkout.uuid);
@@ -531,7 +479,6 @@ module.exports = {
     activate,
     settle,
     confirm,
-    endOpenCheckout,
     endOpenCheckoutsFor,
     CheckoutError,
     sendCheckoutError,

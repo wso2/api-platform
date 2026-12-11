@@ -219,7 +219,7 @@ function receive(type, objectId) {
     const done = await call(checkout.getCheckoutSession, as('alice', { params: { checkoutId: started.body.id } }));
     const subId = done.body.subscriptionId;
     out.free = await call(subscriptions.createSubscription, as('bob', { body: { artifactId: 'weather', subscriptionPlanId: 'free' } }));
-    // One subscription per user per API, free or paid.
+    // A user may hold several subscriptions to an API, free or paid.
     out.freeAgain = await call(subscriptions.createSubscription, as('bob', { body: { artifactId: 'weather', subscriptionPlanId: 'free' } }));
     out.freeWhilePaid = await call(subscriptions.createSubscription, as('alice', { body: { artifactId: 'weather', subscriptionPlanId: 'free' } }));
 
@@ -480,11 +480,12 @@ test('a paid subscription shows its status, period and how it is charged, but no
     }
 });
 
-test('a user has one subscription per API: subscribing to a free plan again answers 409', () => {
-    for (const key of ['freeAgain', 'freeWhilePaid']) {
+test('a user may hold several subscriptions to an API: subscribing to a free plan again creates another', () => {
+    for (const [key, earlier] of [['freeAgain', results().free], ['freeWhilePaid', null]]) {
         const r = results()[key];
-        assert.equal(r.status, 409, key + ': ' + JSON.stringify(r.body));
-        assert.equal(r.body.errors[0].message, 'A subscription for this API already exists', key);
+        assert.equal(r.status, 201, key + ': ' + JSON.stringify(r.body));
+        assert.ok(r.body.subscriptionToken, key);
+        if (earlier) assert.notEqual(r.body.subscriptionId, earlier.body.subscriptionId, key);
     }
 });
 
@@ -614,12 +615,9 @@ test('unsubscribing from a flat rate plan runs to the end of the paid period', (
     // Unsubscribing again answers the same, without asking Stripe again.
     assert.deepEqual(results().flatUnsubAgain.body, r.body);
     assert.equal(results().flatEndCalls, 1);
-    // A new subscription to the API waits until this one ends.
-    assert.equal(results().flatBuyAgain.status, 409);
-    assert.match(JSON.stringify(results().flatBuyAgain.body), /ends on Nov 8, 2025\. You can subscribe again after that/);
-    assert.equal(results().flatSubscribeFree.status, 409);
-    assert.equal(results().flatSubscribeFree.body.errors[0].message,
-        'Your subscription to this API ends on Nov 8, 2025. You can subscribe again after that.');
+    // A new subscription to the API need not wait until this one ends.
+    assert.equal(results().flatBuyAgain.status, 201, JSON.stringify(results().flatBuyAgain.body));
+    assert.equal(results().flatSubscribeFree.status, 201, JSON.stringify(results().flatSubscribeFree.body));
 });
 
 test('a flat rate plan set to end can be ended immediately: Stripe ends it at once, with no final invoice', () => {

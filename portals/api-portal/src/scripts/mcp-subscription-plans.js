@@ -25,7 +25,10 @@
       try {
         var parsed = JSON.parse(raw);
         window.existingSubscriptions = parsed.map(function (s) {
-          return { subscriptionId: s.subscriptionId, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName, status: s.status };
+          return {
+            subscriptionId: s.subscriptionId, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName,
+            name: s.name || null, createdAt: s.createdAt || null, status: s.status,
+          };
         });
         window.__tokenMeta = window.__tokenMeta || {};
         parsed.forEach(function (s) {
@@ -52,22 +55,34 @@
       var _revealed = false;
       var _mCopyTimer = null;
       var _regenerateInFlight = false;
+      // Counts each open and close of the Manage dialog. A request records it when it starts and
+      // touches the dialog only if the same session still shows the same subscription: the user
+      // can close the dialog and open another subscription before the request completes.
+      var _session = 0;
+      function stillShowing(sub, session) {
+        return _sub === sub && _session === session;
+      }
 
-      function openManage(policyName) {
+      /* Opens one subscription, by ID. Themes from before several subscriptions per plan pass a
+         plan name from their per-plan "View subscription" button: that opens the plan's first one. */
+      function openManage(key) {
         var subs = window.existingSubscriptions || [];
         var sub = null;
         for (var i = 0; i < subs.length; i++) {
-          if ((subs[i].policyName || subs[i].subscriptionPlanName) === policyName) { sub = subs[i]; break; }
+          if (subs[i].subscriptionId === key) { sub = subs[i]; break; }
+        }
+        for (var j = 0; !sub && j < subs.length; j++) {
+          if ((subs[j].policyName || subs[j].subscriptionPlanName) === key || subs[j].subscriptionPlanName === key) sub = subs[j];
         }
         if (!sub) return;
         _sub = sub;
+        _session++;
         _revealed = false;
 
-        document.getElementById('mcpManagePlanName').textContent = policyName;
+        showManageTitle(sub);
         updateManageStatus(sub.status);
         // A paid subscription is stopped by unsubscribing, not suspended.
-        var card = document.querySelector('#subscriptionPlans .aov-plan-card[data-policy-name="' + policyName + '"]');
-        sub.paid = !!(card && card.hasAttribute('data-paid'));
+        sub.paid = window.subscriptionOnPaidPlan(sub);
         document.getElementById('mcpManageSuspendBtn').hidden = sub.paid;
         showEndDate(null);
         if (sub.paid) loadBilling(sub);
@@ -78,9 +93,16 @@
         document.getElementById('mcpManageModal').style.display = 'flex';
       }
 
+      function showManageTitle(sub) {
+        document.getElementById('mcpManagePlanName').textContent = window.subscriptionLabel(sub);
+        var subtitle = document.getElementById('mcpManageSubtitle');
+        if (subtitle) subtitle.textContent = sub.name ? (sub.subscriptionPlanName || sub.policyName) + ' plan' : 'MCP subscription';
+      }
+
       function closeManage() {
         document.getElementById('mcpManageModal').style.display = 'none';
         _sub = null;
+        _session++;
         _revealed = false;
       }
 
@@ -144,8 +166,10 @@
           if (ri) ri.className = 'bi bi-eye';
           return;
         }
-        var token = await fetchTokenIfNeeded(_sub.subscriptionId);
-        if (!token) return;
+        var sub = _sub;
+        var session = _session;
+        var token = await fetchTokenIfNeeded(sub.subscriptionId);
+        if (!token || !stillShowing(sub, session)) return;
         _revealed = true;
         document.getElementById('mcpManageTokenVal').textContent = token;
         var ri2 = document.getElementById('mcpManageRevealIcon');
@@ -185,7 +209,9 @@
       }
       async function confirmRegenerate() {
         if (!_sub || _regenerateInFlight) return;
-        var subId = _sub.subscriptionId;
+        var sub = _sub;
+        var session = _session;
+        var subId = sub.subscriptionId;
         closeRegenerate();
         _regenerateInFlight = true;
         try {
@@ -200,13 +226,21 @@
             if (typeof window.__updateSubscriptionTokenCache === 'function') {
               window.__updateSubscriptionTokenCache(subId, newToken || null);
             }
-            /* Show the new token revealed so the user can copy it before closing. */
-            _revealed = true;
-            document.getElementById('mcpManageTokenVal').textContent = newToken || '•'.repeat(28);
-            var ri = document.getElementById('mcpManageRevealIcon');
-            if (ri) ri.className = 'bi bi-eye-slash';
-            resetManageCopyBtn();
-            showAlert('Token regenerated. Copy your new token before closing this window.', 'success');
+            /* Show the new token's masked form in the subscriptions table. */
+            var tokenMeta = (window.__tokenMeta || {})[subId];
+            if (tokenMeta && newToken) tokenMeta.maskedToken = newToken.slice(0, 4) + '****' + newToken.slice(-4);
+            refreshSubscriptionViews();
+            if (stillShowing(sub, session)) {
+              /* Show the new token revealed so the user can copy it before closing. */
+              _revealed = true;
+              document.getElementById('mcpManageTokenVal').textContent = newToken || '•'.repeat(28);
+              var ri = document.getElementById('mcpManageRevealIcon');
+              if (ri) ri.className = 'bi bi-eye-slash';
+              resetManageCopyBtn();
+              showAlert('Token regenerated. Copy your new token before closing this window.', 'success');
+            } else {
+              showAlert('Token regenerated. Open the subscription\'s Manage dialog to copy the new token.', 'success');
+            }
           } else {
             var err = await resp.json().catch(function () { return {}; });
             showAlert('Failed to regenerate token: ' + (err.description || 'Unknown error'), 'error');
@@ -220,21 +254,23 @@
 
       async function toggleSuspend() {
         if (!_sub) return;
-        var orgId = window.__subscriptionOrgId;
-        var newStatus = _sub.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+        var sub = _sub;
+        var newStatus = sub.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
         try {
-          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)), {
+          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(sub.subscriptionId)), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
             body: JSON.stringify({ status: newStatus }),
           });
           if (resp.ok) {
-            _sub.status = newStatus;
+            sub.status = newStatus;
             (window.existingSubscriptions || []).forEach(function (s) {
-              if (s.subscriptionId === _sub.subscriptionId) s.status = newStatus;
+              if (s.subscriptionId === sub.subscriptionId) s.status = newStatus;
             });
-            updateManageStatus(newStatus);
-            updateCardSuspendedState(_sub.policyName || _sub.subscriptionPlanName, newStatus === 'INACTIVE');
+            // Also when the dialog was closed and reopened on this subscription meanwhile:
+            // it would otherwise keep the old status, and its button would send it back.
+            if (_sub && _sub.subscriptionId === sub.subscriptionId) updateManageStatus(newStatus);
+            refreshSubscriptionViews();
           } else {
             var data = await resp.json().catch(function () { return {}; });
             showAlert('Failed to update subscription: ' + (data.description || 'Unknown error'), 'error');
@@ -244,33 +280,28 @@
         }
       }
 
-      function updateCardSuspendedState(planName, isSuspended) {
-        var card = document.querySelector('#subscriptionPlans .aov-plan-card[data-policy-name="' + planName + '"]');
-        if (!card) return;
-        var label = card.querySelector('.mcp-ribbon-label');
-        if (isSuspended) {
-          card.classList.add('aov-plan-card--suspended');
-          if (label) label.textContent = 'SUSPENDED';
-        } else {
-          card.classList.remove('aov-plan-card--suspended');
-          if (label) label.textContent = 'SUBSCRIBED';
-        }
+      /* Redraws the subscription list and the plan cards' ribbons from existingSubscriptions. */
+      function refreshSubscriptionViews() {
+        window.updatePlanCardCounts();
+        window.renderSubscriptionList(openManage);
       }
 
-      /* ── Unsubscribe / plan-switch dialog ── */
-      var _unsubAction = 'unsub'; // 'unsub' | 'switch' | 'immediate'
-      var _switchArgs = null;
+      /* ── Unsubscribe dialog ── */
+      var _unsubAction = 'unsub'; // 'unsub' | 'immediate'
 
       var UNSUB_DEFAULTS = {
-        title: function (planName) { return { before: 'Unsubscribe from ', name: planName, after: ' plan?', id: 'mcpUnsubPlanName' }; },
-        desc: 'Your applications will lose access to this MCP server, and any tokens using this subscription will stop working. You can re-subscribe at any time.',
+        // A subscription without a name is shown by its plan's name.
+        title: function (sub) {
+          return { before: 'Unsubscribe from ', name: window.subscriptionLabel(sub), after: sub.name ? '?' : ' plan?', id: 'mcpUnsubPlanName' };
+        },
+        desc: 'Your applications will lose access to this MCP server, and this subscription\'s token will stop working. You can re-subscribe at any time.',
         confirm: 'Unsubscribe',
       };
 
-      // Plan names are publisher input. The title is built from text nodes, so a
-      // name is never parsed as HTML in the portal's origin. A title is either
-      // plain text or { before, name, after, tag?, id? }, the name in its own
-      // element (a <span> unless tag says otherwise) between two text runs.
+      // Plan and subscription names are user input. The title is built from text nodes, so a
+      // name is never parsed as HTML in the portal's origin. A title is either plain text or
+      // { before, name, after, tag?, id? }, the name in its own element (a <span> unless tag
+      // says otherwise) between two text runs.
       function setUnsubTitle(title) {
         var el = document.getElementById('mcpUnsubTitle');
         el.textContent = '';
@@ -296,17 +327,16 @@
       function askUnsub() {
         if (!_sub) return;
         _unsubAction = 'unsub';
-        _switchArgs = null;
         var desc = UNSUB_DEFAULTS.desc;
         if (_sub.paid && _sub.byUsage === false) {
           desc = 'Your subscription will remain active until '
             + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
         } else if (_sub.paid) {
-          desc = 'Your applications will lose access to this MCP server, and any tokens using this subscription will stop '
+          desc = 'Your applications will lose access to this MCP server, and this subscription\'s token will stop '
             + 'working. Usage up to now is billed on a final invoice. You can re-subscribe at any time.';
         }
         showUnsubDialog(
-          UNSUB_DEFAULTS.title(_sub.subscriptionPlanName),
+          UNSUB_DEFAULTS.title(_sub),
           desc,
           UNSUB_DEFAULTS.confirm
         );
@@ -315,7 +345,6 @@
       function askEndNow() {
         if (!_sub || !_sub.endsAt) return;
         _unsubAction = 'immediate';
-        _switchArgs = null;
         showUnsubDialog(
           'End your subscription now?',
           'Your subscription ends immediately instead of on ' + formatBillingDate(_sub.endsAt)
@@ -326,46 +355,14 @@
 
       function closeUnsub() {
         document.getElementById('mcpUnsubDialog').style.display = 'none';
-        if (_unsubAction === 'switch') {
-          var pendingBtn = (_switchArgs && _switchArgs.btn) || window.__pendingPlanSwitchBtn;
-          if (pendingBtn) pendingBtn.classList.remove('aov-btn-loading');
-          window.__pendingPlanSwitchBtn = null;
-          _activeSubCard = null;
-        }
         _unsubAction = 'unsub';
-        _switchArgs = null;
       }
 
       async function confirmUnsub() {
-        if (_unsubAction === 'switch' && _switchArgs) {
-          var args = _switchArgs;
-          closeUnsub();
-          try {
-            var resp = await fetch(
-              apiPortalApi.root('/subscriptions/' + encodeURIComponent(args.subscriptionId) + '/change-plan'),
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
-                body: JSON.stringify({ planId: args.policyId }),
-              }
-            );
-            if (resp.ok) {
-              window.__subscriptionChanged = true;
-              window.location.reload();
-            } else {
-              var errData = await resp.json().catch(function () { return {}; });
-              showAlert('Failed to switch plan: ' + (errData.description || 'Unknown error'), 'error');
-            }
-          } catch (e) {
-            showAlert('Error during plan change: ' + e.message, 'error');
-          }
-          return;
-        }
         if (!_sub) return;
         var immediate = _unsubAction === 'immediate';
-        var orgId = window.__subscriptionOrgId;
         try {
-          resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)
+          var resp = await fetch(apiPortalApi.root('/subscriptions/' + encodeURIComponent(_sub.subscriptionId)
             + (immediate ? '?immediate=true' : '')), {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
@@ -397,26 +394,6 @@
           window.location.reload();
         };
 
-        window.openWarningModal = function (action, orgId, apiId, planName, displayName, subscriptionId, currentPlan) {
-          if (action === 'SwitchSubscriptionPlan') {
-            _unsubAction = 'switch';
-            var pendingBtn = window.__pendingPlanSwitchBtn;
-            _switchArgs = {
-              orgId: orgId, apiId: apiId,
-              planName: planName, displayName: displayName,
-              subscriptionId: subscriptionId,
-              policyId: pendingBtn ? pendingBtn.dataset.policyId : undefined,
-              btn: pendingBtn,
-            };
-            var label = displayName || planName;
-            showUnsubDialog(
-              { before: 'Switch to ', name: label, after: ' plan?', tag: 'strong' },
-              'Switching from ' + (currentPlan || 'your current plan') + ' to ' + label + '. Your subscription token will remain the same.',
-              'Switch plan'
-            );
-          }
-        };
-
         window.showSubscriptionTokenModal = function (token, planName) {
           return new Promise(function (resolve) {
             var modal = document.getElementById('mcpTokenModal');
@@ -431,15 +408,9 @@
           });
         };
 
-        /* With a subscription, offer only the plan changes the server allows (subscription.js) */
-        if (window.applyPlanSwitchRules) window.applyPlanSwitchRules();
-
-        /* Mark initially suspended cards */
-        (window.existingSubscriptions || []).forEach(function (sub) {
-          if (sub.status === 'INACTIVE') {
-            updateCardSuspendedState(sub.policyName || sub.subscriptionPlanName, true);
-          }
-        });
+        /* The user's subscriptions, one row each, and a count on each plan card. Subscribe
+           always adds a subscription; a plan already held can be subscribed to again. */
+        refreshSubscriptionViews();
 
         /* View subscription buttons */
         document.querySelectorAll('#subscriptionPlans .mcp-view-sub-btn').forEach(function (btn) {
@@ -458,6 +429,11 @@
           document.getElementById('mcpManageUnsubBtn').addEventListener('click', askUnsub);
           document.getElementById('mcpManageEndNowBtn').addEventListener('click', askEndNow);
           manageModal.addEventListener('click', function (e) { if (e.target === manageModal) closeManage(); });
+          window.addSubscriptionManageActions(manageModal, function () { return _sub; }, function (sub) {
+            // A rename or switch can complete after the dialog moved on to another subscription.
+            if (_sub === sub) showManageTitle(sub);
+            refreshSubscriptionViews();
+          });
         }
 
         /* Unsub dialog */

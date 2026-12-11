@@ -65,6 +65,8 @@ const loadSubscriptions = async (req, res, next) => {
                     apiHandle: sub.api_metadata?.handle || '#',
                     pageSection: artifactPageSection(sub.api_metadata?.type),
                     planName: sub.subscription_plan?.display_name || '',
+                    // A user may hold several subscriptions to one API and plan; the name tells them apart.
+                    name: sub.display_name || null,
                     status: sub.status,
                     subscriptionToken: sub.token,
                     createdAt: sub.created_at || null,

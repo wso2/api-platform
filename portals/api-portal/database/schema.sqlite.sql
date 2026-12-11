@@ -354,6 +354,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name VARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
@@ -903,7 +905,7 @@ CREATE TABLE IF NOT EXISTS billing_checkouts (
     FOREIGN KEY (portal_id, org_uuid, user_uuid) REFERENCES billing_customers(portal_id, org_uuid, user_uuid) ON DELETE CASCADE,
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- A user has at most one open checkout per API (and one subscription per API): starting another
+-- A user has at most one open checkout per API, though any number of subscriptions: starting another
 -- checkout for the API reuses or ends the open one. startCheckout checks this under a lock on the
 -- user's billing_customers row, and this index serves that check and the link to the customer.
 CREATE INDEX IF NOT EXISTS idx_billing_checkout_user_api ON billing_checkouts(portal_id, org_uuid, user_uuid, api_uuid);

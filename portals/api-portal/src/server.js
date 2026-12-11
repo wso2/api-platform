@@ -37,6 +37,8 @@ const sessionStore = require('./db/sessionStoreConfig');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
+const subscriptionDao = require('./dao/subscriptionDao');
+const { addMissingSqliteColumns } = require('./db/sqliteAddedColumns');
 const constants = require('./utils/constants');
 const app = require('./app');
 const { createShutdown } = require('./shutdown');
@@ -151,6 +153,8 @@ function splitSchemaStatements(schemaSql) {
 // sequelize.sync() only ever ran for the sqlite dialect.
 async function ensureSchema() {
     if (config.designMode?.enabled || db.getDialect() !== 'sqlite') return;
+    // Before the schema file, whose statements can use columns added since a table first shipped.
+    await addMissingSqliteColumns(db, logger);
     const schemaPath = path.join(__dirname, '../database/schema.sqlite.sql');
     const schemaSql = fs.readFileSync(schemaPath, 'utf8');
     for (const statement of splitSchemaStatements(schemaSql)) {
@@ -204,6 +208,7 @@ async function startServer() {
     // any database), so there is nothing to seed — skip it, matching ensureSchema()
     // above and the designMode branch in app.js.
     if (!config.designMode?.enabled) {
+        await subscriptionDao.checkSubscriptionColumns();
         await seedDefaultOrg();
         await logMultiOrganizationMode();
     }

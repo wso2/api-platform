@@ -173,6 +173,13 @@
             return;
           }
           closeDialog();
+          if (resp.status === 409 && data.code === 'EARLIER_CHECKOUT_PAID') {
+            // An earlier payment went through, which this page had not shown yet: say so, and reload
+            // so its subscription appears. Subscribing again then opens a new checkout.
+            await showAlert(data.message, 'success');
+            window.location.reload();
+            return;
+          }
           showAlert('Checkout could not be started: ' + (data.message || resp.statusText), 'error');
         } catch (e) {
           closeDialog();

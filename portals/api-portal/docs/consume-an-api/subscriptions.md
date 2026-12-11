@@ -9,8 +9,29 @@ A subscription grants you access to a specific API under a chosen subscription p
 3. Find the API you want to access and open it.
 4. Click **Subscribe** in the API's banner (or scroll to the **Subscription plans** section).
 5. Click **Subscribe** on the plan card you want (e.g. Bronze, Gold, Unlimited).
+6. Optionally change the subscription's name, then click **Subscribe**.
 
-The subscription is created immediately when you click **Subscribe** on a plan — there is no separate confirmation step. Once subscribed, you can invoke the API under the terms of the chosen plan. If the API uses API key authentication, you can now [generate an API key](consume-with-api-key.md) for it.
+The subscription is created as soon as you confirm, and its token is shown once. Once subscribed, you can invoke the API under the terms of the chosen plan. If the API uses API key authentication, you can now [generate an API key](consume-with-api-key.md) for it.
+
+## Several Subscriptions to One API
+
+You can hold more than one subscription to the same API, on the same plan or on different plans. Each subscription has its own token and its own quota, so you can, for example, give each of your applications or environments its own Gold subscription.
+
+Clicking **Subscribe** on a plan always creates a new subscription, even if you already hold that plan. The plan card shows how many subscriptions you hold on it, and **Your subscriptions** at the bottom of the API's page lists each one with its plan, status and token.
+
+Give each subscription a name to tell them apart (for example "Gold - mobile app"). The name is suggested from the plan ("Gold", then "Gold 2", and so on), doesn't have to be unique, and can be changed later: click **Manage**, then the pencil icon next to the name, edit it in place, and press Enter. Leave it empty to remove the name. A subscription without a name is shown with its plan's name.
+
+A paid plan is bought through checkout, which doesn't ask for a name. Once the payment completes, you can name the new subscription from **Manage**. If an earlier payment for the API went through before the page showed it, subscribing tells you so and shows that subscription instead of opening a new payment; subscribe again to buy another.
+
+> **Note:** Subscription names need the API Portal's updated database schema. Until your administrator applies it, subscriptions are created without names.
+
+## Change a Subscription's Plan
+
+1. Open the API and find the subscription under **Your subscriptions** at the bottom of the page.
+2. Click **Manage**, then **Switch plan**.
+3. Choose the new plan and click **Switch plan**.
+
+The subscription keeps its token; only its plan changes. A subscription moves only between free plans: to change to or from a paid plan, subscribe to the new plan, then unsubscribe from the old one.
 
 ## Subscription Plans
 
@@ -37,7 +58,7 @@ Some APIs are configured to allow direct invocation without subscribing. For the
 
 ## View Your Subscriptions
 
-Your active subscriptions are listed under **Subscriptions** in the API Portal sidebar. From there you can see which APIs you are subscribed to, the active plan for each, and manage or cancel subscriptions.
+Your active subscriptions are listed under **Subscriptions** in the API Portal sidebar. From there you can see which APIs you are subscribed to, the plan and name of each subscription, and manage or cancel subscriptions.
 
 ## Cancel a Subscription
 

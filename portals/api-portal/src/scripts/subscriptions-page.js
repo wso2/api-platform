@@ -31,13 +31,17 @@ function openSubManage(subId) {
         id: subId,
         apiName: row.dataset.apiName || '',
         planName: row.dataset.planName || '',
+        name: row.dataset.subName || '',
         status: row.dataset.status || 'ACTIVE',
         paid: row.dataset.paid === 'true',
     };
     _manageRevealed = false;
 
     document.getElementById('subManageApiName').textContent = _manageSub.apiName;
-    document.getElementById('subManagePlanName').textContent = _manageSub.planName;
+    // The name is user input: written as text only.
+    document.getElementById('subManagePlanName').textContent = _manageSub.name
+        ? _manageSub.planName + ' plan, ' + _manageSub.name
+        : _manageSub.planName;
     updateSubManageStatus(_manageSub.status);
     document.getElementById('subManageTokenVal').textContent = '•'.repeat(28);
     const revealIcon = document.getElementById('subManageRevealIcon');
@@ -291,14 +295,14 @@ function askSubUnsub() {
     const confirm = document.getElementById('subUnsubConfirmBtn');
     if (confirm) confirm.textContent = 'Unsubscribe';
     const title = document.getElementById('subUnsubTitle');
-    if (title) title.textContent = 'Unsubscribe from ' + (_manageSub.planName || 'this plan') + '?';
+    if (title) title.textContent = 'Unsubscribe from ' + (_manageSub.name || _manageSub.planName || 'this plan') + '?';
     const desc = document.getElementById('subUnsubDesc');
     if (desc) {
         if (_manageSub.paid && _manageSub.byUsage === false) {
             const until = _manageSub.periodEnd ? formatBillingDate(_manageSub.periodEnd) : 'the end of the period';
             desc.textContent = 'Your subscription will remain active until ' + until + '.';
         } else {
-            desc.textContent = 'Your applications will lose access to this API and any tokens will stop working. '
+            desc.textContent = 'Your applications will lose access to this API and this subscription\'s token will stop working. '
                 + (_manageSub.paid ? 'Usage up to now is billed on a final invoice. ' : '')
                 + 'You can re-subscribe at any time.';
         }

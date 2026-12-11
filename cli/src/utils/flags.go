@@ -80,6 +80,8 @@ const (
 	FlagSubscriptionPlanID     = "subscription-plan-id"
 	FlagSubscriptionToken      = "subscription-token"
 	FlagClearSubscriptionPlan  = "clear-subscription-plan"
+	FlagSubscriptionName       = "subscription-name"
+	FlagClearSubscriptionName  = "clear-subscription-name"
 	FlagRotateToken            = "rotate-token"
 	FlagBillingCustomerID      = "billing-customer-id"
 	FlagBillingSubscriptionID  = "billing-subscription-id"

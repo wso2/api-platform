@@ -409,6 +409,8 @@ CREATE TABLE dbo.subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name NVARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
@@ -1013,7 +1015,7 @@ CREATE TABLE dbo.billing_checkouts (
     FOREIGN KEY (portal_id, org_uuid, user_uuid) REFERENCES billing_customers(portal_id, org_uuid, user_uuid) ON DELETE CASCADE,
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- A user has at most one open checkout per API (and one subscription per API): starting another
+-- A user has at most one open checkout per API, though any number of subscriptions: starting another
 -- checkout for the API reuses or ends the open one. startCheckout checks this under a lock on the
 -- user's billing_customers row, and this index serves that check and the link to the customer.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_billing_checkout_user_api' AND object_id = OBJECT_ID(N'dbo.billing_checkouts'))

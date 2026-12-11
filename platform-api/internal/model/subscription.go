@@ -28,6 +28,11 @@ const (
 	SubscriptionStatusRevoked  SubscriptionStatus = "REVOKED"
 )
 
+// SubscriptionCreatedByAPIPortal is the created_by of the subscriptions the API Portal webhook
+// creates. Such a subscription has the portal's subscription ID as its own. A webhook subscription
+// with an empty created_by was created before that, and has an ID of its own.
+const SubscriptionCreatedByAPIPortal = "api-portal"
+
 // Subscription represents a subscription to a REST API
 type Subscription struct {
 	UUID               string             `json:"id" db:"uuid"`

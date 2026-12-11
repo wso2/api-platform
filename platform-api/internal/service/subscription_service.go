@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -203,6 +204,60 @@ func (s *SubscriptionService) CreateSubscription(apiId, kind, orgUUID string, su
 // CreateSubscriptionWithBilling is CreateSubscription with the billing state of a paid
 // subscription (nil for a free one).
 func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID string, subscriberID string, applicationId *string, subscriptionPlanId *string, subscriptionToken string, status string, actor string, billing *model.SubscriptionBilling) (*model.Subscription, error) {
+	return s.createSubscription("", apiId, kind, orgUUID, subscriberID, applicationId, subscriptionPlanId, subscriptionToken, status, actor, billing)
+}
+
+// CreateSyncedSubscription creates the subscription the API Portal reports in a
+// subscription.created event. The subscription takes the portal's subscription ID as its own, so
+// later events find it by that ID, and a subscriber may hold several subscriptions to one API.
+// created_by is model.SubscriptionCreatedByAPIPortal.
+//
+// The portal may deliver an event more than once. When a subscription with that ID already exists
+// for the same API and subscriber, it is returned unchanged and nothing is sent to the gateways;
+// when it belongs to another API or subscriber, SubscriptionExists is returned.
+func (s *SubscriptionService) CreateSyncedSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID string, applicationID, planHandle *string, subscriptionToken, status string, billing *model.SubscriptionBilling) (*model.Subscription, error) {
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
+		return nil, apperror.ValidationFailed.New("subscription_id is required")
+	}
+	if existing, err := s.existingSyncedSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID); err != nil || existing != nil {
+		return existing, err
+	}
+	sub, err := s.createSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID, applicationID, planHandle, subscriptionToken, status, model.SubscriptionCreatedByAPIPortal, billing)
+	if apperror.SubscriptionExists.Is(err) {
+		// Another delivery of the same event inserted it first.
+		if existing, findErr := s.existingSyncedSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID); findErr != nil || existing != nil {
+			return existing, findErr
+		}
+	}
+	return sub, err
+}
+
+// existingSyncedSubscription returns the subscription with the given ID when it exists for the
+// given API and subscriber, (nil, nil) when no subscription has that ID, and SubscriptionExists
+// when one does for another API or subscriber.
+func (s *SubscriptionService) existingSyncedSubscription(subscriptionID, apiHandle, kind, orgUUID, subscriberID string) (*model.Subscription, error) {
+	existing, err := s.subscriptionRepo.GetByID(subscriptionID, orgUUID)
+	if err != nil {
+		if apperror.SubscriptionNotFound.Is(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	apiUUID, err := s.resolveArtifactUUIDByKind(apiHandle, kind, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.ArtifactUUID != apiUUID || existing.SubscriberID != subscriberID {
+		return nil, apperror.SubscriptionExists.New()
+	}
+	return existing, nil
+}
+
+// createSubscription creates a subscription. A non-empty subscriptionID is used as its ID, and
+// then a subscriber may already hold others to the same API; an empty one generates an ID, and
+// the subscriber may hold only one.
+func (s *SubscriptionService) createSubscription(subscriptionID, apiId, kind, orgUUID string, subscriberID string, applicationId *string, subscriptionPlanId *string, subscriptionToken string, status string, actor string, billing *model.SubscriptionBilling) (*model.Subscription, error) {
 	if billing != nil && (s.billingRepo == nil || !model.ValidBillingStatuses[billing.Status]) {
 		return nil, apperror.ValidationFailed.New("invalid billing state")
 	}
@@ -223,12 +278,14 @@ func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID
 	if subscriberID == "" {
 		return nil, apperror.ValidationFailed.New("subscriberId is required")
 	}
-	exists, err := s.subscriptionRepo.ExistsByAPIAndSubscriber(apiUUID, subscriberID, orgUUID)
-	if err != nil {
-		return nil, err
-	}
-	if exists {
-		return nil, apperror.SubscriptionExists.New()
+	if subscriptionID == "" {
+		exists, err := s.subscriptionRepo.ExistsByAPIAndSubscriber(apiUUID, subscriberID, orgUUID)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, apperror.SubscriptionExists.New()
+		}
 	}
 
 	// subscriptionPlanId carries the API Portal subscription plan handle. Resolve it to the
@@ -251,6 +308,7 @@ func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID
 	// value shown to the user); the repository persists it as-is. When empty (interactive
 	// creation), the repository generates a fresh token.
 	sub := &model.Subscription{
+		UUID:               subscriptionID,
 		ArtifactUUID:       apiUUID,
 		SubscriberID:       subscriberID,
 		ApplicationID:      applicationId,
@@ -377,24 +435,52 @@ func (s *SubscriptionService) ListSubscriptionsByFilters(orgUUID string, apiId *
 	return list, total, nil
 }
 
-// FindByArtifactKindAndSubscriber locates a single subscription by (API, subscriber) within the org,
-// resolving the API by handle + kind so the lookup is scoped to the artifact table backing that kind
-// (a handle shared across kinds resolves unambiguously). Returns (nil, nil) when none exists and
-// ErrAPINotFound when the artifact itself cannot be resolved.
-func (s *SubscriptionService) FindByArtifactKindAndSubscriber(orgUUID, apiHandle, kind, subscriberID string) (*model.Subscription, error) {
+// FindSyncedSubscription finds the subscription an API Portal event is about. Subscriptions the
+// webhook creates have the portal's subscription ID as their own, so it is looked up by that ID,
+// and must belong to the event's API and subscriber.
+//
+// A subscription the webhook created before that has an ID of its own and an empty created_by.
+// When no subscription has the portal's ID, the subscriber's only such subscription to the API,
+// with the same application (or none), is used. When there are several, the event cannot be
+// matched and (nil, nil) is returned, as it is when there is none.
+func (s *SubscriptionService) FindSyncedSubscription(orgUUID, subscriptionID, apiHandle, kind, subscriberID string, applicationID *string) (*model.Subscription, error) {
 	apiUUID, err := s.resolveArtifactUUIDByKind(apiHandle, kind, orgUUID)
 	if err != nil {
 		return nil, err
 	}
-	sub := subscriberID
-	list, err := s.subscriptionRepo.ListByFilters(orgUUID, &apiUUID, &sub, nil, nil, 1, 0)
+	if id := strings.TrimSpace(subscriptionID); id != "" {
+		sub, err := s.subscriptionRepo.GetByID(id, orgUUID)
+		if err != nil && !apperror.SubscriptionNotFound.Is(err) {
+			return nil, err
+		}
+		if err == nil && sub != nil {
+			if sub.ArtifactUUID != apiUUID || sub.SubscriberID != subscriberID {
+				s.slogger.Warn("API Portal event names a subscription of another API or subscriber; ignoring it",
+					"subscriptionId", id)
+				return nil, nil
+			}
+			return sub, nil
+		}
+	}
+	if applicationID != nil && strings.TrimSpace(*applicationID) == "" {
+		applicationID = nil
+	}
+	legacy, err := s.subscriptionRepo.ListSyncedByAPISubscriberAndApplication(apiUUID, subscriberID, applicationID, orgUUID, 2)
 	if err != nil {
 		return nil, err
 	}
-	if len(list) == 0 {
+	switch len(legacy) {
+	case 0:
+		return nil, nil
+	case 1:
+		s.slogger.Info("Matched an API Portal event to a subscription created before subscription IDs were shared",
+			"portalSubscriptionId", subscriptionID, "subscriptionId", legacy[0].UUID)
+		return legacy[0], nil
+	default:
+		s.slogger.Warn("API Portal event matches several subscriptions created before subscription IDs were shared; it is not applied",
+			"portalSubscriptionId", subscriptionID, "apiUUID", apiUUID)
 		return nil, nil
 	}
-	return list[0], nil
 }
 
 // UpdateSubscription updates a subscription (e.g. status). subscriberID must match the
@@ -471,14 +557,14 @@ func (s *SubscriptionService) UpdateSubscription(subscriptionId, orgUUID, subscr
 // ApplyBillingFromWebhook stores the billing state the API Portal reports for a paid subscription
 // (subscription.billing_updated) and sends it to the gateways. A state older than the stored one is
 // ignored.
-func (s *SubscriptionService) ApplyBillingFromWebhook(orgUUID, apiHandle, kind, subscriberID string, billing *model.SubscriptionBilling) error {
+func (s *SubscriptionService) ApplyBillingFromWebhook(orgUUID, subscriptionID, apiHandle, kind, subscriberID string, applicationID *string, billing *model.SubscriptionBilling) error {
 	if s.billingRepo == nil {
 		return apperror.ValidationFailed.New("billing is not supported")
 	}
 	if billing == nil || !model.ValidBillingStatuses[billing.Status] {
 		return apperror.ValidationFailed.New("invalid billing state")
 	}
-	sub, err := s.FindByArtifactKindAndSubscriber(orgUUID, apiHandle, kind, subscriberID)
+	sub, err := s.FindSyncedSubscription(orgUUID, subscriptionID, apiHandle, kind, subscriberID, applicationID)
 	if err != nil {
 		return err
 	}

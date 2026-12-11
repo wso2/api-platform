@@ -579,3 +579,115 @@
 .mcp-plans-wrap .aov-plan-card { margin-bottom: 0.875rem; }
 .mcp-plans-wrap .aov-plan-card:last-of-type { margin-bottom: 0; }
 .mcp-view-sub-btn { display: flex !important; align-items: center; justify-content: center; gap: 0.4375rem; }
+
+/* ── Several subscriptions per API (subscription.js) ─────────── */
+.sub-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  overflow-x: auto;
+}
+.sub-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+.sub-table th {
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0.625rem 1rem;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border);
+}
+.sub-table td { padding: 0.625rem 1rem; border-bottom: 1px solid var(--border); vertical-align: middle; color: var(--text-strong); }
+.sub-table tbody tr:last-child td { border-bottom: none; }
+.sub-table .mc-manage-status-badge { padding: 0.1875rem 0.625rem; font-size: 0.75rem; }
+.sub-table-action { text-align: right; width: 1%; white-space: nowrap; }
+.sub-name-cell { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.sub-table-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18rem; }
+.sub-table-name--unnamed { font-weight: 500; }
+.sub-list-manage { padding: 0.3125rem 0.875rem; font-size: 0.8125rem; }
+
+.sub-rename-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: none;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.sub-rename-btn:hover,
+.sub-rename-btn:focus-visible { background: var(--surface-sunken); color: var(--primary); }
+.sub-title-row { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.sub-title-row .mc-manage-plan-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub-title-row[hidden], .sub-title-editor[hidden] { display: none; }
+.sub-title-editor { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.sub-title-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--text-strong);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--surface));
+  border-radius: 0.5rem;
+  background: var(--surface);
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+.sub-title-input::placeholder { font-weight: 500; color: var(--text-muted); }
+.sub-rename-btn--save { color: var(--success); }
+
+.sub-form-label {
+  display: block;
+  margin: 1rem 0 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.sub-manage-extra { margin-top: 0.75rem; }
+.mc-manage-action-btn.sub-manage-action-btn { border: 1px solid var(--border); color: var(--text-strong); }
+.mc-manage-action-btn.sub-manage-action-btn:hover { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
+
+/* Switch plan step: replaces the manage modal's body instead of opening a second dialog. */
+.sub-plan-picker[hidden] { display: none; }
+.sub-plan-picker-title { margin: 0 0 0.25rem; font-size: 1rem; font-weight: 700; color: var(--text-strong); }
+.sub-plan-picker-desc { margin: 0 0 1rem; font-size: 0.8125rem; color: var(--text-muted); }
+.sub-plan-options { display: flex; flex-direction: column; gap: 0.5rem; }
+.sub-plan-option {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  cursor: pointer;
+}
+.sub-plan-option:hover { background: color-mix(in srgb, var(--primary) 3%, var(--surface)); }
+.sub-plan-option:has(input:checked) {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 5%, var(--surface));
+}
+.sub-plan-option:has(input:focus-visible) { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+.sub-plan-option input { flex: none; margin: 0; accent-color: var(--primary); }
+.sub-plan-option--current { cursor: default; opacity: 0.6; }
+.sub-plan-option--current:hover { background: transparent; }
+.sub-plan-option-name { font-size: 0.875rem; font-weight: 700; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub-plan-option-tag {
+  flex: none;
+  padding: 0.125rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--surface-sunken);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.sub-plan-option-detail { margin-left: auto; flex: none; font-size: 0.8125rem; color: var(--text-muted); }
+.sub-plan-picker-error { margin: 0.75rem 0 0; font-size: 0.8125rem; color: var(--danger); }
+.sub-plan-picker-error[hidden] { display: none; }
+.sub-plan-picker-actions { display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 1.25rem; }

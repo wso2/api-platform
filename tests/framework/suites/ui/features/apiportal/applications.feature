@@ -23,6 +23,8 @@ Feature: API Portal applications, subscriptions and API keys
   Journey APIPUI-013: a developer subscribes to an API and manages the subscription: its token,
   suspension, plan and unsubscription.
   Journey APIPUI-014: a developer generates and manages API keys for an API.
+  A developer can hold several subscriptions to one plan, each with its own token and an
+  optional name that they can change or clear on the API and MCP server pages.
   Calling an API with the token or key needs a gateway, which this stack does not run.
 
   Background:
@@ -51,6 +53,21 @@ Feature: API Portal applications, subscriptions and API keys
     And the developer unsubscribes in Subscriptions
     Then the developer's Subscriptions page has no subscriptions
     And subscribing again gives the developer a new token
+
+  @APIP-056
+  Scenario: Journey: a developer holds several named subscriptions to one plan, and renames them or clears their names
+    Given the API Portal has an MCP server with two free plans
+    When the developer signs in to the API Portal
+    And the developer subscribes to the Bronze plan on the API page twice, as "Production" and "Staging"
+    Then the API page lists each subscription by its name, counts 2 on the Bronze plan and none on the Silver plan
+    And the developer's Subscriptions page shows each subscription's name
+    When the developer renames "Production" to "Production EU" in its Manage dialog on the API page
+    And the developer clears the name of "Staging" in its Manage dialog on the API page
+    Then the API page lists each subscription by its name, counts 2 on the Bronze plan and none on the Silver plan
+    And the developer's Subscriptions page shows each subscription's name
+    When the developer subscribes to the Silver plan on the MCP server page twice, accepting the suggested names
+    And the developer renames "Silver 2" to "Agents" in its Manage dialog on the MCP server page
+    Then the MCP server page lists each subscription by its name, counts 2 on the Silver plan and none on the Bronze plan
 
   @APIP-026
   Scenario: Journey: a developer generates, associates, regenerates and revokes an API key
