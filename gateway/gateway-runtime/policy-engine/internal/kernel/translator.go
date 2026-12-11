@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1655,6 +1655,8 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 			// Prevent policies from overwriting reserved keys managed by the engine.
 			delete(metaStruct.Fields, "analytics_data")
 			delete(metaStruct.Fields, analytics.CorrelationTokenKey)
+			delete(metaStruct.Fields, analytics.ClientRequestIDKey)
+			delete(metaStruct.Fields, analytics.ClientPathKey)
 			delete(metaStruct.Fields, "path")
 			delete(metaStruct.Fields, "method")
 			delete(metaStruct.Fields, "host")

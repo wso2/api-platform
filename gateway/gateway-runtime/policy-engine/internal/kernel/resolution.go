@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -428,7 +428,7 @@ func (ec *PolicyExecutionContext) denyResolution(
 ) *extprocv3.ProcessingResponse {
 	resp, outcome := ec.server.renderResolutionFailure(ctx, ec.resolverName, ec.routeKey,
 		ec.requestID, ec.shapeSignals(), failure,
-		resolutionFailureAnalytics(nil, ec, failure))
+		resolutionFailureAnalytics(nil, ec, failure, nil))
 
 	// The chain is never bound for this request. Later phases check this so a
 	// response callback that arrives anyway cannot dereference a nil chain.
@@ -530,6 +530,7 @@ func resolutionFailureAnalytics(
 	routeFields map[string]any,
 	execCtx *PolicyExecutionContext,
 	failure *resolver.ResolutionError,
+	reqHeaders *extprocv3.HttpHeaders,
 ) *structpb.Struct {
 	fields := make(map[string]any, len(routeFields)+1+len(failure.Attributes))
 	maps.Copy(fields, routeFields)
@@ -545,7 +546,31 @@ func resolutionFailureAnalytics(
 		slog.Warn("Failed to build analytics metadata for a resolution failure", "error", err)
 		return nil
 	}
+	// A refusal in the header phase has no execution context yet, so the client's request
+	// ID and path are read from the request headers. No policy has run at that point, so
+	// they are exactly what the client sent.
+	if execCtx == nil && reqHeaders != nil {
+		requestID, path := clientFieldsFromHeaders(reqHeaders)
+		addClientFields(built.Fields, requestID, path)
+	}
 	return built
+}
+
+// clientFieldsFromHeaders returns the first x-request-id and the :path of a request's
+// headers, the same sources buildRequestContexts reads, for a request refused before an
+// execution context exists.
+func clientFieldsFromHeaders(headers *extprocv3.HttpHeaders) (requestID, path string) {
+	for _, header := range headers.GetHeaders().GetHeaders() {
+		switch header.GetKey() {
+		case ":path":
+			path = string(header.GetRawValue())
+		case "x-request-id":
+			if requestID == "" {
+				requestID = string(header.GetRawValue())
+			}
+		}
+	}
+	return requestID, path
 }
 
 // sterileFailure is the kernel's own generic error response. It is deliberately not part

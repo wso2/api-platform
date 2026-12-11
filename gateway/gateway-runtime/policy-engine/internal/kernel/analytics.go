@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -357,6 +358,10 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 		if key == analytics.CorrelationTokenKey {
 			continue
 		}
+		// Likewise reserved: set below from the engine's own pre-policy capture.
+		if key == analytics.ClientRequestIDKey || key == analytics.ClientPathKey {
+			continue
+		}
 		correlated := isCorrelatedField(key)
 		if inProcess && !ignored && correlated && storeInProcess(execCtx, key, value) {
 			continue
@@ -410,7 +415,31 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 		}
 	}
 
+	// The request ID as it arrived, before any policy could remove x-request-id. Read
+	// from the engine's own copy (execCtx.requestID), not SharedContext.RequestID,
+	// which is an exported field every policy can reassign.
+	if execCtx != nil {
+		addClientFields(fields, execCtx.requestID, execCtx.clientPath)
+	}
+
 	return &structpb.Struct{Fields: fields}, nil
+}
+
+// addClientFields records the request ID as it arrived and the path as the client sent it.
+// An empty value is left out so the access-log handler falls back to its own source. The
+// query string is dropped from the path so query-string credentials never reach the
+// traffic log.
+//
+// Both values come from client-controlled headers, which may hold bytes that are not valid
+// UTF-8. A protobuf string field must be valid UTF-8, and marshalling one that is not fails
+// the whole ext_proc response, so invalid bytes are replaced before the value is stored.
+func addClientFields(fields map[string]*structpb.Value, requestID, clientPath string) {
+	if requestID = strings.ToValidUTF8(requestID, "\uFFFD"); requestID != "" {
+		fields[analytics.ClientRequestIDKey] = structpb.NewStringValue(requestID)
+	}
+	if path, _, _ := strings.Cut(clientPath, "?"); path != "" {
+		fields[analytics.ClientPathKey] = structpb.NewStringValue(strings.ToValidUTF8(path, "\uFFFD"))
+	}
 }
 
 // extractMetadataFromRouteMetadata extracts the metadata from the route metadata

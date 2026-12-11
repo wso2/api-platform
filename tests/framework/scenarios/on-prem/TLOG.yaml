@@ -1,0 +1,83 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Scenario list: Traffic log client fields (TLOG).
+#
+# The gateway's traffic log reports each request's correlation id and path. A policy can change
+# both before the log line is written: request-rewrite changes the path the upstream sees, and
+# a policy can remove the x-request-id header the correlation id came from. The traffic log keeps
+# the correlation id the request arrived with, keeps operation.path as the path the request was
+# routed on, and reports the path the client sent in operation.clientPath, without its query
+# string.
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+#
+# The UI layer is exempt for every entry: the traffic log is gateway runtime output that no portal
+# shows. A policy that sets the reserved analytics keys cannot be written in an IT scenario, so
+# the unit tests of the policy engine cover that case.
+code: TLOG
+title: Traffic log client fields
+scenarios:
+  - id: TLOG-001
+    title: "Call an API whose operation rewrites the path and whose policies remove x-request-id, sending an x-request-id; the traffic log line's correlation id is the id sent, its operation path is the rewritten path and its operation clientPath is the path sent."
+    priority: P0
+    ui:
+      status: exempt
+      reason: "The traffic log is gateway runtime output that no portal shows."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
+          scenario: "A rewritten path and a removed request id keep the client's id and path in the traffic log"
+  - id: TLOG-002
+    title: "Call the same API without an x-request-id; the traffic log line still has a correlation id, and its operation clientPath is the path sent."
+    priority: P0
+    ui:
+      status: exempt
+      reason: "The traffic log is gateway runtime output that no portal shows."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
+          scenario: "A request without an id still has a correlation id in the traffic log"
+  - id: TLOG-003
+    title: "Call an API with no rewrite and no header policy, sending an x-request-id; the traffic log line's correlation id is the id sent and its operation clientPath equals its operation path."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "The traffic log is gateway runtime output that no portal shows."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
+          scenario: "An API with no rewrite reports the same path as sent and as routed"
+  - id: TLOG-004
+    title: "Call a rewriting API with a query string on the path; the traffic log line's operation clientPath is the path sent without the query string."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "The traffic log is gateway runtime output that no portal shows."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
+          scenario: "The query string is left out of the client path in the traffic log"

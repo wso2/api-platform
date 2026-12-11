@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # Gateway blocks: the gateway on its own, with no control plane or API Portal. testbench,
 # tls-backend and a2a-trip-planner are helper services and do not change the file.
@@ -345,8 +343,9 @@ blocks:
         features:
           - features/gateway/mtls/header_bypass.feature
 
-  # The AuthContext each auth policy leaves (ACTX). Its overlay turns on the traffic log, which
-  # carries the AuthContext fields of each request and which no other block writes.
+  # The AuthContext each auth policy leaves (ACTX) and the client request id and path the traffic
+  # log keeps (TLOG). Its overlay turns on the traffic log, which carries the AuthContext fields
+  # of each request and which no other block writes.
   - name: auth-context
     parallel: 1
     components:
@@ -360,6 +359,10 @@ blocks:
         tags: "gateway-version>1.2.0;~@known-issue"
         features:
           - features/gateway/security/auth_context.feature
+      - name: traffic-log-client-fields
+        tags: "gateway-version>1.2.0;~@known-issue"
+        features:
+          - features/gateway/observability/traffic_log_client_fields.feature
 
   # Mutual TLS outcomes in the access log, analytics and metrics. The block reads gateway-wide
   # certificate gauges and its own JSON access log lines, so runners take turns. The overlay never

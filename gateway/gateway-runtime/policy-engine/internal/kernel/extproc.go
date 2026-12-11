@@ -564,7 +564,8 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			resp, failureOutcome := s.renderResolutionFailure(ctx, denial.resolverName, rm.RouteName, "",
 				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), rm.ErrorFormat, req.GetRequestHeaders()),
 				denial.failure,
-				resolutionFailureAnalytics(extractMetadataFromRouteMetadata(*rm), nil, denial.failure))
+				resolutionFailureAnalytics(extractMetadataFromRouteMetadata(*rm), nil, denial.failure,
+					req.GetRequestHeaders()))
 			// Which resolver refused, in which of its phases, and why — bounded
 			// values only. Stamped on both spans because no later phase runs to do
 			// it: this response is the request's whole life.

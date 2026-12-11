@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package dto
@@ -71,6 +72,11 @@ const (
 	// "/basepath/auth/{channel}") as configured on the API, as opposed to the concrete
 	// request path. Consumed by the traffic-logging global "$ctx:request.pathTemplate" property.
 	PropKeyOperationPath = "x-wso2-operation-path"
+
+	// PropKeyClientPath carries the request path exactly as the client sent it (query
+	// string removed), before any policy rewrote it. Consumed by the traffic-log
+	// publisher's operation.clientPath field.
+	PropKeyClientPath = "x-wso2-client-path"
 
 	// Fault metadata keys, written only on the fault path by the collector system policy's
 	// OnFault (gateway/system-policies/analytics — a separate Go module, hence the matching
