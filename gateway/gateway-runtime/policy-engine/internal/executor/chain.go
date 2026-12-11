@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -143,7 +143,13 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
-		action := headerPol.OnRequestHeaders(spanCtx, reqCtx, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.RequestHeaderAction {
+			return headerPol.OnRequestHeaders(spanCtx, reqCtx, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		// Apply header mutations to reqCtx so subsequent policies and CEL conditions see the mutated state
@@ -308,7 +314,13 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[body] calling OnRequestBody", "policy", spec.Name, "version", spec.Version, "route", route)
-		action := rp.OnRequestBody(spanCtx, reqCtx, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.RequestAction {
+			return rp.OnRequestBody(spanCtx, reqCtx, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		// Record policy execution metrics
@@ -465,7 +477,13 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
-		action := headerPol.OnResponseHeaders(spanCtx, respCtx, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.ResponseHeaderAction {
+			return headerPol.OnResponseHeaders(spanCtx, respCtx, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		// Apply header mutations to respCtx so subsequent policies and CEL conditions see the mutated state
@@ -624,7 +642,13 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[body] calling OnResponseBody", "policy", spec.Name, "version", spec.Version, "route", route)
-		action := rp.OnResponseBody(spanCtx, respCtx, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.ResponseAction {
+			return rp.OnResponseBody(spanCtx, respCtx, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		// Record policy execution metrics
@@ -777,7 +801,13 @@ func (c *ChainExecutor) ExecuteStreamingRequestPolicies(
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[streaming] calling OnRequestBodyChunk", "policy", spec.Name, "version", spec.Version, "route", route, "end_of_stream", currentChunk.EndOfStream)
-		action := streamingPol.OnRequestBodyChunk(spanCtx, reqCtx, currentChunk, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.StreamingRequestAction {
+			return streamingPol.OnRequestBodyChunk(spanCtx, reqCtx, currentChunk, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
@@ -922,7 +952,13 @@ func (c *ChainExecutor) ExecuteStreamingResponsePolicies(
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[streaming] calling OnResponseBodyChunk", "policy", spec.Name, "version", spec.Version, "route", route, "end_of_stream", currentChunk.EndOfStream)
-		action := streamingPol.OnResponseBodyChunk(spanCtx, respCtx, currentChunk, spec.Parameters.Raw)
+		action, err := callPolicy(span, spec, func() policy.StreamingResponseAction {
+			return streamingPol.OnResponseBodyChunk(spanCtx, respCtx, currentChunk, spec.Parameters.Raw)
+		})
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 		executionTime := time.Since(policyStartTime)
 
 		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
