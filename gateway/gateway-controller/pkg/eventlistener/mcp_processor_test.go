@@ -229,6 +229,37 @@ func TestHandleEvent_MCPDelete_AfterRedeployKeepsSubscriptions(t *testing.T) {
 	assert.Equal(t, 1, snapshots.callCount)
 }
 
+// The delete and the artifact check are one statement: with the artifact absent the subscriptions
+// go, and once a same-ID redeployment is committed they stay, whichever ID they are keyed by. This is
+// the interleaving where the redeployment and its subscription land after the delete event was read
+// but before its delete runs.
+func TestDeleteSubscriptionsOfRemovedArtifact_ChecksTheArtifactInTheSameStatement(t *testing.T) {
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := testMCPStoredConfig("mcp-atomic-id", "atomic-mcp", "Atomic MCP", "v1.0.0", models.StateDeployed, nil)
+	save := func(id, apiID string) {
+		require.NoError(t, db.SaveSubscription(&models.Subscription{
+			ID: id, APIID: apiID, SubscriptionToken: id + "-token", Status: models.SubscriptionStatusActive}))
+	}
+	count := func(apiID string) int {
+		subs, err := db.ListSubscriptionsByAPI(apiID, "", nil, nil)
+		require.NoError(t, err)
+		return len(subs)
+	}
+
+	save("sub-old", cfg.UUID)
+	require.NoError(t, db.DeleteSubscriptionsOfRemovedArtifact(cfg.UUID, cfg.UUID))
+	assert.Equal(t, 0, count(cfg.UUID), "the artifact is gone, so its subscriptions go")
+
+	// The listener has read the delete event; the redeployment and a new subscription commit next.
+	require.NoError(t, db.SaveConfig(cfg))
+	save("sub-new", cfg.UUID)
+	save("sub-new-cp", "mcp-atomic-cp-id")
+	require.NoError(t, db.DeleteSubscriptionsOfRemovedArtifact(cfg.UUID, cfg.UUID))
+	require.NoError(t, db.DeleteSubscriptionsOfRemovedArtifact("mcp-atomic-cp-id", cfg.UUID))
+	assert.Equal(t, 1, count(cfg.UUID), "the redeployment's subscription stays")
+	assert.Equal(t, 1, count("mcp-atomic-cp-id"), "its subscription keyed by the control-plane ID stays")
+}
+
 type failingSnapshotUpdater struct{ calls int }
 
 func (f *failingSnapshotUpdater) UpdateSnapshot(context.Context) error {
@@ -257,11 +288,11 @@ type failFirstSubscriptionDelete struct {
 	failFor string
 }
 
-func (f failFirstSubscriptionDelete) DeleteSubscriptionsForAPINotIn(apiID string, ids []string) error {
+func (f failFirstSubscriptionDelete) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
 	if apiID == f.failFor {
 		return errors.New("delete failed")
 	}
-	return f.Storage.DeleteSubscriptionsForAPINotIn(apiID, ids)
+	return f.Storage.DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID)
 }
 
 // When deleting by the gateway ID fails, the control-plane ID's subscriptions are still deleted
