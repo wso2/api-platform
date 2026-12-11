@@ -2,7 +2,7 @@
   "name": "@wso2/api-platform-coverage-tools",
   "private": true,
   "scripts": {
-    "test": "node --test browser-to-istanbul.test.js index.test.js"
+    "test": "node --test browser-to-istanbul.test.js index.test.js lcov-statement-lines.test.js"
   },
   "dependencies": {
     "c8": "10.1.3",
