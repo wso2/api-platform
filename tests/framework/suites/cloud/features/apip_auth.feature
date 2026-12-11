@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud
 Feature: APIP cloud access and identity
@@ -158,3 +158,59 @@ Feature: APIP cloud access and identity
     And the cloud API error code should be "SERVICE_ACCOUNT_INVALID_SCOPE"
     And the cloud API answer should carry no access token
     And the service account's own credentials should be exchanged for a token with the scope "ap:project:read"
+
+  # The cloud counterpart of on-premises APIDEF-014. The restricted callers are console users of the
+  # organisation whose tokens hold fewer scopes than the suite's own: CLOUD_CONSOLE_READ_ONLY_ACCESS_TOKEN
+  # (ap:rest_api:read, no write scope) and CLOUD_CONSOLE_NO_SCOPE_ACCESS_TOKEN (no ap: scope). Without
+  # them the scenario is skipped. The suite's own token is the positive control.
+  @ID_APIP_AUTH_012 @type:security
+  Scenario Outline: A <caller> caller cannot validate, import or replace a definition, and the console user can
+    Given I obtain an APIP cloud console token
+    And I hold the <caller> caller's console token
+    And I find the APIP test project
+    And I import a synthetic REST API from the spec fixture "petstore-v1.yaml"
+    When I validate the spec fixture "petstore-v1.yaml" as the <caller> caller
+    Then the cloud API response status code should be 403
+    When I submit a synthetic REST API import as the <caller> caller with:
+      | file | @spec:petstore-v1.yaml |
+    Then the cloud API response status code should be 403
+    And the submitted synthetic REST API should not exist
+    When I try to replace the definition of the synthetic REST API with the spec fixture "inventory.yaml" as the <caller> caller
+    Then the cloud API response status code should be 403
+    And the stored definition of the synthetic REST API should be the spec fixture "petstore-v1.yaml"
+    # Positive control: the console user may do all three
+    When I validate the spec fixture "petstore-v1.yaml"
+    Then the OpenAPI validation should find no errors
+    When I submit a synthetic REST API import with:
+      | file | @spec:petstore-v1.yaml |
+    Then the cloud API response status code should be 201
+    And the submitted synthetic REST API should exist
+    When I replace the definition of the synthetic REST API with the spec fixture "inventory.yaml"
+    Then the stored definition of the synthetic REST API should be the spec fixture "inventory.yaml"
+
+    Examples:
+      | caller        |
+      | read-only     |
+      | no-APIP-scope |
+
+  # The read and write halves of the REST API scopes. Skipped without both restricted tokens.
+  @ID_APIP_AUTH_013 @type:security
+  Scenario: A read-only caller reads REST APIs but cannot delete one, and a caller without APIP scopes cannot read them
+    Given I obtain an APIP cloud console token
+    And I hold the read-only caller's console token
+    And I hold the no-APIP-scope caller's console token
+    And I find the APIP test project
+    And I import a synthetic REST API from the spec fixture "petstore-v1.yaml"
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis/${CTX:cloudAPIID}" as the read-only caller
+    Then the cloud API response status code should be 200
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis/${CTX:cloudAPIID}/openapi" as the read-only caller
+    Then the cloud API response status code should be 200
+    When I send an authenticated "DELETE" request to the APIP cloud path "/rest-apis/${CTX:cloudAPIID}" as the read-only caller
+    Then the cloud API response status code should be 403
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis/${CTX:cloudAPIID}" as the no-APIP-scope caller
+    Then the cloud API response status code should be 403
+    When I send an authenticated "GET" request to the APIP cloud path "/rest-apis" as the no-APIP-scope caller
+    Then the cloud API response status code should be 403
+    # Positive control: the API is still there, and the console user reads it
+    When I read the synthetic REST API
+    Then the cloud API response status code should be 200
