@@ -2,7 +2,7 @@
 
 Reference for the `designing-db-schemas` skill. These are the WSO2 API Platform conventions for relational database schemas. Step A2 and Step B2 of the skill read this file and evaluate each rule against the schema.
 
-**Scope:** applies to every SQL schema file in the repository — discovered with the glob in R0-SCOPE, not `schema*.sql`, which misses 9 of the 19 files. For `gateway/gateway-controller/` and `event-gateway/gateway-controller/` schemas, **skip R3** (type rules) — those teams own their type choices. All other rules (R0–R2, R4–R11) apply to every schema file.
+**Scope:** applies to every SQL schema file in the repository — discovered with the glob in R0-SCOPE, not `schema*.sql`, which misses 9 of the 19 files. All rules (R0–R11) apply to every schema file, including those under `gateway/gateway-controller/` and `event-gateway/gateway-controller/`.
 
 > **Recording blanket-missing findings.** When a rule is violated uniformly across many tables (e.g. a convention that no tables follow), record **one representative finding** that names the pattern and gives a couple of examples, rather than one finding per table.
 
@@ -58,8 +58,8 @@ find . -name "*.sql" -not -path "*/node_modules/*" -not -path "*/target/*" | sor
 | Platform API | `platform-api/internal/database/schema{,.postgres,.sqlite,.sqlserver}.sql` | R0–R11 |
 | Event-gateway plugin | `platform-api/plugins/eventgateway/schema/schema.{postgres,sqlite,sqlserver}.sql` | R0–R11 |
 | API Portal | `portals/api-portal/database/schema.{postgres,sqlite,sqlserver}.sql` | R0–R11 |
-| Gateway Controller | `gateway/gateway-controller/pkg/storage/gateway-controller-db{,.postgres,.sqlserver}.sql` **and** `gateway/gateway-controller/resources/gateway-controller-db.sql` | R0–R2, R4–R10 (**R3 exempt**) |
-| Event Gateway Controller | `event-gateway/gateway-controller/pkg/dbschema/eventgateway-db{,.postgres,.sqlserver}.sql` | R0–R2, R4–R10 (**R3 exempt**) |
+| Gateway Controller | `gateway/gateway-controller/pkg/storage/gateway-controller-db{,.postgres,.sqlserver}.sql` **and** `gateway/gateway-controller/resources/gateway-controller-db.sql` | R0–R11 |
+| Event Gateway Controller | `event-gateway/gateway-controller/pkg/dbschema/eventgateway-db{,.postgres,.sqlserver}.sql` | R0–R11 |
 | Fixtures | `platform-api/internal/database/init-platform-api-db.sql` | keep in sync |
 
 `gateway/gateway-controller` keeps **two copies** of the same schema. Grep repo-wide before editing so no copy is missed:
