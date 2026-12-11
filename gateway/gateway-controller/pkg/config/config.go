@@ -259,6 +259,7 @@ type Controller struct {
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
 	EventHub     EventHubConfig     `koanf:"event_hub"`
+	Audit        AuditConfig        `koanf:"audit"`
 }
 
 // BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
@@ -1593,6 +1594,21 @@ func defaultConfig() *Config {
 					ConnMaxIdleTime: 5 * time.Minute,
 				},
 			},
+			Audit: AuditConfig{
+				Enabled: false,
+				File:    AuditFileConfig{MaxSizeMB: 100},
+				HTTP: AuditHTTPConfig{
+					ContentType:    "application/x-ndjson",
+					BatchMaxEvents: 100,
+					BatchMaxBytes:  1 << 20, // 1 MiB
+					FlushInterval:  5 * time.Second,
+					QueueCapacity:  10000,
+					RequestTimeout: 10 * time.Second,
+					MaxRetries:     3,
+					RetryBackoff:   1 * time.Second,
+					Auth:           AuditHTTPAuthConfig{Type: AuditAuthNone},
+				},
+			},
 			Encryption: EncryptionConfig{
 				Providers: []ProviderConfig{
 					{
@@ -1794,6 +1810,9 @@ func defaultConfig() *Config {
 // Validate validates the configuration
 func (c *Config) Validate() error {
 	if err := c.Counters.validate(); err != nil {
+		return err
+	}
+	if err := validateAuditConfig(&c.Controller.Audit); err != nil {
 		return err
 	}
 

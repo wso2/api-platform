@@ -214,6 +214,93 @@ spec:
 
             Helm: gateway.config.counters.redis, with the password from
             gateway.controller.redis.passwordSecretRef.
+        - keys:
+            - key: controller.audit.enabled
+              type: boolean
+              default: false
+            - key: controller.audit.mask_sensitive_fields
+              type: boolean
+              default: false
+            - key: controller.audit.outputs
+              type: list
+              default: '[]'
+            - key: controller.audit.file.path
+              type: string
+              default: '""'
+            - key: controller.audit.file.max_size_mb
+              type: int
+              default: 100
+            - key: controller.audit.http.endpoint
+              type: string
+              default: '""'
+            - key: controller.audit.http.allow_insecure_transport
+              type: boolean
+              default: false
+            - key: controller.audit.http.content_type
+              type: string
+              default: '"application/x-ndjson"'
+            - key: controller.audit.http.batch_max_events
+              type: int
+              default: 100
+            - key: controller.audit.http.batch_max_bytes
+              type: int
+              default: 1048576
+            - key: controller.audit.http.flush_interval
+              type: duration
+              default: '"5s"'
+            - key: controller.audit.http.queue_capacity
+              type: int
+              default: 10000
+            - key: controller.audit.http.request_timeout
+              type: duration
+              default: '"10s"'
+            - key: controller.audit.http.max_retries
+              type: int
+              default: 3
+            - key: controller.audit.http.retry_backoff
+              type: duration
+              default: '"1s"'
+            - key: controller.audit.http.auth.type
+              type: string
+              default: '"none"'
+            - key: controller.audit.http.auth.bearer.token
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.basic.username
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.basic.password
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.header.name
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.header.value
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.ca_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.cert_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.key_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.insecure_skip_verify
+              type: boolean
+              default: false
+          action: |
+            none - off by default: nothing is recorded and no output is opened. To
+            record changes made through the management API, turn it on and list at
+            least one of stdout, file and http. An empty list then fails startup, as
+            does a file output without a path or an http output without an endpoint.
+
+              [controller.audit]
+              enabled = true
+              outputs = ["stdout"]
+
+            Helm: gateway.config.controller.audit
 
     # Keys that moved to a new name.
     renamed:
