@@ -77,13 +77,16 @@ type Config struct {
 	MCP              MCPConfig              `koanf:"mcp"`
 	Signing          SigningConfig          `koanf:"signing"`
 	AICost           AICostConfig           `koanf:"ai_cost"`
-	Counters         CountersConfig         `koanf:"counters"`
+	// migrate:next added/compatible
+	//   New [redis] keys. Used only with cost tracking or budgets on; off (the default)
+	//   keeps the counters in the controller's memory.
+	Redis RedisConfig `koanf:"redis"`
 }
 
 // AICostConfig is the [ai_cost] section: cost tracking and budgets,
-// each with its own switch. Budget spend is kept in the shared counters ([counters]); cost
-// tracking counts cost there too with Redis, and otherwise in the controller process's
-// memory; the totals are sent to the control plane.
+// each with its own switch. Budget spend is kept in the shared counters; cost
+// tracking counts cost there too with Redis ([redis]), and otherwise in the controller
+// process's memory; the totals are sent to the control plane.
 type AICostConfig struct {
 	Tracking AICostTrackingConfig `koanf:"tracking"`
 	Budgets  BudgetsConfig        `koanf:"budgets"`
@@ -259,33 +262,25 @@ type Controller struct {
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
 	EventHub     EventHubConfig     `koanf:"event_hub"`
+	Audit        AuditConfig        `koanf:"audit"`
 }
 
 // BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
 // policy on LLM routes, the gateway's budget API, budgets from the control plane, and
 // spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
-// as without them. Budgets keep their spend in the shared counters ([counters]).
+// as without them. Budgets keep their spend in the shared counters.
 type BudgetsConfig struct {
 	// migrate:next added/compatible
 	//   New. Off (the default) leaves LLM routes as configured; the budget API answers 404.
 	Enabled bool `koanf:"enabled"`
 }
 
-// CountersConfig holds the shared counter store the policy engines report to
-// (sdk/core/counters): budgets count spend in it. Without Redis the counters live in
-// this controller's memory, shared by its policy engines only and lost on restart. AI
-// cost counters (cost tracking) that the engines report to the controller are kept apart,
-// as running totals in its memory.
-type CountersConfig struct {
-	// migrate:next added/compatible
-	//   New [counters.redis] keys. Used only with cost tracking or budgets on; off (the
-	//   default) keeps the counters in the controller's memory.
-	Redis CountersRedisConfig `koanf:"redis"`
-}
-
-// CountersRedisConfig is [counters.redis]: the Redis (or Valkey) every gateway that should
-// see the same totals shares. While it cannot be reached, the controller reconnects.
-type CountersRedisConfig = counterstore.Config
+// RedisConfig is [redis]: the Redis (or Valkey) the gateway-controller and the policy engines
+// connect to, and every gateway that should see the same totals shares. The shared counters
+// (sdk/core/counters), where budgets count spend and cost tracking AI cost, are kept in it.
+// Without it they live in this controller's memory, shared by its policy engines only and
+// lost on restart. While it cannot be reached, the controller reconnects.
+type RedisConfig = counterstore.Config
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -1593,6 +1588,21 @@ func defaultConfig() *Config {
 					ConnMaxIdleTime: 5 * time.Minute,
 				},
 			},
+			Audit: AuditConfig{
+				Enabled: false,
+				File:    AuditFileConfig{MaxSizeMB: 100},
+				HTTP: AuditHTTPConfig{
+					ContentType:    "application/x-ndjson",
+					BatchMaxEvents: 100,
+					BatchMaxBytes:  1 << 20, // 1 MiB
+					FlushInterval:  5 * time.Second,
+					QueueCapacity:  10000,
+					RequestTimeout: 10 * time.Second,
+					MaxRetries:     3,
+					RetryBackoff:   1 * time.Second,
+					Auth:           AuditHTTPAuthConfig{Type: AuditAuthNone},
+				},
+			},
 			Encryption: EncryptionConfig{
 				Providers: []ProviderConfig{
 					{
@@ -1732,9 +1742,7 @@ func defaultConfig() *Config {
 				AllowPathCaseVariants:         false,                          // Case variants of a route's path get a 404 by default
 			},
 		},
-		Counters: CountersConfig{
-			Redis: counterstore.DefaultConfig(),
-		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1793,7 +1801,10 @@ func defaultConfig() *Config {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
-	if err := c.Counters.validate(); err != nil {
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
+		return err
+	}
+	if err := validateAuditConfig(&c.Controller.Audit); err != nil {
 		return err
 	}
 
@@ -3218,9 +3229,4 @@ func (c *Config) validateHTTPListenerConfig() error {
 	}
 
 	return nil
-}
-
-// validate checks the counter store settings.
-func (c CountersConfig) validate() error {
-	return counterstore.ValidateSettings(c.Redis)
 }

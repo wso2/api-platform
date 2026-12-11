@@ -4368,6 +4368,102 @@ func TestWaitForAnalyticsEventWaitsForTheStatus(t *testing.T) {
 	require.Error(t, gateway.waitForAnalyticsEvent(short, analyticsByPath, "/shop/v1.0/items/42", 500))
 }
 
+func auditRecordsTable(t *testing.T, rows ...[]string) *godog.Table {
+	t.Helper()
+	type cell struct {
+		Value string `json:"value"`
+	}
+	type row struct {
+		Cells []cell `json:"cells"`
+	}
+	payload := struct {
+		Rows []row `json:"rows"`
+	}{}
+	for _, values := range rows {
+		var r row
+		for _, v := range values {
+			r.Cells = append(r.Cells, cell{Value: v})
+		}
+		payload.Rows = append(payload.Rows, r)
+	}
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	var table godog.Table
+	require.NoError(t, json.Unmarshal(raw, &table))
+	return &table
+}
+
+func TestAuditExpectationsReadTheTable(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "corr", "corr-1"))
+
+	want, err := auditExpectations(ctx, auditRecordsTable(t,
+		[]string{"action", " performedBy ", "correlationId"},
+		[]string{"CREATE", "admin", "${CTX:corr}"},
+		[]string{"DELETE", "admin", ""},
+	))
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"action", "performedBy", "correlationId"}, want.columns)
+	require.Equal(t, [][]string{{"CREATE", "admin", "corr-1"}, {"DELETE", "admin", ""}}, want.rows)
+}
+
+func TestAuditExpectationsRejectABadTable(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		table   *godog.Table
+		wantErr string
+	}{
+		"no table":        {nil, "needs a table"},
+		"unknown field":   {auditRecordsTable(t, []string{"action", "user"}), `unknown audit record field "user"`},
+		"repeated field":  {auditRecordsTable(t, []string{"action", "action"}), `"action" appears twice`},
+		"short value row": {auditRecordsTable(t, []string{"action", "outcome"}, []string{"CREATE"}), "has 1 cells, want 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := auditExpectations(ctx, tc.table)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestAuditExpectationMatchComparesTheListedFieldsInAnyOrder(t *testing.T) {
+	want := auditExpectation{
+		columns: []string{"action", "performedBy"},
+		rows:    [][]string{{"CREATE", "admin"}, {"DELETE", "admin"}},
+	}
+	created := map[string]string{"action": "CREATE", "performedBy": "admin", "id": "1"}
+	deleted := map[string]string{"action": "DELETE", "performedBy": "admin", "id": "2"}
+
+	require.NoError(t, want.match([]map[string]string{deleted, created}))
+	require.ErrorContains(t, want.match([]map[string]string{created}), "want [CREATE | admin; DELETE | admin]")
+	require.Error(t, want.match([]map[string]string{created, deleted, created}))
+	require.Error(t, want.match([]map[string]string{created, {"action": "DELETE", "performedBy": "****"}}))
+	require.NoError(t, auditExpectation{columns: []string{"action"}}.match(nil))
+
+	// Values that contain the separator still have to match field by field.
+	split := auditExpectation{columns: []string{"performedBy", "correlationId"}, rows: [][]string{{"admin", "x | y"}}}
+	require.Error(t, split.match([]map[string]string{{"performedBy": "admin | x", "correlationId": "y"}}))
+	require.NoError(t, split.match([]map[string]string{{"performedBy": "admin", "correlationId": "x | y"}}))
+}
+
+func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {
+	logs := "───── gateway-controller ─────\n" +
+		`time=2026-11-06 level=INFO msg="Audit HTTP output ready"` + "\n" +
+		`{"time":"t","level":"INFO","msg":"Loaded configurations"}` + "\n" +
+		`gateway-controller-1  | {"time":"t","logType":"audit","action":"CREATE","resourceName":"api-1","performedBy":"admin"}` + "\n" +
+		`{"logType":"audit","action":` + "\n" +
+		`{"time":"t","logType":"audit","action":"DELETE","resourceId":"id-1","resourceName":""}` + "\n"
+
+	records := auditLogRecords(logs)
+
+	require.Len(t, records, 2)
+	require.Equal(t, "CREATE", records[0]["action"])
+	require.Equal(t, "admin", records[0]["performedBy"])
+	require.Equal(t, "id-1", records[1]["resourceId"])
+	_, ok := decodeAuditRecord([]byte(`{"logType":"access"}`))
+	require.False(t, ok)
+}
+
 func TestReplaceTOMLStringChangesOnlyTheKeyInItsSection(t *testing.T) {
 	content := "[router.vhosts.main]\ndefault = \"*.wso2.com\"\n\n[router.vhosts.sandbox]\ndefault = '*-sandbox.wso2.com'\n"
 	got, err := replaceTOMLString(content, "router.vhosts.main.default", "*.wso2.com", "*.example.org")
@@ -4412,6 +4508,25 @@ func TestGatewayServiceStopRegistersNothingForAServiceItCannotStop(t *testing.T)
 	require.Equal(t, 1, reg.Count(), "a service that failed to start is still restarted at cleanup")
 }
 
+func TestLazyResourceBodyAndField(t *testing.T) {
+	body := []byte(`{"lazy_resources":{"resources_by_type":{"Budget":[{"id":"research","resource_type":"Budget","resource":{"name":"research","limit":{"amount":"500.00","blockAt":95,"share":0.5}}}]}}}`)
+
+	resource, ok := lazyResourceBody(body, "research", "Budget")
+	require.True(t, ok)
+	_, ok = lazyResourceBody(body, "research", "LlmProviderTemplate")
+	require.False(t, ok, "the type must match too")
+
+	for field, want := range map[string]string{"name": "research", "limit.amount": "500.00", "limit.blockAt": "95", "limit.share": "0.5"} {
+		got, ok := lazyResourceField(resource, field)
+		require.True(t, ok, field)
+		require.Equal(t, want, got, field)
+	}
+	_, ok = lazyResourceField(resource, "limit.missing")
+	require.False(t, ok)
+	_, ok = lazyResourceField(resource, "name.deeper")
+	require.False(t, ok)
+}
+
 func TestServiceLogMarkerHelpers(t *testing.T) {
 	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("log-marker-runner"))
 	require.NoError(t, tcontext.Set(ctx, "apiContext", "/fault-skipped-1"))
@@ -4447,4 +4562,17 @@ func TestServiceLogMarkerHelpers(t *testing.T) {
 	require.Len(t, described, 2000)
 	require.True(t, strings.HasSuffix(described, "tail"))
 	require.Equal(t, "short", serviceLog("short").Describe())
+}
+
+func TestJSONFieldIs(t *testing.T) {
+	body := []byte(`{"status":{"currentPeriod":{"spent":"0.0013","unpricedRequests":0}},"count":2}`)
+
+	require.True(t, jsonFieldIs(body, "status.currentPeriod.spent", "0.0013"))
+	require.True(t, jsonFieldIs(body, "status.currentPeriod.unpricedRequests", "0"), "a number reads as it is written")
+	require.True(t, jsonFieldIs(body, "count", "2"))
+	require.False(t, jsonFieldIs(body, "status.currentPeriod.spent", "0"), "another value")
+	require.False(t, jsonFieldIs(body, "status.currentPeriod.missing", "0"), "no such field")
+	require.False(t, jsonFieldIs(body, "status.currentPeriod.spent.deeper", "0.0013"), "a value is not an object")
+	require.False(t, jsonFieldIs([]byte(`not json`), "count", "2"))
+	require.False(t, jsonFieldIs([]byte(`[1,2]`), "count", "2"), "an array is not an object body")
 }

@@ -2692,32 +2692,41 @@ func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(
 	}
 }
 
-// The policy engine reads the shared [counters] section: the Redis it shares with the
-// controller.
-func TestLoad_CountersSection(t *testing.T) {
+// The policy engine reads [redis], the Redis it shares with the controller.
+func TestLoad_RedisSection(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	configContent := `
-[counters.redis]
+[redis]
 enabled = true
 address = "redis:6379"
+
+[redis.tls]
+enabled = true
+server_name = "redis.internal"
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
 
 	cfg, err := Load(configPath)
 	require.NoError(t, err)
-	assert.True(t, cfg.Counters.Redis.Enabled)
-	assert.Equal(t, "redis:6379", cfg.Counters.Redis.Address)
-	assert.Equal(t, "{apip}:", cfg.Counters.Redis.KeyPrefix)
+	assert.True(t, cfg.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Redis.KeyPrefix)
+	assert.Equal(t, counterstore.TLSConfig{Enabled: true, ServerName: "redis.internal"}, cfg.Redis.TLS)
+
+	missingCA := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent+"ca_file = \""+missingCA+"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "redis.tls.ca_file", "a CA file that cannot be read stops the start")
 
 	empty := filepath.Join(t.TempDir(), "empty.toml")
 	require.NoError(t, os.WriteFile(empty, nil, 0644))
 	defaults, err := Load(empty)
 	require.NoError(t, err)
-	assert.Equal(t, counterstore.DefaultConfig(), defaults.Counters.Redis)
+	assert.Equal(t, counterstore.DefaultConfig(), defaults.Redis)
 
-	require.NoError(t, os.WriteFile(configPath, []byte("[counters.redis]\nenabled = true\naddress = \"\"\n"), 0644))
+	require.NoError(t, os.WriteFile(configPath, []byte("[redis]\nenabled = true\naddress = \"\"\n"), 0644))
 	_, err = Load(configPath)
-	assert.ErrorContains(t, err, "counters.redis.address is required")
+	assert.ErrorContains(t, err, "redis.address is required")
 }
 
 // LLM errors are OpenAI-shaped unless a deployment says otherwise, so a config that says

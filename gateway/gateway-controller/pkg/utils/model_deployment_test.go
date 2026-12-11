@@ -299,7 +299,7 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	_, err := f.svc.CreateModel(f.params(modelBody("gpt", "gpt-4o", modelTarget("a", "openai", "gpt-4o"))))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteLLMProvider("openai", "", f.logger)
+	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "gpt")
@@ -323,7 +323,7 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	// With the Model gone, the provider can be deleted.
 	_, err = f.svc.DeleteModel("gpt", "", f.logger)
 	require.NoError(t, err)
-	_, err = f.svc.DeleteLLMProvider("openai", "", f.logger)
+	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.NoError(t, err)
 }
 
