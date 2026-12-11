@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -230,6 +230,14 @@ func CompileHostRule(mode string, patterns []string) (*HostRule, error) {
 		rule.patterns = append(rule.patterns, re)
 	}
 	return rule, nil
+}
+
+// Mode returns ModeDeny or ModeAllow. The nil rule, which permits every hostname, is ModeDeny.
+func (r *HostRule) Mode() string {
+	if r == nil {
+		return ModeDeny
+	}
+	return r.mode
 }
 
 // Allows reports whether host is permitted. host may be a raw URL hostname:

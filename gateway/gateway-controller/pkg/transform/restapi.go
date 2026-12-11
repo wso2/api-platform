@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -47,6 +47,9 @@ type RestAPITransformer struct {
 	systemConfig      *config.Config
 	policyDefinitions map[string]models.PolicyDefinition
 	latestVersions    map[string]string // pre-computed policyName -> latest full semver
+	// backendRouting lists the policy parameters annotated x-choreolabs-backend-routing; a route
+	// whose chain sets one selects its cluster per request among the global Backends.
+	backendRouting config.BackendRoutingIndex
 }
 
 // NewRestAPITransformer creates a new RestAPITransformer.
@@ -60,7 +63,21 @@ func NewRestAPITransformer(
 		systemConfig:      systemConfig,
 		policyDefinitions: policyDefinitions,
 		latestVersions:    config.BuildLatestVersionIndex(policyDefinitions),
+		backendRouting:    config.BuildBackendRoutingIndex(policyDefinitions),
 	}
+}
+
+// chainRoutesToBackends reports whether a route's policy chain may route a request to a global
+// Backend — it holds a policy instance that sets a parameter annotated x-choreolabs-backend-routing.
+// Such a route must read its cluster from x-target-upstream even when the API has no upstream
+// definitions or sandbox, or the policy engine's choice would be ignored.
+func (t *RestAPITransformer) chainRoutesToBackends(chain []policyenginev1.PolicyInstance) bool {
+	for _, instance := range chain {
+		if t.backendRouting.RoutesToBackends(instance.Name, instance.Version, instance.Parameters) {
+			return true
+		}
+	}
+	return false
 }
 
 // Transform converts a StoredConfig with RestAPI configuration into a RuntimeDeployConfig.
@@ -161,12 +178,13 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	// configured via either url or ref.
 	mainVhosts, effectiveSandboxVHost, hasSandbox := config.RestAPIVhosts(apiData, t.routerConfig.VHosts)
 
-	// Build main upstream cluster
-	mainUpstream, err := addUpstreamCluster(rdc, "main", &apiData.Upstream.Main, apiData.UpstreamDefinitions)
+	// Build main upstream cluster. A main upstream that refers to a global Backend has none: the
+	// policy engine routes its requests to the Backend's current revision cluster.
+	mainBackend := upstreamBackendRef(&apiData.Upstream.Main, apiData.UpstreamDefinitions)
+	mainUpstream, err := resolveSlotUpstream(rdc, "main", &apiData.Upstream.Main, apiData.UpstreamDefinitions, mainBackend)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve main upstream: %w", err)
 	}
-	mainUpstreamInfo := mainUpstream.UpstreamInfo()
 
 	// Check if dynamic cluster selection should be used. Enabled whenever the API has named
 	// upstream definitions (so a policy can select one) OR a sandbox upstream (so a policy can
@@ -175,7 +193,10 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	// cluster_header routing; if this RDC (which feeds the policy engine's default-cluster
 	// fallback) disagrees, Envoy expects a header the policy engine never sets.
 	hasUpstreamDefinitions := apiData.UpstreamDefinitions != nil && len(*apiData.UpstreamDefinitions) > 0
-	useClusterHeader := hasUpstreamDefinitions || hasSandbox
+	// A main upstream that is a Backend has no compiled-in cluster, so its routes always take
+	// the cluster the policy engine names. (A sandbox Backend needs nothing more: hasSandbox
+	// already turns cluster-header routing on.)
+	useClusterHeader := hasUpstreamDefinitions || hasSandbox || mainBackend != ""
 	defaultCluster := ""
 	if useClusterHeader {
 		// The default cluster must be the name Envoy actually knows the cluster by.
@@ -241,7 +262,6 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 			// Build route. Default is this route's own upstream (main's, until the sandbox
 			// patch below overwrites it for sandbox-vhost routes) — the single field exposed
 			// to the policy engine as the route's compiled-in upstream, regardless of slot.
-			routeMainInfo := mainUpstreamInfo
 			rdcRoute := &models.Route{
 				Method:          method,
 				Path:            xds.ConstructFullPath(apiData.Context, apiData.Version, opPath),
@@ -256,7 +276,8 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 					ClusterKey:       mainUpstream.ClusterKey,
 					UseClusterHeader: useClusterHeader,
 					DefaultCluster:   defaultCluster,
-					Default:          &routeMainInfo,
+					Default:          mainUpstream.defaultInfo(),
+					DefaultBackend:   mainBackend,
 				},
 			}
 			rdc.Routes[routeKey] = rdcRoute
@@ -273,6 +294,14 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 
 			// Build policy chain: API-level + operation-level + system policies
 			chain := t.withBudgets(cfg, t.buildPolicyChain(apiPolicies, op.Policies))
+
+			// A route whose chain can pick a global Backend is divertible on its own, per route:
+			// APIs that never route to Backends keep today's route shape exactly.
+			if !rdcRoute.Upstream.UseClusterHeader && t.chainRoutesToBackends(chain) {
+				rdcRoute.Upstream.UseClusterHeader = true
+				rdcRoute.Upstream.DefaultCluster = mainUpstream.ClusterKey
+			}
+
 			injected := utils.InjectSystemPolicies(chain, t.systemConfig, systemPolicyProps)
 			routeChain := sdkChainToModel(injected)
 			// Fault policies: this operation's entries then the API's, which is the order
@@ -309,61 +338,21 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 				continue
 			}
 			defClusterKey := "upstream_" + cfg.Kind + "_" + cfg.UUID + "_" + SanitizeUpstreamDefinitionName(def.Name)
-			basePath := "/"
-			if def.BasePath != nil && *def.BasePath != "" {
-				basePath = *def.BasePath
-			}
-			defConnectTimeout, err := definitionConnectTimeout(&def)
+			uc, err := UpstreamClusterFromDefinition(def)
 			if err != nil {
-				return nil, fmt.Errorf("upstream definition '%s': %w", def.Name, err)
+				return nil, err
 			}
-			endpoints := make([]models.Endpoint, 0, len(def.Upstreams))
-			tlsExists := false
-			plaintextExists := false
-			for _, up := range def.Upstreams {
-				parsedURL, err := url.Parse(up.Url)
-				if err != nil {
-					return nil, fmt.Errorf("invalid URL in upstream definition '%s': %w", def.Name, err)
-				}
-				port := ResolvePort(parsedURL)
-				ep := models.Endpoint{Host: parsedURL.Hostname(), Port: port}
-				if up.Weight != nil {
-					ep.Weight = up.Weight
-				}
-				endpoints = append(endpoints, ep)
-				if parsedURL.Scheme == "https" {
-					tlsExists = true
-				} else {
-					plaintextExists = true
-				}
-			}
-			// A single Envoy cluster has one transport socket, and the model carries one TLS bit
-			// for the whole cluster (createWeightedCluster applies it to every endpoint). A weighted
-			// definition that mixes https and non-https endpoints therefore cannot be represented —
-			// the plaintext endpoints would be silently dialed over TLS. Reject it with a clear error
-			// instead of collapsing to an ambiguous single flag. Uniform definitions (all https or all
-			// plaintext) are unaffected: Enabled = tlsExists matches the previous "any https" result.
-			if tlsExists && plaintextExists {
-				return nil, fmt.Errorf("upstream definition '%s' mixes https and non-https endpoints; "+
-					"all endpoints in a definition must use the same scheme", def.Name)
-			}
-			rdc.UpstreamClusters[defClusterKey] = &models.UpstreamCluster{
-				Name:           def.Name,
-				BasePath:       basePath,
-				Endpoints:      endpoints,
-				TLS:            upstreamTLSFromParams(def.Tls, tlsExists),
-				ConnectTimeout: defConnectTimeout,
-			}
+			rdc.UpstreamClusters[defClusterKey] = uc
 		}
 	}
 
 	// Add sandbox upstream and update sandbox routes if present
 	if hasSandbox {
-		sbUpstream, err := addUpstreamCluster(rdc, "sandbox", apiData.Upstream.Sandbox, apiData.UpstreamDefinitions)
+		sbBackend := upstreamBackendRef(apiData.Upstream.Sandbox, apiData.UpstreamDefinitions)
+		sbUpstream, err := resolveSlotUpstream(rdc, "sandbox", apiData.Upstream.Sandbox, apiData.UpstreamDefinitions, sbBackend)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve sandbox upstream: %w", err)
 		}
-		sbUpstreamInfo := sbUpstream.UpstreamInfo()
 
 		sbAutoHostRewrite := true
 		if apiData.Upstream.Sandbox.HostRewrite != nil && *apiData.Upstream.Sandbox.HostRewrite == api.UpstreamHostRewriteManual {
@@ -389,15 +378,66 @@ func (t *RestAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 					r.Upstream.DefaultCluster = ""
 				}
 				// This route belongs to the sandbox slot — its own default upstream is
-				// the sandbox's, not main's.
-				routeSbInfo := sbUpstreamInfo
-				r.Upstream.Default = &routeSbInfo
+				// the sandbox's, not main's, and so is its Backend, if it has one.
+				r.Upstream.Default = sbUpstream.defaultInfo()
+				r.Upstream.DefaultBackend = sbBackend
 				r.AutoHostRewrite = sbAutoHostRewrite
 			}
 		}
 	}
 
 	return rdc, nil
+}
+
+// UpstreamClusterFromDefinition converts an upstreamDefinitions entry — or a gateway-wide
+// Endpoint, which has the same shape — into the upstream-cluster model the xDS translator builds
+// a cluster from. Weights are kept, every target is used, and a definition mixing https and
+// plaintext targets is rejected.
+func UpstreamClusterFromDefinition(def api.UpstreamDefinition) (*models.UpstreamCluster, error) {
+	basePath := "/"
+	if def.BasePath != nil && *def.BasePath != "" {
+		basePath = *def.BasePath
+	}
+	connectTimeout, err := definitionConnectTimeout(&def)
+	if err != nil {
+		return nil, fmt.Errorf("upstream definition '%s': %w", def.Name, err)
+	}
+	endpoints := make([]models.Endpoint, 0, len(def.Upstreams))
+	tlsExists := false
+	plaintextExists := false
+	for _, up := range def.Upstreams {
+		parsedURL, err := url.Parse(up.Url)
+		if err != nil {
+			return nil, fmt.Errorf("invalid URL in upstream definition '%s': %w", def.Name, err)
+		}
+		ep := models.Endpoint{Host: parsedURL.Hostname(), Port: ResolvePort(parsedURL)}
+		if up.Weight != nil {
+			ep.Weight = up.Weight
+		}
+		endpoints = append(endpoints, ep)
+		if parsedURL.Scheme == "https" {
+			tlsExists = true
+		} else {
+			plaintextExists = true
+		}
+	}
+	// A single Envoy cluster has one transport socket, and the model carries one TLS bit
+	// for the whole cluster (createWeightedCluster applies it to every endpoint). A weighted
+	// definition that mixes https and non-https endpoints therefore cannot be represented —
+	// the plaintext endpoints would be silently dialed over TLS. Reject it with a clear error
+	// instead of collapsing to an ambiguous single flag. Uniform definitions (all https or all
+	// plaintext) are unaffected: Enabled = tlsExists matches the previous "any https" result.
+	if tlsExists && plaintextExists {
+		return nil, fmt.Errorf("upstream definition '%s' mixes https and non-https endpoints; "+
+			"all endpoints in a definition must use the same scheme", def.Name)
+	}
+	return &models.UpstreamCluster{
+		Name:           def.Name,
+		BasePath:       basePath,
+		Endpoints:      endpoints,
+		TLS:            upstreamTLSFromParams(def.Tls, tlsExists),
+		ConnectTimeout: connectTimeout,
+	}, nil
 }
 
 // splitVhosts parses a vhosts.main value into its individual hostnames; see
@@ -610,6 +650,45 @@ func (r *upstreamClusterResult) UpstreamInfo() policyenginev1.UpstreamInfo {
 		URL:         r.URL,
 		BasePath:    r.BasePath,
 	}
+}
+
+// defaultInfo is the route's compiled-in default upstream for the policy engine, or nil for a
+// slot that refers to a global Backend, whose current record the engine reads per request.
+func (r *upstreamClusterResult) defaultInfo() *policyenginev1.UpstreamInfo {
+	if r.ClusterKey == "" {
+		return nil
+	}
+	info := r.UpstreamInfo()
+	return &info
+}
+
+// upstreamBackendRef returns the global Backend an API's main or sandbox upstream refers to: a
+// ref that names no entry of the API's upstreamDefinitions, which take precedence. It returns
+// "" for a URL, or for a ref to one of the API's own definitions.
+func upstreamBackendRef(up *api.Upstream, defs *[]api.UpstreamDefinition) string {
+	if up == nil || up.Ref == nil {
+		return ""
+	}
+	name := strings.TrimSpace(*up.Ref)
+	if name == "" || lookupUpstreamDefinition(name, defs) != nil {
+		return ""
+	}
+	return name
+}
+
+// resolveSlotUpstream resolves an API's main or sandbox upstream. A slot that refers to a global
+// Backend gets no cluster of its own; any other is added to the RuntimeDeployConfig.
+func resolveSlotUpstream(
+	rdc *models.RuntimeDeployConfig,
+	upstreamName string,
+	up *api.Upstream,
+	upstreamDefinitions *[]api.UpstreamDefinition,
+	backend string,
+) (*upstreamClusterResult, error) {
+	if backend != "" {
+		return &upstreamClusterResult{}, nil
+	}
+	return addUpstreamCluster(rdc, upstreamName, up, upstreamDefinitions)
 }
 
 // addUpstreamCluster resolves an upstream and adds it to the RuntimeDeployConfig.

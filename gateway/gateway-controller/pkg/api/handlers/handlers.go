@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -40,6 +40,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/backend"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
@@ -103,6 +104,18 @@ type APIServer struct {
 	defaultIdentityMu sync.Mutex
 
 	auditService *audit.AuditService
+
+	// backendService implements the gateway-wide Backend resource. While nil,
+	// the /backends routes answer 503.
+	backendService *backend.Service
+}
+
+// SetBackendService wires the gateway-wide Backend service behind /backends.
+func (s *APIServer) SetBackendService(svc *backend.Service) {
+	s.backendService = svc
+	if s.RestAPIHandler != nil && svc != nil {
+		s.RestAPIHandler.backendWarnings = svc.UpstreamWarnings
+	}
 }
 
 // SetEncryptionManager wires the encryption provider manager used to

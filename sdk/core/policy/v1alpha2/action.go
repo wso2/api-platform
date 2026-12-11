@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package policyv1alpha2
@@ -76,7 +77,29 @@ type UpstreamRequestHeaderModifications struct {
 	// Routing mutations — applied before the request is forwarded to upstream.
 	// These are valid at the header phase because routing decisions do not require
 	// the request body to be available.
+	//
+	// UpstreamName and BackendName share one last-write-wins slot across the chain. A result
+	// that sets both routes to the API's upstream definition named UpstreamName when the API
+	// has one, and otherwise to the global Backend named BackendName. A Backend missing from
+	// the gateway fails closed with a 503.
+	//
+	// A policy that checks a Backend's record before naming it, for example its base path or
+	// endpoint template, sets BackendClusterName to the ClusterName of the record it checked. The
+	// request then reaches the Backend only while the Backend keeps the routing configuration that
+	// record described (endpoints, base path, TLS, timeouts); if that has changed since, the
+	// request fails closed with a 503. Labels and the display name aren't part of it: changing
+	// them keeps the ClusterName, so a check against labels isn't pinned.
+	//
+	// A templated Backend (BackendInfo.Templated) has one placeholder, such as {env}, in its
+	// endpoint host. BackendKey fills it, whatever the placeholder is called, and must satisfy
+	// IsValidBackendKey. A request routed to a templated Backend without a valid key fails closed
+	// with a 503. A key is ignored when the
+	// request is routed anywhere else, including to an upstream definition of the API that
+	// takes precedence over a Backend of the same name.
 	UpstreamName            *string             // route to a named upstream definition (nil = no change)
+	BackendName             *string             // route to a global Backend by name (nil = no change)
+	BackendClusterName      *string             // with BackendName: the ClusterName of the Backend record the policy checked (nil = any revision)
+	BackendKey              *string             // with BackendName: the key that fills a templated Backend's host (nil = none)
 	UpstreamSlot            *UpstreamSlot       // route to the API's main or sandbox upstream slot instead of the slot implied by the current vhost (nil = no change); requesting a slot the API doesn't have configured is a no-op (logged, not an error)
 	Path                    *string             // rewrite the request path (nil = no change)
 	Host                    *string             // rewrite the :authority header (nil = no change)
@@ -147,7 +170,12 @@ type UpstreamRequestModifications struct {
 	HeadersToRemove []string            // remove by name (case-insensitive)
 
 	// Routing mutations — applied before the request is forwarded to upstream.
+	// UpstreamName, BackendName, BackendClusterName and BackendKey behave as in
+	// UpstreamRequestHeaderModifications.
 	UpstreamName            *string             // route to a named upstream definition (nil = no change)
+	BackendName             *string             // route to a global Backend by name (nil = no change)
+	BackendClusterName      *string             // with BackendName: the ClusterName of the Backend record the policy checked (nil = any revision)
+	BackendKey              *string             // with BackendName: the key that fills a templated Backend's host (nil = none)
 	UpstreamSlot            *UpstreamSlot       // route to the API's main or sandbox upstream slot instead of the slot implied by the current vhost (nil = no change); requesting a slot the API doesn't have configured is a no-op (logged, not an error)
 	Path                    *string             // rewrite the request path (nil = no change)
 	Host                    *string             // rewrite the :authority header (nil = no change)

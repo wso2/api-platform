@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -567,13 +567,15 @@ func (s *APIServer) DeleteCertificate(w http.ResponseWriter, r *http.Request, id
 			}
 		}
 		if usage == models.CertificateUsageUpstream {
-			if errResp, statusCode, blocked := s.checkUpstreamCertificateDeletable(preDeleteCert); blocked {
+			errResp, statusCode, blocked := s.checkUpstreamCertificateDeletable(preDeleteCert)
+			if errResp, statusCode, blocked = s.certificateDeleteConflict(preDeleteCert.Name, false, errResp, statusCode, blocked); blocked {
 				httputil.WriteJSON(w, statusCode, errResp)
 				return
 			}
 		}
 		if usage == models.CertificateUsageIdentity {
-			if errResp, statusCode, blocked := s.checkGatewayIdentityDeletable(preDeleteCert); blocked {
+			errResp, statusCode, blocked := s.checkGatewayIdentityDeletable(preDeleteCert)
+			if errResp, statusCode, blocked = s.certificateDeleteConflict(preDeleteCert.Name, true, errResp, statusCode, blocked); blocked {
 				httputil.WriteJSON(w, statusCode, errResp)
 				return
 			}

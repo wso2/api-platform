@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -47,6 +47,14 @@ func TestRouterErrorFor_DescribesEachKnownFailure(t *testing.T) {
 			codeUpstreamTimeout, policy.FaultTypeUpstream, "The upstream service did not respond in time."},
 		{"connection failure", sourceRouter, "upstream_reset_before_response_started{connection_failure}",
 			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
+		{"templated Backend host did not resolve", sourceRouter, "dns_resolution_failure",
+			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
+		{"templated Backend host did not resolve, with the resolver's details", sourceRouter, "dns_resolution_failure{resolve_timeout}",
+			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
+		{"templated Backend DNS cache full", sourceRouter, "dns_cache_overflow",
+			codeUpstreamUnavailable, policy.FaultTypeUpstream, "The upstream service is unavailable."},
+		{"templated Backend lookups pending", sourceRouter, "dynamic_forward_proxy_pending_request_overflow",
+			codeUpstreamUnavailable, policy.FaultTypeUpstream, "The upstream service is unavailable."},
 		{"reset family, unseen suffix", sourceRouter, "upstream_reset_after_response_started{something_new}",
 			codeUpstreamUnreachable, policy.FaultTypeUpstream, "The upstream service could not be reached."},
 		{"no route", sourceNoRoute, codeDetailsDirectResponse,

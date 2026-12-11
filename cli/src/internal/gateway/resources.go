@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -31,6 +31,7 @@ const (
 	ResourceKindLLMProvider = "LlmProvider"
 	ResourceKindLLMProxy    = "LlmProxy"
 	ResourceKindGraphQLAPI  = "GraphQLApi"
+	ResourceKindBackend     = "Backend"
 )
 
 // Resource represents a parsed gateway resource
@@ -127,6 +128,21 @@ func (h *GraphQLAPIHandler) UpdateEndpoint(handle string) string {
 	return fmt.Sprintf(utils.GatewayGraphQLAPIByIDPath, handle)
 }
 
+// BackendHandler handles gateway-wide Backend kind resources
+type BackendHandler struct{}
+
+func (h *BackendHandler) GetEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewayBackendByIDPath, handle)
+}
+
+func (h *BackendHandler) CreateEndpoint() string {
+	return utils.GatewayBackendsPath
+}
+
+func (h *BackendHandler) UpdateEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewayBackendByIDPath, handle)
+}
+
 // GetResourceHandler returns the appropriate handler for a resource kind
 func GetResourceHandler(kind string) ResourceHandler {
 	switch kind {
@@ -140,6 +156,8 @@ func GetResourceHandler(kind string) ResourceHandler {
 		return &LLMProxyHandler{}
 	case ResourceKindGraphQLAPI:
 		return &GraphQLAPIHandler{}
+	case ResourceKindBackend:
+		return &BackendHandler{}
 	default:
 		return nil
 	}

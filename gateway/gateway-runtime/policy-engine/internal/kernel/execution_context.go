@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/tracing"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // maxStreamAccumulatorSize caps the amount of data accumulated before forcing
@@ -159,6 +160,19 @@ type PolicyExecutionContext struct {
 	// Set from route metadata when the route uses cluster_header routing.
 	defaultUpstreamCluster string
 
+	// defaultBackend names the global Backend the route's own upstream refers to (an API whose
+	// upstream.main or upstream.sandbox ref names a Backend rather than one of its upstream
+	// definitions). A request no policy redirects goes to that Backend, resolved per request as
+	// a policy's fixed target is. Empty for every other route.
+	defaultBackend string
+
+	// defaultBackendPin is the cluster of the defaultBackend revision this request was bound
+	// to: the revision policies saw as the default upstream. Routing to the default Backend
+	// holds the request to it, as a policy's check pins a Backend it chose; empty when the
+	// Backend didn't exist at binding, which no revision matches, so the request fails closed
+	// rather than following one created later.
+	defaultBackendPin string
+
 	// Upstream base path for the main upstream (e.g., /anything)
 	upstreamBasePath string
 
@@ -173,6 +187,12 @@ type PolicyExecutionContext struct {
 	// upstreamDefinitionURLs maps upstream definition names to their URLs, on a route that
 	// shows its policies the upstream they redirect to. See withUpstreamRedirectHook.
 	upstreamDefinitionURLs map[string]string
+
+	// routing is the routing directive the header phase settled on: the API's upstream
+	// definition or the Backend the request goes to, with the Backend's revision pin. The body
+	// phase starts from it. It lives here rather than in dynamic metadata, which policies can
+	// write, so a policy can't steer the body phase to a Backend by writing metadata.
+	routing upstreamRedirectDirective
 
 	// defaultUpstream is this route's own compiled-in upstream (cluster name, URL, base
 	// path) — whichever slot it belongs to. Always present; surfaced to policies via the
@@ -500,6 +520,86 @@ func (ec *PolicyExecutionContext) handlePayloadTooLarge(
 	})
 }
 
+// backendUnavailableMessage answers every request the engine can't route to a global Backend, in
+// the words a backend-routing policy uses for a request it can't route (docs/gateway/error-codes.md),
+// so the response never says why a request wasn't routed.
+const backendUnavailableMessage = "The request could not be processed."
+
+// handleBackendUnavailable builds a 503 for a request routed to a global Backend it can't reach:
+// a fixed target or an API's own upstream that names a Backend not deployed yet, one removed
+// while the request was in flight, one that changed after a policy checked it, or a templated
+// Backend named without a valid key for its host. The client payload is the same in every case;
+// the Backend name and the reason go to the log under the correlation id.
+func (ec *PolicyExecutionContext) handleBackendUnavailable(
+	ctx context.Context,
+	missing *backendUnavailableError,
+	phase string,
+) *extprocv3.ProcessingResponse {
+	errorID := uuid.New().String()
+
+	slog.WarnContext(ctx, "Rejecting request: routed to a global Backend this gateway does not hold",
+		"error_id", errorID,
+		"request_id", ec.requestID,
+		"phase", phase,
+		"route_key", ec.routeKey,
+		"backend", missing.name,
+		"revision_changed", missing.revisionChanged,
+		"key_rejected", missing.keyRejected,
+		"host_refused", missing.hostRefused,
+	)
+
+	failure := engineFailure{
+		errorID: errorID,
+		status:  http.StatusServiceUnavailable,
+		body: fmt.Sprintf(`{"error":"Service Unavailable","message":"%s","error_id":"%s"}`,
+			backendUnavailableMessage, errorID),
+		reason: constants.TerminalReasonBackendUnavailable,
+		err: &policy.FaultDetails{
+			Code:      codeBackendUnavailable,
+			Type:      policy.FaultTypeUpstream,
+			Direction: policy.DirectionRequest,
+			Message:   "The upstream service is unavailable.",
+		},
+	}
+	resp, reply := ec.engineErrorReply(ctx, failure)
+	// Routing fails after the request's policies ran, so keep the analytics they collected
+	// (for example the captured request headers) on the reply, as a policy rejection does, and
+	// the dynamic metadata the fault policies returned, with or without analytics.
+	var analyticsStruct *structpb.Struct
+	if len(ec.analyticsMetadata) > 0 {
+		analyticsData := make(map[string]any, len(ec.analyticsMetadata))
+		for key, value := range ec.analyticsMetadata {
+			analyticsData[key] = value
+		}
+		built, err := buildAnalyticsStruct(analyticsData, ec)
+		if err != nil {
+			slog.WarnContext(ctx, "Failed to attach analytics to the backend-unavailable response",
+				"error_id", errorID, "error", err)
+		} else {
+			analyticsStruct = built
+		}
+	}
+	if analyticsStruct != nil || len(reply.DynamicMetadata) > 0 {
+		resp.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, reply.DynamicMetadata)
+	}
+	return resp
+}
+
+// failClosedOnUnavailableBackend turns a request translation that routed to a missing global
+// Backend into a 503, and passes every other outcome through unchanged.
+func (ec *PolicyExecutionContext) failClosedOnUnavailableBackend(
+	ctx context.Context,
+	phase string,
+	resp *extprocv3.ProcessingResponse,
+	err error,
+) (*extprocv3.ProcessingResponse, error) {
+	var missing *backendUnavailableError
+	if errors.As(err, &missing) {
+		return ec.handleBackendUnavailable(ctx, missing, phase), nil
+	}
+	return resp, err
+}
+
 // engineFailure describes a failure the engine itself produced, as opposed to one a policy
 // produced or one the router reported.
 type engineFailure struct {
@@ -525,6 +625,16 @@ func (ec *PolicyExecutionContext) engineError(
 	ctx context.Context,
 	f engineFailure,
 ) *extprocv3.ProcessingResponse {
+	resp, _ := ec.engineErrorReply(ctx, f)
+	return resp
+}
+
+// engineErrorReply is engineError that also returns the reply as the fault policies left it,
+// including any analytics or dynamic metadata they added.
+func (ec *PolicyExecutionContext) engineErrorReply(
+	ctx context.Context,
+	f engineFailure,
+) (*extprocv3.ProcessingResponse, policy.ImmediateResponse) {
 	// Set before handleFault: the formatter runs inside it, and this is what it renders.
 	ec.engineErrorID = f.errorID
 
@@ -566,7 +676,7 @@ func (ec *PolicyExecutionContext) engineError(
 			ErrorID:    f.errorID,
 		},
 	}
-	return resp
+	return resp, imm
 }
 
 // rejectUnsupportedEncoding builds an immediate response for a message whose
@@ -1046,6 +1156,7 @@ func (ec *PolicyExecutionContext) processRequestHeaders(
 	// For bodyless requests Envoy skips the RequestBody ext_proc phase entirely.
 	// Execute body policies inline now so they run on every request, receiving a nil body.
 	if !execResult.ShortCircuited && ec.policyChain.RequiresRequestBody && ec.requestHasNoBody() {
+		ec.noteHeaderBackendChoice(execResult)
 		return ec.processRequestBodyForEmptyRequest(ctx, execResult)
 	}
 
@@ -1054,7 +1165,8 @@ func (ec *PolicyExecutionContext) processRequestHeaders(
 	if f, isFault := faultFromRequestHeaders(execResult); isFault {
 		ec.handleFault(ctx, f)
 	}
-	return TranslateRequestHeaderActions(execResult, ec.policyChain, ec)
+	resp, err := TranslateRequestHeaderActions(execResult, ec.policyChain, ec)
+	return ec.failClosedOnUnavailableBackend(ctx, "request_headers", resp, err)
 }
 
 // responseHasNoBody returns true when the response carries no body and Envoy will not
@@ -1159,7 +1271,8 @@ func (ec *PolicyExecutionContext) processRequestBodyForEmptyRequest(
 	if f, isFault := faultFromRequestBody(bodyResult); isFault {
 		ec.handleFault(ctx, f)
 	}
-	return TranslateRequestHeaderActionsWithBodyMerge(headerResult, bodyResult, ec)
+	resp, err := TranslateRequestHeaderActionsWithBodyMerge(headerResult, bodyResult, ec)
+	return ec.failClosedOnUnavailableBackend(ctx, "request_body_no_body", resp, err)
 }
 
 // processResponseBodyForEmptyResponse executes body policies inline during the response-headers
@@ -1277,7 +1390,8 @@ func (ec *PolicyExecutionContext) processRequestBody(
 		if f, isFault := faultFromRequestBody(execResult); isFault {
 			ec.handleFault(ctx, f)
 		}
-		return TranslateRequestBodyActions(execResult, ec.policyChain, ec)
+		resp, err := TranslateRequestBodyActions(execResult, ec.policyChain, ec)
+		return ec.failClosedOnUnavailableBackend(ctx, "request_body", resp, err)
 	}
 
 	return &extprocv3.ProcessingResponse{
@@ -2499,6 +2613,44 @@ func (ec *PolicyExecutionContext) withUpstreamRedirectHook(ctx context.Context) 
 	return executor.WithUpstreamRedirectHook(ctx, ec.noteUpstreamRedirect)
 }
 
+// noteBackendRedirect makes the Backend a header policy routed the request to the upstream the
+// body-phase policies see. Its URL is set only for a templated Backend, whose key chose one host;
+// a fixed Backend's endpoints share its base path but have no single URL.
+func (ec *PolicyExecutionContext) noteBackendRedirect(info policyenginev1.UpstreamInfo) {
+	if ec.requestBodyCtx != nil {
+		ec.requestBodyCtx.UpstreamInfo = &info
+		ec.requestBodyCtx.Upstream = toRequestUpstream(&info)
+	}
+	if ec.requestStreamContext != nil {
+		ec.requestStreamContext.Upstream = toRequestUpstream(&info)
+	}
+}
+
+// noteHeaderBackendChoice shows a bodyless request's body policies the Backend its header
+// policies routed it to. Those body policies run inline, before the header phase is translated,
+// so without this they would still see the route's own upstream, while the body policies of a
+// request with a body see the Backend (TranslateRequestHeaderActions). An upstream definition a
+// header policy chose is already shown, by the redirect hook. A Backend that does not resolve
+// changes nothing: a body policy may still choose another target, and translation then fails
+// closed if none does.
+func (ec *PolicyExecutionContext) noteHeaderBackendChoice(result *executor.RequestHeaderExecutionResult) {
+	var directive upstreamRedirectDirective
+	for _, pr := range result.Results {
+		if pr.Skipped || pr.Action == nil {
+			continue
+		}
+		if mods, ok := pr.Action.(policy.UpstreamRequestHeaderModifications); ok {
+			directive.set(mods.UpstreamName, mods.BackendName, mods.BackendClusterName, mods.BackendKey)
+		}
+	}
+	if directive = directive.settle(ec); directive.backend == nil {
+		return
+	}
+	if redirect, ok, err := resolveUpstreamRedirect(ec, directive); err == nil && ok {
+		ec.noteBackendRedirect(redirect.info)
+	}
+}
+
 // noteUpstreamRedirect makes the named upstream definition the upstream every later request
 // policy sees: its URL and base path, as the route's config gives them. A name the route does
 // not know changes nothing, and routing then falls back exactly as it always has.
@@ -2507,10 +2659,13 @@ func (ec *PolicyExecutionContext) noteUpstreamRedirect(name string) {
 	if !known {
 		return
 	}
-	info, _, _, ok := resolveUpstreamRedirect(ec, upstreamRedirectDirective{name: &name})
-	if !ok {
+	// A directive that names only an upstream definition never fails closed; err is set only
+	// for a Backend.
+	r, ok, err := resolveUpstreamRedirect(ec, upstreamRedirectDirective{name: &name})
+	if !ok || err != nil {
 		return
 	}
+	info := r.info
 	info.URL = url
 	if ec.requestHeaderCtx != nil {
 		ec.requestHeaderCtx.Upstream = toRequestUpstream(&info)

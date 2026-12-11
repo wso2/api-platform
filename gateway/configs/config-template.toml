@@ -99,9 +99,16 @@ ecdh_curves = "X25519,P-256"
 # max_redirects         Redirect hops a policy follows; each hop is checked again.
 # allowed_schemes       "http" and/or "https".
 #
-# Limitation: the router keeps re-resolving upstream hostnames. Their addresses are
-# checked when an artifact is deployed and on every restart, not in between, and a
-# hostname the controller cannot resolve at deploy time is not refused.
+# A templated Backend's host (a placeholder such as {env} in spec.endpoints[0].url) is chosen per
+# request. On save its scheme is checked, and in deny mode its host with a sample key (allow-mode
+# rules may admit only some keys). Per request, the policy engine checks the expanded host against
+# the hostname rules (503 if refused), and the router never uses an address they refuse: a first
+# lookup that leaves none gets 503; a refresh that leaves none may keep the earlier address.
+#
+# Limitation: the router keeps re-resolving upstream hostnames, including those of a
+# Backend's fixed endpoints. Their addresses are checked when an artifact or Backend is
+# saved and on every restart, not in between, and a hostname the controller cannot
+# resolve at save time is not refused.
 #
 # Enabled by default with no hostnames and deny_private_networks = false, which
 # refuses only the always-refused addresses above. On upgrade, a stored artifact
@@ -685,6 +692,14 @@ present_default_identity = true
 route_timeout_ms = 60000
 route_idle_timeout_ms = 300000
 connect_timeout_ms = 5000
+
+# DNS cache for templated Backends, whose endpoint host is chosen per request. One cache serves
+# every templated Backend on the gateway. A request for a new host beyond max_hosts gets 503 until
+# an entry expires. An entry no request has used for host_ttl_ms is evicted at its next DNS
+# refresh, so its slot frees up then, not exactly when host_ttl_ms passes.
+[router.upstream.backend_dns_cache]
+max_hosts = 1024
+host_ttl_ms = 300000
 
 [router.http_listener]
 server_header_transformation = "OVERWRITE"

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -110,6 +110,7 @@ func dumpRouteMetadata(k *kernel.Kernel) RouteMetadataDump {
 			AgentID:                 cfg.Metadata.AgentID,
 			EnvironmentID:           cfg.Metadata.EnvironmentID,
 			DefaultUpstreamCluster:  cfg.Metadata.DefaultUpstreamCluster,
+			DefaultBackend:          cfg.Metadata.DefaultBackend,
 			UpstreamBasePath:        cfg.Metadata.UpstreamBasePath,
 			UpstreamDefinitionPaths: cfg.Metadata.UpstreamDefinitionPaths,
 			UpstreamDefinitionURLs:  cfg.Metadata.UpstreamDefinitionURLs,

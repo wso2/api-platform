@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -765,6 +765,50 @@ type RouterHealthConfig struct {
 type RouterUpstream struct {
 	TLS      UpstreamTLS      `koanf:"tls"`
 	Timeouts UpstreamTimeouts `koanf:"timeouts"`
+	// BackendDNSCache sizes the DNS cache the router resolves templated Backend hosts with.
+	BackendDNSCache BackendDNSCacheConfig `koanf:"backend_dns_cache"`
+}
+
+// Bounds and defaults of router.upstream.backend_dns_cache.
+const (
+	maxBackendDNSCacheHosts       = 65536
+	defaultBackendDNSCacheHosts   = 1024
+	defaultBackendDNSCacheHostTTL = 5 * time.Minute
+)
+
+// EffectiveMaxHosts is MaxHosts, or its default when unset. Validate keeps MaxHosts in range.
+func (c BackendDNSCacheConfig) EffectiveMaxHosts() uint32 {
+	if c.MaxHosts == 0 {
+		return defaultBackendDNSCacheHosts
+	}
+	return uint32(c.MaxHosts)
+}
+
+// EffectiveHostTTL is HostTTLMs as a duration, or its default when unset.
+func (c BackendDNSCacheConfig) EffectiveHostTTL() time.Duration {
+	if c.HostTTLMs == 0 {
+		return defaultBackendDNSCacheHostTTL
+	}
+	return time.Duration(c.HostTTLMs) * time.Millisecond
+}
+
+// BackendDNSCacheConfig sizes the router's DNS cache for templated Backends, whose host is
+// chosen per request. One cache serves every templated Backend on the gateway.
+type BackendDNSCacheConfig struct {
+	// MaxHosts bounds the hosts the cache holds at once. A request for a new host beyond it gets
+	// 503 until an entry expires. Both settings are read as int64, so that Validate refuses a
+	// negative or too-large value instead of it wrapping into range as Envoy's uint32.
+	//
+	// migrate:next added/compatible
+	//   New with templated Backends. Nothing used the cache beforehand, so the
+	//   default changes nothing on upgrade.
+	MaxHosts int64 `koanf:"max_hosts"`
+	// HostTTLMs evicts a host no request has used for this long, in milliseconds, at the host's next
+	// DNS refresh.
+	//
+	// migrate:next added/compatible
+	//   New with templated Backends, alongside max_hosts.
+	HostTTLMs int64 `koanf:"host_ttl_ms"`
 }
 
 // UpstreamTLS holds TLS configuration for upstream connections.
@@ -1704,6 +1748,10 @@ func defaultConfig() *Config {
 					RouteTimeoutMs:     60000,
 					RouteIdleTimeoutMs: 300000,
 					ConnectTimeoutMs:   5000,
+				},
+				BackendDNSCache: BackendDNSCacheConfig{
+					MaxHosts:  1024,
+					HostTTLMs: 300000,
 				},
 			},
 			PolicyEngine: PolicyEngineConfig{
@@ -2647,6 +2695,17 @@ func (c *Config) validateTimeoutConfig() error {
 	if timeouts.ConnectTimeoutMs > constants.MaxReasonableTimeoutMs {
 		return fmt.Errorf("router.upstream.timeouts.connect_timeout_ms (%d) exceeds maximum reasonable timeout of %d ms",
 			timeouts.ConnectTimeoutMs, constants.MaxReasonableTimeoutMs)
+	}
+
+	// 0 leaves a DNS cache setting at its default.
+	dnsCache := c.Router.Upstream.BackendDNSCache
+	if dnsCache.MaxHosts < 0 || dnsCache.MaxHosts > maxBackendDNSCacheHosts {
+		return fmt.Errorf("router.upstream.backend_dns_cache.max_hosts must be from 0 to %d, got: %d",
+			maxBackendDNSCacheHosts, dnsCache.MaxHosts)
+	}
+	if dnsCache.HostTTLMs < 0 || (dnsCache.HostTTLMs != 0 && (dnsCache.HostTTLMs < 1000 || dnsCache.HostTTLMs > int64(constants.MaxReasonableTimeoutMs))) {
+		return fmt.Errorf("router.upstream.backend_dns_cache.host_ttl_ms must be from 1000 to %d, got: %d",
+			constants.MaxReasonableTimeoutMs, dnsCache.HostTTLMs)
 	}
 
 	// Validate HCM (downstream/connection) timeouts. Unlike the upstream timeouts above,

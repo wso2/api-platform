@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -123,6 +123,13 @@ const (
 	// braces — "upstream_reset_before_response_started{connection_failure}" and siblings.
 	// Matched by prefix because the suffix set grows between Envoy versions.
 	codeDetailsUpstreamResetPrefix = "upstream_reset"
+	// The dynamic forward proxy that serves a templated Backend answers these itself: the host
+	// a key expanded to did not resolve (or resolved only to addresses the gateway refuses), or
+	// the DNS cache or its pending lookups are full. Envoy may append the resolver's details to a
+	// resolution failure in braces, as in dns_resolution_failure{resolve_timeout}.
+	codeDetailsDNSResolutionFailure = "dns_resolution_failure"
+	codeDetailsDNSCacheOverflow     = "dns_cache_overflow"
+	codeDetailsDNSPendingOverflow   = "dynamic_forward_proxy_pending_request_overflow"
 )
 
 // Error codes for failures the gateway produces itself.
@@ -172,6 +179,10 @@ const (
 	codeResolutionBadRequest = policy.FaultCodeResolutionBadRequest // 905006
 	// codeResolutionUnsupportedEncoding is a content coding the gateway cannot decode.
 	codeResolutionUnsupportedEncoding = policy.FaultCodeResolutionUnsupportedEncoding // 905007
+	// codeBackendUnavailable is a request a policy routed to a global Backend the gateway does
+	// not hold. Request-independent from the caller's side (the name was already accepted by
+	// the policy), so naming it discloses nothing a caller could probe.
+	codeBackendUnavailable = policy.FaultCodeBackendUnavailable // 905008
 )
 
 // routerErrorFor describes a router-generated failure, or returns nil when the error was not
@@ -195,8 +206,12 @@ func routerErrorFor(src faultSource, codeDetails string) *policy.FaultDetails {
 		code, message = codeUpstreamUnavailable, "The upstream service is unavailable."
 	case codeDetails == codeDetailsResponseTimeout:
 		code, message = codeUpstreamTimeout, "The upstream service did not respond in time."
-	case strings.HasPrefix(codeDetails, codeDetailsUpstreamResetPrefix):
+	case strings.HasPrefix(codeDetails, codeDetailsUpstreamResetPrefix),
+		codeDetails == codeDetailsDNSResolutionFailure,
+		strings.HasPrefix(codeDetails, codeDetailsDNSResolutionFailure+"{"):
 		code, message = codeUpstreamUnreachable, "The upstream service could not be reached."
+	case codeDetails == codeDetailsDNSCacheOverflow, codeDetails == codeDetailsDNSPendingOverflow:
+		code, message = codeUpstreamUnavailable, "The upstream service is unavailable."
 	}
 
 	return &policy.FaultDetails{

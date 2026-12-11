@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -195,6 +195,11 @@ const (
 	// This header is set by the policy engine when UpstreamName is used
 	// Routes can be configured with cluster_header to read this header and select the target cluster
 	TargetUpstreamHeader = "x-target-upstream"
+
+	// TargetUpstreamHostHeader carries the host a templated Backend's key expanded to. The
+	// router's dynamic forward proxy resolves it and connects to it (DFP host_rewrite_header),
+	// and the router strips it before forwarding. Must match the policy engine constant.
+	TargetUpstreamHostHeader = "x-target-upstream-host"
 
 	// InternalLoopbackHeader marks the LLM proxy's internal loopback forward to its provider.
 	// The proxy stamps it via a set-headers policy; the analytics system policy reads it on the

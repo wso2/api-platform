@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -75,6 +75,16 @@ func SetPostRenderCheck(check PostRenderCheck) {
 		return
 	}
 	postRenderCheck.Store(&check)
+}
+
+// RunPostRenderCheck runs the installed post-render check on a configuration that is stored
+// without rendering, such as a gateway-wide Backend, so the same access control applies to it.
+// It returns nil when no check is installed.
+func RunPostRenderCheck(kind string, cfg any) error {
+	if check := postRenderCheck.Load(); check != nil {
+		return (*check)(kind, cfg)
+	}
+	return nil
 }
 
 // RenderSpec renders template expressions in the spec of a StoredConfig.

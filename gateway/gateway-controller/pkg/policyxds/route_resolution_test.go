@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -667,4 +667,25 @@ func TestRouteMetadataCarriesAgentAndEnvironmentWhenStamped(t *testing.T) {
 	assert.Equal(t, "proj-1", meta["project_id"])
 	assert.Equal(t, "support-agent", meta["agent_id"])
 	assert.Equal(t, "production", meta["environment_id"])
+}
+
+// A route whose own upstream is a global Backend names it for the policy engine. Every other
+// route omits the field, so its resource stays byte-identical.
+func TestRouteWithABackendUpstreamNamesIt(t *testing.T) {
+	rdc := restRDC()
+	rdc.Routes["GET|/petstore/v1/pets|localhost"].Upstream = models.RouteUpstream{
+		UseClusterHeader: true,
+		DefaultBackend:   "catalog",
+	}
+
+	resources, err := testTranslator().TranslateRuntimeConfigs([]*models.RuntimeDeployConfig{rdc})
+	require.NoError(t, err)
+	routes := resources[RouteConfigTypeURL]
+
+	withBackend := decodeRouteConfig(t, routes["GET|/petstore/v1/pets|localhost"])
+	assert.Equal(t, "catalog", withBackend["default_backend"])
+	assert.NotContains(t, withBackend, "default_upstream_cluster", "no compiled-in cluster to fall back to")
+	assert.NotContains(t, withBackend, "default_upstream", "the engine reads the Backend's current record")
+
+	assert.NotContains(t, decodeRouteConfig(t, routes["POST|/petstore/v1/pets|localhost"]), "default_backend")
 }

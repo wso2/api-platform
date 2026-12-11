@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -42,6 +42,11 @@ type WebhookSecretEventHandler interface {
 	HandleEvent(event eventhub.Event)
 }
 
+// BackendEventHandler applies a gateway-wide Backend change on this replica.
+type BackendEventHandler interface {
+	HandleBackendEvent(event eventhub.Event)
+}
+
 // APIKeyXDSManager defines API key xDS operations used by the listener.
 type APIKeyXDSManager interface {
 	StoreAPIKey(apiId, apiName, apiVersion string, apiKey *models.APIKey, correlationID string) error
@@ -77,6 +82,7 @@ type EventListener struct {
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
 	budgetResender        BudgetResender
+	backendHandler        BackendEventHandler
 
 	eventCh <-chan eventhub.Event
 	ctx     context.Context
@@ -239,6 +245,11 @@ func (l *EventListener) processEventSafely(event eventhub.Event) {
 	l.handleEvent(event)
 }
 
+// SetBackendEventHandler wires the handler for gateway-wide Backend events. Set before Start.
+func (l *EventListener) SetBackendEventHandler(h BackendEventHandler) {
+	l.backendHandler = h
+}
+
 // handleEvent dispatches events to the appropriate handler by event type
 func (l *EventListener) handleEvent(event eventhub.Event) {
 	l.logger.Info("Processing replica sync event",
@@ -279,6 +290,10 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)
+		}
+	case eventhub.EventTypeBackend:
+		if l.backendHandler != nil {
+			l.backendHandler.HandleBackendEvent(event)
 		}
 	default:
 		l.logger.Warn("Unknown event type received",

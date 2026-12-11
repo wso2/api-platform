@@ -15,6 +15,19 @@
 -- Steps for the next release. Append below; leave this header in place.
 -- SQLite has no ADD COLUMN IF NOT EXISTS, so a step here cannot be guarded.
 
+-- Global Backends: gateway-wide backends that APIs route to. Each row has an artifacts row.
+CREATE TABLE IF NOT EXISTS backends (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Models: the authored Model as JSON, kind 'Model'.
 CREATE TABLE IF NOT EXISTS models (
     uuid TEXT NOT NULL,
