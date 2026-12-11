@@ -190,3 +190,70 @@ Feature: APIP cloud self-hosted gateway connected to the cloud control plane
     And I send a "GET" request to "${CTX:cloudFirstGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
     When I stop the local self-hosted APIP gateway
     Then the self-hosted APIP gateway should become inactive
+
+  @ID_APIP_SELF_HOSTED_GATEWAY_010
+  Scenario: A REST API created on a self-hosted gateway is pushed to the cloud as a read-only API of its project, deployed on that gateway
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I select the active APIP gateway's environment for a self-hosted gateway
+    When I create a synthetic self-hosted APIP gateway
+    And I start a local APIP gateway connected to the cloud control plane with a new registration token
+    Then the self-hosted APIP gateway should become active
+    When I create a REST API on the local self-hosted APIP gateway in the APIP test project
+    Then the cloud should hold the REST API from the local gateway as a read-only API of the APIP test project
+    And the REST API from the local gateway should be deployed on the self-hosted APIP gateway in the cloud
+    And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+
+  @ID_APIP_SELF_HOSTED_GATEWAY_011
+  Scenario: Deleting a REST API on the self-hosted gateway that created it undeploys it in the cloud
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I select the active APIP gateway's environment for a self-hosted gateway
+    When I create a synthetic self-hosted APIP gateway
+    And I start a local APIP gateway connected to the cloud control plane with a new registration token
+    Then the self-hosted APIP gateway should become active
+    When I create a REST API on the local self-hosted APIP gateway in the APIP test project
+    Then the cloud should hold the REST API from the local gateway as a read-only API of the APIP test project
+    And the REST API from the local gateway should be deployed on the self-hosted APIP gateway in the cloud
+    When I delete the REST API on the local self-hosted APIP gateway
+    Then the REST API from the local gateway should be undeployed on the self-hosted APIP gateway in the cloud
+    And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 404
+
+  @ID_APIP_SELF_HOSTED_GATEWAY_012 @type:negative
+  Scenario: A self-hosted gateway with its sync turned off serves a REST API created on it without pushing it to the cloud
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I select the active APIP gateway's environment for a self-hosted gateway
+    When I create a synthetic self-hosted APIP gateway
+    And I start a local APIP gateway connected to the cloud control plane with a new registration token and its sync with the control plane turned off
+    Then the self-hosted APIP gateway should become active
+    When I create a REST API on the local self-hosted APIP gateway in the APIP test project
+    Then I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+    And the cloud should not hold the REST API from the local gateway within 60 seconds
+
+  @ID_APIP_SELF_HOSTED_GATEWAY_013 @type:negative
+  Scenario: A definition uploaded in the cloud for a REST API a self-hosted gateway created is stored, but its operations do not change and it cannot be deployed from the cloud
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I select the active APIP gateway's environment for a self-hosted gateway
+    When I create a synthetic self-hosted APIP gateway
+    And I start a local APIP gateway connected to the cloud control plane with a new registration token
+    Then the self-hosted APIP gateway should become active
+    When I use the local self-hosted APIP gateway as the active gateway
+    And I create a REST API on the local self-hosted APIP gateway in the APIP test project
+    Then the cloud should hold the REST API from the local gateway as a read-only API of the APIP test project
+    When I replace the definition of the synthetic REST API with the spec fixture "petstore-v1.yaml"
+    Then the stored definition of the synthetic REST API should be the spec fixture "petstore-v1.yaml"
+    When I read the synthetic REST API
+    Then the cloud API response's "operations" should hold 1 item
+    When I request a deployment of the synthetic REST API with:
+      | environment | ${CTX:cloudGatewayEnvironment} |
+      | gatewayId   | ${CTX:cloudGatewayID}          |
+    Then the cloud API response status code should be 403
+    And the cloud API response should report:
+      | code | ARTIFACT_READ_ONLY |
+    And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200

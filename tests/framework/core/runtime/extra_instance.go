@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -28,9 +28,11 @@ import (
 // LaunchComposeInstance starts one more instance of a compose component the block runs, with
 // suffix after its service names and env over the component's own environment. The block's
 // dependencies provision nothing for it, so env carries what they would, such as a gateway's
-// registration token. The block stops it at teardown.
+// registration token. Overlays apply after the block's own overlay for the component, for an
+// instance configured unlike the block's, such as a gateway that does not sync with its control
+// plane. The block stops it at teardown.
 func (t *Topology) LaunchComposeInstance(
-	ctx context.Context, component, suffix string, env map[string]string,
+	ctx context.Context, component, suffix string, env map[string]string, overlays ...string,
 ) (*ComposeStack, error) {
 	if t == nil || t.Block == nil {
 		return nil, fmt.Errorf("runtime: topology is required")
@@ -63,7 +65,7 @@ func (t *Topology) LaunchComposeInstance(
 	generated := map[string][]byte{"api-platform.env": components.EnvFileContent(merged)}
 	if def.Config != nil {
 		vars := components.Vars{components.VarBlock: t.Block.PartitionKey()}
-		content, err := components.Assemble(def.Config, t.repoRoot, overlay, vars)
+		content, err := components.Assemble(def.Config, t.repoRoot, overlay, vars, overlays...)
 		if err != nil {
 			return nil, fmt.Errorf("assembling config for %s%s: %w", component, suffix, err)
 		}
