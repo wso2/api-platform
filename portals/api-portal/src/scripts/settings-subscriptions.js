@@ -32,6 +32,7 @@
 
   var subs = readJson('cfg-subscriptions-data', []) || [];
   var offers = readJson('cfg-subscription-offers-data', {}) || {};
+  var loadError = readJson('cfg-subscriptions-load-error', false) === true;
   var byId = {};
   subs.forEach(function (s) { byId[s.subscriptionId] = s; });
 
@@ -114,7 +115,12 @@
 
   function render() {
     var shown = subs.filter(matches);
-    if (subs.length === 0) {
+    if (loadError) {
+      tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">The subscriptions couldn\'t be loaded. '
+        + '<button type="button" class="cfg-btn-secondary cfg-btn-sm" id="cfg-subs-reload">Reload</button></td></tr>';
+      var reload = document.getElementById('cfg-subs-reload');
+      if (reload) reload.addEventListener('click', function () { window.location.reload(); });
+    } else if (subs.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions yet. They appear here when someone subscribes to an API or MCP server.</td></tr>';
     } else if (shown.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions match these filters.</td></tr>';
@@ -372,11 +378,12 @@
     var options = (offers[s.artifactId] || []).filter(function (p) { return p.id !== s.subscriptionPlanId; });
     planSelect.innerHTML = options.length
       ? options.map(function (p) {
-          var why = p.deprecated ? ' (deprecated)' : (p.paid ? ' (paid)' : '');
+          var why = p.deprecated ? ' (deprecated)'
+            : (p.pricingUnknown ? ' (pricing unavailable)' : (p.paid ? ' (paid)' : ''));
           return '<option value="' + esc(p.id) + '"' + (why ? ' disabled' : '') + '>' + esc(p.name || p.id) + why + '</option>';
         }).join('')
       : '<option value="" disabled>This API offers no other plan</option>';
-    var firstFree = options.filter(function (p) { return !p.deprecated && !p.paid; })[0];
+    var firstFree = options.filter(function (p) { return !p.deprecated && !p.paid && !p.pricingUnknown; })[0];
     planSelect.value = firstFree ? firstFree.id : '';
     planConfirm.disabled = !firstFree;
     document.getElementById('cfg-sub-plan-who').textContent = s.createdBy || 'this subscriber';
@@ -418,6 +425,8 @@
   }
 
   tbody.addEventListener('click', function (e) {
+    // No new action while one is in flight or its success message and reload are pending.
+    if (busy) return;
     var btn = e.target.closest('button[data-id]');
     if (!btn || btn.disabled) return;
     var s = byId[btn.dataset.id];
