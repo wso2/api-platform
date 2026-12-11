@@ -216,3 +216,14 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_basic.feature
           scenario: "A REST API create over the cloud's request body cap is refused, and one under it is created"
+  - id: ID_APIP_BASIC_024
+    title: "The REST API list of a project holds that project's APIs and not another project's, and a project that does not exist is not found."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "The REST API list is filtered by project", which has
+      # no scenario ID. The projects are shared, so the lists are checked for the scenario's APIs, not
+      # for their size.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_basic.feature
+          scenario: "The REST API list of a project holds that project's APIs and not another project's"

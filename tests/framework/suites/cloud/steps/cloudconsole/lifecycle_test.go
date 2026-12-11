@@ -13811,6 +13811,8 @@ func TestPortalArtifactUploadRegistersItsAPIBeforeTheCall(t *testing.T) {
 	require.Equal(t, http.StatusCreated, publishedStatusOf(t, ctx))
 	require.Equal(t, []string{"/apis/syn-handle-1"}, pendingOf(registry, kindPortalAdminResource))
 	require.True(t, strings.HasPrefix(site.consumer.artifactTypes[0], "multipart/form-data"), site.consumer.artifactTypes)
+	// Any spelling of the labelled kind needs the scenario's label, as the archive builder reads it.
+	require.ErrorContains(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "VALID-WITH-LABEL", "/apis"), "labelId")
 
 	require.NoError(t, tcontext.Set(ctx, "apiId", "syn-handle-2"))
 	require.NoError(t, steps.uploadPortalArtifact(ctx, "portal administrator", http.MethodPost, "not-a-zip", "/apis"))
@@ -13853,6 +13855,83 @@ func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
 	defer cancel()
 	require.ErrorContains(t, steps.readPortalUntilReported(short, "portal administrator", "/views/v1", valuesTable(t, []string{"labels", `["b"]`})),
 		"labels is []")
+}
+
+func TestOtherSuiteProjectIsTheProjectTheScenarioDoesNotWorkIn(t *testing.T) {
+	other, err := otherSuiteProject(projectOne)
+	require.NoError(t, err)
+	require.Equal(t, projectTwo, other)
+	other, err = otherSuiteProject(projectTwo)
+	require.NoError(t, err)
+	require.Equal(t, projectOne, other)
+	_, err = otherSuiteProject("default")
+	require.ErrorContains(t, err, "not a project of the suite")
+}
+
+func TestProjectListingHoldsEachProjectsOwnAPIs(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "access-token")
+	var mu sync.Mutex
+	apis := map[string]string{"syn-elsewhere": projectOne}
+	leak, unnamed := false, false
+	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/projects/"):
+			writeJSON(w, http.StatusOK, map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/projects/")})
+		case r.Method == http.MethodPost && r.URL.Path == "/rest-apis":
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			id, _ := body["id"].(string)
+			apis[id], _ = body["projectId"].(string)
+			writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+		case r.Method == http.MethodGet && r.URL.Path == "/rest-apis":
+			project := r.URL.Query().Get("projectId")
+			if project != projectOne && project != projectTwo {
+				writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+				return
+			}
+			list := []map[string]any{}
+			for id, owner := range apis {
+				if owner == project || leak {
+					item := map[string]any{"id": id, "projectId": owner}
+					if unnamed {
+						delete(item, "projectId")
+					}
+					list = append(list, item)
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"list": list})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		}
+	})
+	require.ErrorContains(t, steps.createAPIInOtherProject(ctx), "has not found its project")
+	local.Set(keyProjectID, projectOne)
+	require.NoError(t, steps.createDefaultAPI(ctx))
+	require.NoError(t, steps.createAPIInOtherProject(ctx))
+	require.Equal(t, projectTwo, optionalValue(ctx, keyOtherProjectID))
+	other := optionalValue(ctx, keyOtherProjectAPIID)
+	require.Equal(t, projectTwo, apis[other], "the second API is in the other project")
+	require.Contains(t, pendingOf(registry, cleanup.KindAPI), other, "and registered for cleanup")
+
+	require.NoError(t, steps.assertProjectListing(ctx, "APIP test project", "contain", "synthetic REST API"))
+	require.NoError(t, steps.assertProjectListing(ctx, "APIP test project", "not contain", "synthetic REST API of the other project"))
+	require.NoError(t, steps.assertProjectListing(ctx, "other APIP test project", "contain", "synthetic REST API of the other project"))
+	require.NoError(t, steps.assertProjectListing(ctx, "other APIP test project", "not contain", "synthetic REST API"))
+	require.ErrorContains(t, steps.assertProjectListing(ctx, "other APIP test project", "contain", "synthetic REST API"), "should contain")
+
+	leak = true
+	require.ErrorContains(t, steps.assertProjectListing(ctx, "APIP test project", "contain", "synthetic REST API"),
+		"of project \"apip-test-project-2\"", "a list that holds another project's API fails")
+	leak = false
+	unnamed = true
+	require.ErrorContains(t, steps.assertProjectListing(ctx, "APIP test project", "contain", "synthetic REST API"),
+		"names no project", "an item without its projectId does not show which project it is in")
+	unnamed = false
+
+	require.NoError(t, steps.listAbsentProjectAPIs(ctx))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNotFound))
 }
 
 // newTagOf builds an element of a godog tag list without naming the messages type.
