@@ -442,17 +442,19 @@ data:
     {{- end }}
     {{- with .auth }}
     {{- /*
-      Same rule as traffic_logging.http.auth: config.toml is a ConfigMap, so a
-      credential must be an {{ env }} or {{ file }} token the controller resolves
-      at startup, never a literal. Only a real true opts out (see there).
+      config.toml is a ConfigMap that the gateway runtime loads too, so a credential
+      must be an {{ env "VAR" "" }} token: a literal or a non-empty default would sit
+      in the ConfigMap in plaintext, and a {{ file }} token or a missing default
+      fails the runtime, which cannot see the controller's secrets. Only a real true
+      opts out, as in traffic_logging.http.auth.
     */ -}}
     {{- $allowPlain := false -}}
     {{- if hasKey . "allow_plaintext_credentials" -}}
       {{- $allowPlain = eq (toString .allow_plaintext_credentials) "true" -}}
     {{- end -}}
     {{- if not $allowPlain -}}
-      {{- $whole := "^\\{\\{-? *(env|file) [^{}]*\\}\\}$" -}}
-      {{- $suffixed := "^[^{}]*\\{\\{-? *(env|file) [^{}]*\\}\\}$" -}}
+      {{- $whole := "^\\{\\{-? *env +\"[^\"{}]*\" +\"\" *-?\\}\\}$" -}}
+      {{- $suffixed := "^[^{}]*\\{\\{-? *env +\"[^\"{}]*\" +\"\" *-?\\}\\}$" -}}
       {{- $sensitive := dict -}}
       {{- with .bearer }}{{- if .token }}{{- $sensitive = set $sensitive "auth.bearer.token" (dict "v" .token "re" $whole) }}{{- end }}{{- end -}}
       {{- with .basic }}{{- if .password }}{{- $sensitive = set $sensitive "auth.basic.password" (dict "v" .password "re" $whole) }}{{- end }}{{- end -}}
@@ -460,7 +462,7 @@ data:
       {{- range $field, $spec := $sensitive -}}
         {{- $val := toString $spec.v -}}
         {{- if not (regexMatch $spec.re (trim $val)) -}}
-          {{- fail (printf "gateway.config.controller.audit.http.%s holds a literal value, which would be written in plaintext into the gateway ConfigMap. Supply it as an {{ env }} token with an empty default instead, e.g. '{{ env \"APIP_GW_AUDIT_HTTP_TOKEN\" \"\" }}', and inject the variable via gateway.controller.deployment.extraEnv or extraEnvFrom. The gateway runtime reads the same config and fails on a token it cannot resolve, which is why the default is needed. Set gateway.config.controller.audit.http.auth.allow_plaintext_credentials=true only for local development." $field) -}}
+          {{- fail (printf "gateway.config.controller.audit.http.%s must be an {{ env }} token with an empty default, e.g. '{{ env \"APIP_GW_AUDIT_HTTP_TOKEN\" \"\" }}'. A literal value or a non-empty default would be written in plaintext into the gateway ConfigMap, and the gateway runtime reads the same config, where a {{ file }} token or a variable it cannot resolve fails it. Inject the variable via gateway.controller.deployment.extraEnv or extraEnvFrom. Set gateway.config.controller.audit.http.auth.allow_plaintext_credentials=true only for local development." $field) -}}
         {{- end -}}
       {{- end -}}
     {{- end }}
