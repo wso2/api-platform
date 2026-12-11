@@ -76,7 +76,9 @@
     var first = focusable[0];
     var last = focusable[focusable.length - 1];
     var inside = overlay.contains(document.activeElement);
-    if (e.shiftKey && (document.activeElement === first || !inside)) { e.preventDefault(); last.focus(); }
+    // Focus on the dialog itself (where the picker puts it on opening) counts as the start of the trap.
+    var atStart = document.activeElement === first || !focusable.includes(document.activeElement);
+    if (e.shiftKey && (atStart || !inside)) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
   }
 
@@ -87,7 +89,14 @@
 
   async function subscribe(opener, plan) {
     var onPage = cardButton(plan.id);
-    if (onPage) { onPage.click(); return; }
+    if (onPage) {
+      // The card shows the result, success or error: bring it into view first, as on narrow screens it
+      // can be below the fold once the picker closes.
+      var card = onPage.closest('.aov-plan-card');
+      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      onPage.click();
+      return;
+    }
     // A listing card: a paid plan is bought from its page, where checkout runs.
     if (plan.paid || typeof window.handlePlanSubscription !== 'function') {
       window.location.href = (opener.dataset.detailUrl || window.location.pathname) + '#subscriptionPlans';

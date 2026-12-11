@@ -165,7 +165,9 @@
     el.querySelectorAll('.cfg-limit-row').forEach(function (row) {
       var count = parseInt(row.querySelector('.cfg-limit-count').value, 10);
       if (!(count >= 1)) return;
-      var amount = parseInt(row.querySelector('.cfg-limit-amount').value, 10) || 1;
+      // Read for display only: a fractional legacy amount (1.5) shows as it is; readConditions checks whole numbers.
+      var amount = Number(row.querySelector('.cfg-limit-amount').value);
+      if (!(amount > 0)) amount = 1;
       out.push({ count: count, amount: amount, unit: row.querySelector('.cfg-limit-unit').value });
     });
     return out;
