@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -278,6 +279,47 @@ func TestFileSinkLogsAFailedWrite(t *testing.T) {
 
 	if !strings.Contains(logs.String(), "Failed to write audit record to the file; dropping it") {
 		t.Fatalf("the failed write was not logged:\n%s", logs)
+	}
+}
+
+func TestFileSinkEndsALineItCouldNotCut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	s, _ := newTestFileSink(t, path, 100)
+	s.Write([]byte(`{"id":"1"}`))
+	// What a short write leaves when the file cannot be truncated.
+	fragment := []byte(`{"id":"2","acti`)
+	if _, err := s.f.Write(fragment); err != nil {
+		t.Fatal(err)
+	}
+	s.size += int64(len(fragment))
+	s.torn = true
+
+	s.Write([]byte(`{"id":"3"}`))
+	s.Write([]byte(`{"id":"4"}`))
+
+	if want := []string{`{"id":"1"}`, `{"id":"2","acti`, `{"id":"3"}`, `{"id":"4"}`}; !slices.Equal(readLines(t, path), want) {
+		t.Fatalf("lines = %q, want %q", readLines(t, path), want)
+	}
+}
+
+func TestFileSinkForgetsATornLineInANewFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	s, _ := newTestFileSink(t, path, 100)
+	s.torn = true
+	_ = s.f.Close()
+	s.f = nil
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	s.Write([]byte(`{"id":"1"}`))
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"id":"1"}`+"\n" {
+		t.Fatalf("file = %q, want the record without a leading newline", data)
 	}
 }
 

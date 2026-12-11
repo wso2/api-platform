@@ -44,6 +44,9 @@ type fileSink struct {
 	logger   *slog.Logger
 	throttle errThrottle
 	buf      []byte
+	// torn is set when a write stopped partway and the part it wrote could not be
+	// cut off: the file then ends inside a line, and the next write ends it first.
+	torn bool
 }
 
 func newFileSink(cfg config.AuditFileConfig, logger *slog.Logger) (*fileSink, error) {
@@ -97,13 +100,34 @@ func (s *fileSink) Write(line []byte) {
 		}
 	}
 
-	s.buf = append(append(s.buf[:0], line...), '\n')
+	start := s.size
+	s.buf = s.buf[:0]
+	if s.torn {
+		s.buf = append(s.buf, '\n')
+	}
+	s.buf = append(append(s.buf, line...), '\n')
 	n, err := s.f.Write(s.buf)
 	// Count a short write too, or the size would drift below the real length.
 	s.size += int64(n)
 	if err != nil {
+		if n > 0 {
+			s.cutShortWrite(start)
+		}
 		s.throttle.logError(s.logger, "Failed to write audit record to the file; dropping it", s.Name(), err)
+		return
 	}
+	s.torn = false
+}
+
+// cutShortWrite removes what a write that stopped partway appended after start,
+// so the next record cannot join that line. If the file cannot be truncated
+// (an append-only handle on Windows), the next write ends the line first.
+func (s *fileSink) cutShortWrite(start int64) {
+	if err := s.f.Truncate(start); err != nil {
+		s.torn = true
+		return
+	}
+	s.size = start
 }
 
 // rotate reopens the original file if the rename fails, so writing continues.
@@ -165,6 +189,8 @@ func (s *fileSink) open() error {
 	}
 	s.f = f
 	s.size = info.Size()
+	// A new or emptied file does not end inside a line.
+	s.torn = s.torn && s.size > 0
 	return nil
 }
 
