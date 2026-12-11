@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS model_endpoints (
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+ALTER TABLE subscription_plans ADD COLUMN conditions TEXT;
+
 -- Budgets: spend limits on LLM traffic.
 -- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
 -- last changed a budget it owns.
