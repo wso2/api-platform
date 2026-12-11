@@ -19,7 +19,9 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +33,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	commonmodels "github.com/wso2/api-platform/common/models"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/backend"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -231,4 +235,97 @@ func TestCertificateDeleteConflict_PassesAFailedAPICheckThrough(t *testing.T) {
 
 	_, _, blocked = s.certificateDeleteConflict("billing-ca", false, api.ErrorResponse{}, 0, false)
 	assert.False(t, blocked, "no API and no Backend names the certificate")
+}
+
+// Backend changes are recorded in the audit log with the authenticated user, as certificate
+// changes are. A request refused for its content changed nothing and is not recorded; a change
+// the gateway failed to make is recorded as failed.
+func TestBackendHandlers_RecordChangesInTheAuditLog(t *testing.T) {
+	s := newBackendTestServer(t)
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, s.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	s.auditService = auditService
+	asAlice := func(r *http.Request) *http.Request {
+		return withAuthContext(r, commonmodels.AuthContext{UserID: "alice", Roles: []string{"admin"}})
+	}
+
+	w := httptest.NewRecorder()
+	s.CreateBackend(w, asAlice(backendRequest(http.MethodPost, "/backends", backendYAML)))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.UpdateBackend(w, asAlice(backendRequest(http.MethodPut, "/backends/tenant-a",
+		strings.Replace(backendYAML, "orders-tenant-a", "orders-tenant-a2", 1))), "tenant-a")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// Refused for their content: not recorded.
+	w = httptest.NewRecorder()
+	s.CreateBackend(w, asAlice(backendRequest(http.MethodPost, "/backends", backendYAML)))
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.CreateBackend(w, asAlice(backendRequest(http.MethodPost, "/backends", strings.Replace(backendYAML, "tenant-a", "Bad_Name", 1))))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.DeleteBackend(w, asAlice(backendRequest(http.MethodDelete, "/backends/nope", "")), "nope")
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+
+	w = httptest.NewRecorder()
+	s.DeleteBackend(w, asAlice(backendRequest(http.MethodDelete, "/backends/tenant-a", "")), "tenant-a")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	rows := planAuditRows(t, auditPath)
+	assert.Equal(t, [][]string{
+		{"CREATE", "tenant-a", "backend", audit.OutcomeSucceeded, "alice"},
+		{"UPDATE", "tenant-a", "backend", audit.OutcomeSucceeded, "alice"},
+		{"DELETE", "tenant-a", "backend", audit.OutcomeSucceeded, "alice"},
+	}, rows)
+}
+
+// A change the gateway failed to make (here, the database is gone) is recorded as failed.
+func TestBackendHandlers_RecordAFailedChange(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := storage.NewStorage(storage.BackendConfig{Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: "gw"}, logger)
+	require.NoError(t, err)
+	es, _ := storage.AsBackendStorage(db)
+	store := storage.NewBackendStore()
+	syncer := backend.NewSyncer(es, store, nil, backend.NewPublisher(store, nil), logger)
+	s := &APIServer{logger: logger}
+	s.SetBackendService(backend.NewService(backend.ServiceConfig{DB: es, Syncer: syncer, Logger: logger}))
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	s.auditService = auditService
+	require.NoError(t, db.Close())
+
+	w := httptest.NewRecorder()
+	s.DeleteBackend(w, withAuthContext(backendRequest(http.MethodDelete, "/backends/tenant-a", ""),
+		commonmodels.AuthContext{UserID: "alice", Roles: []string{"admin"}}), "tenant-a")
+	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	assert.Equal(t, [][]string{{"DELETE", "tenant-a", "backend", audit.OutcomeFailed, "alice"}}, planAuditRows(t, auditPath))
+}
+
+func TestBackendServiceStatus_MatchesTheResponseCode(t *testing.T) {
+	cases := map[error]int{
+		&backend.ValidationError{}:     http.StatusBadRequest,
+		&backend.InUseError{Name: "b"}: http.StatusConflict,
+		storage.ErrConflict:            http.StatusConflict,
+		backend.ErrNotFound:            http.StatusNotFound,
+		context.DeadlineExceeded:       http.StatusInternalServerError,
+	}
+	for err, want := range cases {
+		w := httptest.NewRecorder()
+		newBackendTestServer(t).writeBackendServiceError(w, slog.New(slog.NewTextHandler(io.Discard, nil)), "create", "b", err)
+		assert.Equal(t, want, w.Code, "%v", err)
+		assert.Equal(t, want, backendServiceStatus(err), "%v", err)
+	}
 }
