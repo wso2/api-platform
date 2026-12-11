@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-priced-plans
 Feature: Priced subscription plans
@@ -125,7 +123,7 @@ Feature: Priced subscription plans
     Then the response status code should be 409
     And the JSON response field "code" should be "SUBSCRIPTION_PLAN_PRICING_LOCKED"
 
-  Scenario: A plan an API offers keeps its name, limit and price, and can't be deleted
+  Scenario: A plan an API offers keeps its price; attaching it locks nothing else, and deleting it deprecates it
     Given I generate a unique resource name from "priced-plan-project" and store it as "projectHandle"
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "priced-api" and store it as "apiHandle"
@@ -145,17 +143,17 @@ Feature: Priced subscription plans
       """
       {"id":"${CTX:planId}","displayName":"Pro renamed ${CTX:planId}","status":"ACTIVE","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":600}]}
       """
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    And the JSON response field "message" should be "The plan Pro ${CTX:planId} is in use. To change its name or limit, create a new plan."
+    # Attached to an API but not published or subscribed: the name and limit can change, the price can't
+    Then the response status code should be 200
+    And the JSON response field "displayName" should be "Pro renamed ${CTX:planId}"
     When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:planId}" with body:
       """
       {"id":"${CTX:planId}","displayName":"Pro ${CTX:planId}","status":"ACTIVE","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":1200}]}
       """
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
+    Then the response status code should be 200
+    And the JSON response field "pricing.flatAmount" should be "49"
 
-    # Retiring the plan is allowed while it is offered; deleting it is not.
+    # Retiring the plan is allowed while it is offered; deleting it deprecates it and keeps its price.
     When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:planId}" with body:
       """
       {"id":"${CTX:planId}","displayName":"Pro ${CTX:planId}","status":"INACTIVE","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":600}]}
@@ -164,9 +162,11 @@ Feature: Priced subscription plans
     And the JSON response field "status" should be "INACTIVE"
     And the JSON response field "pricing.flatAmount" should be "49"
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 409
-    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    And the JSON response field "message" should be "The plan Pro ${CTX:planId} is in use and can't be deleted."
+    Then the response status code should be 204
+    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
+    Then the response status code should be 200
+    And the JSON response field "deprecated" should be true
+    And the JSON response field "pricing.flatAmount" should be "49"
 
   Scenario: Subscribers and publishers can read prices, and only administrators set them
     When I send a "POST" request to the control plane at "/subscription-plans" with body:

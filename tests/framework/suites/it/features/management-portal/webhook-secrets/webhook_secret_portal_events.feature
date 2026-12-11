@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,13 +13,12 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @webhook-secret-portal-events
-Feature: Platform API finds the secret of a portal's events from the organization and the secret hash
+Feature: Platform API finds the secret of a portal's events, and their organization, from the secret hash
   As an API Portal that holds a webhook secret issued by the control plane
-  I want my signed events accepted with that secret, found by the hash I send
-  So that each portal has a secret of its own, and a retired or foreign secret is never accepted
+  I want my signed events accepted with that secret, found by the hash I send, for the organization that owns it
+  So that each portal has a secret of its own, a retired secret is never accepted, and a secret writes only to its own organization
 
   Background:
     Given I generate a unique resource name from "wsec-evt" and store it as "secretId"
@@ -152,15 +150,26 @@ Feature: Platform API finds the secret of a portal's events from the organizatio
       """
     Then the response status code should be 401
 
-  Scenario: Another organization's secret cannot sign an event for this organization
+  # The event names this organization in org.ref_id, but the secret is the second organization's:
+  # the secret decides, so the event is for the second organization and this one is unchanged.
+  Scenario: An event signed with another organization's secret is for that organization, whatever org.ref_id names
     Given a webhook secret "${CTX:secretId}-other" exists in the second organization and its value is stored as "orgBSecret"
     When the API Portal sends the "meter.created" event to the control plane signed with the secret "orgBSecret" with data:
       """
-      {"handle":"${CTX:meterId}","display_name":"Foreign secret","type":"REQUEST_COUNT"}
+      {"handle":"${CTX:meterId}","display_name":"Second organization's meter","type":"REQUEST_COUNT"}
       """
-    Then the response status code should be 401
-    And the JSON response field "code" should be "UNAUTHORIZED"
+    Then the response status code should be 200
+    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}" as "org B admin"
+    Then the response status code should be 200
+    And the JSON response field "displayName" should be "Second organization's meter"
     When I send a "GET" request to the control plane at "/meters/${CTX:meterId}"
+    Then the response status code should be 404
+    When the API Portal sends the "meter.deleted" event to the control plane signed with the secret "orgBSecret" with data:
+      """
+      {"handle":"${CTX:meterId}"}
+      """
+    Then the response status code should be 200
+    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}" as "org B admin"
     Then the response status code should be 404
 
   Scenario: The shared webhook secret keeps working next to per-portal secrets
