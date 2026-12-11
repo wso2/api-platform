@@ -129,9 +129,8 @@ scenarios:
     cloud:
       # The cloud counterpart of on-premises APIDEF-014, with a console user holding only
       # ap:rest_api:read for the developer, and one holding no ap: scope for the caller with none.
-      # Runs only where the restricted tokens are supplied; until they are on development it is not
-      # verified there.
-      status: planned
+      # Runs only where the restricted tokens are supplied (the token provider's narrowed scopes).
+      status: automated
       refs:
         - feature: suites/cloud/features/apip_auth.feature
           scenario: "A <caller> caller cannot validate, import or replace a definition, and the console user can"
@@ -141,7 +140,7 @@ scenarios:
     cloud:
       # The read and write halves of the REST API scopes, with the suite's own token as the
       # positive control. Runs only where the restricted tokens are supplied.
-      status: planned
+      status: automated
       refs:
         - feature: suites/cloud/features/apip_auth.feature
           scenario: "A read-only caller reads REST APIs but cannot delete one, and a caller without APIP scopes cannot read them"
