@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 # Scenario list: APIP Cloud Access and Identity (AUTH).
 #
@@ -123,3 +123,24 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_auth.feature
           scenario: "The service-account token exchange refuses a request that leaves out the scope"
+  - id: ID_APIP_AUTH_012
+    title: "A caller without a REST API create or update scope cannot validate, import or replace an OpenAPI definition, and a caller who has them can."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises APIDEF-014, with a console user holding only
+      # ap:rest_api:read for the developer, and one holding no ap: scope for the caller with none.
+      # Runs only where the restricted tokens are supplied (the token provider's narrowed scopes).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_auth.feature
+          scenario: "A <caller> caller cannot validate, import or replace a definition, and the console user can"
+  - id: ID_APIP_AUTH_013
+    title: "A read-only caller reads REST APIs and their definitions but cannot delete one, and a caller without APIP scopes cannot read them."
+    priority: P1
+    cloud:
+      # The read and write halves of the REST API scopes, with the suite's own token as the
+      # positive control. Runs only where the restricted tokens are supplied.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_auth.feature
+          scenario: "A read-only caller reads REST APIs but cannot delete one, and a caller without APIP scopes cannot read them"
