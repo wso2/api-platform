@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -226,8 +226,8 @@ func Register(
 	sc.Step(`^I reset API Portal webhook events$`, s.resetWebhookEvents)
 	sc.Step(`^the values "([^"]*)" should each appear in exactly one of the stored API Portal responses "([^"]*)"$`,
 		s.assertValuesOnExactlyOnePage)
-	sc.Step(`^the API Portal API listing seen by "([^"]*)" should (contain|not contain) "([^"]*)" across all pages$`,
-		s.assertAPIListingAcrossPages)
+	sc.Step(`^the API Portal (API|label) listing seen by "([^"]*)" should (contain|not contain) "([^"]*)" across all pages$`,
+		s.assertListingAcrossPages)
 	sc.Step(`^the API Portal response should be an archive holding the files of theme "([^"]*)"$`,
 		s.assertExportedTheme)
 	sc.Step(`^I deregister API Portal resource "([^"]*)" at "([^"]*)" from cleanup$`, s.deregisterResourceFromCleanup)
@@ -2975,9 +2975,12 @@ func checkValuesOnExactlyOnePage(values, pages []string) error {
 	return nil
 }
 
-// assertAPIListingAcrossPages walks the unfiltered API listing, which other runners also add to,
-// so that a fixture past the first page is still found and a forbidden one still detected.
-func (s *Steps) assertAPIListingAcrossPages(ctx context.Context, role, mode, want string) error {
+// listingPaths maps a listing a step names to its collection.
+var listingPaths = map[string]string{"API": "/apis", "label": "/labels"}
+
+// assertListingAcrossPages walks an unfiltered listing, which other runners also add to, so that a
+// fixture past the first page is still found and a forbidden one still detected.
+func (s *Steps) assertListingAcrossPages(ctx context.Context, kind, role, mode, want string) error {
 	want, err := stepscommon.Expand(ctx, want)
 	if err != nil {
 		return err
@@ -2989,18 +2992,18 @@ func (s *Steps) assertAPIListingAcrossPages(ctx context.Context, role, mode, wan
 	found := false
 	for offset, page := 0, 0; ; page++ {
 		if page >= maxListingPages {
-			return fmt.Errorf("API Portal API listing did not end within %d pages", maxListingPages)
+			return fmt.Errorf("API Portal %s listing did not end within %d pages", kind, maxListingPages)
 		}
 		response, err := s.client.Do(ctx, httpx.Request{
 			Method:  http.MethodGet,
-			URL:     fmt.Sprintf("%s%s/apis?limit=%d&offset=%d", base, apiPrefix, listingPageSize, offset),
+			URL:     fmt.Sprintf("%s%s%s?limit=%d&offset=%d", base, apiPrefix, listingPaths[kind], listingPageSize, offset),
 			Headers: map[string]string{"Authorization": "Bearer " + token},
 		}, 0, 0)
 		if err != nil {
-			return fmt.Errorf("listing API Portal APIs at offset %d: %w", offset, err)
+			return fmt.Errorf("reading the API Portal %s listing at offset %d: %w", kind, offset, err)
 		}
 		if !response.Succeeded() {
-			return fmt.Errorf("listing API Portal APIs at offset %d failed: %s", offset, response.Describe())
+			return fmt.Errorf("reading the API Portal %s listing at offset %d failed: %s", kind, offset, response.Describe())
 		}
 		found = found || bytes.Contains(response.Body, []byte(want))
 		next, more, err := nextListingOffset(response.Body)
@@ -3013,7 +3016,7 @@ func (s *Steps) assertAPIListingAcrossPages(ctx context.Context, role, mode, wan
 		offset = next
 	}
 	if found != (mode == "contain") {
-		return fmt.Errorf("API Portal API listing should %s %q across all pages", mode, want)
+		return fmt.Errorf("API Portal %s listing should %s %q across all pages", kind, mode, want)
 	}
 	return nil
 }
@@ -3030,7 +3033,7 @@ func nextListingOffset(body []byte) (int, bool, error) {
 		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(body, &page); err != nil {
-		return 0, false, fmt.Errorf("decoding the API Portal API listing: %w", err)
+		return 0, false, fmt.Errorf("decoding an API Portal listing: %w", err)
 	}
 	next := page.Pagination.Offset + len(page.List)
 	return next, len(page.List) > 0 && next < page.Pagination.Total, nil
