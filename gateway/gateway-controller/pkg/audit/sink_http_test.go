@@ -347,6 +347,15 @@ func TestHTTPSinkDropsWritesAfterClose(t *testing.T) {
 func TestHTTPSinkCloseGivesUpWhenTheContextEnds(t *testing.T) {
 	release := make(chan struct{})
 	recv := newReceiver(t, false, func(int, http.ResponseWriter) { <-release })
+	// Registered after the receiver, so it runs first: the receiver cannot close
+	// while its handler is still blocked, and a failed check skips close(release).
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	s, _ := newTestHTTPSink(t, testHTTPConfig(recv.URL))
 	s.Write([]byte(`{"id":"1"}`))
 	waitFor(t, "the batch to be in flight", func() bool { return len(recv.received()) == 1 })
