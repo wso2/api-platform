@@ -351,7 +351,26 @@ func NewRedis(cfg Config, retention time.Duration) (*Redis, error) {
 		slog.Warn("redis.tls.insecure_skip_verify is on: the Redis server's certificate is not verified. Use it for testing only.",
 			slog.String("address", cfg.Address))
 	}
+	noteKeyPrefix(cfg.KeyPrefix)
 	return newRedisWithClient(client, cfg.KeyPrefix, retention), nil
+}
+
+// defaultPrefixNotice makes noteKeyPrefix log once per process: the controller opens the
+// store again each time it reconnects.
+var defaultPrefixNotice sync.Once
+
+// noteKeyPrefix says, once, that the key prefix is still the default. Counters are named
+// without the organization, so gateways of different organizations that share one Redis and
+// one prefix add their spend together.
+func noteKeyPrefix(prefix string) {
+	if prefix != DefaultConfig().KeyPrefix {
+		return
+	}
+	defaultPrefixNotice.Do(func() {
+		slog.Warn("redis.key_prefix is the default. Give each organization its own key_prefix if "+
+			"organizations share this Redis: counters of the same name are added together",
+			slog.String("key_prefix", prefix))
+	})
 }
 
 func newRedisWithClient(client *redis.Client, prefix string, retention time.Duration) *Redis {
