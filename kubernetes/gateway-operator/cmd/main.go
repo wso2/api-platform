@@ -209,6 +209,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Controller Services are verified against the API server, not the informer cache, before
+	// the operator sends them management calls and credentials.
+	controller.SetServiceReader(mgr.GetAPIReader())
+
 	if enableConversionWebhook {
 		if err := conversionwebhook.Setup(mgr, conversionwebhook.Options{
 			Namespace:       os.Getenv("POD_NAMESPACE"),

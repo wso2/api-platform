@@ -51,7 +51,7 @@ func retryTestClient(t *testing.T, objs ...client.Object) client.Client {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
 	require.NoError(t, gatewayv1.Install(scheme))
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(withControllerServices(objs...)...).
 		WithStatusSubresource(&apiv1.RestApi{}, &apiv1.APIGateway{}).Build()
 }
 
@@ -79,11 +79,39 @@ func programmedGateway(name string, programmedAt time.Time) *apiv1.APIGateway {
 	return gw
 }
 
+// retryControllerSelector is the selector of the controller Service each test gateway is
+// registered with.
+var retryControllerSelector = map[string]string{"app.kubernetes.io/component": "controller"}
+
+// retryControllerService is the controller Service registerRetryGateway verified for gw.
+func retryControllerService(gw *apiv1.APIGateway) *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: gw.Name + "-controller", Namespace: gw.Namespace, UID: types.UID(gw.Name + "-controller-uid"),
+		},
+		Spec: corev1.ServiceSpec{Selector: retryControllerSelector},
+	}
+}
+
+// withControllerServices adds the verified controller Service of every APIGateway in objs, so
+// calls reach the auth step instead of waiting for the Service to be verified.
+func withControllerServices(objs ...client.Object) []client.Object {
+	out := append([]client.Object(nil), objs...)
+	for _, o := range objs {
+		if gw, ok := o.(*apiv1.APIGateway); ok {
+			out = append(out, retryControllerService(gw))
+		}
+	}
+	return out
+}
+
 func registerRetryGateway(t *testing.T, gw *apiv1.APIGateway) *registry.GatewayInfo {
 	t.Helper()
+	svc := retryControllerService(gw)
 	info := &registry.GatewayInfo{
 		Name: gw.Name, Namespace: gw.Namespace, APISelector: &gw.Spec.APISelector,
-		ServiceName: gw.Name + "-controller", ServicePort: 9090,
+		ServiceName: svc.Name, ServicePort: 9090,
+		ServiceUID: string(svc.UID), ServiceSelector: retryControllerSelector,
 	}
 	registry.GetGatewayRegistry().Register(info)
 	t.Cleanup(func() { registry.GetGatewayRegistry().Unregister(gw.Namespace, gw.Name) })
@@ -311,7 +339,7 @@ func newRetryMcpReconciler(t *testing.T, objs ...client.Object) *McpReconciler {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(withControllerServices(objs...)...).
 		WithStatusSubresource(&apiv1.Mcp{}, &apiv1.APIGateway{}).Build()
 	return NewMcpReconciler(c, &config.OperatorConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)), NewResourceTracker())
 }
@@ -423,7 +451,7 @@ func TestRestApiRecoveryRetrySurvivesFailedInitialStatusWrite(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(gw, terminallyFailedRestApi("gw-status-fail", failedAt)).
+		WithObjects(withControllerServices(gw, terminallyFailedRestApi("gw-status-fail", failedAt))...).
 		WithStatusSubresource(&apiv1.RestApi{}, &apiv1.APIGateway{}).
 		WithInterceptorFuncs(failFirstStatusWrite()).Build()
 	r := newRetryRestApiReconciler(c)
@@ -456,7 +484,7 @@ func TestGenericRecoveryRetrySurvivesFailedInitialStatusWrite(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(gw, terminallyFailedMcp("gw-generic-status-fail", failedAt)).
+		WithObjects(withControllerServices(gw, terminallyFailedMcp("gw-generic-status-fail", failedAt))...).
 		WithStatusSubresource(&apiv1.Mcp{}, &apiv1.APIGateway{}).
 		WithInterceptorFuncs(failFirstStatusWrite()).Build()
 	r := NewMcpReconciler(c, &config.OperatorConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)), NewResourceTracker())
@@ -493,7 +521,7 @@ func TestRestApiRecoveryRetryKeepsObservationAfterFailedInitialStatusWrite(t *te
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(gw, terminallyFailedRestApi("gw-status-fail-race", failedAt)).
+		WithObjects(withControllerServices(gw, terminallyFailedRestApi("gw-status-fail-race", failedAt))...).
 		WithStatusSubresource(&apiv1.RestApi{}, &apiv1.APIGateway{}).
 		WithInterceptorFuncs(failFirstStatusWrite()).Build()
 	r := newRetryRestApiReconciler(c)
@@ -533,7 +561,7 @@ func TestGenericRecoveryRetryKeepsObservationAfterFailedInitialStatusWrite(t *te
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, apiv1.AddToScheme(scheme))
 	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(gw, terminallyFailedMcp("gw-generic-status-fail-race", failedAt)).
+		WithObjects(withControllerServices(gw, terminallyFailedMcp("gw-generic-status-fail-race", failedAt))...).
 		WithStatusSubresource(&apiv1.Mcp{}, &apiv1.APIGateway{}).
 		WithInterceptorFuncs(failFirstStatusWrite()).Build()
 	r := NewMcpReconciler(c, &config.OperatorConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)), NewResourceTracker())
