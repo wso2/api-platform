@@ -13978,9 +13978,11 @@ type customPolicyPlatform struct {
 	mu       sync.Mutex
 	policies []map[string]any
 	pageSize int
-	syncs    []url.Values
-	deletes  []string
-	next     int
+	// dropSyncAnswer stores a synced policy and closes the connection without answering.
+	dropSyncAnswer bool
+	syncs          []url.Values
+	deletes        []string
+	next           int
 }
 
 func (p *customPolicyPlatform) handler(t *testing.T) http.HandlerFunc {
@@ -14003,6 +14005,12 @@ func (p *customPolicyPlatform) handler(t *testing.T) http.HandlerFunc {
 				"displayName": "IT Custom Basic", "updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
 			}
 			p.policies = append(p.policies, policy)
+			if p.dropSyncAnswer {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				require.NoError(t, err)
+				_ = conn.Close()
+				return
+			}
 			writeJSON(w, http.StatusOK, policy)
 		case r.Method == http.MethodGet && r.URL.Path == customPoliciesCollection:
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -14131,6 +14139,24 @@ func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
 
 func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, dropSyncAnswer: true, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+	}}
+	steps, ctx, local, registry := cloudSteps(t, platform.handler(t))
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+
+	require.Error(t, steps.syncCustomPolicy(ctx, "it-cp-run1", "v1.0.0"), "the answer never arrives")
+	require.Len(t, platform.policies, 2, "the platform stored the policy")
+	require.Empty(t, optionalValue(ctx, keyCustomPolicyID))
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy), "it is registered before the request")
+
+	require.NoError(t, customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
+	require.Equal(t, []string{"cp-1/v1.0.0"}, platform.deletes)
+	require.Len(t, platform.policies, 1, "another policy stays")
+}
+
+func TestTheCustomPolicyDeleterRemovesEveryVersionOfItsName(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
 		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
 		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
@@ -14140,9 +14166,37 @@ func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
 
 	deleter := customPolicyDeleter(steps.topo, steps.client)
 	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
-	require.Equal(t, []string{"s-1/v1.0.0", "s-1/v2.0.0"}, platform.deletes, "every version of the named policy")
+	require.Equal(t, []string{"s-1/v1.0.0", "s-1/v2.0.0"}, platform.deletes)
 	require.Len(t, platform.policies, 1, "another policy stays")
 	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}), "nothing left is not an error")
+}
+
+func TestTheCustomPolicySweepKeepsWhatItReadBeforeTheRouteDisappeared(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	gets := 0
+	steps, _, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		gets++
+		if gets > 1 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+			return
+		}
+		handler(w, r)
+	})
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	leftovers, err := customPolicySweep(steps.client, base, "console-token").List(context.Background())
+	require.ErrorIs(t, err, errCollectionNotServed, "a 404 after a listing is reported")
+	require.Equal(t, []finalizer.Leftover{{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}}, leftovers)
+
+	gets = 1
+	leftovers, err = customPolicySweep(steps.client, base, "console-token").List(context.Background())
+	require.NoError(t, err, "a route that was never served holds no leftovers")
+	require.Empty(t, leftovers)
 }
 
 func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T) {
@@ -14231,6 +14285,30 @@ func TestTheCustomPolicyCleanupRescansWhenARecordIsDeletedBetweenPages(t *testin
 			require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes, "the policy the skipped page held is still deleted")
 		})
 	}
+}
+
+func TestTheListedChecksWaitForAListingThatSettles(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "cp-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	gets := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if gets++; gets <= maxStableListings {
+			// Another run changes the collection between each of the first listings.
+			platform.mu.Lock()
+			platform.policies = append(platform.policies, map[string]any{"uuid": fmt.Sprintf("x-%d", gets), "name": "other", "version": "v1.0.0"})
+			platform.mu.Unlock()
+		}
+		handler(w, r)
+	})
+	local.Set(keyCustomPolicyID, "cp-1")
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
+
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "an unsettled collection is listed again")
+	require.Greater(t, gets, maxStableListings+1)
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
 }
 
 func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {

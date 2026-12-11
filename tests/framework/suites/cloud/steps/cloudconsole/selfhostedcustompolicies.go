@@ -249,11 +249,20 @@ func (s *Steps) assertCustomPolicyListed(ctx context.Context, which string) erro
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	items, err := stableListing(ctx, func(ctx context.Context) ([]map[string]any, error) {
-		return listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
-	}, customPolicyKey)
+	var items []map[string]any
+	err = retry.Await(ctx, retry.Options{Timeout: customPolicyListingTimeout, Interval: 2 * time.Second},
+		func(ctx context.Context) ([]map[string]any, error) {
+			listing, err := stableListing(ctx, func(ctx context.Context) ([]map[string]any, error) {
+				return listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
+			}, customPolicyKey)
+			if errors.Is(err, errListingUnsettled) {
+				return nil, retry.Transient(err)
+			}
+			items = listing
+			return listing, err
+		}, func([]map[string]any) bool { return true }, "listing the organisation's custom policies")
 	if err != nil {
-		return fmt.Errorf("listing the organisation's custom policies: %w", err)
+		return err
 	}
 	var listed map[string]any
 	for _, item := range items {
@@ -369,7 +378,7 @@ func customPolicySweep(client *httpx.Client, base, token string) finalizer.Colle
 		Timeout: finalizerCollectionBudget,
 		List: func(ctx context.Context) ([]finalizer.Leftover, error) {
 			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
-			if errors.Is(err, errCollectionNotServed) {
+			if errors.Is(err, errCollectionNotServed) && len(leftovers) == 0 {
 				return nil, nil
 			}
 			return leftovers, err
@@ -412,8 +421,15 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 	}
 }
 
-// maxStableListings bounds the listings stableListing reads.
-const maxStableListings = 4
+const (
+	// maxStableListings bounds the listings stableListing reads.
+	maxStableListings = 4
+	// customPolicyListingTimeout bounds the wait for a settled listing of the custom policies.
+	customPolicyListingTimeout = time.Minute
+)
+
+// errListingUnsettled reports a collection that changed in every listing stableListing read.
+var errListingUnsettled = errors.New("the collection kept changing")
 
 // stableListing lists a paged collection until two consecutive listings hold the same entries, as
 // key identifies them, since a collection that changes between pages can be read with an entry
@@ -437,7 +453,7 @@ func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, 
 		}
 		previous = keys
 	}
-	return sortedValues(seen), fmt.Errorf("the collection kept changing over %d listings", maxStableListings)
+	return sortedValues(seen), fmt.Errorf("%w over %d listings", errListingUnsettled, maxStableListings)
 }
 
 // sortedValues returns the values of entries in the order of their keys.
