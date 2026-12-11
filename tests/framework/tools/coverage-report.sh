@@ -154,6 +154,10 @@ if [ "${#node_files[@]}" -gt 0 ]; then
 	node -e 'const s=require(process.argv[1]); if (!s.total || s.total.statements.total === 0) process.exit(1)' \
 		"$out/api-portal/server/coverage-summary.json" \
 		|| die "Node/V8 coverage contains no instrumented statements"
+	# c8 counts every line, comments included, with paths relative to the working directory.
+	# Count statements, as the browser report does, with repository-relative paths.
+	node "$tools/lcov-statement-lines.js" "$out/api-portal/server/lcov.info" \
+		"$out/api-portal/server/lcov.info" "$repo_root" --base "$PWD"
 fi
 
 if [ "${#browser_files[@]}" -gt 0 ]; then
