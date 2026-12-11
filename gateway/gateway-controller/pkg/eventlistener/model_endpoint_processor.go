@@ -26,6 +26,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -61,16 +62,19 @@ func (l *EventListener) handleModelEndpointCreateOrUpdate(event eventhub.Event) 
 	}
 
 	// Rendered once here, like every other kind, so the compiler reads resolved
-	// policy parameters and has the secrets they produced for redaction.
+	// policy parameters and has the secrets they produced for redaction. An endpoint
+	// the gateway configuration refuses (a refused environment variable or URL) is
+	// applied as undeployed instead.
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
-		l.logger.Error("Failed to render model endpoint templates",
-			slog.String("endpoint_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
-		return
-	}
-
-	// Rendering leaves template output as strings. Coerce policy params back to their
-	// schema-declared types, as every other kind does.
-	if l.policyValidator != nil {
+		if !upstreamguard.IsArtifactRefusal(err) {
+			l.logger.Error("Failed to render model endpoint templates",
+				slog.String("endpoint_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
+			return
+		}
+		l.undeployOnRefusal(storedConfig, event.EventID, err)
+	} else if l.policyValidator != nil {
+		// Rendering leaves template output as strings. Coerce policy params back to their
+		// schema-declared types, as every other kind does.
 		if endpoint, ok := storedConfig.Configuration.(api.ModelEndpointConfiguration); ok {
 			l.policyValidator.CoerceModelEndpointPolicies(&endpoint)
 			storedConfig.Configuration = endpoint

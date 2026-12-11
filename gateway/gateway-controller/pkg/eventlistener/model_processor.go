@@ -26,6 +26,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
 // processModelEvent applies a Model change on this replica.
@@ -66,16 +67,20 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	}
 
 	// Rendered once here, like every other kind, so the compiler reads resolved
-	// target credentials and has the secrets they produced for redaction.
+	// target credentials and has the secrets they produced for redaction. A Model
+	// the gateway configuration refuses (it reads an environment variable outside
+	// the env access allow list, or names a URL network access control does not
+	// permit) is applied as undeployed instead, which takes it out of its endpoints.
 	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
-		l.logger.Error("Failed to render Model templates",
-			slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
-		return
-	}
-
-	// Rendering leaves template output as strings. Coerce policy and routing params
-	// back to their schema-declared types, as every other kind does.
-	if l.policyValidator != nil {
+		if !upstreamguard.IsArtifactRefusal(err) {
+			l.logger.Error("Failed to render Model templates",
+				slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
+			return
+		}
+		l.undeployOnRefusal(storedConfig, event.EventID, err)
+	} else if l.policyValidator != nil {
+		// Rendering leaves template output as strings. Coerce policy and routing params
+		// back to their schema-declared types, as every other kind does.
 		if model, ok := storedConfig.Configuration.(api.ModelConfiguration); ok {
 			l.policyValidator.CoerceModelPolicies(&model)
 			storedConfig.Configuration = model
@@ -136,6 +141,23 @@ func (l *EventListener) handleModelDelete(event eventhub.Event) {
 
 	l.logger.Info("Successfully processed Model delete event",
 		slog.String("model_id", entityID), slog.String("event_id", event.EventID))
+}
+
+// undeployOnRefusal marks a Model or model endpoint the gateway configuration
+// refuses (cause) as undeployed, so the event it arrived with is applied as an
+// undeploy: a Model leaves its endpoints, and an endpoint's routes and runtime
+// config are dropped. Unlike undeployAfterRefusal it changes only the state,
+// because these kinds apply their own changes: a Model has no route of its own,
+// and an endpoint also carries its template mapping and keys. Nothing is written
+// to the database; the replica that refused the artifact persists the undeploy.
+func (l *EventListener) undeployOnRefusal(cfg *models.StoredConfig, eventID string, cause error) {
+	cfg.DesiredState = models.StateUndeployed
+	l.logger.Warn("Undeploying artifact: refused by the gateway configuration",
+		slog.String("id", cfg.UUID),
+		slog.String("kind", cfg.Kind),
+		slog.String("handle", cfg.Handle),
+		slog.String("refused_by", upstreamguard.RefusalReason(cause)),
+		slog.String("event_id", eventID))
 }
 
 // modelEndpointsOf returns the endpoint handles a stored Model names.

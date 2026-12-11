@@ -70,6 +70,8 @@ func TestNewEnvRefusedUndeployer_PersistsUndeployAndNotifiesReplicas(t *testing.
 		{models.KindLlmProxy, models.OriginControlPlane, "", eventhub.EventTypeLLMProxy, true},
 		{models.KindMcp, models.OriginControlPlane, "", eventhub.EventTypeMCPProxy, true},
 		{models.KindAgent, models.OriginControlPlane, "", eventhub.EventTypeAgent, true},
+		{models.KindModel, models.OriginGatewayAPI, models.CPSyncStatusPending, eventhub.EventTypeModel, true},
+		{models.KindModelEndpoint, models.OriginGatewayAPI, models.CPSyncStatusPending, eventhub.EventTypeModelEndpoint, true},
 		{"UnknownKind", models.OriginGatewayAPI, models.CPSyncStatusPending, "", false},
 	}
 	for _, tc := range cases {

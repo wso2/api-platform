@@ -272,6 +272,23 @@ func resolverConfigOf(t *testing.T, route *models.Route) resolverConfig {
 	return cfg
 }
 
+// An endpoint is served at the context it is stored with. For the provisioned
+// endpoint, that is where startup left it: on the configured context after a move,
+// or on its old one when another artifact already serves the configured context.
+// Configuration fills the context only when none is stored.
+func TestEndpointContext_IsTheStoredContext(t *testing.T) {
+	provisioning := config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: "/openai/v1"}}
+	ctx := func(c string) api.ModelEndpointConfigData { return api.ModelEndpointConfigData{Context: &c} }
+
+	assert.Equal(t, "/old/v1", endpointContext(models.DefaultModelEndpointHandle, ctx("/old/v1"), provisioning),
+		"a move startup skipped leaves the endpoint where it is stored")
+	assert.Equal(t, "/openai/v1", endpointContext(models.DefaultModelEndpointHandle, ctx("/openai/v1"), provisioning))
+	assert.Equal(t, "/openai/v1", endpointContext(models.DefaultModelEndpointHandle, api.ModelEndpointConfigData{}, provisioning),
+		"configuration fills a context that is not stored")
+	assert.Equal(t, "/partners/v1", endpointContext("partners", ctx("/partners/v1"), provisioning))
+	assert.Empty(t, endpointContext("partners", api.ModelEndpointConfigData{}, provisioning))
+}
+
 func TestModelGateway_CompilesRoutesChainsAndClusters(t *testing.T) {
 	f := newModelGatewayFixture(t)
 	f.addModel("gpt", "gpt-4o", []api.ModelTarget{directTarget("openai", "gpt-4o")}, nil)

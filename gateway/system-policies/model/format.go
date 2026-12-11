@@ -55,15 +55,36 @@ func parseFormat(block map[string]any) (string, error) {
 	return format, nil
 }
 
+// Fault codes for the answers this policy writes, as the SDK's shared registry
+// allocates them (docs/gateway/error-codes.md). Spelled here rather than taken from
+// the SDK because the last two are newer than the sdk/core release this module pins;
+// TestFaultCodesMatchTheSDK holds each one to its SDK constant.
+const (
+	faultCodeMediationFailed    = "960000" // policy.FaultCodeMediationFailed
+	faultCodeInvalidRequestBody = "960001" // policy.FaultCodeInvalidRequestBody
+	faultCodeInvalidRequestURI  = "960005" // policy.FaultCodeInvalidRequestURI
+	faultCodeModelNotFound      = "960006" // policy.FaultCodeModelNotFound
+)
+
+// faultClass is how an answer describes itself to the fault flow: the registry code
+// and failure class a fault policy reads as ${Code} and ${Type}, and analytics
+// records with the event.
+type faultClass struct {
+	code      string
+	faultType string
+}
+
 // errorResponse builds one refusal in the endpoint's format. code is the stable
-// machine-readable reason (OpenAI's `code`), param the request member it concerns.
+// machine-readable reason (OpenAI's `code`), param the request member it concerns,
+// and fault how the refusal describes itself to the endpoint's fault policies.
 //
-// The answers this policy writes author their own bodies and describe no
-// policy.FaultDetails. That is deliberate: the engine's formatter renders a
-// described fault in its own shape, and it has no slot for an OpenAI `param` or
-// error code such as model_not_found. A body with no Fault beside it is an authored
-// decision the formatter leaves alone, so the client receives exactly this.
-func errorResponse(format string, status int, message, param, code string) policy.ImmediateResponse {
+// The Fault beside the body carries the message, code and class, so a fault policy
+// that renders its own error, such as error-response-formatter, has something to
+// render; without it ${Code} and ${Message} were empty and an unknown model became
+// "An unexpected error occurred." The body is still the client's answer: the engine
+// only re-renders a described failure for the API kinds its formatter serves, which
+// are Agent APIs, and a model endpoint is an LLM proxy.
+func errorResponse(format string, status int, message, param, code string, fault faultClass) policy.ImmediateResponse {
 	var body any
 	switch format {
 	case FormatAnthropic:
@@ -93,6 +114,12 @@ func errorResponse(format string, status int, message, param, code string) polic
 			"cache-control": cacheControlNoStore,
 		},
 		Body: encoded,
+		Fault: &policy.FaultDetails{
+			Code:      fault.code,
+			Type:      fault.faultType,
+			Direction: policy.DirectionRequest,
+			Message:   message,
+		},
 	}
 }
 

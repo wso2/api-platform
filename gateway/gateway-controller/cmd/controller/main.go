@@ -419,12 +419,10 @@ func main() {
 	}
 
 	// The default model endpoint is provisioned only where it takes over nothing an
-	// operator already owns: another artifact at the context it is about to take is a
-	// startup failure rather than something it silently shadows.
-	if err := utils.CheckModelEndpointStartup(configStore, cfg.Controller.Models, log); err != nil {
-		log.Error("Refusing to start", slog.Any("error", err))
-		os.Exit(1)
-	}
+	// operator already owns: when another artifact serves the context it is about to
+	// take, the check logs a warning and the endpoint is neither provisioned nor moved,
+	// rather than shadowing the artifact or keeping the gateway from starting.
+	provisionDefaultModelEndpoint := utils.CheckModelEndpointStartup(configStore, cfg.Controller.Models, log)
 
 	// A stored mtls-auth API that can never authenticate a caller is a
 	// startup failure.
@@ -844,9 +842,12 @@ func main() {
 	// events, so its write reaches this replica's store and snapshots the same way
 	// every other write does. An endpoint that cannot be provisioned — api-key-auth
 	// missing, most likely — is a startup failure rather than an endpoint served open.
-	if err := llmSvc.ProvisionModelEndpoint(log); err != nil {
-		log.Error("Refusing to start: the default model endpoint could not be provisioned", slog.Any("error", err))
-		os.Exit(1)
+	// Skipped when its context is taken; CheckModelEndpointStartup logged why.
+	if provisionDefaultModelEndpoint {
+		if err := llmSvc.ProvisionModelEndpoint(log); err != nil {
+			log.Error("Refusing to start: the default model endpoint could not be provisioned", slog.Any("error", err))
+			os.Exit(1)
+		}
 	}
 
 	// Initialize API server with the configured validator and API key manager

@@ -74,13 +74,16 @@ func (ec *PolicyExecutionContext) runFaultPoliciesOnRejection(
 	//
 	// So is a body its policy already wrote as the OpenAI envelope on an LLM route: SDKs read
 	// it as it is, and it may carry more than the gateway renders (a budget refusal lists the
-	// budgets used up). The description still reaches the fault entries.
+	// budgets used up). The description still reaches the fault entries. The same holds for a
+	// body already in the route's own error format (see bodyInRouteFormat).
 	var lifted *policy.FaultDetails
 	switch {
 	case immResp.Body != nil && encodedBody(immResp.Headers):
 		ec.faultBodyAuthored = true
 	case immResp.Body != nil && immResp.Fault != nil && ec.llmOpenAIErrors() &&
 		faultformat.InRouteFormat(string(faultformat.ShapeOpenAI), immResp.Body):
+		ec.faultBodyAuthored = true
+	case immResp.Body != nil && immResp.Fault != nil && ec.bodyInRouteFormat(immResp.Body):
 		ec.faultBodyAuthored = true
 	case immResp.Body != nil && immResp.Fault == nil && ec.producerBodyStands(immResp.Body):
 		if fault, ok := ec.openAIPolicyBodyFault(immResp.Body); ok {
@@ -323,8 +326,15 @@ func (ec *PolicyExecutionContext) noteProducerAuthoredBody(results []executor.Re
 	}
 	// A body whose action described the failure is a fallback, not authored: what is rendered
 	// is the phase's attributed description, the same one the fault entries and analytics saw.
-	// No earlier body is consulted, since none of them reaches the client.
-	if faultformat.DescribedError(authored) || !ec.producerBodyStands(actionBody(authored)) {
+	// No earlier body is consulted, since none of them reaches the client. The exception is a
+	// body already in the route's own error format (see bodyInRouteFormat).
+	if faultformat.DescribedError(authored) {
+		if ec.bodyInRouteFormat(actionBody(authored)) {
+			ec.faultBodyAuthored = true
+		}
+		return
+	}
+	if !ec.producerBodyStands(actionBody(authored)) {
 		return
 	}
 	// On an OpenAI route the body is reshaped instead. The fault entries have already run, so it
@@ -386,6 +396,19 @@ func (ec *PolicyExecutionContext) producerBodyStands(body []byte) bool {
 		return true
 	}
 	return faultformat.InRouteFormat(ec.errorFormat, body)
+}
+
+// bodyInRouteFormat reports whether the route names an error format and body is already in it.
+//
+// Such a body stands even when its policy also described the failure. The description is for
+// the fault entries and analytics; the body is the client's error, already written in the
+// format the route promises, with details a render of the description would lose. The model
+// endpoint's dispatch errors are the case: an OpenAI SDK reads `"code":"model_not_found",
+// "param":"model"` as OpenAI itself sends it, while a fault entry reads the gateway code 960006.
+// Without a route format this never applies. An LLM API has its own rule for a rejection body
+// already in the OpenAI envelope (see runFaultPoliciesOnRejection).
+func (ec *PolicyExecutionContext) bodyInRouteFormat(body []byte) bool {
+	return faultformat.IsRouteFormat(ec.errorFormat) && faultformat.InRouteFormat(ec.errorFormat, body)
 }
 
 // noteUpstreamAuthoredBody records that the BACKEND decided the client's body.

@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
@@ -73,6 +74,79 @@ func TestRouteFormat_ProducerBodyInTheFormatStands(t *testing.T) {
 	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{StatusCode: 400, Body: own})
 
 	assert.Equal(t, own, out.Body)
+}
+
+// A body in the route's format stands even when the policy also described the failure: the
+// client keeps the provider's own code and param, while the fault entries see the description.
+// This is how the model endpoint answers a model it does not serve.
+func TestRouteFormat_DescribedBodyInTheFormatStands(t *testing.T) {
+	var order []string
+	var saw policy.FaultContext
+	ec := faultExecCtx(t, []policy.Policy{
+		&faultRecorderPolicy{name: "notify", order: &order, sawErrCtx: &saw},
+	}, specs(1))
+	ec.sharedCtx.APIKind = policy.APIKindLlmProxy
+	ec.errorFormat = "openai"
+	own := []byte(`{"error":{"message":"The requested model does not exist or you do not have access to it.",` +
+		`"type":"invalid_request_error","param":"model","code":"model_not_found"}}`)
+	described := &policy.FaultDetails{Code: "960006", Type: policy.FaultTypeRouting, Direction: policy.DirectionRequest,
+		Message: "The requested model does not exist or you do not have access to it."}
+	// What handleFault does before the chain runs: attribute the rejection to its policy.
+	ec.record(faultAttribution{policyName: "wso2_apip_sys_model", version: "v1",
+		phase: policy.PolicyPhaseRequestBody, declared: described})
+
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 404,
+		Headers:    map[string]string{contentTypeHeader: "application/json"},
+		Body:       own,
+		Fault:      described,
+	})
+
+	assert.Equal(t, own, out.Body)
+	assert.Equal(t, 404, out.StatusCode)
+	require.Equal(t, []string{"notify"}, order)
+	require.NotNil(t, saw.Fault)
+	assert.Equal(t, "960006", saw.Fault.Code)
+	assert.Equal(t, "The requested model does not exist or you do not have access to it.", saw.Fault.Message)
+}
+
+// A described body in another shape is still rendered from the description on such a route.
+func TestRouteFormat_DescribedBodyInAnotherShapeIsRenderedFromTheFault(t *testing.T) {
+	ec := openAIRouteCtx(t)
+
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 401,
+		Body:       []byte(`{"error":"Unauthorized"}`),
+		Fault: &policy.FaultDetails{Code: policy.FaultCodeAuthMissingCredentials,
+			Type: policy.FaultTypeAuthentication, Message: "Missing credentials"},
+	})
+
+	inner := openAIErrorOf(t, out.Body)
+	assert.Equal(t, "Missing credentials", inner["message"])
+	assert.Equal(t, policy.FaultCodeAuthMissingCredentials, inner["code"])
+}
+
+// The response-phase producer path keeps the same exception: a described body in the route's
+// format is the client's, one in another shape is not.
+func TestRouteFormat_DescribedResponseBodyInTheFormatStands(t *testing.T) {
+	fault := &policy.FaultDetails{Code: "960000", Type: policy.FaultTypeMediation, Message: "Mediation failed"}
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"in the format", `{"error":{"message":"Mediation failed","type":"server_error","param":null,"code":null}}`, true},
+		{"in another shape", `{"error":"Mediation failed"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ec := openAIRouteCtx(t)
+			ec.noteProducerAuthoredBody([]executor.ResponsePolicyResult{{
+				PolicyName: "producer",
+				Action:     policy.DownstreamResponseModifications{Body: []byte(tc.body), Fault: fault},
+			}})
+			assert.Equal(t, tc.want, ec.faultBodyAuthored)
+		})
+	}
 }
 
 // Without a route format the rule is unchanged: a body that describes nothing is the
