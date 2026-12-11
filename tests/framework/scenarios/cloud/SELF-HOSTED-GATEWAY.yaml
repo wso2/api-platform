@@ -109,3 +109,21 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
           scenario: "An API deployed to two gateways is served by both, and an undeploy from one leaves the other serving it"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_010
+    title: "A self-hosted gateway that connects with custom policies in its build reports them in its manifest as custom, with their definitions, and its built-in policies as built in, without one."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises GWCP-001.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A local gateway's custom policies are reported in its manifest, synced into the organisation and deleted from it"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_011
+    title: "A custom policy synced from a connected self-hosted gateway's manifest is stored in the organisation with its name, version, display name and definition, is listed, and is no longer listed once deleted."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises GWCP-002.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A local gateway's custom policies are reported in its manifest, synced into the organisation and deleted from it"

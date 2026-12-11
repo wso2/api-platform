@@ -153,6 +153,8 @@ func (r *localGatewayRegistry) stop(ctx context.Context, suffix string) error {
 func (s *Steps) registerLocalGatewaySteps(sc stepRegistrar) {
 	sc.Step(`^I select the active APIP gateway's environment for a self-hosted gateway$`, s.selectActiveGatewayEnvironment)
 	sc.Step(`^I start a local APIP gateway connected to the cloud control plane with a new registration token$`, s.startLocalGateway)
+	sc.Step(`^I start a local APIP gateway with a custom policy of its own connected to the cloud control plane with a new registration token$`,
+		s.startLocalGatewayWithCustomPolicy)
 	sc.Step(`^the self-hosted APIP gateway should become (active|inactive)$`, s.awaitSelfHostedGatewayState)
 	sc.Step(`^I use the local self-hosted APIP gateway as the active gateway$`, s.useLocalGatewayAsActive)
 	sc.Step(`^I stop the local self-hosted APIP gateway$`, s.stopLocalGateway)
@@ -173,6 +175,21 @@ func (s *Steps) selectActiveGatewayEnvironment(ctx context.Context) error {
 // gateway on this machine with it, configured as the console tells a customer to configure theirs.
 // The token goes only into the gateway's environment file, which is removed when the gateway stops.
 func (s *Steps) startLocalGateway(ctx context.Context) error {
+	return s.launchLocalGateway(ctx, nil)
+}
+
+// startLocalGatewayWithCustomPolicy starts a local gateway that reports a run-unique custom policy.
+func (s *Steps) startLocalGatewayWithCustomPolicy(ctx context.Context) error {
+	files, err := newCustomPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	return s.launchLocalGateway(ctx, files)
+}
+
+// launchLocalGateway starts a local gateway for the scenario's self-hosted gateway, with files over
+// its staged files.
+func (s *Steps) launchLocalGateway(ctx context.Context, files map[string][]byte) error {
 	if s.topo == nil {
 		return fmt.Errorf("starting a local gateway: the block's topology is required")
 	}
@@ -203,7 +220,7 @@ func (s *Steps) startLocalGateway(ctx context.Context) error {
 		return err
 	}
 	suffix := "-" + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-	stack, err := s.topo.LaunchComposeInstance(ctx, localGatewayComponent, suffix, localGatewayEnv(host, token))
+	stack, err := s.topo.LaunchComposeInstanceWithFiles(ctx, localGatewayComponent, suffix, localGatewayEnv(host, token), files)
 	if err != nil {
 		return fmt.Errorf("starting a local gateway for self-hosted gateway %q: %w", id, err)
 	}

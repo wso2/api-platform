@@ -134,6 +134,8 @@ type Steps struct {
 	funnel               *httpx.Funnel
 	client               *httpx.Client
 	dataPlaneURLResolver func(context.Context, string) (string, error)
+	// policyListing paces the waits for a settled custom policy listing; zero selects the defaults.
+	policyListing retry.Options
 }
 
 // stepDefinition pairs a Gherkin step pattern with its handler.
@@ -422,6 +424,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 		return err
 	}
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindCustomPolicy, customPolicyDeleter(topo, client)); err != nil {
 		return err
 	}
 	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
