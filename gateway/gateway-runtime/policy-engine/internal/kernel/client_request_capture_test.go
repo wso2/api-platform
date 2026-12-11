@@ -25,8 +25,11 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -206,4 +209,52 @@ func TestResolutionFailureAnalytics_ExecutionContextWinsOverHeaders(t *testing.T
 
 	assert.Equal(t, "ctx-id", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
 	assert.Equal(t, "/ctx-path", st.GetFields()[analytics.ClientPathKey].GetStringValue())
+}
+
+// A client can send bytes that are not valid UTF-8 in x-request-id or in the path. A protobuf
+// string field must be valid UTF-8, so storing them as sent would make the ext_proc response
+// unmarshalable and fail the request.
+func TestBuildAnalyticsStruct_ClientFieldsWithInvalidUTF8StillMarshal(t *testing.T) {
+	execCtx := &PolicyExecutionContext{requestID: "id-\xff-1", clientPath: "/p\xfe/x?q=\xff"}
+
+	st, err := buildAnalyticsStruct(nil, execCtx)
+	require.NoError(t, err)
+	_, err = proto.Marshal(st)
+	require.NoError(t, err, "the analytics struct must be marshalable")
+	assert.Equal(t, "id-\uFFFD-1", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+	assert.Equal(t, "/p\uFFFD/x", st.GetFields()[analytics.ClientPathKey].GetStringValue())
+}
+
+func TestResolutionFailureAnalytics_HeaderPhaseInvalidUTF8StillMarshals(t *testing.T) {
+	st := resolutionFailureAnalytics(nil, nil, headerPhaseFailure,
+		headerPhaseHeaders(":path", "/p\xfe", "x-request-id", "id-\xff"))
+
+	require.NotNil(t, st)
+	_, err := proto.Marshal(st)
+	require.NoError(t, err)
+	assert.Equal(t, "id-\uFFFD", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+}
+
+// Values that are already valid UTF-8 are stored exactly as sent.
+func TestAddClientFields_ValidValuesAreUnchanged(t *testing.T) {
+	fields := map[string]*structpb.Value{}
+	addClientFields(fields, "abc-123", "/ctx/v1/items")
+	assert.Equal(t, "abc-123", fields[analytics.ClientRequestIDKey].GetStringValue())
+	assert.Equal(t, "/ctx/v1/items", fields[analytics.ClientPathKey].GetStringValue())
+}
+
+// A policy cannot set the reserved client fields in the ext_proc metadata namespace either.
+func TestBuildDynamicMetadata_DropsPolicySuppliedClientFields(t *testing.T) {
+	md := buildDynamicMetadata(nil, nil, map[string]map[string]interface{}{
+		constants.ExtProcFilterName: {
+			analytics.ClientRequestIDKey: "forged-id",
+			analytics.ClientPathKey:      "/forged",
+			"policy-key":                 "kept",
+		},
+	})
+	ns := md.GetFields()[constants.ExtProcFilterName].GetStructValue()
+	require.NotNil(t, ns)
+	assert.NotContains(t, ns.GetFields(), analytics.ClientRequestIDKey)
+	assert.NotContains(t, ns.GetFields(), analytics.ClientPathKey)
+	assert.Equal(t, "kept", ns.GetFields()["policy-key"].GetStringValue())
 }

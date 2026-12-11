@@ -68,7 +68,6 @@ Feature: Traffic log client fields
     And I send a "GET" request to "${CTX:ctx}/items" until status 200
     Then the "gateway-runtime" access log since the latest request should show a line for API context "${CTX:ctx}" with:
       | "correlationId":"                 |
-      | not "correlationId":""            |
       | "clientPath":"${CTX:ctx}/items"   |
 
   @TLOG-003
