@@ -177,12 +177,26 @@ func (s *Steps) portalActorCallCSRF(ctx context.Context, actor, method, path str
 	}
 	if method == http.MethodDelete && resp.Succeeded() {
 		resource, _, _ := strings.Cut(path, "?")
-		deregister(ctx, kindPortalAdminResource, strings.TrimRight(resource, "/"))
+		resource = strings.TrimRight(resource, "/")
+		deregister(ctx, kindPortalAdminResource, resource)
+		deregisterDeletedConsumerResource(ctx, resource)
 	}
 	// An answer can carry a credential, a subscription token or an API key's value, so what is
 	// published has both redacted.
 	published, _ := redactSubscriptionTokens(resp)
 	return resp, s.publishPortalAnswer(ctx, redactJSONField(published, apiKeyValueField))
+}
+
+// deregisterDeletedConsumerResource drops the cleanup entry of a consumer's application or key
+// mapping that a scenario deleted through a generic request, so cleanup does not delete it again.
+func deregisterDeletedConsumerResource(ctx context.Context, resource string) {
+	parts := strings.Split(strings.Trim(resource, "/"), "/")
+	switch {
+	case len(parts) == 2 && parts[0] == "applications":
+		deregister(ctx, kindConsumerApplication, parts[1])
+	case len(parts) == 4 && parts[0] == "applications" && parts[2] == "oauth-keys":
+		deregister(ctx, kindConsumerKeyMapping, parts[1]+"/"+parts[3])
+	}
 }
 
 // portalActorSendsWithCSRF sends the table as a session write without the session's CSRF token:
@@ -204,7 +218,7 @@ func (s *Steps) portalActorSendsWithCSRF(ctx context.Context, actor, method, pat
 // visitor's session into a signed-in one.
 const portalCallbackSuffix = "/callback"
 
-// assertSessionCookie checks the consumer's portal session cookie as the sign-in callback set it:
+// assertSessionCookie checks the consumer's portal session cookie as the sign-in callback left it:
 // HttpOnly, Secure and scoped to path, and a value other than the one the portal held just before
 // the callback, so sign-in replaced the session rather than kept it.
 func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) error {
@@ -222,11 +236,15 @@ func (s *Steps) assertSessionCookie(ctx context.Context, name, path string) erro
 		if cookie.Value == "" {
 			continue
 		}
+		// The callback's last header is the one the browser keeps, so it is the one judged: an
+		// earlier header that a later one undoes replaced nothing.
 		if strings.HasSuffix(line.path, portalCallbackSuffix) {
 			last = cookie
-			break
+			continue
 		}
-		before = cookie.Value
+		if last == nil {
+			before = cookie.Value
+		}
 	}
 	if last == nil {
 		return fmt.Errorf("the portal's sign-in callback set no session cookie %q", name)
