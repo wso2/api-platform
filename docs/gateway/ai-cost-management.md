@@ -139,8 +139,10 @@ EOF
 Filters of different types must all match. Several filters of one type are alternatives, except
 `attribute` filters, which must all hold.
 
-A header a caller sets is only as trustworthy as the caller. To enforce a limit, prefer a token
-claim or an API key.
+A header a caller sets is only as trustworthy as the caller, and a caller can send a different
+value with every request, each getting its own allowance. To enforce a limit, prefer a token claim
+or an API key. A split by an expression keeps counters for at most 100,000 different values in a
+period in each gateway runtime; the spend of values beyond that is counted together.
 
 ## What a caller gets at the limit
 
@@ -239,6 +241,14 @@ curl -s -X DELETE http://localhost:9090/api/management/v1/budgets/openai-daily \
 Spend is counted under the budget's name, so a budget you create again with the same name in the
 same period continues from what was spent. To start from zero, use another name, or set a
 different `spec.budgetKey`.
+
+## Budgets on Kubernetes
+
+The gateway operator turns a `Budget` resource (`gateway.choreolabs.com/v1`) into a call to a
+gateway's budget API. It sends the budget to a gateway whose `apiSelector` accepts the resource's
+namespace. The default scope, `Cluster`, accepts every namespace, so on a gateway that several
+teams share, set the gateway's `apiSelector.scope` to `Namespaced` and list the namespaces that may
+create its budgets.
 
 ## Share spend through Redis
 
