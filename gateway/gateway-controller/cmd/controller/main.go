@@ -46,6 +46,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	"github.com/wso2/api-platform/httpkit/httpclient"
@@ -363,6 +364,8 @@ func main() {
 		secretsService = secrets.NewSecretsService(db, encryptionProviderManager, log)
 	}
 	log.Info("Loaded encryption providers")
+	// Keep rendering and validating stored artifacts even with encryption disabled.
+	var secretVault vault.Vault = vault.NewDBAdapter(secretsService)
 
 	// Load policy definitions from files before any startup hydration or policy derivation.
 	policyLoader := utils.NewPolicyLoader(log)
@@ -561,7 +564,7 @@ func main() {
 	// the initial snapshots below cover all of them.
 	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
-	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretsService, transformerRegistry,
+	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretVault, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
 		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), log); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
@@ -735,8 +738,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretsService, sharedHTTPClient)
-	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretsService, policyVersionResolver)
+	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretVault, sharedHTTPClient)
+	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretVault, policyVersionResolver)
 	llmSvc := utils.NewLLMDeploymentService(configStore, db, snapshotManager, lazyResourceXDSManager, templateDefinitions,
 		apiSvc, &cfg.Router, policyVersionResolver, policyValidator)
 	llmSvc.SetModelsConfig(cfg.Controller.Models)
@@ -756,7 +759,7 @@ func main() {
 		templateDefinitions,
 		subscriptionSnapshotManager,
 		eventHubInstance,
-		secretsService,
+		secretVault,
 		webhooksecret.GetStoreInstance(),
 		nil,
 		sharedHTTPClient,
@@ -788,14 +791,14 @@ func main() {
 		apiSvc, apiKeyXDSManager,
 		cpClient, &cfg.Router, cfg,
 		sharedHTTPClient, config.NewParser(), validator, log,
-		eventHubInstance, secretsService,
+		eventHubInstance, secretVault,
 	)
 	agentSvc := agent.NewAgentService(
 		configStore, db, config.NewParser(),
 		config.NewAgentValidator().
 			WithPolicyValidator(config.NewPolicyValidator(policyDefinitions, nil)).
 			WithUpstreamTLSValidator(upstreamTLSValidator),
-		log, eventHubInstance, secretsService, cfg.Controller.Server.GatewayID,
+		log, eventHubInstance, secretVault, cfg.Controller.Server.GatewayID,
 	)
 	agentSvc.SetControlPlanePusher(cpClient, cfg.Controller.ControlPlane.DeploymentSyncEnabled)
 
@@ -827,7 +830,7 @@ func main() {
 		log,
 		cfg,
 		policyDefinitions,
-		secretsService,
+		secretVault,
 		policyVersionResolver,
 	)
 	if budgetUsage != nil {
@@ -867,6 +870,7 @@ func main() {
 		eventHubInstance,
 		subscriptionSnapshotManager,
 		secretsService,
+		secretVault,
 		restAPIService,
 		sharedHTTPClient,
 		agentSvc,
