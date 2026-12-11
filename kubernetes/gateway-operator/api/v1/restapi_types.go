@@ -382,6 +382,10 @@ const (
 	APIProgrammedReasonDeploymentFailed = "DeploymentFailed"
 	// APIProgrammedReasonRetrying indicates deployment failed and is being retried
 	APIProgrammedReasonRetrying = "Retrying"
+	// APIProgrammedReasonBackendNotFound indicates the gateway refused the API because a
+	// gateway-wide Backend its upstream.main.ref or upstream.sandbox.ref names does not exist. The
+	// API is deployed again once that Backend is Programmed.
+	APIProgrammedReasonBackendNotFound = "BackendNotFound"
 )
 
 // APIPhase represents the lifecycle phase of an RestApi
