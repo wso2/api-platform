@@ -395,3 +395,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/budget_fault_path.feature
           scenario: "A backend error and a budget refusal both reach the provider's fault policies and the budget is unaffected"
+  - id: BUDGET-038
+    title: "Apply a budget with ap gateway apply, apply it again with a new amount, then list it, get it, read its usage and delete it with ap gateway budget; get leaves out the status block, and after the delete get reports Budget not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/budget.feature
+          scenario: "A budget is applied, listed, read, checked and deleted with the ap CLI"

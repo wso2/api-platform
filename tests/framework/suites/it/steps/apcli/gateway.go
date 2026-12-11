@@ -68,6 +68,7 @@ var cliResources = map[string]cliResource{
 	"API":          {verb: "apply", group: "rest-api", artifact: true},
 	"MCP proxy":    {verb: "apply", group: "mcp", artifact: true},
 	"subscription": {verb: "create", group: "subscription", cleanup: cleanup.KindSubscription},
+	"Budget":       {verb: "apply", group: "budget", artifact: true},
 }
 
 // Steps holds one scenario's CLI session. Register builds a fresh instance for every
@@ -92,7 +93,7 @@ func Register(sc *godog.ScenarioContext, topo *runtime.Topology, featureRoot str
 	sc.Step(`^the "ap" CLI is available$`, s.cliAvailable)
 	sc.Step(`^the CLI uses (the platform gateway|a gateway at "[^"]*") as "([^"]*)"$`, s.useGateway)
 	sc.Step(`^I run ap with arguments "([^"]*)"$`, s.runWithArguments)
-	sc.Step(`^I (apply|create) (API|MCP proxy|subscription) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
+	sc.Step(`^I (apply|create) (API|MCP proxy|subscription|Budget) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
 	sc.Step(`^the CLI command should (succeed|fail)$`, s.commandOutcome)
 	sc.Step(`^the CLI (output|error output) should (contain|not contain) "([^"]*)"$`, s.outputContains)
 }
