@@ -12,6 +12,7 @@ Run the AI Gateway when AI traffic needs the controls you already apply to your 
 - Give an A2A agent one governed address, serve its Agent Card from the gateway, and apply policies to individual A2A operations. See [Agent governance](agent-governance/index.md).
 - Authenticate callers by the client certificates they present, and present the gateway's own certificate to backends that require mutual TLS. See [Mutual TLS](mutual-tls/index.md).
 - Collect logs, traces, and analytics for the traffic the gateway handles.
+- Record who changed what through the gateway's management API. See [Audit logs](audit-logs.md).
 - Cap and count what LLM traffic costs. See [AI cost management](ai-cost-management.md).
 - Run the gateway on its own, or register it with AI Workspace to govern the gateways across your organization.
 
