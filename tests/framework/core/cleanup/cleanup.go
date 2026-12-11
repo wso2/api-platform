@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -75,7 +75,12 @@ var (
 	KindSubscriptionPlan = Kind{Name: "subscription-plan", Order: 57}
 	KindPolicy           = Kind{Name: "policy", Order: 60}
 	KindSharedScope      = Kind{Name: "shared-scope", Order: 70}
-	KindCertificate      = Kind{Name: "certificate", Order: 80}
+	// KindBackend is a gateway-wide Backend (kind: Backend). The gateway refuses to delete one
+	// while a deployed API names it as a fixed target, so it goes after the API kinds; and a
+	// Backend's tls block can name a certificate, which the gateway refuses to delete while it
+	// is named, so it goes before KindCertificate.
+	KindBackend     = Kind{Name: "backend", Order: 79}
+	KindCertificate = Kind{Name: "certificate", Order: 80}
 	// A Model targets LLM providers and names the model endpoints that serve it, and the
 	// gateway refuses to delete a provider a Model targets or an endpoint a deployed Model
 	// names, so a Model deletes before both. Its API keys are deleted with it.

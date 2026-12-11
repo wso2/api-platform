@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # Gateway blocks: the gateway on its own, with no control plane or API Portal. testbench,
 # tls-backend and a2a-trip-planner are helper services and do not change the file.
@@ -89,6 +87,10 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/core/subscription_plan_management.feature
+      - name: backend-management
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/core/backend_management.feature
       # The ap CLI built from this checkout, driving the gateway through its management and
       # admin APIs. The CLI follows the current contracts, so it is not run against 1.1.0.
       - name: ap-cli-gateway
@@ -710,6 +712,23 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/ai-workspace-gateway/agent/agent_card_gateway_url.feature
+
+  # Network access control refuses private networks and one domain (backend-access-control.toml),
+  # so a Backend whose endpoint resolves inside the container network is refused when it is saved.
+  # gateway-core's runners reach testbench at a private address and must not see this.
+  - name: backend-access-control
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: tests/framework/core/catalog/overlays/backend-access-control.toml
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: backend-templated-access-control
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/core/backend_templated_access_control.feature
 
   # The listener's request header timeout is 5s (backend-timeout.toml), a gateway-wide setting
   # gateway-core's runners must not see.

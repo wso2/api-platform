@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -57,6 +57,9 @@ const (
 	gatewaySpecVersionV11 = "gateway.api-platform.wso2.com/v1alpha1"
 	// budgetSpecVersion is the apiVersion of a Budget, which has its own group.
 	budgetSpecVersion = "gateway.choreolabs.com/v1"
+
+	// backendSpecVersion is the apiVersion of the Backend kind.
+	backendSpecVersion = "gateway.choreolabs.com/v1"
 )
 
 // The headers MCP 2026-07-28 requires a client to mirror its request into. A server that declares
@@ -172,6 +175,10 @@ const (
 	keyGatewaySpecVersion = "gatewaySpecVersion"
 	// keyBudgetSpecVersion is the apiVersion of Budget resources; feature tables use ${CTX:budgetSpecVersion}.
 	keyBudgetSpecVersion = "budgetSpecVersion"
+
+	// keyBackendSpecVersion is the Backend kind's apiVersion; feature tables use
+	// ${CTX:backendSpecVersion}.
+	keyBackendSpecVersion = "backendSpecVersion"
 	// keyGatewayMCPUpstreamPath is the path configured on the MCP testbench upstream.
 	// Gateway 1.1 and older append /mcp to that URL; later releases do not.
 	keyGatewayMCPUpstreamPath = "gatewayMCPUpstreamPath"
@@ -1283,6 +1290,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		if err := tcontext.Set(ctx, keyBudgetSpecVersion, budgetSpecVersion); err != nil {
 			return ctx, err
 		}
+		if err := tcontext.Set(ctx, keyBackendSpecVersion, backendSpecVersion); err != nil {
+			return ctx, err
+		}
 		if err := tcontext.Set(ctx, keyGatewayMCPUpstreamPath, gatewayMCPUpstreamPathForVersion(gatewayVersion(g.topo))); err != nil {
 			return ctx, err
 		}
@@ -1308,12 +1318,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.createResource)
 	sc.Step(`^I create API with JSON configuration:$`, g.createJSONAPI)
 	g.registerResourceTemplateSteps(sc)
-	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint) "([^"]*)"$`,
+	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Backend) "([^"]*)"$`,
 		g.getResource)
 	sc.Step(`^I list all (LLM providers|LLM provider templates|MCP proxies|LLM proxies)$`,
 		g.listResources)
 	sc.Step(`^I update the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|Budget) "([^"]*)" with configuration:$`, g.updateResource)
-	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)"$`, g.deleteResource)
+	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) "([^"]*)"$`, g.deleteResource)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)"$`, g.serviceRequest)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" with body:$`, g.serviceRequestWithBody)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until status (\d+)$`,
@@ -1668,6 +1678,7 @@ var resourceKinds = map[string]struct{ declared, collection string }{
 	"Model":                 {"Model", collModels},
 	"model endpoint":        {"ModelEndpoint", collEndpoints},
 	"Budget":                {"Budget", collBudgets},
+	"Backend":               {"Backend", collBackends},
 }
 
 // kindFromDefinition returns the top-level kind a definition declares.
@@ -3121,6 +3132,7 @@ const (
 	collModels       = "/models"
 	collEndpoints    = "/model-endpoints"
 	collBudgets      = "/budgets"
+	collBackends     = "/backends"
 )
 
 // mutateResource creates, replaces or removes a controller resource and waits for the change
@@ -3174,7 +3186,7 @@ func (g *Gateway) mutateResourceAt(
 		// policy engine's too, and an inactive budget never reaches the policy engine.
 		// Dump steps read the first gateway, so another replica's resources set none.
 	} else if method == http.MethodDelete {
-		expectInDump(ctx, resolvedID, false)
+		expectDeletedInDump(ctx, collection, resolvedID)
 	} else if expandedBody != "" {
 		if h := handleFromDefinition(expandedBody); h != "" {
 			expectInDump(ctx, h, true)
@@ -3313,6 +3325,8 @@ func cleanupKindForCollection(collection string) (cleanup.Kind, bool) {
 		return cleanup.KindModelEndpoint, true
 	case collBudgets:
 		return cleanup.KindBudget, true
+	case collBackends:
+		return cleanup.KindBackend, true
 	default:
 		return cleanup.Kind{}, false
 	}
@@ -3337,6 +3351,41 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 		}
 	}
 	expectations[handle] = present
+	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectDeletedInDump records what the config dump must show after handle is deleted from
+// collection.
+//
+// A Backend's name can stay in the dump after a delete: an API whose own upstream definition has
+// that name still shows it, and a refused delete (409 while an API names the Backend) leaves the
+// Backend in place. Waiting for the name to vanish would then time out, so for a Backend the
+// expectation is dropped instead.
+func expectDeletedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		forgetInDump(ctx, handle)
+		return
+	}
+	expectInDump(ctx, handle, false)
+}
+
+// forgetInDump drops what the config dump was expected to show for handle.
+func forgetInDump(ctx context.Context, handle string) {
+	handle = strings.TrimSpace(handle)
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	if handle == "" || !ok {
+		return
+	}
+	existing, _ := v.(map[string]bool)
+	if _, tracked := existing[handle]; !tracked {
+		return
+	}
+	expectations := make(map[string]bool, len(existing))
+	for k, val := range existing {
+		if k != handle {
+			expectations[k] = val
+		}
+	}
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
 }
 
