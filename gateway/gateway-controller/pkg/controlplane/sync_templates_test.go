@@ -366,18 +366,38 @@ func TestProviderSync_SharedTemplateFetchedOncePerBatch(t *testing.T) {
 	}
 }
 
-// templateStorageFault wraps the harness store with template reads and saves
-// that can be made to fail.
+// templateStorageFault wraps the harness store with template reads, saves and
+// deletes, and listings by kind, that can be made to fail. A positive
+// getNotFoundAfter makes template reads after that many succeed report not found.
 type templateStorageFault struct {
 	storage.Storage
-	getErr, saveErr error
+	getErr, saveErr, deleteErr, listErr error
+	getNotFoundAfter, gets              int
 }
 
 func (s *templateStorageFault) GetLLMProviderTemplateByHandle(handle string) (*models.StoredLLMProviderTemplate, error) {
 	if s.getErr != nil {
 		return nil, s.getErr
 	}
+	s.gets++
+	if s.getNotFoundAfter > 0 && s.gets > s.getNotFoundAfter {
+		return nil, storage.ErrNotFound
+	}
 	return s.Storage.GetLLMProviderTemplateByHandle(handle)
+}
+
+func (s *templateStorageFault) DeleteLLMProviderTemplate(id string) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	return s.Storage.DeleteLLMProviderTemplate(id)
+}
+
+func (s *templateStorageFault) GetAllConfigsByKind(kind string) ([]*models.StoredConfig, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Storage.GetAllConfigsByKind(kind)
 }
 
 func (s *templateStorageFault) SaveLLMProviderTemplate(t *models.StoredLLMProviderTemplate) error {
@@ -400,6 +420,14 @@ func TestEnsureTemplate_WithoutServices_DoesNothing(t *testing.T) {
 	assert.NotPanics(t, func() {
 		c.ensureLLMProviderTemplateFromYAML([]byte(tmplEvtProviderYAML(tmplEvtHandle)), "corr", nil)
 	})
+}
+
+func TestEnsureTemplate_ProviderWithoutTemplate_NothingFetched(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+
+	h.client.ensureLLMProviderTemplateFromYAML([]byte("kind: LlmProvider\nspec: {}\n"), "corr", map[string]struct{}{})
+
+	assert.Empty(t, cp.templateFetches())
 }
 
 func TestEnsureTemplate_LookupFailure_SkipsFetch(t *testing.T) {

@@ -20,6 +20,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -354,4 +355,95 @@ func TestTemplateEvent_TemplateFetchFails_NoSecretSync(t *testing.T) {
 	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
 
 	assert.Empty(t, syncer.upserted, "a failed fetch syncs nothing")
+}
+
+func TestTemplateEvent_UnparseableEvent_Ignored(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+
+	h.client.handleLLMProviderTemplateChangedEvent(map[string]any{
+		"type": "llmprovidertemplate.created", "payload": map[string]any{"templateHandle": 42},
+	})
+	h.client.handleLLMProviderTemplateChangedEvent(map[string]any{
+		"type": "llmprovidertemplate.created", "payload": map[string]any{"templateHandle": make(chan int)},
+	})
+
+	assert.Empty(t, cp.templateFetches(), "an event that does not parse names no template to fetch")
+}
+
+func TestTemplateUpdatedEvent_DependentsUnknown_TemplateStillApplied(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	withTemplateStorageFault(h, &templateStorageFault{listErr: errors.New("database locked")})
+	updatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"))
+
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err)
+	assert.Equal(t, "$.usage.input_tokens", stored.Configuration.Spec.PromptTokens.Identifier,
+		"the changed template is saved even when its dependents cannot be listed")
+	assert.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), updatesBefore,
+		"no provider is re-applied when the gateway cannot tell which ones use the template")
+}
+
+func TestTemplateDeletedEvent_LookupFails_Kept(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	withTemplateStorageFault(h, &templateStorageFault{getErr: errors.New("database locked")})
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err, "a template the gateway cannot look up is not deleted")
+}
+
+func TestTemplateDeletedEvent_DependentsUnknown_Kept(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	withTemplateStorageFault(h, &templateStorageFault{listErr: errors.New("database locked")})
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err, "a template that may still be in use is kept")
+}
+
+func TestTemplateDeletedEvent_DeleteFails_Kept(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	withTemplateStorageFault(h, &templateStorageFault{deleteErr: errors.New("database locked")})
+
+	assert.NotPanics(t, func() {
+		h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+	})
+
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.NoError(t, err)
+	assert.Empty(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMTemplate, "DELETE"), "a failed delete announces nothing")
+}
+
+func TestTemplateDeletedEvent_RemovedConcurrently_NoOp(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	// The handler's own lookup finds the template; the delete's lookup no longer does.
+	withTemplateStorageFault(h, &templateStorageFault{getNotFoundAfter: 1})
+
+	h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+
+	assert.Empty(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMTemplate, "DELETE"),
+		"a template removed between the lookup and the delete is treated as already gone")
+}
+
+func TestTemplateDeletedEvent_WithoutServices_DoesNothing(t *testing.T) {
+	c := &Client{logger: newAgentEventsHarness(t).client.logger}
+	assert.NotPanics(t, func() {
+		c.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+		c.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+	})
 }
