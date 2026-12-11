@@ -1,0 +1,55 @@
+/*
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ */
+
+package state
+
+import "errors"
+
+// Every error the store returns is one of these sentinels, or wraps one, so a policy
+// checks it with errors.Is. No error message contains a value or a raw key.
+var (
+	// ErrInvalidKey means the key breaks the key rules: no parts, an empty key, more
+	// than MaxKeyBytes bytes, or a control character in a part.
+	ErrInvalidKey = errors.New("state: invalid key")
+
+	// ErrValueTooLarge means the value is larger than the operator's maximum value
+	// size. Nothing is stored.
+	ErrValueTooLarge = errors.New("state: value too large")
+
+	// ErrPermission means the policy neither owns nor lists the shared state it asked
+	// for, or it tried to write, delete, set-if-absent, increment or call the object
+	// cache's GetOrLoad where it has read-only access.
+	ErrPermission = errors.New("state: permission denied")
+
+	// ErrFull means a single entry is larger than its state's quota or the global
+	// ceiling, so no eviction can ever make room for it. Retrying never helps.
+	ErrFull = errors.New("state: entry larger than the state can hold")
+
+	// ErrEvictionLimit means the write reached the per-write eviction limit before it
+	// fit, usually because other writes took the freed room at the same time.
+	// Nothing is stored. The write may succeed if retried; a policy that only caches
+	// can carry on without storing.
+	ErrEvictionLimit = errors.New("state: eviction limit reached")
+
+	// ErrLoadTimeout means a GetOrLoad loader ran longer than the operator's loader
+	// timeout. Nothing is cached.
+	ErrLoadTimeout = errors.New("state: loader timed out")
+
+	// ErrUnavailable means the distributed store is degraded and the operator chose
+	// the fail_closed failure mode. The policy decides how to respond.
+	ErrUnavailable = errors.New("state: store unavailable")
+)
