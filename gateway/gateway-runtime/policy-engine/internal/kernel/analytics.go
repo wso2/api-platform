@@ -418,19 +418,24 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 	// The request ID as it arrived, before any policy could remove x-request-id. Read
 	// from the engine's own copy (execCtx.requestID), not SharedContext.RequestID,
 	// which is an exported field every policy can reassign.
-	if execCtx != nil && execCtx.requestID != "" {
-		fields[analytics.ClientRequestIDKey] = structpb.NewStringValue(execCtx.requestID)
-	}
-
-	// The path as the client sent it. The query string is dropped so query-string
-	// credentials never reach the traffic log.
 	if execCtx != nil {
-		if clientPath, _, _ := strings.Cut(execCtx.clientPath, "?"); clientPath != "" {
-			fields[analytics.ClientPathKey] = structpb.NewStringValue(clientPath)
-		}
+		addClientFields(fields, execCtx.requestID, execCtx.clientPath)
 	}
 
 	return &structpb.Struct{Fields: fields}, nil
+}
+
+// addClientFields records the request ID as it arrived and the path as the client sent it.
+// An empty value is left out so the access-log handler falls back to its own source. The
+// query string is dropped from the path so query-string credentials never reach the
+// traffic log.
+func addClientFields(fields map[string]*structpb.Value, requestID, clientPath string) {
+	if requestID != "" {
+		fields[analytics.ClientRequestIDKey] = structpb.NewStringValue(requestID)
+	}
+	if path, _, _ := strings.Cut(clientPath, "?"); path != "" {
+		fields[analytics.ClientPathKey] = structpb.NewStringValue(path)
+	}
 }
 
 // extractMetadataFromRouteMetadata extracts the metadata from the route metadata

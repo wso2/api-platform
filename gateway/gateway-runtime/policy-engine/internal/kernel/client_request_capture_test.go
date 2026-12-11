@@ -21,10 +21,13 @@ package kernel
 import (
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
@@ -135,4 +138,72 @@ func TestBuildAnalyticsStruct_ClientRequestIDWithoutSharedContext(t *testing.T) 
 	st, err := buildAnalyticsStruct(nil, &PolicyExecutionContext{requestID: "req-1"})
 	require.NoError(t, err)
 	assert.Equal(t, "req-1", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+}
+
+func headerPhaseHeaders(pairs ...string) *extprocv3.HttpHeaders {
+	var hv []*corev3.HeaderValue
+	for i := 0; i < len(pairs); i += 2 {
+		hv = append(hv, &corev3.HeaderValue{Key: pairs[i], RawValue: []byte(pairs[i+1])})
+	}
+	return &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hv}}
+}
+
+var headerPhaseFailure = &resolver.ResolutionError{Kind: resolver.FailureInvalidRequest}
+
+// A request refused in the header phase has no execution context, so its client fields
+// come from the request headers.
+func TestResolutionFailureAnalytics_HeaderPhaseCarriesClientFields(t *testing.T) {
+	st := resolutionFailureAnalytics(nil, nil, headerPhaseFailure,
+		headerPhaseHeaders(":path", "/ctx/v1/tasks?token=dummy-secret&a=1", "x-request-id", "req-1"))
+
+	require.NotNil(t, st)
+	assert.Equal(t, "req-1", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+	assert.Equal(t, "/ctx/v1/tasks", st.GetFields()[analytics.ClientPathKey].GetStringValue())
+	assert.Contains(t, st.GetFields(), TerminalReasonKey, "the failure's own fields are still carried")
+}
+
+func TestResolutionFailureAnalytics_HeaderPhaseUsesFirstRequestID(t *testing.T) {
+	st := resolutionFailureAnalytics(nil, nil, headerPhaseFailure,
+		headerPhaseHeaders("x-request-id", "first", "x-request-id", "second"))
+
+	assert.Equal(t, "first", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+}
+
+func TestResolutionFailureAnalytics_HeaderPhaseOmitsMissingFields(t *testing.T) {
+	st := resolutionFailureAnalytics(nil, nil, headerPhaseFailure, headerPhaseHeaders(":method", "POST"))
+	assert.NotContains(t, st.GetFields(), analytics.ClientRequestIDKey)
+	assert.NotContains(t, st.GetFields(), analytics.ClientPathKey)
+
+	st = resolutionFailureAnalytics(nil, nil, headerPhaseFailure, nil)
+	assert.NotContains(t, st.GetFields(), analytics.ClientRequestIDKey)
+	assert.NotContains(t, st.GetFields(), analytics.ClientPathKey)
+
+	st = resolutionFailureAnalytics(nil, nil, headerPhaseFailure, headerPhaseHeaders(":path", "?only=query"))
+	assert.NotContains(t, st.GetFields(), analytics.ClientPathKey, "a query-only path leaves no path")
+}
+
+// Route-supplied fields cannot forge the reserved keys: they are dropped, and only the
+// request's own headers set them.
+func TestResolutionFailureAnalytics_HeaderPhaseIgnoresForgedRouteFields(t *testing.T) {
+	forged := map[string]any{analytics.ClientRequestIDKey: "forged", analytics.ClientPathKey: "/forged"}
+
+	st := resolutionFailureAnalytics(forged, nil, headerPhaseFailure, headerPhaseHeaders())
+	assert.NotContains(t, st.GetFields(), analytics.ClientRequestIDKey)
+	assert.NotContains(t, st.GetFields(), analytics.ClientPathKey)
+
+	st = resolutionFailureAnalytics(forged, nil, headerPhaseFailure,
+		headerPhaseHeaders(":path", "/real", "x-request-id", "real"))
+	assert.Equal(t, "real", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+	assert.Equal(t, "/real", st.GetFields()[analytics.ClientPathKey].GetStringValue())
+}
+
+// With an execution context the context's own capture is used and the headers are not read.
+func TestResolutionFailureAnalytics_ExecutionContextWinsOverHeaders(t *testing.T) {
+	execCtx := &PolicyExecutionContext{requestID: "ctx-id", clientPath: "/ctx-path"}
+
+	st := resolutionFailureAnalytics(nil, execCtx, headerPhaseFailure,
+		headerPhaseHeaders(":path", "/header-path", "x-request-id", "header-id"))
+
+	assert.Equal(t, "ctx-id", st.GetFields()[analytics.ClientRequestIDKey].GetStringValue())
+	assert.Equal(t, "/ctx-path", st.GetFields()[analytics.ClientPathKey].GetStringValue())
 }
