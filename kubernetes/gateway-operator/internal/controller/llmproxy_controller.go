@@ -1,18 +1,20 @@
 /*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
 
 package controller
 
@@ -148,6 +150,15 @@ func (a *llmProxyAdapter) onExternalDepsApplied(ctx context.Context, c client.Cl
 func (a *llmProxyAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.LlmProxy)
 
+	// Fingerprint the external dependencies before resolving them, so the
+	// recorded revision is at or older than what is deployed: a Secret or
+	// ConfigMap changed mid-deploy then shows up as drift and is redeployed
+	// (see agentAdapter.Deploy).
+	fp, err := llmProxyExternalDepsFingerprint(ctx, k8sClient, cr)
+	if err != nil {
+		return DeployResult{}, err
+	}
+
 	spec := *cr.Spec.DeepCopy()
 	for i := range spec.Policies {
 		for j := range spec.Policies[i].Paths {
@@ -206,12 +217,6 @@ func (a *llmProxyAdapter) Deploy(ctx context.Context, k8sClient client.Client, g
 	}
 	if err := deployEnvelopeResource(ctx, gatewayEndpoint, gatewayclient.LLMProxiesPath(), cr.Name, body, authFn); err != nil {
 		return DeployResult{}, rewriteLLMDeployDependencyErrors(err)
-	}
-	// Compute the fingerprint of the deployed state so it can be written to the
-	// annotation by onExternalDepsApplied without a racy re-computation.
-	fp, err := llmProxyExternalDepsFingerprint(ctx, k8sClient, cr)
-	if err != nil {
-		return DeployResult{}, err
 	}
 	return DeployResult{Fingerprint: fp}, nil
 }
