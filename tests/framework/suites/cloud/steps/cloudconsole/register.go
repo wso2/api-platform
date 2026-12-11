@@ -206,6 +206,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 
 	s.registerIdentitySteps(sc)
 	s.registerAPIDefinitionSteps(sc)
+	s.registerRestrictedCallerSteps(sc)
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
@@ -418,6 +419,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindGatewayOriginatedAPI, gatewayOriginatedAPIDeleter(cloudDeleter(topo, client, "/rest-apis"))); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {
 		return err
 	}
@@ -449,11 +453,11 @@ func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
 				return err
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+				return fmt.Errorf("%s %s still refused its delete after %s: %w", resource.Kind.Name, resource.ID, gatewayDeleteWait, err)
 			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+				return fmt.Errorf("deleting %s %s: %w", resource.Kind.Name, resource.ID, ctx.Err())
 			case <-time.After(gatewayDeleteInterval):
 			}
 		}
@@ -530,6 +534,10 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 // because the file is replaced as its token nears expiry; a token from the environment is read
 // once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	// A step that sends a restricted caller's request holds that caller's token for its own length.
+	if token := optionalValue(ctx, keyCallerToken); token != "" {
+		return token, nil
+	}
 	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
 		return consoleToken()
 	}
