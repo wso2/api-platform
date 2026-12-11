@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package webhook
@@ -74,12 +75,15 @@ var ErrSecretLookupFailed = errors.New("webhook secret lookup failed")
 // request cost one HMAC per retained secret of a large organization.
 const maxPortalSecretCandidates = 32
 
-// portalSecretSource resolves the PORTAL webhook secrets of an organization. A portal provisioned
-// with its own secret signs with it instead of cfg.Secret.
+// portalSecretSource resolves the stored PORTAL webhook secrets. A portal provisioned with its own
+// secret signs with it instead of cfg.Secret.
 type portalSecretSource interface {
-	// PortalSecretByHash returns the retained secret whose SecretHash is hash, or "" if none.
-	PortalSecretByHash(ctx context.Context, orgID, hash string) (string, error)
-	// PortalSecrets returns every retained secret, for portals that send no secret_hash.
+	// PortalSecretOwner returns the retained secret whose SecretHash is hash and the UUID of the
+	// organization that owns it, or "" for both if none. More than one secret with the hash is
+	// model.ErrWebhookSecretHashAmbiguous.
+	PortalSecretOwner(ctx context.Context, hash string) (secret, orgID string, err error)
+	// PortalSecrets returns every retained secret of an organization, for portals that send no
+	// secret_hash.
 	PortalSecrets(ctx context.Context, orgID string) ([]string, error)
 }
 
@@ -100,7 +104,7 @@ type applicationService interface {
 // subscriptionPlanService is the subset of *service.SubscriptionPlanService the receiver depends
 // on to copy plans created or changed in the API Portal.
 type subscriptionPlanService interface {
-	UpsertPlanFromWebhook(orgUUID, handle, name string, limitCount *int, limitUnit string, pricing *model.SubscriptionPlanPricing, occurredAt time.Time) (*model.SubscriptionPlan, error)
+	UpsertPlanFromWebhook(orgUUID, handle, name, description string, conditions *[]model.SubscriptionPlanCondition, requestWindows []model.ConditionWindow, pricing *model.SubscriptionPlanPricing, occurredAt time.Time) (*model.SubscriptionPlan, error)
 	DeletePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error
 }
 
@@ -244,7 +248,7 @@ func (r *Receiver) ReceiveEvent(w http.ResponseWriter, req *http.Request) error 
 
 	// 1. Verify HMAC signature over the raw body. Per the unified auth-failure rule, this returns the
 	// same generic response as any other auth failure; the specific reason is internal-only.
-	decryptor, err := r.authenticate(req.Context(), req.Header.Get(r.cfg.SignatureHeader), body)
+	decryptor, secretOrgID, err := r.authenticate(req.Context(), req.Header.Get(r.cfg.SignatureHeader), body)
 	if errors.Is(err, ErrSecretLookupFailed) {
 		return apperror.Internal.Wrap(err).
 			WithLogMessage("webhook portal secret lookup failed")
@@ -255,22 +259,34 @@ func (r *Receiver) ReceiveEvent(w http.ResponseWriter, req *http.Request) error 
 	}
 	ctx := withDecryptor(req.Context(), decryptor)
 
-	// 2. Decode + validate the envelope.
+	// 2. Decode + validate the envelope. A delivery signed with a stored secret is for the
+	//    organization that owns the secret, so org.ref_id is not read; it is only needed, and
+	//    required, when the organization has to come from it.
 	env, err := DecodeEnvelope(body)
+	refID := ""
 	if err == nil {
+		refID = env.OrgID
+		if secretOrgID != "" {
+			env.OrgID = secretOrgID
+		}
 		err = env.Validate()
 	}
 	if err != nil {
 		return apperror.ValidationFailed.Wrap(err, "Invalid event envelope")
 	}
 
-	log := r.slogger.With("eventId", env.EventID, "eventType", env.EventType, "orgHandle", env.OrgID)
+	log := r.slogger.With("eventId", env.EventID, "eventType", env.EventType, "orgHandle", refID)
 
-	// 3. Resolve the organization handle (org.ref_id) to the Platform API organization UUID that all
-	//    downstream persistence is keyed by. The API Portal sends the handle; the services expect
-	//    the UUID. An unknown handle is classified not-found, since the event references an
-	//    organization that does not exist in the control plane.
-	if err := r.resolveOrgUUID(env); err != nil {
+	// 3. The organization: the secret's owner for a stored secret; otherwise (the shared secret, or a
+	//    delivery without secret_hash) the organization handle org.ref_id names, resolved to the
+	//    Platform API organization UUID that all downstream persistence is keyed by. An unknown
+	//    handle is classified not-found, since the event references an organization that does not
+	//    exist in the control plane.
+	if secretOrgID != "" {
+		if refID != "" {
+			log.Debug("Webhook org.ref_id not used: the delivery's secret names its organization")
+		}
+	} else if err := r.resolveOrgUUID(env); err != nil {
 		log.Warn("Webhook organization resolution failed", "error", err)
 		return mapWebhookError(err)
 	}
@@ -298,14 +314,16 @@ func (r *Receiver) ReceiveEvent(w http.ResponseWriter, req *http.Request) error 
 }
 
 // authenticate verifies the signature and returns the decryptor keyed by the secret that matched,
-// so field decryption uses the same secret the producer signed with.
+// so field decryption uses the same secret the producer signed with, and, when that secret is a
+// stored one, the UUID of the organization that owns it ("" for the shared secret).
 //
-// The envelope's org and secret_hash are read before anything is verified, so they only SELECT the
+// The envelope's secret_hash and org are read before anything is verified, so they only SELECT the
 // secret and are never trusted: a delivery that names a secret_hash is checked against exactly the
-// secret with that hash (a per-portal secret of that organization, or cfg.Secret), and is rejected
-// when no such secret is held. Only a delivery with no secret_hash, from a portal that predates it,
-// falls back to trying the organization's portal secrets and then cfg.Secret.
-func (r *Receiver) authenticate(ctx context.Context, header string, body []byte) (*Decryptor, error) {
+// secret with that hash (cfg.Secret, or the stored portal secret with that hash, in whichever
+// organization holds it), and is rejected when no such secret is held. Only a delivery with no
+// secret_hash, from a portal that predates it, falls back to trying the portal secrets of the
+// organization org.ref_id names and then cfg.Secret.
+func (r *Receiver) authenticate(ctx context.Context, header string, body []byte) (*Decryptor, string, error) {
 	now := time.Now()
 	env, err := DecodeEnvelope(body)
 	if err != nil {
@@ -313,22 +331,23 @@ func (r *Receiver) authenticate(ctx context.Context, header string, body []byte)
 	}
 
 	if env.SecretHash != "" {
-		secret, ok, err := r.secretForHash(ctx, env)
+		secret, orgID, err := r.secretForHash(ctx, env)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		if !ok {
-			return nil, ErrSignatureInvalid
+		if secret == "" {
+			return nil, "", ErrSignatureInvalid
 		}
 		if err := NewVerifier(secret, r.cfg.SignatureTolerance).Verify(header, body, now); err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return NewDecryptor(secret)
+		d, err := NewDecryptor(secret)
+		return d, orgID, err
 	}
 
 	if !r.cfg.LegacySharedSecret {
 		// Legacy (hash-less) deliveries are switched off: nothing selects a secret, so fail now.
-		return nil, ErrSignatureInvalid
+		return nil, "", ErrSignatureInvalid
 	}
 
 	if r.portalSecrets != nil && strings.TrimSpace(header) != "" {
@@ -340,40 +359,43 @@ func (r *Receiver) authenticate(ctx context.Context, header string, body []byte)
 			if NewVerifier(secret, r.cfg.SignatureTolerance).Verify(header, body, now) != nil {
 				continue
 			}
-			return NewDecryptor(secret)
+			d, err := NewDecryptor(secret)
+			return d, "", err
 		}
 	}
 	if err := r.verifier.Verify(header, body, now); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return r.decryptor, nil
+	return r.decryptor, "", nil
 }
 
-// secretForHash finds the secret an envelope's secret_hash names: cfg.Secret when the hash is its
-// hash (a portal seeded with the shared secret), else the organization's retained portal secret
-// with that hash.
+// secretForHash finds the secret an envelope's secret_hash names and the organization it is for:
+// cfg.Secret when the hash is its hash (a portal seeded with the shared secret; the organization
+// then comes from org.ref_id, so "" is returned for it), else the stored portal secret with that
+// hash and the organization that owns it. The hash alone selects a stored secret: org.ref_id is not
+// read. A hash no secret has, or more than one has, selects none ("").
 //
 // A failed lookup is an error of its own (ErrSecretLookupFailed), not "no such secret", so the log
 // tells a store outage from a bad signature. The caller sees the same response for both.
-func (r *Receiver) secretForHash(ctx context.Context, env *Envelope) (string, bool, error) {
+func (r *Receiver) secretForHash(ctx context.Context, env *Envelope) (string, string, error) {
 	if r.cfg.Secret != "" && env.SecretHash == SecretHash(r.cfg.Secret) {
-		return r.cfg.Secret, true, nil
+		return r.cfg.Secret, "", nil
 	}
-	if r.portalSecrets == nil || env.OrgID == "" {
-		return "", false, nil
+	if r.portalSecrets == nil {
+		return "", "", nil
 	}
-	org, err := r.orgs.GetOrganizationByHandle(env.OrgID)
+	secret, orgID, err := r.portalSecrets.PortalSecretOwner(ctx, env.SecretHash)
+	if errors.Is(err, model.ErrWebhookSecretHashAmbiguous) {
+		r.slogger.Warn("Webhook secret_hash matches more than one stored secret; delivery refused")
+		return "", "", nil
+	}
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %v", ErrSecretLookupFailed, err)
+		return "", "", fmt.Errorf("%w: %v", ErrSecretLookupFailed, err)
 	}
-	if org == nil {
-		return "", false, nil // unknown organization: no secret to match
+	if secret == "" || orgID == "" {
+		return "", "", nil
 	}
-	secret, err := r.portalSecrets.PortalSecretByHash(ctx, org.ID, env.SecretHash)
-	if err != nil {
-		return "", false, fmt.Errorf("%w: %v", ErrSecretLookupFailed, err)
-	}
-	return secret, secret != "", nil
+	return secret, orgID, nil
 }
 
 // portalCandidates returns the retained portal secrets of the organization an envelope names, or

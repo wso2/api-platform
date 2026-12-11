@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -52,6 +51,7 @@ type MCPProxyService struct {
 	gatewayRepo          repository.GatewayRepository
 	gatewayEventsService *GatewayEventsService
 	secretService        *SecretService
+	subscriptionPlanRepo repository.SubscriptionPlanRepository
 	slogger              *slog.Logger
 	auditRepo            repository.AuditRepository
 	cfg                  *config.Server
@@ -139,6 +139,11 @@ func (s *MCPProxyService) WithSecretService(ss *SecretService) {
 	s.secretService = ss
 }
 
+// WithSubscriptionPlanRepository injects the repository used to validate subscriptionPlans.
+func (s *MCPProxyService) WithSubscriptionPlanRepository(repo repository.SubscriptionPlanRepository) {
+	s.subscriptionPlanRepo = repo
+}
+
 // Create creates a new MCP proxy
 func (s *MCPProxyService) Create(orgUUID, createdBy string, req *api.MCPProxy) (*api.MCPProxy, error) {
 	if req == nil {
@@ -151,6 +156,9 @@ func (s *MCPProxyService) Create(orgUUID, createdBy string, req *api.MCPProxy) (
 		return nil, err
 	}
 	if err := validateMCPSpecVersions(req); err != nil {
+		return nil, err
+	}
+	if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, nil); err != nil {
 		return nil, err
 	}
 
@@ -247,6 +255,7 @@ func (s *MCPProxyService) Create(orgUUID, createdBy string, req *api.MCPProxy) (
 			Policies:             mapMCPPoliciesAPIToModel(req.Policies),
 			Capabilities:         mapMcpCapabilitiesAPIToModel(req.Capabilities),
 			UpstreamSpecVersions: upstreamSpecVersionsFromRequest(req),
+			SubscriptionPlans:    subscriptionPlansFromRequest(req),
 		},
 		Origin:             constants.OriginCP,
 		AssociatedGateways: associatedGateways,
@@ -412,6 +421,12 @@ func (s *MCPProxyService) Update(orgUUID, handle, updatedBy string, req *api.MCP
 	if existing == nil {
 		return nil, apperror.MCPProxyNotFound.New()
 	}
+	// A gateway-originated proxy keeps its stored plans (see below), so the sent ones aren't checked.
+	if existing.Origin != constants.OriginDP {
+		if err := validateSubscriptionPlanHandles(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, existing.Configuration.SubscriptionPlans); err != nil {
+			return nil, err
+		}
+	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — the
 	// gateway-controller's template engine resolves placeholders generically
@@ -457,6 +472,7 @@ func (s *MCPProxyService) Update(orgUUID, handle, updatedBy string, req *api.MCP
 		Policies:             mapMCPPoliciesAPIToModel(req.Policies),
 		Capabilities:         mapMcpCapabilitiesAPIToModel(req.Capabilities),
 		UpstreamSpecVersions: upstreamSpecVersionsFromRequest(req),
+		SubscriptionPlans:    subscriptionPlansFromRequest(req),
 	}
 
 	// Preserve existing upstream auth credential if not provided in update request
@@ -706,6 +722,15 @@ func mcpSpecVersionsFromRequest(req *api.MCPProxy) []string {
 	return model.FoldSpecVersions(versions, singleVersion)
 }
 
+// subscriptionPlansFromRequest returns the plan handles to store, already trimmed by
+// validateSubscriptionPlanHandles.
+func subscriptionPlansFromRequest(req *api.MCPProxy) []string {
+	if req.SubscriptionPlans == nil {
+		return nil
+	}
+	return *req.SubscriptionPlans
+}
+
 // upstreamSpecVersionsFromRequest takes the revisions the caller says the upstream reported,
 // stored as given: narrowing them to what this platform serves would make the record a claim
 // about us rather than about the server.
@@ -751,6 +776,7 @@ func mapMCPProxyModelToAPI(m *model.MCPProxy) *api.MCPProxy {
 		Upstream:                mapMCPUpstreamModelToAPI(&m.Configuration.Upstream),
 		Policies:                mapMCPPoliciesModelToAPI(m.Configuration.Policies),
 		Capabilities:            mapMcpCapabilitiesModelToAPI(m.Configuration.Capabilities),
+		SubscriptionPlans:       utils.StringSlicePtr(m.Configuration.SubscriptionPlans),
 		ReadOnly:                utils.BoolPtr(m.Origin == constants.OriginDP),
 		CreatedAt:               utils.TimePtr(m.CreatedAt),
 		UpdatedAt:               utils.TimePtr(m.UpdatedAt),

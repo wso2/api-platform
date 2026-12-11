@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -96,11 +96,11 @@ export const updateSubscriptionPlan = async (
 };
 
 /**
- * Deletes a plan, only while nothing offers or uses it: otherwise 409
- * `SUBSCRIPTION_PLAN_IN_USE`, with a message that counts what does. The delete
- * is not sent to API Portals.
+ * Deprecates a plan (`DELETE`: plans are never deleted). A deprecated plan is kept, read only, for
+ * the subscriptions on it; it can't be changed, attached to an API, offered in a publication or
+ * subscribed to again. Deprecating a deprecated plan changes nothing.
  */
-export const deleteSubscriptionPlan = async (
+export const deprecateSubscriptionPlan = async (
   subscriptionPlanId: string,
   options?: RequestOptions
 ): Promise<void> => {

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -74,11 +74,14 @@ func newSQLiteStorage(dbPath string, window *observe.Window, logger *slog.Logger
 	return storage, nil
 }
 
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 
 // previousSchemaVersion is the schema version immediately before
 // currentSchemaVersion.
-const previousSchemaVersion = 6
+const previousSchemaVersion = 7
+
+// conditionsSchemaVersion is the version before subscription_plans.conditions.
+const conditionsSchemaVersion = 7
 
 // oldestMigratableSchemaVersion is the oldest schema version this binary migrates
 // in place, one step at a time through schemaMigrations. Any older stored version
@@ -144,6 +147,8 @@ func (s *SQLiteStorage) migrateSchemaStep(from int) error {
 		migrate = migrateSchemaV5ToV6
 	case 6:
 		migrate = migrateSchemaV6ToV7
+	case 7:
+		migrate = migrateSchemaV7ToV8
 	default:
 		return fmt.Errorf("no migration from schema version %d", from)
 	}
@@ -204,6 +209,26 @@ func migrateSchemaV6ToV7(tx *sql.Tx) error {
     UNIQUE (gateway_id, handle)
 )`); err != nil {
 		return fmt.Errorf("failed to create budgets table: %w", err)
+	}
+	return nil
+}
+
+// migrateSchemaV7ToV8 adds the nullable subscription_plans.conditions column.
+// A plan stored before it reads with no conditions recorded. The table may
+// already have the column: the schema an earlier step ran creates a missing
+// subscription_plans with it, so the column is checked before it is added.
+func migrateSchemaV7ToV8(tx *sql.Tx) error {
+	if _, err := tx.Exec(schemaSQL); err != nil {
+		return fmt.Errorf("failed to create the tables and indexes added in version %d: %w", currentSchemaVersion, err)
+	}
+	var hasConditions int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('subscription_plans') WHERE name = 'conditions'`).Scan(&hasConditions); err != nil {
+		return fmt.Errorf("failed to read the subscription_plans columns: %w", err)
+	}
+	if hasConditions == 0 {
+		if _, err := tx.Exec(`ALTER TABLE subscription_plans ADD COLUMN conditions TEXT`); err != nil {
+			return fmt.Errorf("failed to add subscription_plans.conditions column: %w", err)
+		}
 	}
 	return nil
 }

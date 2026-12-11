@@ -619,7 +619,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API error code should be "PUBLICATION_VALIDATION_FAILED"
 
   @TC_APIP_PUBV_006 @ID_APIP_PORTAL_033 @layer:inherited
-  Scenario: A subscription plan offered by a draft cannot be deleted
+  Scenario: Deleting a subscription plan a draft offers deprecates it, and the draft keeps it
     Given I obtain an APIP cloud console token
     And I find the APIP test project
     And I find an active managed API Portal
@@ -627,8 +627,10 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And I create a synthetic REST API in the APIP test project
     And I save a publication draft of the synthetic REST API
     When I try to delete the synthetic subscription plan
-    Then the cloud API response status code should be 409
-    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    Then the cloud API response status code should be 204
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | deprecated | true |
 
   @TC_APIP_PUBV_007 @ID_APIP_PORTAL_034 @layer:inherited
   Scenario: A GraphQL draft is published only through its own route, and only with a GraphQL definition
@@ -3244,15 +3246,19 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 201
     And the cloud API response should report:
       | paid | false |
-    And the cloud API response's "limits" should hold 2 items
+    # The REQUEST_COUNT limit becomes the request-count condition, and "limits" mirrors it. A
+    # BANDWIDTH limit has no condition, so it is accepted but not returned.
+    And the cloud API response's "limits" should hold 1 item
     When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
     Then the cloud API response status code should be 200
     And the cloud API response should report:
-      | refId | team-plan-${CTX:planId} |
-    And the cloud API response's "limits" item with "limitType" "BANDWIDTH" should report:
-      | limitCount | -1 |
+      | refId                                 | team-plan-${CTX:planId} |
+      | conditions.0.type                     | request-count           |
+      | conditions.0.params.limits.0.count    | 1000                    |
+      | conditions.0.params.limits.0.timeUnit | HOUR                    |
     And the cloud API response's "limits" item with "limitType" "REQUEST_COUNT" should report:
       | timeUnit | HOUR |
+    And the cloud API response's "conditions" should hold 1 item
     When the portal administrator sends a "PUT" request to "/subscription-plans" on the managed API Portal with:
       | id          | ${CTX:planId}                                                            |
       | displayName | Team plus ${CTX:planId}                                                  |
@@ -3260,13 +3266,18 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     Then the cloud API response status code should be 200
     When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
     Then the cloud API response should report:
-      | displayName        | Team plus ${CTX:planId} |
-      | limits.0.limitType | TOTAL_TOKEN_COUNT       |
-    And the cloud API response's "limits" should hold 1 item
+      | displayName | Team plus ${CTX:planId} |
+    # Limits sent alone set the request-count condition from their REQUEST_COUNT limits; with none,
+    # it is removed. A TOTAL_TOKEN_COUNT limit sent this way makes no condition.
+    And the cloud API response's "limits" should hold 0 items
+    And the cloud API response's "conditions" should hold 0 items
+    # Plans are never deleted: DELETE deprecates the plan, which is kept read-only
     When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
     Then the cloud API response status code should be 204
     When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
-    Then the cloud API response status code should be 404
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | deprecated | true |
     # A plan created without an id gets a generated one
     Given I generate a portal handle stored as "generatedName"
     And the portal resources at "/subscription-plans" named "Generated ${CTX:generatedName}" are registered for cleanup

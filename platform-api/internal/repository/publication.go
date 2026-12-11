@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -151,10 +152,18 @@ func (r *PublicationRepo) contentFlags(exec sqlExecutor, publicationUUID, orgUUI
 // copy columns existed. Deleted is true when the source plan no longer exists;
 // Edited is true when it was updated after the mapping row was stored.
 func (r *PublicationRepo) planSelections(exec sqlExecutor, publicationUUID, orgUUID string) ([]model.PublicationSelection, error) {
+	// Deprecated reads 0 on a database whose upgrade script hasn't added subscription_plans.deprecated_at.
+	deprecated := "0"
+	if has, err := r.db.HasColumn("subscription_plans", "deprecated_at"); err != nil {
+		return nil, err
+	} else if has {
+		deprecated = "CASE WHEN p.deprecated_at IS NOT NULL THEN 1 ELSE 0 END"
+	}
 	query := `
 		SELECT m.subscription_plan_uuid, COALESCE(m.plan_handle, p.handle, ''), COALESCE(m.display_name, p.display_name, ''),
 			CASE WHEN p.uuid IS NULL THEN 1 ELSE 0 END,
-			CASE WHEN p.updated_at > m.created_at THEN 1 ELSE 0 END
+			CASE WHEN p.updated_at > m.created_at THEN 1 ELSE 0 END,
+			` + deprecated + `
 		FROM api_publication_plan_mappings m
 		LEFT JOIN subscription_plans p ON p.uuid = m.subscription_plan_uuid AND p.organization_uuid = m.organization_uuid
 		WHERE m.publication_uuid = ? AND m.organization_uuid = ?
@@ -168,7 +177,8 @@ func (r *PublicationRepo) docSelections(exec sqlExecutor, publicationUUID, orgUU
 	query := `
 		SELECT m.doc_uuid, COALESCE(m.doc_handle, d.handle, ''), COALESCE(m.display_name, d.display_name, ''),
 			CASE WHEN d.uuid IS NULL THEN 1 ELSE 0 END,
-			CASE WHEN d.updated_at > m.created_at THEN 1 ELSE 0 END
+			CASE WHEN d.updated_at > m.created_at THEN 1 ELSE 0 END,
+			0
 		FROM api_publication_doc_mappings m
 		LEFT JOIN api_documents d ON d.uuid = m.doc_uuid AND d.organization_uuid = m.organization_uuid
 		WHERE m.publication_uuid = ? AND m.organization_uuid = ?
@@ -186,12 +196,13 @@ func (r *PublicationRepo) scanSelections(exec sqlExecutor, query, table, publica
 	var selections []model.PublicationSelection
 	for rows.Next() {
 		var sel model.PublicationSelection
-		var deleted, edited int
-		if err := rows.Scan(&sel.UUID, &sel.Handle, &sel.DisplayName, &deleted, &edited); err != nil {
+		var deleted, edited, deprecated int
+		if err := rows.Scan(&sel.UUID, &sel.Handle, &sel.DisplayName, &deleted, &edited, &deprecated); err != nil {
 			return nil, fmt.Errorf("failed to scan %s: %w", table, err)
 		}
 		sel.Deleted = deleted != 0
 		sel.Edited = edited != 0
+		sel.Deprecated = deprecated != 0
 		selections = append(selections, sel)
 	}
 	return selections, rows.Err()
@@ -735,6 +746,129 @@ func (r *PublicationRepo) deleteMappingsNotIn(tx *sql.Tx, table, column, orgUUID
 		return fmt.Errorf("failed to prune %s: %w", table, err)
 	}
 	return nil
+}
+
+// RemovePlansFromDrafts takes the plans named by planHandles out of every publication draft of the
+// artifact, on every API Portal: a draft offers only the plans attached to its API. The live listings
+// keep them until they are next published. Returns how many draft selections were removed.
+func (r *PublicationRepo) RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error) {
+	if len(planHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		DELETE FROM api_publication_plan_mappings
+		WHERE organization_uuid = ?
+			AND publication_uuid IN (
+				SELECT uuid FROM api_publications
+				WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1)
+			AND subscription_plan_uuid IN (
+				SELECT uuid FROM subscription_plans
+				WHERE organization_uuid = ? AND handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(planHandles)), ",") + `))`
+	args := []any{orgUUID, orgUUID, artifactUUID, orgUUID}
+	for _, h := range planHandles {
+		args = append(args, h)
+	}
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
+	if err != nil {
+		return 0, fmt.Errorf("failed to remove plans from the publication drafts: %w", err)
+	}
+	return n, nil
+}
+
+// RemovePlansFromDraftsExcept takes every plan but those named by keepHandles out of every publication draft
+// of the artifact, on every API Portal. An API with no plan list lets its drafts select any plan; once it lists
+// plans, a draft offers only those. The live listings keep theirs until they are next published. Returns how
+// many draft selections were removed.
+func (r *PublicationRepo) RemovePlansFromDraftsExcept(artifactUUID, orgUUID string, keepHandles []string) (int64, error) {
+	if len(keepHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		DELETE FROM api_publication_plan_mappings
+		WHERE organization_uuid = ?
+			AND publication_uuid IN (
+				SELECT uuid FROM api_publications
+				WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1)
+			AND subscription_plan_uuid NOT IN (
+				SELECT uuid FROM subscription_plans
+				WHERE organization_uuid = ? AND handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(keepHandles)), ",") + `))`
+	args := []any{orgUUID, orgUUID, artifactUUID, orgUUID}
+	for _, h := range keepHandles {
+		args = append(args, h)
+	}
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
+	if err != nil {
+		return 0, fmt.Errorf("failed to remove unlisted plans from the publication drafts: %w", err)
+	}
+	return n, nil
+}
+
+// changeDraftSelections runs a change to the artifact's draft plan selections and, when it changed any,
+// advances those drafts' updated_at in the same transaction, so a publish that read a draft before the
+// change is refused instead of promoting its older selection.
+//
+// The draft rows are updated before their mapping rows, the order SaveDraftDetails uses, so the two
+// can't deadlock. When nothing changed, the transaction is rolled back and updated_at stays.
+func (r *PublicationRepo) changeDraftSelections(artifactUUID, orgUUID, query string, args []any) (int64, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(r.db.Rebind(`
+		UPDATE api_publications SET updated_at = ?
+		WHERE organization_uuid = ? AND artifact_uuid = ? AND is_draft = 1
+	`), time.Now().UTC(), orgUUID, artifactUUID); err != nil {
+		return 0, err
+	}
+	result, err := tx.Exec(r.db.Rebind(query), args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// AddPlansToDrafts selects the plans named by planHandles in the artifact's first publication drafts (a draft
+// for an API Portal the artifact isn't published to) that don't select them yet: a plan newly attached to an
+// API starts selected there, as the API's plans do in a new first draft. A draft of a published listing starts
+// from what the listing offers, so a plan attached since is listed there but not selected. The live listings
+// are left as they are. Returns how many draft selections were added.
+func (r *PublicationRepo) AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error) {
+	if len(planHandles) == 0 {
+		return 0, nil
+	}
+	query := `
+		INSERT INTO api_publication_plan_mappings
+			(organization_uuid, publication_uuid, subscription_plan_uuid, plan_handle, display_name, created_by, created_at)
+		SELECT d.organization_uuid, d.uuid, p.uuid, p.handle, p.display_name, ?, ?
+		FROM api_publications d
+		JOIN subscription_plans p ON p.organization_uuid = d.organization_uuid
+		WHERE d.organization_uuid = ? AND d.artifact_uuid = ? AND d.is_draft = 1
+			AND NOT EXISTS (
+				SELECT 1 FROM api_publications l
+				WHERE l.organization_uuid = d.organization_uuid AND l.artifact_uuid = d.artifact_uuid
+					AND l.api_portal_uuid = d.api_portal_uuid AND l.is_draft = 0)
+			AND p.handle IN (` + strings.TrimSuffix(strings.Repeat("?,", len(planHandles)), ",") + `)
+			AND NOT EXISTS (
+				SELECT 1 FROM api_publication_plan_mappings m
+				WHERE m.organization_uuid = d.organization_uuid AND m.publication_uuid = d.uuid
+					AND m.subscription_plan_uuid = p.uuid)`
+	args := []any{actor, time.Now().UTC(), orgUUID, artifactUUID}
+	for _, h := range planHandles {
+		args = append(args, h)
+	}
+	n, err := r.changeDraftSelections(artifactUUID, orgUUID, query, args)
+	if err != nil {
+		return 0, fmt.Errorf("failed to add plans to the publication drafts: %w", err)
+	}
+	return n, nil
 }
 
 // UnpublishPublication is PromoteDraftToPublication's mirror, called only

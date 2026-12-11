@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 const crypto = require('crypto');
@@ -31,7 +32,6 @@ const TAGS_TABLE = 'tags';
 const API_LABEL_MAPPINGS_TABLE = 'api_label_mappings';
 const API_TAG_MAPPINGS_TABLE = 'api_tag_mappings';
 const SUBSCRIPTION_PLANS_TABLE = 'subscription_plans';
-const SUBSCRIPTION_PLAN_LIMITS_TABLE = 'subscription_plan_limits';
 const API_SUBSCRIPTION_PLAN_MAPPINGS_TABLE = 'api_subscription_plan_mappings';
 const VIEW_LABEL_MAPPINGS_TABLE = 'view_label_mappings';
 
@@ -124,7 +124,7 @@ const SEARCH_APIS_POSTGRES_SQL = `
  *   api_contents       — content rows of type IMAGES
  *   labels             — [{handle}]
  *   tags               — [{name}]
- *   subscription_plans — plan rows with `.limits` attached
+ *   subscription_plans — plan rows with `.conditions` and `.limits` attached
  */
 async function attachAssociations(apiRows, t) {
     const exec = t || db;
@@ -160,19 +160,7 @@ async function attachAssociations(apiRows, t) {
          WHERE m.api_uuid IN (${placeholders}) AND m.portal_id = ?`,
         [...apiIds, getPortalId()]
     );
-    const planIds = [...new Set(planMappingRows.map((p) => p.uuid))];
-    let limitsByPlan = new Map();
-    if (planIds.length > 0) {
-        const planPlaceholders = planIds.map(() => '?').join(', ');
-        const limitRows = await exec.query(
-            `SELECT * FROM ${SUBSCRIPTION_PLAN_LIMITS_TABLE} WHERE plan_uuid IN (${planPlaceholders})`,
-            planIds
-        );
-        limitsByPlan = groupBy(limitRows, 'plan_uuid');
-    }
-    for (const plan of planMappingRows) {
-        plan.limits = limitsByPlan.get(plan.uuid) || [];
-    }
+    await require('./subscriptionPlanDao').attachConditions(planMappingRows, t);
     const plansByApi = groupBy(planMappingRows, 'mapping_api_uuid');
 
     for (const api of apiRows) {

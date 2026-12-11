@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const fs = require('fs');
 const path = require('path');
 const logger = require('../config/logger');
@@ -25,6 +26,7 @@ const viewDao = require('../dao/viewDao');
 const orgContext = require('../utils/orgContext');
 const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
+const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
@@ -44,6 +46,7 @@ const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
+const subscriptionService = require('../services/subscriptionService');
 const util = require('../utils/util');
 const { renderGivenTemplate, loadLayoutFromAPI } = require('../utils/util');
 const { getSessionCsrfToken } = require('../middlewares/csrfProtection');
@@ -54,6 +57,16 @@ const constants = require('../utils/constants');
 // almost all settings data is keyed by org. The two genuinely view-scoped panels
 // (LLM Instructions, API Workflows) render for an initial view (default, or the
 // first view) and switch client-side via the in-page view selector.
+// The plans table shows a plan's first two chips (one per limit window); a "+N" chip lists the rest
+// on hover, as the Management Portal does. Each chip carries its hover text, so a narrow table can move
+// a chip that does not fit into "+N" (settings-plans.js).
+const MAX_CHIPS = 2;
+const chipTip = (c) => ({ title: c.custom ? `${c.label} · ${c.first}` : c.label, details: c.details.join(', ') });
+const visibleChips = (chips) => ({
+    conditionChips: chips.slice(0, MAX_CHIPS).map(c => ({ ...c, tip: chipTip(c) })),
+    moreConditions: chips.slice(MAX_CHIPS).map(chipTip),
+});
+
 const loadSettingsPage = async (req, res) => {
 
     let orgId;
@@ -178,7 +191,7 @@ const loadSettingsPage = async (req, res) => {
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
-            // A plan an API offers, or that has subscriptions, can't be deleted: the delete dialog says it is in use.
+            // How many APIs offer each plan and how many subscriptions it has, which the deprecate dialog says.
             const apiCounts = new Map();
             for (const api of allAPIs) {
                 for (const plan of api.subscription_plans || []) {
@@ -192,6 +205,8 @@ const loadSettingsPage = async (req, res) => {
                 planId: p.handle,
                 planName: p.handle,
                 displayName: p.display_name,
+                // Listed after the current plans (subscriptionPlanDao.list), read-only, and not offered to APIs.
+                deprecated: subscriptionPlanDao.isDeprecated(p),
                 description: p.description || '',
                 refId: p.ref_id || '',
                 limits: (p.limits || []).map(l => ({
@@ -200,12 +215,37 @@ const loadSettingsPage = async (req, res) => {
                     timeAmount: l.time_amount,
                     limitCount: Number(l.limit_count),
                 })),
+                conditions: p.conditions || [],
                 pricing: p.pricing ? new PlanPricingDTO(p.pricing) : null,
-            })).map(p => ({ ...p, pricingText: pricingSummary(p.pricing, metersByHandle) }));
+            })).map(p => ({
+                ...p,
+                ...visibleChips(planConditions.conditionChips(p.conditions)),
+                pricingText: pricingSummary(p.pricing, metersByHandle),
+            }));
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
         templateContent.orgPlans = orgPlans;
+
+        // Settings > Subscriptions: every subscription in the organization (the page is admin only), and
+        // the plans each API offers, which its Change plan dialog lists.
+        let orgSubscriptions = [];
+        const subscriptionPlanOffers = {};
+        try {
+            const pricedPlans = new Set(orgPlans.filter(p => p.pricing).map(p => p.planId));
+            for (const api of allAPIs) {
+                subscriptionPlanOffers[api.handle] = (api.subscription_plans || []).map(p => ({
+                    id: p.handle,
+                    name: p.display_name,
+                    paid: pricedPlans.has(p.handle),
+                }));
+            }
+            orgSubscriptions = await subscriptionService.listAllForAdmin(orgId, util.resolveActor(req));
+        } catch (err) {
+            logger.warn('Failed to load subscriptions for settings page', { error: err.message });
+        }
+        templateContent.orgSubscriptions = orgSubscriptions;
+        templateContent.subscriptionPlanOffers = subscriptionPlanOffers;
 
         try {
             templateContent.billingConfiguration = await billingConfigurationService.describeConfiguration(orgId);

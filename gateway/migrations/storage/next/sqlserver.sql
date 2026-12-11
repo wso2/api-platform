@@ -35,6 +35,10 @@ CREATE TABLE dbo.model_endpoints (
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
+IF COL_LENGTH('dbo.subscription_plans', 'conditions') IS NULL
+ALTER TABLE dbo.subscription_plans ADD conditions NVARCHAR(MAX) NULL;
+
 -- Budgets: spend limits on LLM traffic.
 -- configuration is the Budget kind as JSON; cp_updated_at is when the control plane
 -- last changed a budget it owns.

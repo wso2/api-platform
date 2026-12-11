@@ -1,5 +1,5 @@
 -- SQL Server Schema for Gateway-Controller API Configurations
--- Version: 7
+-- Version: 8
 --
 -- Portable counterpart of gateway-controller-db.postgres.sql. Type mapping:
 --   TEXT (keyed)      -> NVARCHAR(64)/NVARCHAR(255)  (NVARCHAR(MAX) cannot be indexed;
@@ -258,6 +258,8 @@ CREATE TABLE dbo.subscription_plans (
     stop_on_quota_reach BIT DEFAULT 1,
     throttle_limit_count INT,
     throttle_limit_unit NVARCHAR(64),
+    -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
+    conditions NVARCHAR(MAX) NULL,
     expiry_time DATETIME2(7),
     status NVARCHAR(20) NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
