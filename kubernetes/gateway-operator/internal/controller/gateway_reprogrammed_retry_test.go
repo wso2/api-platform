@@ -265,12 +265,15 @@ func TestCleanupAPIDeploymentsReportsGatewayFailures(t *testing.T) {
 	r := newRetryRestApiReconciler(retryTestClient(t, gw))
 
 	api := terminallyFailedRestApi("gw-cleanup", metav1.Now())
-	err := r.cleanupAPIDeployments(context.Background(), api)
+	waiting, err := r.cleanupAPIDeployments(context.Background(), api)
 	require.Error(t, err, "the admin Secret is missing, so the delete cannot be sent")
 	assert.Contains(t, err.Error(), retryTestNS+"/gw-cleanup")
+	assert.False(t, waiting, "the gateway is registered, so this is a failure, not a wait")
 
 	unmatched := terminallyFailedRestApi("no-such-gateway", metav1.Now())
-	require.NoError(t, r.cleanupAPIDeployments(context.Background(), unmatched))
+	waiting, err = r.cleanupAPIDeployments(context.Background(), unmatched)
+	require.NoError(t, err)
+	assert.False(t, waiting)
 }
 
 func terminallyFailedMcp(target string, failedAt metav1.Time) *apiv1.Mcp {
