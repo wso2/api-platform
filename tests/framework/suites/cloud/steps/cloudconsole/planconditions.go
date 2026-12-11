@@ -58,7 +58,8 @@ func planBodyWith(ctx context.Context, id string, table *godog.Table) (map[strin
 }
 
 // planFieldsInto sets the fields a values table names on body. An update starts from an empty body,
-// so a field the table leaves out is left out of the request and keeps its stored value.
+// so a field the table leaves out is left out of the request and keeps its stored value; the one
+// exception is displayName, which the PUT requires (updatePlanWith sends the stored one).
 func planFieldsInto(ctx context.Context, body map[string]any, table *godog.Table) (map[string]any, error) {
 	values, err := tableValues(table)
 	if err != nil {
@@ -142,8 +143,35 @@ func (s *Steps) updatePlanWith(ctx context.Context, table *godog.Table) error {
 	if err != nil {
 		return err
 	}
+	if _, set := body["displayName"]; !set {
+		// The PUT requires displayName: keep the plan's current one.
+		name, err := s.currentPlanName(ctx, id)
+		if err != nil {
+			return err
+		}
+		body["displayName"] = name
+	}
 	_, err = s.doAuthenticated(ctx, http.MethodPut, "/subscription-plans/"+url.PathEscape(id), body)
 	return err
+}
+
+// currentPlanName reads the plan's stored display name, without publishing the read: the step's
+// own request is the one a scenario asserts on.
+func (s *Steps) currentPlanName(ctx context.Context, id string) (string, error) {
+	resp, err := s.doAuthenticatedRaw(ctx, http.MethodGet, "/subscription-plans/"+url.PathEscape(id), nil)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("reading subscription plan %q before updating it: %s", id, resp.Describe())
+	}
+	var plan struct {
+		DisplayName string `json:"displayName"`
+	}
+	if err := json.Unmarshal(resp.Body, &plan); err != nil || plan.DisplayName == "" {
+		return "", fmt.Errorf("subscription plan %q has no displayName (%s)", id, resp.Describe())
+	}
+	return plan.DisplayName, nil
 }
 
 // readConditionsPlan reads the synthetic plan, leaving the answer to be asserted.
