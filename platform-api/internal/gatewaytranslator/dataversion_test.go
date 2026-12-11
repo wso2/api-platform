@@ -79,6 +79,10 @@ func TestGatewayDataVersionForGateway(t *testing.T) {
 		{"reported 1.2 is v1", "1.2", GatewayDataVersionV1},
 		{"reported 1.2.0 is v1", "1.2.0", GatewayDataVersionV1},
 		{"reported 1.3.0 is v1", "1.3.0", GatewayDataVersionV1},
+		// An update-level version is its release: the update number does not move it.
+		{"update of old is v1alpha1", "1.1.0.9", GatewayDataVersionV1Alpha1},
+		{"snapshot of an update of old is v1alpha1", "1.1.0.9-snapshot", GatewayDataVersionV1Alpha1},
+		{"update of current is v1", "1.2.0.9", GatewayDataVersionV1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

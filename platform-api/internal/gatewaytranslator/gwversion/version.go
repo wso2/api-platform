@@ -60,8 +60,10 @@ func (v Version) IsLTS() bool {
 
 // Parse parses a gateway version string, reporting whether it carried a
 // parseable version at all. Pre-release suffixes ("-SNAPSHOT", "-rc1") and a
-// leading "v" are stripped first. Blank or non-numeric strings (dev/e2e build
-// tags such as "it-e2e") return ok=false; callers treat those as current builds.
+// leading "v" are stripped first. An update-level version ("1.2.0.5") is its
+// release ("1.2.0"): the update number is dropped. Blank or non-numeric strings
+// (dev/e2e build tags such as "it-e2e") return ok=false; callers treat those as
+// current builds.
 func Parse(s string) (v Version, ok bool) {
 	raw := strings.TrimSpace(s)
 	if raw == "" {
@@ -71,7 +73,7 @@ func Parse(s string) (v Version, ok bool) {
 		raw = raw[:i]
 	}
 	raw = strings.TrimPrefix(strings.ToLower(raw), "v")
-	parts := strings.SplitN(raw, ".", 3)
+	parts := strings.SplitN(raw, ".", 4)
 	for len(parts) < 3 {
 		parts = append(parts, "0")
 	}
@@ -80,6 +82,11 @@ func Parse(s string) (v Version, ok bool) {
 	patch, err3 := strconv.Atoi(parts[2])
 	if err1 != nil || err2 != nil || err3 != nil {
 		return Version{}, false
+	}
+	if len(parts) == 4 {
+		if _, err := strconv.Atoi(parts[3]); err != nil {
+			return Version{}, false
+		}
 	}
 	return Version{major, minor, patch}, true
 }
