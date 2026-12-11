@@ -13304,48 +13304,81 @@ func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
 
 func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T) {
 	ctx := context.Background()
-	sizes := []int{3, 2, 2}
+	id := func(s string) string { return s }
+	listings := [][]string{{"a", "b"}, {"a", "c"}, {"c", "a"}}
 	calls := 0
-	list := func(context.Context) ([]int, error) {
-		size := sizes[min(calls, len(sizes)-1)]
+	got, err := stableListing(ctx, func(context.Context) ([]string, error) {
+		listing := listings[min(calls, len(listings)-1)]
 		calls++
-		return make([]int, size), nil
-	}
-	got, err := stableListing(ctx, list)
+		return listing, nil
+	}, id)
 	require.NoError(t, err)
-	require.Len(t, got, 2)
-	require.Equal(t, 3, calls, "a listing that changed size is read again")
+	require.ElementsMatch(t, []string{"a", "c"}, got)
+	require.Equal(t, 3, calls, "a listing of the same size but other entries is read again")
 
 	calls = 0
-	growing := func(context.Context) ([]int, error) { calls++; return make([]int, calls), nil }
-	_, err = stableListing(ctx, growing)
+	_, err = stableListing(ctx, func(context.Context) ([]string, error) {
+		calls++
+		return []string{fmt.Sprint(calls)}, nil
+	}, id)
 	require.ErrorContains(t, err, "kept changing")
 	require.Equal(t, maxStableListings, calls, "the rescans are bounded")
 
-	_, err = stableListing(ctx, func(context.Context) ([]int, error) { return nil, errors.New("boom") })
+	_, err = stableListing(ctx, func(context.Context) ([]string, error) { return nil, errors.New("boom") }, id)
 	require.ErrorContains(t, err, "boom")
 }
 
-func TestTheCustomPolicyDeleterRetriesWhenTheListingSkippedThePolicy(t *testing.T) {
+func TestTheCustomPolicyCleanupRescansWhenARecordIsDeletedBetweenPages(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
-	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
-		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
-		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
-	}}
-	handler := platform.handler(t)
-	lists := 0
-	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && lists == 0 {
-			lists++
-			platform.mu.Lock()
-			platform.policies = append(platform.policies, map[string]any{"uuid": "n-1", "name": "new", "version": "v1.0.0"})
-			platform.mu.Unlock()
-		}
-		handler(w, r)
-	})
+	for name, run := range map[string]func(*Steps, context.Context) error{
+		"deleter": func(steps *Steps, ctx context.Context) error {
+			return customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"})
+		},
+		"finalizer sweep": func(steps *Steps, ctx context.Context) error {
+			base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+			if err != nil {
+				return err
+			}
+			sweep := customPolicySweep(steps.client, base, "console-token")
+			leftovers, err := sweep.List(ctx)
+			if err != nil {
+				return err
+			}
+			for _, leftover := range leftovers {
+				if leftover.Names[0] == "it-cp-run1" {
+					if err := sweep.Delete(ctx, leftover.ID); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+				{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+				{"uuid": "o-2", "name": "other-b", "version": "v1.0.0"},
+				{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+			}}
+			handler := platform.handler(t)
+			gets := 0
+			steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					gets++
+					if gets == 2 {
+						// Another run deletes an earlier record after the first page was read.
+						platform.mu.Lock()
+						platform.policies = platform.policies[1:]
+						platform.mu.Unlock()
+					}
+				}
+				handler(w, r)
+			})
 
-	require.NoError(t, customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
-	require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes)
+			require.NoError(t, run(steps, ctx))
+			require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes, "the policy the skipped page held is still deleted")
+		})
+	}
 }
 
 func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -249,7 +250,7 @@ func (s *Steps) assertCustomPolicyListed(ctx context.Context, which string) erro
 	httpx.ClearPublished(ctx)
 	items, err := stableListing(ctx, func(ctx context.Context) ([]map[string]any, error) {
 		return listCollectionPages(ctx, s.client, base, token, customPoliciesCollection, nil, s.funnel)
-	})
+	}, customPolicyKey)
 	if err != nil {
 		return fmt.Errorf("listing the organisation's custom policies: %w", err)
 	}
@@ -348,13 +349,25 @@ func deleteCustomPolicyVersion(ctx context.Context, client *httpx.Client, base, 
 	return nil
 }
 
+// stableCustomPolicyLeftovers lists the custom policies until two consecutive listings agree.
+func stableCustomPolicyLeftovers(ctx context.Context, client *httpx.Client, base, token string) ([]finalizer.Leftover, error) {
+	return stableListing(ctx, func(ctx context.Context) ([]finalizer.Leftover, error) {
+		return customPolicyLeftovers(ctx, client, base, token)
+	}, func(leftover finalizer.Leftover) string { return leftover.ID })
+}
+
+// customPolicyKey identifies a listed custom policy version.
+func customPolicyKey(item map[string]any) string {
+	return firstString(item, []string{"uuid"}) + customPolicyVersionsPart + firstString(item, []string{"version"})
+}
+
 // customPolicySweep is the finalizer's view of the organisation's custom policies.
 func customPolicySweep(client *httpx.Client, base, token string) finalizer.Collection {
 	return finalizer.Collection{
 		Name:    customPoliciesCollection,
 		Timeout: finalizerCollectionBudget,
 		List: func(ctx context.Context) ([]finalizer.Leftover, error) {
-			leftovers, err := customPolicyLeftovers(ctx, client, base, token)
+			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
 			if errors.Is(err, errCollectionNotServed) {
 				return nil, nil
 			}
@@ -378,9 +391,7 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 			return err
 		}
 		for range maxStableListings {
-			leftovers, err := stableListing(ctx, func(ctx context.Context) ([]finalizer.Leftover, error) {
-				return customPolicyLeftovers(ctx, client, base, token)
-			})
+			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
 			if err != nil {
 				return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
 			}
@@ -403,9 +414,18 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 // maxStableListings bounds the listings stableListing reads.
 const maxStableListings = 4
 
-// stableListing lists a paged collection until two consecutive listings hold the same number of
-// entries, since a collection that changes between pages can be read with an entry skipped.
-func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, error)) ([]T, error) {
+// stableListing lists a paged collection until two consecutive listings hold the same entries, as
+// key identifies them, since a collection that changes between pages can be read with an entry
+// skipped.
+func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, error), key func(T) string) ([]T, error) {
+	keys := func(items []T) []string {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, key(item))
+		}
+		slices.Sort(out)
+		return out
+	}
 	previous, err := list(ctx)
 	if err != nil {
 		return nil, err
@@ -415,7 +435,7 @@ func stableListing[T any](ctx context.Context, list func(context.Context) ([]T, 
 		if err != nil {
 			return nil, err
 		}
-		if len(current) == len(previous) {
+		if slices.Equal(keys(current), keys(previous)) {
 			return current, nil
 		}
 		previous = current
