@@ -40,6 +40,9 @@ type DeploymentAckPayload struct {
 	Status       string    `json:"status"`       // "success", "failed"
 	PerformedAt  time.Time `json:"performedAt"`
 	ErrorCode    string    `json:"errorCode,omitempty"`
+	// ErrorMessage says what failed, for a failed deploy whose cause the gateway can name (a Model's validation
+	// errors, naming the endpoint and provider). Optional: control planes that predate it ignore it.
+	ErrorMessage string `json:"errorMessage,omitempty"`
 }
 
 // ConnectionAckMessage represents the acknowledgment message sent by the control plane
@@ -530,4 +533,109 @@ type BudgetDeletedEvent struct {
 	} `json:"payload"`
 	Timestamp     string `json:"timestamp"`
 	CorrelationID string `json:"correlationId"`
+}
+
+// ModelDeployedEventPayload is the payload of a model.deployed event: the
+// control plane deployed a Model, by its UUID, to this gateway.
+type ModelDeployedEventPayload struct {
+	ModelID        string    `json:"modelId"`
+	DeploymentID   string    `json:"deploymentId"`
+	PerformedAt    time.Time `json:"performedAt"`
+	GatewayID      string    `json:"gatewayId,omitempty"`
+	OrganizationID string    `json:"organizationId,omitempty"`
+	Status         string    `json:"status,omitempty"`
+}
+
+// ModelDeployedEvent is the complete model.deployed event.
+type ModelDeployedEvent struct {
+	Type          string                    `json:"type"`
+	Payload       ModelDeployedEventPayload `json:"payload"`
+	Timestamp     string                    `json:"timestamp"`
+	CorrelationID string                    `json:"correlationId"`
+}
+
+// ModelUndeployedEventPayload is the payload of a model.undeployed event.
+// DeploymentID is optional: when sent it is checked against the current
+// deployment and echoed in the ack, as for the other kinds.
+type ModelUndeployedEventPayload struct {
+	ModelID        string    `json:"modelId"`
+	DeploymentID   string    `json:"deploymentId,omitempty"`
+	PerformedAt    time.Time `json:"performedAt"`
+	GatewayID      string    `json:"gatewayId,omitempty"`
+	OrganizationID string    `json:"organizationId,omitempty"`
+}
+
+// ModelUndeployedEvent is the complete model.undeployed event.
+type ModelUndeployedEvent struct {
+	Type          string                      `json:"type"`
+	Payload       ModelUndeployedEventPayload `json:"payload"`
+	Timestamp     string                      `json:"timestamp"`
+	CorrelationID string                      `json:"correlationId"`
+}
+
+// ModelDeletedEventPayload is the payload of a model.deleted event.
+type ModelDeletedEventPayload struct {
+	ModelID        string `json:"modelId"`
+	GatewayID      string `json:"gatewayId,omitempty"`
+	OrganizationID string `json:"organizationId,omitempty"`
+}
+
+// ModelDeletedEvent is the complete model.deleted event.
+type ModelDeletedEvent struct {
+	Type          string                   `json:"type"`
+	Payload       ModelDeletedEventPayload `json:"payload"`
+	Timestamp     string                   `json:"timestamp"`
+	CorrelationID string                   `json:"correlationId"`
+}
+
+// ModelEndpointDeployedEventPayload is the payload of a modelendpoint.deployed
+// event: the control plane deployed a model endpoint, by its UUID, to this gateway.
+type ModelEndpointDeployedEventPayload struct {
+	EndpointID     string    `json:"endpointId"`
+	DeploymentID   string    `json:"deploymentId"`
+	PerformedAt    time.Time `json:"performedAt"`
+	GatewayID      string    `json:"gatewayId,omitempty"`
+	OrganizationID string    `json:"organizationId,omitempty"`
+	Status         string    `json:"status,omitempty"`
+}
+
+// ModelEndpointDeployedEvent is the complete modelendpoint.deployed event.
+type ModelEndpointDeployedEvent struct {
+	Type          string                            `json:"type"`
+	Payload       ModelEndpointDeployedEventPayload `json:"payload"`
+	Timestamp     string                            `json:"timestamp"`
+	CorrelationID string                            `json:"correlationId"`
+}
+
+// ModelEndpointUndeployedEventPayload is the payload of a
+// modelendpoint.undeployed event. DeploymentID is optional, as for Models.
+type ModelEndpointUndeployedEventPayload struct {
+	EndpointID     string    `json:"endpointId"`
+	DeploymentID   string    `json:"deploymentId,omitempty"`
+	PerformedAt    time.Time `json:"performedAt"`
+	GatewayID      string    `json:"gatewayId,omitempty"`
+	OrganizationID string    `json:"organizationId,omitempty"`
+}
+
+// ModelEndpointUndeployedEvent is the complete modelendpoint.undeployed event.
+type ModelEndpointUndeployedEvent struct {
+	Type          string                              `json:"type"`
+	Payload       ModelEndpointUndeployedEventPayload `json:"payload"`
+	Timestamp     string                              `json:"timestamp"`
+	CorrelationID string                              `json:"correlationId"`
+}
+
+// ModelEndpointDeletedEventPayload is the payload of a modelendpoint.deleted event.
+type ModelEndpointDeletedEventPayload struct {
+	EndpointID     string `json:"endpointId"`
+	GatewayID      string `json:"gatewayId,omitempty"`
+	OrganizationID string `json:"organizationId,omitempty"`
+}
+
+// ModelEndpointDeletedEvent is the complete modelendpoint.deleted event.
+type ModelEndpointDeletedEvent struct {
+	Type          string                           `json:"type"`
+	Payload       ModelEndpointDeletedEventPayload `json:"payload"`
+	Timestamp     string                           `json:"timestamp"`
+	CorrelationID string                           `json:"correlationId"`
 }

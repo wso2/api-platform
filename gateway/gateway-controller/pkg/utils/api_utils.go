@@ -330,7 +330,7 @@ type controlPlaneAPIKey struct {
 
 // FetchAPIKeysByKind fetches all API keys for the given artifact kind from the control plane.
 // Supported kinds: KindLlmProvider, KindLlmProxy, KindRestApi, KindWebSubApi, KindWebBrokerApi,
-// KindAgent. KindAgent selects the gateway-internal /agents/api-keys route, which the control
+// KindAgent, KindGraphQLApi, KindModel. KindAgent selects the gateway-internal /agents/api-keys route, which the control
 // plane serves for its AgentProxy kind — the gateway's Agent vocabulary crosses the boundary here.
 // When issuer is non-empty it is appended as a query parameter so the server returns
 // only keys matching that issuer; an empty issuer fetches all keys for the kind.
@@ -353,6 +353,10 @@ func (s *APIUtilsService) FetchAPIKeysByKind(artifactKind, issuer string) ([]mod
 		path = "/agents/api-keys"
 	case models.KindGraphQLApi:
 		path = "/graphql-apis/api-keys"
+	case models.KindModel:
+		path = "/models/api-keys"
+	case models.KindModelEndpoint:
+		path = "/model-endpoints/api-keys"
 	default:
 		return nil, fmt.Errorf("unsupported artifact kind for API key fetch: %s", artifactKind)
 	}
@@ -668,6 +672,70 @@ func (s *APIUtilsService) CreateLLMProxyFromYAML(yamlData []byte, proxyID string
 		return nil, fmt.Errorf("failed to deploy LLM proxy configuration from YAML: %w", err)
 	}
 
+	return result, nil
+}
+
+// FetchModelDefinition downloads a Model's definition from the control plane:
+// GET {base}/models/{modelID}, answered with a zip holding one gateway Model
+// YAML. modelID is the control plane's Model UUID, the id model.* events carry.
+func (s *APIUtilsService) FetchModelDefinition(modelID string) ([]byte, error) {
+	return s.FetchResourceZip("/models/"+url.PathEscape(modelID), "Model definition")
+}
+
+// FetchModelEndpointDefinition downloads a model endpoint's definition from the
+// control plane: GET {base}/model-endpoints/{endpointID}, answered with a zip
+// holding one gateway ModelEndpoint YAML. endpointID is the control plane's
+// endpoint UUID, the id modelendpoint.* events carry.
+func (s *APIUtilsService) FetchModelEndpointDefinition(endpointID string) ([]byte, error) {
+	return s.FetchResourceZip("/model-endpoints/"+url.PathEscape(endpointID), "model endpoint definition")
+}
+
+// CreateModelFromYAML deploys a Model fetched from the control plane, stored with
+// origin control_plane under modelID, the control plane's Model UUID.
+func (s *APIUtilsService) CreateModelFromYAML(yamlData []byte, modelID string, deploymentID string,
+	deployedAt *time.Time, correlationID string,
+	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
+	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
+		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
+	}
+	result, err := llmDeploymentService.DeployModelConfiguration(LLMDeploymentParams{
+		Data:          yamlData,
+		ContentType:   "application/yaml",
+		ID:            modelID,
+		DeploymentID:  deploymentID,
+		Origin:        models.OriginControlPlane,
+		DeployedAt:    deployedAt,
+		CorrelationID: correlationID,
+		Logger:        s.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to deploy Model configuration from YAML: %w", err)
+	}
+	return result, nil
+}
+
+// CreateModelEndpointFromYAML deploys a model endpoint fetched from the control
+// plane, stored with origin control_plane under endpointID, the control plane's
+// endpoint UUID.
+func (s *APIUtilsService) CreateModelEndpointFromYAML(yamlData []byte, endpointID string, deploymentID string,
+	deployedAt *time.Time, correlationID string,
+	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
+	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
+		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
+	}
+	result, err := llmDeploymentService.DeployModelEndpointConfiguration(LLMDeploymentParams{
+		Data:          yamlData,
+		ContentType:   "application/yaml",
+		ID:            endpointID,
+		DeploymentID:  deploymentID,
+		Origin:        models.OriginControlPlane,
+		DeployedAt:    deployedAt,
+		CorrelationID: correlationID,
+		Logger:        s.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to deploy model endpoint configuration from YAML: %w", err)
+	}
 	return result, nil
 }
 
@@ -1164,17 +1232,20 @@ type ImportArtifactResponse struct {
 
 // artifactPushOrder is the dependency order in which artifacts are pushed to (and created in)
 // the control plane: a kind must come after the kinds it references — LLM providers reference
-// templates, and LLM proxies reference providers. Mirrors the control plane's create ordering.
+// templates, model endpoints reference providers in their transformers, Models reference providers
+// and endpoints, and LLM proxies reference providers. Mirrors the control plane's create ordering.
 // Unknown kinds sort last (stable), which is safe as they have no cross-kind dependencies.
 var artifactPushOrder = map[string]int{
 	models.KindLlmProviderTemplate: 0,
 	models.KindLlmProvider:         1,
-	models.KindLlmProxy:            2,
-	models.KindMcp:                 3,
-	models.KindRestApi:             4,
-	models.KindWebSubApi:           5,
-	models.KindWebBrokerApi:        6,
-	models.KindAgent:               7,
+	models.KindModelEndpoint:       2,
+	models.KindModel:               3,
+	models.KindLlmProxy:            4,
+	models.KindMcp:                 5,
+	models.KindRestApi:             6,
+	models.KindWebSubApi:           7,
+	models.KindWebBrokerApi:        8,
+	models.KindAgent:               9,
 }
 
 // artifactPushRank returns the push-order rank for a kind; unknown kinds sort last.
@@ -1188,7 +1259,11 @@ func artifactPushRank(kind string) int {
 // isOrgLevelKind reports whether the artifact kind is organization-level and thus
 // does not belong to a project (the control plane ignores the project for these).
 func isOrgLevelKind(kind string) bool {
-	return kind == models.KindLlmProvider || kind == models.KindLlmProviderTemplate
+	switch kind {
+	case models.KindLlmProvider, models.KindLlmProviderTemplate, models.KindModel, models.KindModelEndpoint:
+		return true
+	}
+	return false
 }
 
 // projectIsOptional reports whether an artifact of the kind may be pushed without a project.
