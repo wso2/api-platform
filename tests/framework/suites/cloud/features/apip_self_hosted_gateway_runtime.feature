@@ -217,6 +217,7 @@ Feature: APIP cloud self-hosted gateway connected to the cloud control plane
     When I create a REST API on the local self-hosted APIP gateway in the APIP test project
     Then the cloud should hold the REST API from the local gateway as a read-only API of the APIP test project
     And the REST API from the local gateway should be deployed on the self-hosted APIP gateway in the cloud
+    And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
     When I delete the REST API on the local self-hosted APIP gateway
     Then the REST API from the local gateway should be undeployed on the self-hosted APIP gateway in the cloud
     And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 404
