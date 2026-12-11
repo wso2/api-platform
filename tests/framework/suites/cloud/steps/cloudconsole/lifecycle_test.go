@@ -13901,6 +13901,115 @@ func TestTwoGatewayStepsKeepTheFirstGatewayAndDeployment(t *testing.T) {
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the list is published")
 }
 
+func TestPushedAPIDifferenceNamesEveryMismatch(t *testing.T) {
+	match := `{"readOnly":true,"projectId":"apip-test-project-1","context":"/syn-gwapi-abcde234-1/v1"}`
+	require.Empty(t, pushedAPIDifference([]byte(match), "apip-test-project-1", "syn-gwapi-abcde234-1"))
+	for name, body := range map[string]string{
+		"not read-only":   `{"readOnly":false,"projectId":"apip-test-project-1","context":"/syn-gwapi-abcde234-1/v1"}`,
+		"another project": `{"readOnly":true,"projectId":"apip-test-project-2","context":"/syn-gwapi-abcde234-1/v1"}`,
+		"another context": `{"readOnly":true,"projectId":"apip-test-project-1","context":"/other/v1"}`,
+		"not JSON":        `nope`,
+	} {
+		require.NotEmpty(t, pushedAPIDifference([]byte(body), "apip-test-project-1", "syn-gwapi-abcde234-1"), name)
+	}
+}
+
+func TestCreateAPIOnLocalGatewayRegistersTheCloudCopyBeforeTheCreate(t *testing.T) {
+	steps, ctx, local, registry := cloudSteps(t, nil)
+	var registeredAtCreate []string
+	var sent map[string]any
+	status := http.StatusCreated
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, ok := r.BasicAuth()
+		require.True(t, ok)
+		require.Equal(t, "admin", user)
+		require.Equal(t, "admin", password)
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "/api/management/v1/rest-apis", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+		registeredAtCreate = pendingOf(registry, kindGatewayOriginatedAPI)
+		w.WriteHeader(status)
+	}))
+	defer gateway.Close()
+	local.Set(keyProjectID, "apip-test-project-1")
+	require.NoError(t, setLocalGatewayManagement(ctx, gateway.URL+"/"))
+
+	require.NoError(t, steps.createAPIOnLocalGateway(ctx))
+	name, err := requiredValue(ctx, keyAPIID)
+	require.NoError(t, err)
+	require.Equal(t, []string{name}, registeredAtCreate, "the cloud copy is registered before the gateway sees the create")
+	metadata := sent["metadata"].(map[string]any)
+	require.Equal(t, name, metadata["name"])
+	require.Equal(t, "apip-test-project-1", metadata["annotations"].(map[string]any)[gatewayProjectIDHeader])
+	require.Equal(t, "/"+name+"/v1", sent["spec"].(map[string]any)["context"])
+
+	status = http.StatusBadRequest
+	require.ErrorContains(t, steps.createAPIOnLocalGateway(ctx), "status 400")
+}
+
+func TestAssertAPINotPushedFailsOnceTheCloudHoldsTheAPI(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	held := false
+	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/rest-apis/syn-gwapi-abcde234-1", r.URL.Path)
+		if held {
+			writeJSON(w, http.StatusOK, map[string]any{"id": "syn-gwapi-abcde234-1"})
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+	})
+	local.Set(keyAPIID, "syn-gwapi-abcde234-1")
+	require.NoError(t, cleanup.Register(ctx, cleanup.Resource{Kind: kindGatewayOriginatedAPI, ID: "syn-gwapi-abcde234-1", Actor: resourceActor}))
+
+	require.NoError(t, steps.assertAPINotPushed(ctx, 0))
+	require.Empty(t, pendingOf(registry, kindGatewayOriginatedAPI), "an API the cloud never held needs no cleanup")
+
+	held = true
+	require.ErrorContains(t, steps.assertAPINotPushed(ctx, 0), "does not sync")
+}
+
+func TestSyncDisabledOverlayExists(t *testing.T) {
+	_, err := os.Stat(filepath.Join("..", "..", "..", "..", "..", "..", syncDisabledOverlay))
+	require.NoError(t, err, "the overlay a sync-off local gateway starts with")
+}
+
+func TestGatewayOriginatedAPICleanupDeletesItOnTheGatewayBeforeTheCloudCopy(t *testing.T) {
+	interval := gatewayDeleteInterval
+	gatewayDeleteInterval = time.Millisecond
+	t.Cleanup(func() { gatewayDeleteInterval = interval })
+	var order []string
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodDelete, r.Method)
+		require.Equal(t, "/api/management/v1/rest-apis/syn-gwapi-abcde234-1", r.URL.Path)
+		order = append(order, "gateway")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer gateway.Close()
+	cloudAnswers := []int{http.StatusConflict, http.StatusNoContent}
+	deleteCloudCopy := func(context.Context, cleanup.Resource) error {
+		order = append(order, "cloud")
+		status := cloudAnswers[0]
+		cloudAnswers = cloudAnswers[1:]
+		if status == http.StatusConflict {
+			return &statusError{status: status}
+		}
+		return nil
+	}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	resource := cleanup.Resource{Kind: kindGatewayOriginatedAPI, ID: "syn-gwapi-abcde234-1"}
+
+	require.NoError(t, tcontext.Set(ctx, keyGatewayAPIManagementPrefix+resource.ID, gateway.URL+"/api/management/v1"))
+	require.NoError(t, gatewayOriginatedAPIDeleter(deleteCloudCopy)(ctx, resource))
+	require.Equal(t, []string{"gateway", "cloud", "cloud"}, order,
+		"the gateway undeploys it first, and the cloud's 409 while it catches up is waited out")
+
+	order, cloudAnswers = nil, []int{http.StatusNoContent}
+	other := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	require.NoError(t, gatewayOriginatedAPIDeleter(deleteCloudCopy)(other, resource))
+	require.Equal(t, []string{"cloud"}, order, "with no gateway known, only the cloud's copy is deleted")
+	require.Less(t, kindGatewayOriginatedAPI.Order, kindLocalGateway.Order, "it is deleted while its gateway still runs")
+}
+
 // newTagOf builds an element of a godog tag list without naming the messages type.
 func newTagOf[T any](_ []*T) *T { return new(T) }
 

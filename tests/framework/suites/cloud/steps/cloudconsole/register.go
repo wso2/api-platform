@@ -418,6 +418,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindGatewayOriginatedAPI, gatewayOriginatedAPIDeleter(cloudDeleter(topo, client, "/rest-apis"))); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {
 		return err
 	}
@@ -449,11 +452,11 @@ func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
 				return err
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+				return fmt.Errorf("%s %s still refused its delete after %s: %w", resource.Kind.Name, resource.ID, gatewayDeleteWait, err)
 			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+				return fmt.Errorf("deleting %s %s: %w", resource.Kind.Name, resource.ID, ctx.Err())
 			case <-time.After(gatewayDeleteInterval):
 			}
 		}

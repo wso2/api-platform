@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com)
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -1062,6 +1062,18 @@ listenPort = 9090
 		got := parse(t, out)
 		require.Equal(t, "debug", got["logLevel"])
 		require.Equal(t, int64(19090), got["router"].(map[string]any)["listenPort"])
+	})
+
+	t.Run("extra overlays apply after the block's, in order", func(t *testing.T) {
+		writeTOML(t, repoRoot, "tests/framework/overlays/extra-1.toml", "[router]\nlistenPort = 29090\n")
+		writeTOML(t, repoRoot, "tests/framework/overlays/extra-2.toml", "[router]\nlistenPort = 39090\n")
+		out, err := Assemble(injection(), repoRoot, "tests/framework/overlays/block.toml", nil,
+			"tests/framework/overlays/extra-1.toml", "tests/framework/overlays/extra-2.toml")
+		require.NoError(t, err)
+
+		got := parse(t, out)
+		require.Equal(t, "debug", got["logLevel"], "the shared overlay still applies")
+		require.Equal(t, int64(39090), got["router"].(map[string]any)["listenPort"], "the last extra overlay wins over the block's")
 	})
 
 	t.Run("a block with no overlay of its own gets base plus shared", func(t *testing.T) {
