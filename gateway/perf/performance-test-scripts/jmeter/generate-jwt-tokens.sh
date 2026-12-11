@@ -1,4 +1,20 @@
 #!/bin/bash -e
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Pre-generate Bearer tokens for api_api_jwt_get (Asgardeo OAuth on Jenkins/EKS).
 #   export JWT_OAUTH_TOKEN_URL='https://api.asgardeo.io/t/<client>/oauth2/token'
 #   export JWT_OAUTH_CLIENT_ID='...'
@@ -40,7 +56,7 @@ _fetch_mock_tokens_remote() {
     local gw_user="${GATEWAY_SCP_USER:-${GATEWAY_SSH%%@*}}"
     gw_user="${gw_user:-ec2-user}"
     local gw_host="${GATEWAY_PRIVATE_IP:-${GATEWAY_HOST:?Set GATEWAY_HOST or GATEWAY_PRIVATE_IP}}"
-    local ssh_opts=(-o StrictHostKeyChecking=no -o ConnectTimeout=10)
+    local ssh_opts=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 
     if [[ -n "${GATEWAY_SSH_KEY:-}" ]]; then
         [[ -f "${GATEWAY_SSH_KEY}" ]] || {

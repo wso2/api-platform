@@ -1,4 +1,20 @@
 #!/bin/bash -e
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Distributed API Gateway perf runner (plain / header / jwt scenarios).
 
 PERF_GATEWAY_TYPE="${PERF_GATEWAY_TYPE:-api-gateway}"
@@ -100,7 +116,7 @@ function start_netty_backend_local() {
         echo "Skipping remote backend start (BACKEND_IN_CLUSTER=${BACKEND_IN_CLUSTER:-0}, BACKEND_SSH=${BACKEND_SSH:-<empty>})"
         return 0
     fi
-    local ssh_opts=(-o StrictHostKeyChecking=no -o ConnectTimeout=10)
+    local ssh_opts=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
     [[ -f "${BACKEND_SSH_KEY}" ]] && ssh_opts+=(-i "${BACKEND_SSH_KEY}")
     if [[ "${BACKEND_IMPL:-jar}" == "compose" || "${BACKEND_IMPL:-jar}" == "docker" ]]; then
         echo "Ensuring container backend is up (impl=${BACKEND_IMPL:-jar}, port=${BACKEND_PORT}) — skip jar reconfigure"
@@ -162,7 +178,7 @@ function initialize() {
     local host
     for host in "${jmeter_ssh_hosts[@]}"; do
         echo "Copying JWT tokens to ${host}..."
-        scp -o StrictHostKeyChecking=no "${key_files[@]}" "${host}:${HOME}/"
+        scp -o StrictHostKeyChecking=accept-new "${key_files[@]}" "${host}:${HOME}/"
     done
 }
 export -f initialize
