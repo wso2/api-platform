@@ -28,6 +28,7 @@ import (
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/backend"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -73,9 +74,11 @@ func (s *APIServer) CreateBackend(w http.ResponseWriter, r *http.Request) {
 		Origin:        models.OriginGatewayAPI,
 	})
 	if err != nil {
+		s.auditBackendFailure(r, "CREATE", "", err)
 		s.writeBackendServiceError(w, log, "create", "", err)
 		return
 	}
+	s.auditBackend(r, "CREATE", stored.UUID, stored.GetHandle(), audit.OutcomeSucceeded)
 	log.Info("Backend created", slog.String("name", stored.GetHandle()), slog.String("uuid", stored.UUID))
 	httputil.WriteJSON(w, http.StatusCreated, s.backendResponseWithWarnings(log, stored))
 }
@@ -131,9 +134,11 @@ func (s *APIServer) UpdateBackend(w http.ResponseWriter, r *http.Request, id str
 		CorrelationID: middleware.GetCorrelationID(r),
 	})
 	if err != nil {
+		s.auditBackendFailure(r, "UPDATE", id, err)
 		s.writeBackendServiceError(w, log, "update", id, err)
 		return
 	}
+	s.auditBackend(r, "UPDATE", stored.UUID, stored.GetHandle(), audit.OutcomeSucceeded)
 	log.Info("Backend updated", slog.String("name", stored.GetHandle()), slog.String("uuid", stored.UUID))
 	httputil.WriteJSON(w, http.StatusOK, s.backendResponseWithWarnings(log, stored))
 }
@@ -146,15 +151,45 @@ func (s *APIServer) DeleteBackend(w http.ResponseWriter, r *http.Request, id str
 	log := middleware.GetLogger(r, s.logger)
 	deleted, err := s.backendService.Delete(id, middleware.GetCorrelationID(r))
 	if err != nil {
+		s.auditBackendFailure(r, "DELETE", id, err)
 		s.writeBackendServiceError(w, log, "delete", id, err)
 		return
 	}
+	s.auditBackend(r, "DELETE", deleted.UUID, deleted.GetHandle(), audit.OutcomeSucceeded)
 	log.Info("Backend deleted", slog.String("name", deleted.GetHandle()), slog.String("uuid", deleted.UUID))
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
 		"message": "Backend deleted successfully",
 		"id":      deleted.GetHandle(),
 	})
+}
+
+// auditBackend records a Backend change in the audit log, as certificate changes are recorded.
+func (s *APIServer) auditBackend(r *http.Request, action, uuid, name, outcome string) {
+	s.auditService.Record(action, uuid, name, "backend", outcome, actorFromRequest(r), middleware.GetCorrelationID(r))
+}
+
+// auditBackendFailure records a change that failed on the gateway. A request refused for its
+// content (400, 404 or 409) changed nothing and is not recorded, as for certificates.
+func (s *APIServer) auditBackendFailure(r *http.Request, action, name string, err error) {
+	if backendServiceStatus(err) == http.StatusInternalServerError {
+		s.auditBackend(r, action, "", name, audit.OutcomeFailed)
+	}
+}
+
+// backendServiceStatus is the HTTP status writeBackendServiceError answers err with.
+func backendServiceStatus(err error) int {
+	var invalid *backend.ValidationError
+	var inUse *backend.InUseError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.As(err, &inUse), storage.IsConflictError(err):
+		return http.StatusConflict
+	case errors.Is(err, backend.ErrNotFound):
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
 }
 
 func (s *APIServer) backendsAvailable(w http.ResponseWriter) bool {
