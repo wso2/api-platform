@@ -1,6 +1,6 @@
 # Adversarial review: Agent Identity & Delegation spec
 
-Reviewed: `spec.md` (D1–D17, 2026-12-10), checked against `api-platform` (SDK, policy engine, gateway builder, analytics) and `gateway-controllers/policies` (jwt-auth v1.7.1, opaque-token-auth v1.1.1, mcp-auth v1.5.2). Paths below are relative to `/Users/tharsanan/Documents/agent-id-jwt/`. "Verified" means I read the code. "Unverified" says so explicitly.
+Reviewed: `spec.md` (D1–D17, 2026-12-10), checked against `api-platform` (SDK, policy engine, gateway builder, analytics) and `gateway-controllers/policies` (jwt-auth v1.7.1, opaque-token-auth v1.1.1, mcp-auth v1.5.2). Paths below are relative to a folder holding the `api-platform` and `gateway-controllers` checkouts. "Verified" means I read the code. "Unverified" says so explicitly.
 
 Findings are in severity order. Each has a Finding, a Scenario, Evidence and a Fix.
 

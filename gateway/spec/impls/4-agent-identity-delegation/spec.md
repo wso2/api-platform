@@ -41,7 +41,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 ### 1.2 Non-goals (this increment)
 
 - N1. **Allow or deny by caller type, tier or chain depth.** This is "Agent Access Control" (roadmap rank 4), and it consumes this context.
-- N2. **Human approval.** This is "Human-in-the-Loop Authorization" (rank 5). The demo approval policy is a separate document.
+- N2. **Human approval.** This is "Human-in-the-Loop Authorization" (rank 5). It is a separate, later feature.
 - N3. **DPoP, the `typ` check and token binding.** These are "Credential Protection & Revocation" (rank 3).
 - N4. **Sending the caller context to the backend.** This is the P1 item "Actor propagation" under rank 3. `claimMappings` and backend-jwt are unchanged.
 - N5. **Classifying callers of non-token authentication** (api-key-auth, basic-auth, mtls-auth). Their auth layers carry no caller. Readers then see `unknown` (§3.2.4).
@@ -1064,7 +1064,7 @@ Legend:
   4. Confirm that the controller can import `celenv` without pulling engine internals.
 - **M1, builder + SDK + engine.** Name lists, isolation, secret hygiene, `callerctx` (without lookup), `celenv`, CEL bindings, compile cache, metrics, Python bridge, `ResolveCaller`.
 - **M2, controller + jwt-auth v1.8.0 + mcp-auth v1.6.0.** Deploy-time CEL validation; ordered selection, refusal and overlap; rules, chain, tiers; mcp-auth schema, PRM parser and param allowlist. Demo-ready for Auth0.
-- **M3, lookup.** Wrapper client, caches, bounds, breaker, token fetcher; testbench mocks; fault tests. Demo-ready for ThunderID.
+- **M3, lookup.** Wrapper client, caches, bounds, breaker, token fetcher; testbench mocks; fault tests. Ready to use with ThunderID.
 - **M4, opaque-token-auth v1.2.0.** Depends on the introspection mock from M3.
 - **M5, analytics and traffic log.** Can run in parallel with M3–M4 after M1.
 

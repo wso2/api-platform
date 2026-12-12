@@ -1,11 +1,6 @@
 # How IdPs represent AI agents and delegation in tokens and introspection (Dec 2026)
 
-Research date: 2026-12-10. Every external claim carries a URL plus a short quote. The prior notes used as a starting point (verified here, not trusted) are:
-- `html-build/content/idps.yaml`
-- `research-r2/05-thunder-claims-agent-types.md`
-- `thunder-lab/why-agent-authz.md`
-
-Where this file contradicts them, the row is marked **CONTRADICTS PRIOR**.
+Research date: 2026-12-10. Every external claim carries a URL plus a short quote. Earlier internal notes were used as a starting point and verified here, not trusted. Where this file contradicts them, the row is marked **CONTRADICTS PRIOR**.
 
 **ThunderID source pin:**
 - `github.com/asgardeo/thunder` now redirects to `github.com/thunder-id/thunderid`.
@@ -201,4 +196,4 @@ Confirmed unchanged: ThunderID `sub_type` (client_credentials only, removable), 
 and only when the token request names `resource=<issuer>/mcp`. It covers agents in the client's own
 organization unit only: `GET /agents/{id}` for an agent in another OU answers 403, even from a
 parent OU. The lookup token must also carry the `ouId` claim. See `spec.md` §3.3.3
-(`auth.resource`) and the demo notes in `demo/thunderid/NOTES.md`.
+(`auth.resource`).
