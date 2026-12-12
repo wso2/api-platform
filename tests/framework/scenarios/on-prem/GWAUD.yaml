@@ -43,3 +43,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/observability/audit_masked.feature
           scenario: "The outputs show the user masked"
+  - id: GWAUD-004
+    title: "Create, update and delete a budget through the gateway management API with audit on and the stdout, file and http outputs selected; each output gets one record per change, with resource type budget, outcome succeeded, the user who made it and the request's correlation ID."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Audit records are written by the gateway controller to its own outputs; no portal journey reads them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/audit.feature
+          scenario: "Budget changes are recorded in every output"

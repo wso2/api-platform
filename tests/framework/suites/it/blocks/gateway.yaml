@@ -788,6 +788,10 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/core/budget_jwt.feature
+      - name: ap-cli-budgets
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/cli/gateway/budget.feature
 
   # Budgets on a gateway where backend and router errors run an API's fault policies instead of its
   # response policies (gateway-budgets-fault-policies.toml, a gateway-wide setting the other blocks

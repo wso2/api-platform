@@ -34,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -66,6 +67,8 @@ type Service struct {
 	counters CounterStore
 	reported UsageResender
 	now      func() time.Time
+
+	auditService *audit.AuditService // nil: nothing is recorded
 }
 
 // CounterStore is the shared counter store budgets count spend in.
@@ -234,12 +237,19 @@ func NewService(db Store, publisher Publisher, eventHub eventhub.EventHub, gatew
 	return &Service{db: db, publisher: publisher, eventHub: eventHub, gatewayID: strings.TrimSpace(gatewayID), logger: logger}
 }
 
+// SetAuditService records the changes users make through this gateway. Control-plane
+// changes (ApplyControlPlaneBudget, DeleteControlPlaneBudget) are not recorded.
+func (s *Service) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
+}
+
 // CreateParams holds the request for Create. Body is JSON or YAML, as ContentType says.
 type CreateParams struct {
 	Body          []byte
 	ContentType   string
 	CorrelationID string
 	Logger        *slog.Logger
+	Actor         string // the user making the change, for the audit log
 }
 
 // Create parses, validates and stores a budget created through the gateway
@@ -289,8 +299,10 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 			return nil, &ConflictError{Field: "metadata.name",
 				Err: fmt.Errorf("%w: a budget named %q already exists", storage.ErrConflict, budget.Metadata.Name)}
 		}
+		s.auditService.Record("CREATE", cfg.UUID, cfg.Handle, "budget", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save budget: %w", err)
 	}
+	s.auditService.Record("CREATE", cfg.UUID, cfg.Handle, "budget", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	log.Info("Budget created", slog.String("uuid", cfg.UUID), slog.String("handle", cfg.Handle))
 	err = s.publish("CREATE", cfg.Handle, params.CorrelationID, log)
@@ -327,6 +339,7 @@ type UpdateParams struct {
 	ContentType   string
 	CorrelationID string
 	Logger        *slog.Logger
+	Actor         string
 }
 
 // Update changes a gateway-created budget. Only status, the limit's amount,
@@ -366,8 +379,12 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 	updated.Configuration = *budget
 	updated.SourceConfiguration = *budget
 	if err := s.db.UpdateBudget(&updated); err != nil {
+		if !storage.IsNotFoundError(err) && !storage.IsConflictError(err) {
+			s.auditService.Record("UPDATE", updated.UUID, updated.Handle, "budget", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return nil, fmt.Errorf("failed to update budget: %w", err)
 	}
+	s.auditService.Record("UPDATE", updated.UUID, updated.Handle, "budget", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	log.Info("Budget updated", slog.String("uuid", updated.UUID), slog.String("handle", updated.Handle))
 	return &updated, s.publish("UPDATE", updated.Handle, params.CorrelationID, log)
@@ -375,7 +392,7 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 
 // Delete removes a gateway-created budget; its spend stays until it expires. A budget
 // from the control plane is managed there and is read-only here (ErrReadOnly).
-func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
+func (s *Service) Delete(name, correlationID, actor string, log *slog.Logger) error {
 	if log == nil {
 		log = s.logger
 	}
@@ -390,8 +407,10 @@ func (s *Service) Delete(name, correlationID string, log *slog.Logger) error {
 		if storage.IsNotFoundError(err) {
 			return fmt.Errorf("%w: %q", ErrNotFound, name)
 		}
+		s.auditService.Record("DELETE", existing.UUID, name, "budget", audit.OutcomeFailed, actor, correlationID)
 		return fmt.Errorf("failed to delete budget: %w", err)
 	}
+	s.auditService.Record("DELETE", existing.UUID, name, "budget", audit.OutcomeSucceeded, actor, correlationID)
 
 	log.Info("Budget deleted", slog.String("uuid", existing.UUID), slog.String("handle", name))
 	return s.publish("DELETE", name, correlationID, log)

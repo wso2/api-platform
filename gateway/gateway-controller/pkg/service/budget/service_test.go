@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ import (
 	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/common/counterstore/storetest"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
@@ -422,7 +424,7 @@ func TestControlPlaneBudgetsAreReadOnly(t *testing.T) {
 	_, err = svc.Update(UpdateParams{Name: "from-control-plane", Body: []byte(body)})
 	assert.True(t, errors.Is(err, ErrReadOnly), "update: got %v", err)
 
-	err = svc.Delete("from-control-plane", "", nil)
+	err = svc.Delete("from-control-plane", "", "", nil)
 	assert.True(t, errors.Is(err, ErrReadOnly), "delete: got %v", err)
 }
 
@@ -431,14 +433,14 @@ func TestDelete(t *testing.T) {
 	created, err := svc.Create(CreateParams{Body: []byte(validBudget)})
 	require.NoError(t, err)
 
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
 
 	_, err = svc.Get("research-team-monthly")
 	assert.True(t, errors.Is(err, ErrNotFound), "got %v", err)
 	_, err = db.GetBudget(created.UUID)
 	assert.True(t, storage.IsNotFoundError(err), "budget row should be gone: %v", err)
 
-	err = svc.Delete("research-team-monthly", "", nil)
+	err = svc.Delete("research-team-monthly", "", "", nil)
 	assert.True(t, errors.Is(err, ErrNotFound), "got %v", err)
 }
 
@@ -657,7 +659,7 @@ func TestBudgetShapes_RoundTripThroughStorage(t *testing.T) {
 			assert.Equal(t, normalise(t, updated), normalise(t, stored["spec"]), "budgets.configuration after update")
 
 			// Delete removes the row.
-			require.NoError(t, svc.Delete(name, "", nil))
+			require.NoError(t, svc.Delete(name, "", "", nil))
 			_, _, ok = readRows(t, raw, created.UUID)
 			assert.False(t, ok, "budgets row still there after delete")
 		})
@@ -795,7 +797,7 @@ func TestService_PublishesActiveBudgetsToThePolicyEngine(t *testing.T) {
 	assert.Contains(t, published(), "research-team-monthly")
 
 	// Deleting withdraws it.
-	require.NoError(t, env.svc.Delete("research-team-monthly", "", nil))
+	require.NoError(t, env.svc.Delete("research-team-monthly", "", "", nil))
 	assert.Empty(t, published())
 }
 
@@ -823,7 +825,7 @@ func TestService_TellsOtherReplicas(t *testing.T) {
 	require.NoError(t, err)
 	_, err = env.svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(strings.Replace(validBudget, `"500.00"`, `"650.00"`, 1)), CorrelationID: "corr-2"})
 	require.NoError(t, err)
-	require.NoError(t, env.svc.Delete("research-team-monthly", "corr-3", nil))
+	require.NoError(t, env.svc.Delete("research-team-monthly", "corr-3", "", nil))
 
 	require.Len(t, env.events.events, 3)
 	for i, action := range []string{"CREATE", "UPDATE", "DELETE"} {
@@ -841,7 +843,7 @@ func TestService_RejectedChangesTellNoOne(t *testing.T) {
 
 	_, err := env.svc.Create(CreateParams{Body: []byte(strings.Replace(validBudget, `"500.00"`, `"0"`, 1))})
 	require.Error(t, err)
-	require.Error(t, env.svc.Delete("missing", "", nil))
+	require.Error(t, env.svc.Delete("missing", "", "", nil))
 
 	assert.Empty(t, env.events.events)
 }
@@ -1064,7 +1066,7 @@ func TestDelete_KeepsSpendForABudgetMadeAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []UsageEntry{{Usage: map[string]string{"user": "jane"}, Spent: 2.5}}, usage.Usages)
 
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
 	engineWrites("2") // an engine that had not heard of the delete yet
 	_, err = svc.Create(CreateParams{Body: []byte(validBudget)})
 	require.NoError(t, err)
@@ -1155,7 +1157,7 @@ func TestCreate_NoTwoBudgetsCountUnderOneKey(t *testing.T) {
 	}, "c", nil)
 	assert.True(t, storage.IsConflictError(err), "a control-plane budget cannot take it either: %v", err)
 
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
 	_, err = svc.Create(CreateParams{Body: []byte(named("shared"))})
 	assert.NoError(t, err, "a deleted budget's key is free again")
 }
@@ -1212,7 +1214,7 @@ func TestCreate_SendsTheUsageOfItsKeyAgain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(validBudget)})
 	require.NoError(t, err)
-	require.NoError(t, svc.Delete("research-team-monthly", "", nil))
+	require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
 	id := "0193f1c2-0000-7000-8000-0000000000b8"
 	t0 := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, t0, "500.00"), "c1", nil))
@@ -1258,4 +1260,145 @@ func TestBudgetShapes_AcceptsSeveralFiltersOfOneType(t *testing.T) {
 	filters := *created.Configuration.(api.BudgetRequest).Spec.Filters
 	require.Len(t, filters, 6, "every entry is kept, in order")
 	assert.Equal(t, "project-b", *filters[3].Id)
+}
+
+// auditToFile gives the service an audit log in a file and returns a reader of its
+// records: action, resource name, resource type, resource ID, outcome, user.
+func auditToFile(t *testing.T, svc *Service) func() [][]string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: path},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	svc.SetAuditService(auditService)
+	return func() [][]string {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var rows [][]string
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var r map[string]string
+			require.NoError(t, json.Unmarshal([]byte(line), &r))
+			rows = append(rows, []string{r["action"], r["resourceName"], r["resourceType"], r["resourceId"], r["outcome"], r["performedBy"]})
+		}
+		return rows
+	}
+}
+
+// auditRow is the record of one change to the budget of validBudget.
+func auditRow(action, uuid, outcome, user string) []string {
+	return []string{action, "research-team-monthly", "budget", uuid, outcome, user}
+}
+
+func changeBudget(svc *Service, user string) error {
+	_, err := svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(strings.Replace(validBudget, `"500.00"`, `"650.00"`, 1)), Actor: user})
+	return err
+}
+
+func TestService_AuditsGatewayChanges(t *testing.T) {
+	svc, _ := newTestService(t)
+	records := auditToFile(t, svc)
+
+	created, err := svc.Create(CreateParams{Body: []byte(validBudget), Actor: "alice"})
+	require.NoError(t, err)
+	require.NoError(t, changeBudget(svc, "bob"))
+	require.NoError(t, svc.Delete("research-team-monthly", "", "carol", nil))
+
+	assert.Equal(t, [][]string{
+		auditRow("CREATE", created.UUID, "succeeded", "alice"),
+		auditRow("UPDATE", created.UUID, "succeeded", "bob"),
+		auditRow("DELETE", created.UUID, "succeeded", "carol"),
+	}, records())
+}
+
+func TestService_AuditsNothingForARefusedChange(t *testing.T) {
+	svc, db := newTestService(t)
+	created, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	cp := *created
+	cp.UUID = "0193f1c2-7a4b-7c3d-9e8f-123456789abc"
+	cp.Handle = "from-control-plane"
+	b := cp.SourceConfiguration.(api.BudgetRequest)
+	b.Metadata.Name = cp.Handle
+	cp.SourceConfiguration, cp.Configuration = b, b
+	cp.Origin = models.OriginControlPlane
+	require.NoError(t, db.SaveBudget(&cp))
+	records := auditToFile(t, svc)
+
+	_, err = svc.Create(CreateParams{Body: []byte(`{"kind":"Budget"}`), Actor: "alice"})
+	require.Error(t, err)
+	_, err = svc.Create(CreateParams{Body: []byte(validBudget), Actor: "alice"})
+	require.True(t, storage.IsConflictError(err), "got %v", err)
+	_, err = svc.Update(UpdateParams{Name: "missing", Body: []byte(validBudget), Actor: "alice"})
+	require.Error(t, err)
+	require.ErrorIs(t, svc.Delete("missing", "", "alice", nil), ErrNotFound)
+	require.ErrorIs(t, svc.Delete("from-control-plane", "", "alice", nil), ErrReadOnly)
+
+	assert.Empty(t, records())
+}
+
+// failingWrites is a gateway database whose budget writes fail.
+type failingWrites struct{ testDB }
+
+func (failingWrites) SaveBudget(*models.StoredConfig) error   { return errors.New("disk full") }
+func (failingWrites) UpdateBudget(*models.StoredConfig) error { return errors.New("disk full") }
+func (failingWrites) DeleteBudget(string) error               { return errors.New("disk full") }
+
+func TestService_AuditsAFailedDatabaseWrite(t *testing.T) {
+	env := newTestEnv(t, nil)
+	broken := NewService(failingWrites{env.db}, utils.NewBudgetPublisher(env.db, env.resources), env.events, "test-gateway", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	records := auditToFile(t, broken)
+
+	_, err := broken.Create(CreateParams{Body: []byte(validBudget), Actor: "alice"})
+	require.Error(t, err)
+	created, err := env.svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	require.Error(t, changeBudget(broken, "alice"))
+	require.Error(t, broken.Delete("research-team-monthly", "", "alice", nil))
+
+	rows := records()
+	require.Len(t, rows, 3)
+	assert.NotEmpty(t, rows[0][3], "a failed create still names the ID it would have had")
+	rows[0][3] = created.UUID
+	assert.Equal(t, [][]string{
+		auditRow("CREATE", created.UUID, "failed", "alice"),
+		auditRow("UPDATE", created.UUID, "failed", "alice"),
+		auditRow("DELETE", created.UUID, "failed", "alice"),
+	}, rows)
+}
+
+// A saved change is recorded even if the policy engine could not be told.
+func TestService_AuditsASavedChangeThatCouldNotBePublished(t *testing.T) {
+	env := newTestEnv(t, failingPublisher{})
+	records := auditToFile(t, env.svc)
+
+	_, err := env.svc.Create(CreateParams{Body: []byte(validBudget), Actor: "alice"})
+	require.ErrorIs(t, err, ErrPublish)
+	require.ErrorIs(t, changeBudget(env.svc, "alice"), ErrPublish)
+	require.ErrorIs(t, env.svc.Delete("research-team-monthly", "", "alice", nil), ErrPublish)
+
+	rows := records()
+	require.Len(t, rows, 3)
+	for i, action := range []string{"CREATE", "UPDATE", "DELETE"} {
+		assert.Equal(t, auditRow(action, rows[0][3], "succeeded", "alice"), rows[i])
+	}
+}
+
+// Only changes users make on the gateway are audited: the control plane keeps its own record.
+func TestService_DoesNotAuditControlPlaneChanges(t *testing.T) {
+	svc, _ := newTestService(t)
+	records := auditToFile(t, svc)
+	id := "0193f1c2-0000-7000-8000-0000000000b3"
+
+	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, time.Now(), "500.00"), "c", nil))
+	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, time.Now().Add(time.Minute), "600.00"), "c", nil))
+	require.NoError(t, svc.DeleteControlPlaneBudget(id, "c", nil))
+
+	assert.Empty(t, records())
 }
