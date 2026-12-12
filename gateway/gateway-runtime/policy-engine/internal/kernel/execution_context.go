@@ -30,6 +30,7 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
@@ -76,6 +77,9 @@ func (p processingPhase) String() string {
 // This context is created when a request arrives and lives until the response is completed.
 // It encapsulates all state needed for processing both request and response phases.
 type PolicyExecutionContext struct {
+	// traceID and spanID are the W3C ids of the request's ext_proc root span (empty when
+	// tracing is off), copied into analytics_data so an analytics record links to its trace.
+	traceID, spanID string
 	// Per-phase contexts — built lazily as each phase is processed.
 	requestHeaderCtx  *policy.RequestHeaderContext
 	requestBodyCtx    *policy.RequestContext
@@ -2521,5 +2525,16 @@ func (ec *PolicyExecutionContext) noteUpstreamRedirect(name string) {
 	}
 	if ec.requestStreamContext != nil {
 		ec.requestStreamContext.Upstream = toRequestUpstream(&info)
+	}
+}
+
+// noteTrace records the request's root span ids once. Safe on a nil context and with a no-op
+// span (tracing disabled), which records nothing.
+func (ec *PolicyExecutionContext) noteTrace(span trace.Span) {
+	if ec == nil || span == nil || ec.traceID != "" {
+		return
+	}
+	if sc := span.SpanContext(); sc.IsValid() {
+		ec.traceID, ec.spanID = sc.TraceID().String(), sc.SpanID().String()
 	}
 }

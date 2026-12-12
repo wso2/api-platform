@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -594,6 +595,21 @@ func TestInitializeExecutionContext_WithPolicyChain(t *testing.T) {
 
 // TestExtractDownstreamTLS_AttributesNil guards that a nil attributes map
 // yields a nil DownstreamTLS, so a policy sees the attributes as absent.
+// TestExtractSourceAddress reads Envoy's source.address and refuses anything that cannot be an
+// address.
+func TestExtractSourceAddress(t *testing.T) {
+	with := func(v *structpb.Value) map[string]*structpb.Struct {
+		return map[string]*structpb.Struct{constants.ExtProcFilter: {Fields: map[string]*structpb.Value{
+			constants.ExtProcAttrSourceAddress: v}}}
+	}
+	assert.Equal(t, "", extractSourceAddress(nil))
+	assert.Equal(t, "", extractSourceAddress(map[string]*structpb.Struct{constants.ExtProcFilter: {}}))
+	assert.Equal(t, "203.0.113.7:51544", extractSourceAddress(with(structpb.NewStringValue("203.0.113.7:51544"))))
+	assert.Equal(t, "[2001:db8::1]:443", extractSourceAddress(with(structpb.NewStringValue("[2001:db8::1]:443"))))
+	assert.Equal(t, "", extractSourceAddress(with(structpb.NewStringValue(strings.Repeat("9", 129)))))
+	assert.Equal(t, "", extractSourceAddress(with(structpb.NewBoolValue(true))))
+}
+
 func TestExtractDownstreamTLS_AttributesNil(t *testing.T) {
 	assert.Nil(t, extractDownstreamTLS(nil))
 }

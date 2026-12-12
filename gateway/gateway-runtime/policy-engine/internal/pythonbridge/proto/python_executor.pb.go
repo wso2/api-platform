@@ -1957,8 +1957,11 @@ type AuthContext struct {
 	// google.protobuf.Struct/JSON), so integers larger than 2^53 should be represented as strings
 	// if exact precision is required.
 	TypedProperties *structpb.Struct `protobuf:"bytes,12,opt,name=typed_properties,json=typedProperties,proto3" json:"typed_properties,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// caller is the caller context the authenticating policy derived (agent identity and
+	// delegation). Absent when the node carries none.
+	Caller        *CallerContext `protobuf:"bytes,13,opt,name=caller,proto3" json:"caller,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthContext) Reset() {
@@ -2075,6 +2078,247 @@ func (x *AuthContext) GetTypedProperties() *structpb.Struct {
 	return nil
 }
 
+func (x *AuthContext) GetCaller() *CallerContext {
+	if x != nil {
+		return x.Caller
+	}
+	return nil
+}
+
+// ActorInfo is one party of a delegation chain (RFC 8693 act).
+type ActorInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Subject       string                 `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	Issuer        string                 `protobuf:"bytes,2,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	ClientId      string                 `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	Type          string                 `protobuf:"bytes,4,opt,name=type,proto3" json:"type,omitempty"`                               // user | agent | application | unknown
+	TypeSource    string                 `protobuf:"bytes,5,opt,name=type_source,json=typeSource,proto3" json:"type_source,omitempty"` // claim | lookup | lookup_not_found | none
+	External      bool                   `protobuf:"varint,6,opt,name=external,proto3" json:"external,omitempty"`
+	Malformed     bool                   `protobuf:"varint,7,opt,name=malformed,proto3" json:"malformed,omitempty"`
+	Synthesised   bool                   `protobuf:"varint,8,opt,name=synthesised,proto3" json:"synthesised,omitempty"`
+	Lookup        string                 `protobuf:"bytes,9,opt,name=lookup,proto3" json:"lookup,omitempty"` // lookup outcome; outermost actor only
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ActorInfo) Reset() {
+	*x = ActorInfo{}
+	mi := &file_proto_python_executor_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ActorInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ActorInfo) ProtoMessage() {}
+
+func (x *ActorInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_python_executor_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ActorInfo.ProtoReflect.Descriptor instead.
+func (*ActorInfo) Descriptor() ([]byte, []int) {
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ActorInfo) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *ActorInfo) GetIssuer() string {
+	if x != nil {
+		return x.Issuer
+	}
+	return ""
+}
+
+func (x *ActorInfo) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *ActorInfo) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *ActorInfo) GetTypeSource() string {
+	if x != nil {
+		return x.TypeSource
+	}
+	return ""
+}
+
+func (x *ActorInfo) GetExternal() bool {
+	if x != nil {
+		return x.External
+	}
+	return false
+}
+
+func (x *ActorInfo) GetMalformed() bool {
+	if x != nil {
+		return x.Malformed
+	}
+	return false
+}
+
+func (x *ActorInfo) GetSynthesised() bool {
+	if x != nil {
+		return x.Synthesised
+	}
+	return false
+}
+
+func (x *ActorInfo) GetLookup() string {
+	if x != nil {
+		return x.Lookup
+	}
+	return ""
+}
+
+// CallerContext mirrors the SDK's policy.CallerContext.
+type CallerContext struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	SubjectType       string                 `protobuf:"bytes,1,opt,name=subject_type,json=subjectType,proto3" json:"subject_type,omitempty"`
+	SubjectTypeSource string                 `protobuf:"bytes,2,opt,name=subject_type_source,json=subjectTypeSource,proto3" json:"subject_type_source,omitempty"`
+	Actor             *ActorInfo             `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
+	ActorChain        []*ActorInfo           `protobuf:"bytes,4,rep,name=actor_chain,json=actorChain,proto3" json:"actor_chain,omitempty"`
+	Delegated         bool                   `protobuf:"varint,5,opt,name=delegated,proto3" json:"delegated,omitempty"`
+	DelegationDepth   int32                  `protobuf:"varint,6,opt,name=delegation_depth,json=delegationDepth,proto3" json:"delegation_depth,omitempty"`
+	ChainTruncated    bool                   `protobuf:"varint,7,opt,name=chain_truncated,json=chainTruncated,proto3" json:"chain_truncated,omitempty"`
+	ExternalInChain   bool                   `protobuf:"varint,8,opt,name=external_in_chain,json=externalInChain,proto3" json:"external_in_chain,omitempty"`
+	TrustTier         string                 `protobuf:"bytes,9,opt,name=trust_tier,json=trustTier,proto3" json:"trust_tier,omitempty"`
+	KeyManager        string                 `protobuf:"bytes,10,opt,name=key_manager,json=keyManager,proto3" json:"key_manager,omitempty"`
+	SubjectLookup     string                 `protobuf:"bytes,11,opt,name=subject_lookup,json=subjectLookup,proto3" json:"subject_lookup,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *CallerContext) Reset() {
+	*x = CallerContext{}
+	mi := &file_proto_python_executor_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CallerContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CallerContext) ProtoMessage() {}
+
+func (x *CallerContext) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_python_executor_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CallerContext.ProtoReflect.Descriptor instead.
+func (*CallerContext) Descriptor() ([]byte, []int) {
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *CallerContext) GetSubjectType() string {
+	if x != nil {
+		return x.SubjectType
+	}
+	return ""
+}
+
+func (x *CallerContext) GetSubjectTypeSource() string {
+	if x != nil {
+		return x.SubjectTypeSource
+	}
+	return ""
+}
+
+func (x *CallerContext) GetActor() *ActorInfo {
+	if x != nil {
+		return x.Actor
+	}
+	return nil
+}
+
+func (x *CallerContext) GetActorChain() []*ActorInfo {
+	if x != nil {
+		return x.ActorChain
+	}
+	return nil
+}
+
+func (x *CallerContext) GetDelegated() bool {
+	if x != nil {
+		return x.Delegated
+	}
+	return false
+}
+
+func (x *CallerContext) GetDelegationDepth() int32 {
+	if x != nil {
+		return x.DelegationDepth
+	}
+	return 0
+}
+
+func (x *CallerContext) GetChainTruncated() bool {
+	if x != nil {
+		return x.ChainTruncated
+	}
+	return false
+}
+
+func (x *CallerContext) GetExternalInChain() bool {
+	if x != nil {
+		return x.ExternalInChain
+	}
+	return false
+}
+
+func (x *CallerContext) GetTrustTier() string {
+	if x != nil {
+		return x.TrustTier
+	}
+	return ""
+}
+
+func (x *CallerContext) GetKeyManager() string {
+	if x != nil {
+		return x.KeyManager
+	}
+	return ""
+}
+
+func (x *CallerContext) GetSubjectLookup() string {
+	if x != nil {
+		return x.SubjectLookup
+	}
+	return ""
+}
+
 type RequestHeaderContext struct {
 	state         protoimpl.MessageState  `protogen:"open.v1"`
 	Headers       *Headers                `protobuf:"bytes,1,opt,name=headers,proto3" json:"headers,omitempty"`
@@ -2091,7 +2335,7 @@ type RequestHeaderContext struct {
 
 func (x *RequestHeaderContext) Reset() {
 	*x = RequestHeaderContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[21]
+	mi := &file_proto_python_executor_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2103,7 +2347,7 @@ func (x *RequestHeaderContext) String() string {
 func (*RequestHeaderContext) ProtoMessage() {}
 
 func (x *RequestHeaderContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[21]
+	mi := &file_proto_python_executor_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2116,7 +2360,7 @@ func (x *RequestHeaderContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestHeaderContext.ProtoReflect.Descriptor instead.
 func (*RequestHeaderContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{21}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RequestHeaderContext) GetHeaders() *Headers {
@@ -2192,7 +2436,7 @@ type RequestContext struct {
 
 func (x *RequestContext) Reset() {
 	*x = RequestContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[22]
+	mi := &file_proto_python_executor_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2204,7 +2448,7 @@ func (x *RequestContext) String() string {
 func (*RequestContext) ProtoMessage() {}
 
 func (x *RequestContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[22]
+	mi := &file_proto_python_executor_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2217,7 +2461,7 @@ func (x *RequestContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestContext.ProtoReflect.Descriptor instead.
 func (*RequestContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{22}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RequestContext) GetHeaders() *Headers {
@@ -2299,7 +2543,7 @@ type ResponseHeaderContext struct {
 
 func (x *ResponseHeaderContext) Reset() {
 	*x = ResponseHeaderContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[23]
+	mi := &file_proto_python_executor_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2311,7 +2555,7 @@ func (x *ResponseHeaderContext) String() string {
 func (*ResponseHeaderContext) ProtoMessage() {}
 
 func (x *ResponseHeaderContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[23]
+	mi := &file_proto_python_executor_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2324,7 +2568,7 @@ func (x *ResponseHeaderContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseHeaderContext.ProtoReflect.Descriptor instead.
 func (*ResponseHeaderContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{23}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResponseHeaderContext) GetRequestHeaders() *Headers {
@@ -2400,7 +2644,7 @@ type ResponseContext struct {
 
 func (x *ResponseContext) Reset() {
 	*x = ResponseContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[24]
+	mi := &file_proto_python_executor_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2412,7 +2656,7 @@ func (x *ResponseContext) String() string {
 func (*ResponseContext) ProtoMessage() {}
 
 func (x *ResponseContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[24]
+	mi := &file_proto_python_executor_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2425,7 +2669,7 @@ func (x *ResponseContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseContext.ProtoReflect.Descriptor instead.
 func (*ResponseContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{24}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ResponseContext) GetRequestHeaders() *Headers {
@@ -2544,7 +2788,7 @@ type FaultContext struct {
 
 func (x *FaultContext) Reset() {
 	*x = FaultContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[25]
+	mi := &file_proto_python_executor_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2556,7 +2800,7 @@ func (x *FaultContext) String() string {
 func (*FaultContext) ProtoMessage() {}
 
 func (x *FaultContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[25]
+	mi := &file_proto_python_executor_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2569,7 +2813,7 @@ func (x *FaultContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultContext.ProtoReflect.Descriptor instead.
 func (*FaultContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{25}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *FaultContext) GetRequestHeaders() *Headers {
@@ -2728,7 +2972,7 @@ type RequestStreamContext struct {
 
 func (x *RequestStreamContext) Reset() {
 	*x = RequestStreamContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[26]
+	mi := &file_proto_python_executor_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2740,7 +2984,7 @@ func (x *RequestStreamContext) String() string {
 func (*RequestStreamContext) ProtoMessage() {}
 
 func (x *RequestStreamContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[26]
+	mi := &file_proto_python_executor_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2753,7 +2997,7 @@ func (x *RequestStreamContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestStreamContext.ProtoReflect.Descriptor instead.
 func (*RequestStreamContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{26}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RequestStreamContext) GetHeaders() *Headers {
@@ -2828,7 +3072,7 @@ type ResponseStreamContext struct {
 
 func (x *ResponseStreamContext) Reset() {
 	*x = ResponseStreamContext{}
-	mi := &file_proto_python_executor_proto_msgTypes[27]
+	mi := &file_proto_python_executor_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2840,7 +3084,7 @@ func (x *ResponseStreamContext) String() string {
 func (*ResponseStreamContext) ProtoMessage() {}
 
 func (x *ResponseStreamContext) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[27]
+	mi := &file_proto_python_executor_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2853,7 +3097,7 @@ func (x *ResponseStreamContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseStreamContext.ProtoReflect.Descriptor instead.
 func (*ResponseStreamContext) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{27}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ResponseStreamContext) GetRequestHeaders() *Headers {
@@ -2921,7 +3165,7 @@ type RequestHeadersPayload struct {
 
 func (x *RequestHeadersPayload) Reset() {
 	*x = RequestHeadersPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[28]
+	mi := &file_proto_python_executor_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2933,7 +3177,7 @@ func (x *RequestHeadersPayload) String() string {
 func (*RequestHeadersPayload) ProtoMessage() {}
 
 func (x *RequestHeadersPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[28]
+	mi := &file_proto_python_executor_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2946,7 +3190,7 @@ func (x *RequestHeadersPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestHeadersPayload.ProtoReflect.Descriptor instead.
 func (*RequestHeadersPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{28}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *RequestHeadersPayload) GetContext() *RequestHeaderContext {
@@ -2965,7 +3209,7 @@ type RequestBodyPayload struct {
 
 func (x *RequestBodyPayload) Reset() {
 	*x = RequestBodyPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[29]
+	mi := &file_proto_python_executor_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2977,7 +3221,7 @@ func (x *RequestBodyPayload) String() string {
 func (*RequestBodyPayload) ProtoMessage() {}
 
 func (x *RequestBodyPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[29]
+	mi := &file_proto_python_executor_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2990,7 +3234,7 @@ func (x *RequestBodyPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestBodyPayload.ProtoReflect.Descriptor instead.
 func (*RequestBodyPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{29}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *RequestBodyPayload) GetContext() *RequestContext {
@@ -3009,7 +3253,7 @@ type ResponseHeadersPayload struct {
 
 func (x *ResponseHeadersPayload) Reset() {
 	*x = ResponseHeadersPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[30]
+	mi := &file_proto_python_executor_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3021,7 +3265,7 @@ func (x *ResponseHeadersPayload) String() string {
 func (*ResponseHeadersPayload) ProtoMessage() {}
 
 func (x *ResponseHeadersPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[30]
+	mi := &file_proto_python_executor_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3034,7 +3278,7 @@ func (x *ResponseHeadersPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseHeadersPayload.ProtoReflect.Descriptor instead.
 func (*ResponseHeadersPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{30}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ResponseHeadersPayload) GetContext() *ResponseHeaderContext {
@@ -3053,7 +3297,7 @@ type ResponseBodyPayload struct {
 
 func (x *ResponseBodyPayload) Reset() {
 	*x = ResponseBodyPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[31]
+	mi := &file_proto_python_executor_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3065,7 +3309,7 @@ func (x *ResponseBodyPayload) String() string {
 func (*ResponseBodyPayload) ProtoMessage() {}
 
 func (x *ResponseBodyPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[31]
+	mi := &file_proto_python_executor_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3078,7 +3322,7 @@ func (x *ResponseBodyPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseBodyPayload.ProtoReflect.Descriptor instead.
 func (*ResponseBodyPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{31}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ResponseBodyPayload) GetContext() *ResponseContext {
@@ -3097,7 +3341,7 @@ type FaultPayload struct {
 
 func (x *FaultPayload) Reset() {
 	*x = FaultPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[32]
+	mi := &file_proto_python_executor_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3109,7 +3353,7 @@ func (x *FaultPayload) String() string {
 func (*FaultPayload) ProtoMessage() {}
 
 func (x *FaultPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[32]
+	mi := &file_proto_python_executor_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3122,7 +3366,7 @@ func (x *FaultPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultPayload.ProtoReflect.Descriptor instead.
 func (*FaultPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{32}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FaultPayload) GetContext() *FaultContext {
@@ -3141,7 +3385,7 @@ type NeedsMoreRequestDataPayload struct {
 
 func (x *NeedsMoreRequestDataPayload) Reset() {
 	*x = NeedsMoreRequestDataPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[33]
+	mi := &file_proto_python_executor_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3153,7 +3397,7 @@ func (x *NeedsMoreRequestDataPayload) String() string {
 func (*NeedsMoreRequestDataPayload) ProtoMessage() {}
 
 func (x *NeedsMoreRequestDataPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[33]
+	mi := &file_proto_python_executor_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3166,7 +3410,7 @@ func (x *NeedsMoreRequestDataPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NeedsMoreRequestDataPayload.ProtoReflect.Descriptor instead.
 func (*NeedsMoreRequestDataPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{33}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *NeedsMoreRequestDataPayload) GetAccumulated() []byte {
@@ -3186,7 +3430,7 @@ type RequestChunkPayload struct {
 
 func (x *RequestChunkPayload) Reset() {
 	*x = RequestChunkPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[34]
+	mi := &file_proto_python_executor_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3198,7 +3442,7 @@ func (x *RequestChunkPayload) String() string {
 func (*RequestChunkPayload) ProtoMessage() {}
 
 func (x *RequestChunkPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[34]
+	mi := &file_proto_python_executor_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3211,7 +3455,7 @@ func (x *RequestChunkPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestChunkPayload.ProtoReflect.Descriptor instead.
 func (*RequestChunkPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{34}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RequestChunkPayload) GetContext() *RequestStreamContext {
@@ -3237,7 +3481,7 @@ type NeedsMoreResponseDataPayload struct {
 
 func (x *NeedsMoreResponseDataPayload) Reset() {
 	*x = NeedsMoreResponseDataPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[35]
+	mi := &file_proto_python_executor_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3249,7 +3493,7 @@ func (x *NeedsMoreResponseDataPayload) String() string {
 func (*NeedsMoreResponseDataPayload) ProtoMessage() {}
 
 func (x *NeedsMoreResponseDataPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[35]
+	mi := &file_proto_python_executor_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3262,7 +3506,7 @@ func (x *NeedsMoreResponseDataPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NeedsMoreResponseDataPayload.ProtoReflect.Descriptor instead.
 func (*NeedsMoreResponseDataPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{35}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *NeedsMoreResponseDataPayload) GetAccumulated() []byte {
@@ -3282,7 +3526,7 @@ type ResponseChunkPayload struct {
 
 func (x *ResponseChunkPayload) Reset() {
 	*x = ResponseChunkPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[36]
+	mi := &file_proto_python_executor_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3294,7 +3538,7 @@ func (x *ResponseChunkPayload) String() string {
 func (*ResponseChunkPayload) ProtoMessage() {}
 
 func (x *ResponseChunkPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[36]
+	mi := &file_proto_python_executor_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3307,7 +3551,7 @@ func (x *ResponseChunkPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseChunkPayload.ProtoReflect.Descriptor instead.
 func (*ResponseChunkPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{36}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ResponseChunkPayload) GetContext() *ResponseStreamContext {
@@ -3334,7 +3578,7 @@ type CancelExecutionPayload struct {
 
 func (x *CancelExecutionPayload) Reset() {
 	*x = CancelExecutionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[37]
+	mi := &file_proto_python_executor_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3346,7 +3590,7 @@ func (x *CancelExecutionPayload) String() string {
 func (*CancelExecutionPayload) ProtoMessage() {}
 
 func (x *CancelExecutionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[37]
+	mi := &file_proto_python_executor_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3359,7 +3603,7 @@ func (x *CancelExecutionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelExecutionPayload.ProtoReflect.Descriptor instead.
 func (*CancelExecutionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{37}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CancelExecutionPayload) GetTargetPhase() Phase {
@@ -3389,7 +3633,7 @@ type PolicyMetadata struct {
 
 func (x *PolicyMetadata) Reset() {
 	*x = PolicyMetadata{}
-	mi := &file_proto_python_executor_proto_msgTypes[38]
+	mi := &file_proto_python_executor_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3401,7 +3645,7 @@ func (x *PolicyMetadata) String() string {
 func (*PolicyMetadata) ProtoMessage() {}
 
 func (x *PolicyMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[38]
+	mi := &file_proto_python_executor_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3414,7 +3658,7 @@ func (x *PolicyMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyMetadata.ProtoReflect.Descriptor instead.
 func (*PolicyMetadata) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{38}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *PolicyMetadata) GetRouteName() string {
@@ -3462,7 +3706,7 @@ type DropHeaderAction struct {
 
 func (x *DropHeaderAction) Reset() {
 	*x = DropHeaderAction{}
-	mi := &file_proto_python_executor_proto_msgTypes[39]
+	mi := &file_proto_python_executor_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3474,7 +3718,7 @@ func (x *DropHeaderAction) String() string {
 func (*DropHeaderAction) ProtoMessage() {}
 
 func (x *DropHeaderAction) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[39]
+	mi := &file_proto_python_executor_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3487,7 +3731,7 @@ func (x *DropHeaderAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DropHeaderAction.ProtoReflect.Descriptor instead.
 func (*DropHeaderAction) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{39}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *DropHeaderAction) GetAction() DropHeaderActionType {
@@ -3529,7 +3773,7 @@ type FaultDetails struct {
 
 func (x *FaultDetails) Reset() {
 	*x = FaultDetails{}
-	mi := &file_proto_python_executor_proto_msgTypes[40]
+	mi := &file_proto_python_executor_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3541,7 +3785,7 @@ func (x *FaultDetails) String() string {
 func (*FaultDetails) ProtoMessage() {}
 
 func (x *FaultDetails) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[40]
+	mi := &file_proto_python_executor_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3554,7 +3798,7 @@ func (x *FaultDetails) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultDetails.ProtoReflect.Descriptor instead.
 func (*FaultDetails) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{40}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *FaultDetails) GetCode() string {
@@ -3631,7 +3875,7 @@ type GuardrailDetails struct {
 
 func (x *GuardrailDetails) Reset() {
 	*x = GuardrailDetails{}
-	mi := &file_proto_python_executor_proto_msgTypes[41]
+	mi := &file_proto_python_executor_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3643,7 +3887,7 @@ func (x *GuardrailDetails) String() string {
 func (*GuardrailDetails) ProtoMessage() {}
 
 func (x *GuardrailDetails) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[41]
+	mi := &file_proto_python_executor_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3656,7 +3900,7 @@ func (x *GuardrailDetails) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailDetails.ProtoReflect.Descriptor instead.
 func (*GuardrailDetails) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{41}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *GuardrailDetails) GetInterveningGuardrail() string {
@@ -3703,7 +3947,7 @@ type JSONRPCError struct {
 
 func (x *JSONRPCError) Reset() {
 	*x = JSONRPCError{}
-	mi := &file_proto_python_executor_proto_msgTypes[42]
+	mi := &file_proto_python_executor_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3715,7 +3959,7 @@ func (x *JSONRPCError) String() string {
 func (*JSONRPCError) ProtoMessage() {}
 
 func (x *JSONRPCError) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[42]
+	mi := &file_proto_python_executor_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3728,7 +3972,7 @@ func (x *JSONRPCError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JSONRPCError.ProtoReflect.Descriptor instead.
 func (*JSONRPCError) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{42}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *JSONRPCError) GetCode() *wrapperspb.Int32Value {
@@ -3764,7 +4008,7 @@ type ImmediateResponse struct {
 
 func (x *ImmediateResponse) Reset() {
 	*x = ImmediateResponse{}
-	mi := &file_proto_python_executor_proto_msgTypes[43]
+	mi := &file_proto_python_executor_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3776,7 +4020,7 @@ func (x *ImmediateResponse) String() string {
 func (*ImmediateResponse) ProtoMessage() {}
 
 func (x *ImmediateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[43]
+	mi := &file_proto_python_executor_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3789,7 +4033,7 @@ func (x *ImmediateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImmediateResponse.ProtoReflect.Descriptor instead.
 func (*ImmediateResponse) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{43}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ImmediateResponse) GetStatusCode() int32 {
@@ -3867,7 +4111,7 @@ type UpstreamRequestHeaderModifications struct {
 
 func (x *UpstreamRequestHeaderModifications) Reset() {
 	*x = UpstreamRequestHeaderModifications{}
-	mi := &file_proto_python_executor_proto_msgTypes[44]
+	mi := &file_proto_python_executor_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3879,7 +4123,7 @@ func (x *UpstreamRequestHeaderModifications) String() string {
 func (*UpstreamRequestHeaderModifications) ProtoMessage() {}
 
 func (x *UpstreamRequestHeaderModifications) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[44]
+	mi := &file_proto_python_executor_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3892,7 +4136,7 @@ func (x *UpstreamRequestHeaderModifications) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use UpstreamRequestHeaderModifications.ProtoReflect.Descriptor instead.
 func (*UpstreamRequestHeaderModifications) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{44}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *UpstreamRequestHeaderModifications) GetHeadersToSet() map[string]string {
@@ -3992,7 +4236,7 @@ type UpstreamRequestModifications struct {
 
 func (x *UpstreamRequestModifications) Reset() {
 	*x = UpstreamRequestModifications{}
-	mi := &file_proto_python_executor_proto_msgTypes[45]
+	mi := &file_proto_python_executor_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4004,7 +4248,7 @@ func (x *UpstreamRequestModifications) String() string {
 func (*UpstreamRequestModifications) ProtoMessage() {}
 
 func (x *UpstreamRequestModifications) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[45]
+	mi := &file_proto_python_executor_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4017,7 +4261,7 @@ func (x *UpstreamRequestModifications) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpstreamRequestModifications.ProtoReflect.Descriptor instead.
 func (*UpstreamRequestModifications) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{45}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *UpstreamRequestModifications) GetBody() *wrapperspb.BytesValue {
@@ -4117,7 +4361,7 @@ type DownstreamResponseHeaderModifications struct {
 
 func (x *DownstreamResponseHeaderModifications) Reset() {
 	*x = DownstreamResponseHeaderModifications{}
-	mi := &file_proto_python_executor_proto_msgTypes[46]
+	mi := &file_proto_python_executor_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4129,7 +4373,7 @@ func (x *DownstreamResponseHeaderModifications) String() string {
 func (*DownstreamResponseHeaderModifications) ProtoMessage() {}
 
 func (x *DownstreamResponseHeaderModifications) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[46]
+	mi := &file_proto_python_executor_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4142,7 +4386,7 @@ func (x *DownstreamResponseHeaderModifications) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use DownstreamResponseHeaderModifications.ProtoReflect.Descriptor instead.
 func (*DownstreamResponseHeaderModifications) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{46}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *DownstreamResponseHeaderModifications) GetHeadersToSet() map[string]string {
@@ -4200,7 +4444,7 @@ type DownstreamResponseModifications struct {
 
 func (x *DownstreamResponseModifications) Reset() {
 	*x = DownstreamResponseModifications{}
-	mi := &file_proto_python_executor_proto_msgTypes[47]
+	mi := &file_proto_python_executor_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4212,7 +4456,7 @@ func (x *DownstreamResponseModifications) String() string {
 func (*DownstreamResponseModifications) ProtoMessage() {}
 
 func (x *DownstreamResponseModifications) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[47]
+	mi := &file_proto_python_executor_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4225,7 +4469,7 @@ func (x *DownstreamResponseModifications) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownstreamResponseModifications.ProtoReflect.Descriptor instead.
 func (*DownstreamResponseModifications) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{47}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *DownstreamResponseModifications) GetBody() *wrapperspb.BytesValue {
@@ -4302,7 +4546,7 @@ type ForwardRequestChunk struct {
 
 func (x *ForwardRequestChunk) Reset() {
 	*x = ForwardRequestChunk{}
-	mi := &file_proto_python_executor_proto_msgTypes[48]
+	mi := &file_proto_python_executor_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4314,7 +4558,7 @@ func (x *ForwardRequestChunk) String() string {
 func (*ForwardRequestChunk) ProtoMessage() {}
 
 func (x *ForwardRequestChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[48]
+	mi := &file_proto_python_executor_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4327,7 +4571,7 @@ func (x *ForwardRequestChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardRequestChunk.ProtoReflect.Descriptor instead.
 func (*ForwardRequestChunk) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{48}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ForwardRequestChunk) GetBody() *wrapperspb.BytesValue {
@@ -4362,7 +4606,7 @@ type ForwardResponseChunk struct {
 
 func (x *ForwardResponseChunk) Reset() {
 	*x = ForwardResponseChunk{}
-	mi := &file_proto_python_executor_proto_msgTypes[49]
+	mi := &file_proto_python_executor_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4374,7 +4618,7 @@ func (x *ForwardResponseChunk) String() string {
 func (*ForwardResponseChunk) ProtoMessage() {}
 
 func (x *ForwardResponseChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[49]
+	mi := &file_proto_python_executor_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4387,7 +4631,7 @@ func (x *ForwardResponseChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardResponseChunk.ProtoReflect.Descriptor instead.
 func (*ForwardResponseChunk) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{49}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ForwardResponseChunk) GetBody() *wrapperspb.BytesValue {
@@ -4427,7 +4671,7 @@ type TerminateResponseChunk struct {
 
 func (x *TerminateResponseChunk) Reset() {
 	*x = TerminateResponseChunk{}
-	mi := &file_proto_python_executor_proto_msgTypes[50]
+	mi := &file_proto_python_executor_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4439,7 +4683,7 @@ func (x *TerminateResponseChunk) String() string {
 func (*TerminateResponseChunk) ProtoMessage() {}
 
 func (x *TerminateResponseChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[50]
+	mi := &file_proto_python_executor_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4452,7 +4696,7 @@ func (x *TerminateResponseChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateResponseChunk.ProtoReflect.Descriptor instead.
 func (*TerminateResponseChunk) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{50}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *TerminateResponseChunk) GetBody() *wrapperspb.BytesValue {
@@ -4503,7 +4747,7 @@ type RequestHeaderActionPayload struct {
 
 func (x *RequestHeaderActionPayload) Reset() {
 	*x = RequestHeaderActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[51]
+	mi := &file_proto_python_executor_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4515,7 +4759,7 @@ func (x *RequestHeaderActionPayload) String() string {
 func (*RequestHeaderActionPayload) ProtoMessage() {}
 
 func (x *RequestHeaderActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[51]
+	mi := &file_proto_python_executor_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4528,7 +4772,7 @@ func (x *RequestHeaderActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestHeaderActionPayload.ProtoReflect.Descriptor instead.
 func (*RequestHeaderActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{51}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *RequestHeaderActionPayload) GetAction() isRequestHeaderActionPayload_Action {
@@ -4586,7 +4830,7 @@ type RequestActionPayload struct {
 
 func (x *RequestActionPayload) Reset() {
 	*x = RequestActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[52]
+	mi := &file_proto_python_executor_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4598,7 +4842,7 @@ func (x *RequestActionPayload) String() string {
 func (*RequestActionPayload) ProtoMessage() {}
 
 func (x *RequestActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[52]
+	mi := &file_proto_python_executor_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4611,7 +4855,7 @@ func (x *RequestActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestActionPayload.ProtoReflect.Descriptor instead.
 func (*RequestActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{52}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RequestActionPayload) GetAction() isRequestActionPayload_Action {
@@ -4668,7 +4912,7 @@ type ResponseHeaderActionPayload struct {
 
 func (x *ResponseHeaderActionPayload) Reset() {
 	*x = ResponseHeaderActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[53]
+	mi := &file_proto_python_executor_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4680,7 +4924,7 @@ func (x *ResponseHeaderActionPayload) String() string {
 func (*ResponseHeaderActionPayload) ProtoMessage() {}
 
 func (x *ResponseHeaderActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[53]
+	mi := &file_proto_python_executor_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4693,7 +4937,7 @@ func (x *ResponseHeaderActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseHeaderActionPayload.ProtoReflect.Descriptor instead.
 func (*ResponseHeaderActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{53}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ResponseHeaderActionPayload) GetAction() isResponseHeaderActionPayload_Action {
@@ -4751,7 +4995,7 @@ type ResponseActionPayload struct {
 
 func (x *ResponseActionPayload) Reset() {
 	*x = ResponseActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[54]
+	mi := &file_proto_python_executor_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4763,7 +5007,7 @@ func (x *ResponseActionPayload) String() string {
 func (*ResponseActionPayload) ProtoMessage() {}
 
 func (x *ResponseActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[54]
+	mi := &file_proto_python_executor_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4776,7 +5020,7 @@ func (x *ResponseActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResponseActionPayload.ProtoReflect.Descriptor instead.
 func (*ResponseActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{54}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ResponseActionPayload) GetAction() isResponseActionPayload_Action {
@@ -4848,7 +5092,7 @@ type FaultResponse struct {
 
 func (x *FaultResponse) Reset() {
 	*x = FaultResponse{}
-	mi := &file_proto_python_executor_proto_msgTypes[55]
+	mi := &file_proto_python_executor_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4860,7 +5104,7 @@ func (x *FaultResponse) String() string {
 func (*FaultResponse) ProtoMessage() {}
 
 func (x *FaultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[55]
+	mi := &file_proto_python_executor_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4873,7 +5117,7 @@ func (x *FaultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultResponse.ProtoReflect.Descriptor instead.
 func (*FaultResponse) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{55}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *FaultResponse) GetStatusCode() *wrapperspb.Int32Value {
@@ -4951,7 +5195,7 @@ type FaultResponsePayload struct {
 
 func (x *FaultResponsePayload) Reset() {
 	*x = FaultResponsePayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[56]
+	mi := &file_proto_python_executor_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4963,7 +5207,7 @@ func (x *FaultResponsePayload) String() string {
 func (*FaultResponsePayload) ProtoMessage() {}
 
 func (x *FaultResponsePayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[56]
+	mi := &file_proto_python_executor_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4976,7 +5220,7 @@ func (x *FaultResponsePayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FaultResponsePayload.ProtoReflect.Descriptor instead.
 func (*FaultResponsePayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{56}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *FaultResponsePayload) GetFaultResponse() *FaultResponse {
@@ -4995,7 +5239,7 @@ type NeedsMoreDecisionPayload struct {
 
 func (x *NeedsMoreDecisionPayload) Reset() {
 	*x = NeedsMoreDecisionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[57]
+	mi := &file_proto_python_executor_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5007,7 +5251,7 @@ func (x *NeedsMoreDecisionPayload) String() string {
 func (*NeedsMoreDecisionPayload) ProtoMessage() {}
 
 func (x *NeedsMoreDecisionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[57]
+	mi := &file_proto_python_executor_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5020,7 +5264,7 @@ func (x *NeedsMoreDecisionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NeedsMoreDecisionPayload.ProtoReflect.Descriptor instead.
 func (*NeedsMoreDecisionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{57}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *NeedsMoreDecisionPayload) GetNeedsMore() bool {
@@ -5039,7 +5283,7 @@ type StreamingRequestActionPayload struct {
 
 func (x *StreamingRequestActionPayload) Reset() {
 	*x = StreamingRequestActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[58]
+	mi := &file_proto_python_executor_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5051,7 +5295,7 @@ func (x *StreamingRequestActionPayload) String() string {
 func (*StreamingRequestActionPayload) ProtoMessage() {}
 
 func (x *StreamingRequestActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[58]
+	mi := &file_proto_python_executor_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5064,7 +5308,7 @@ func (x *StreamingRequestActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamingRequestActionPayload.ProtoReflect.Descriptor instead.
 func (*StreamingRequestActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{58}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *StreamingRequestActionPayload) GetForwardRequestChunk() *ForwardRequestChunk {
@@ -5087,7 +5331,7 @@ type StreamingResponseActionPayload struct {
 
 func (x *StreamingResponseActionPayload) Reset() {
 	*x = StreamingResponseActionPayload{}
-	mi := &file_proto_python_executor_proto_msgTypes[59]
+	mi := &file_proto_python_executor_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5099,7 +5343,7 @@ func (x *StreamingResponseActionPayload) String() string {
 func (*StreamingResponseActionPayload) ProtoMessage() {}
 
 func (x *StreamingResponseActionPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[59]
+	mi := &file_proto_python_executor_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5112,7 +5356,7 @@ func (x *StreamingResponseActionPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamingResponseActionPayload.ProtoReflect.Descriptor instead.
 func (*StreamingResponseActionPayload) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{59}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *StreamingResponseActionPayload) GetAction() isStreamingResponseActionPayload_Action {
@@ -5170,7 +5414,7 @@ type ExecutionError struct {
 
 func (x *ExecutionError) Reset() {
 	*x = ExecutionError{}
-	mi := &file_proto_python_executor_proto_msgTypes[60]
+	mi := &file_proto_python_executor_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5182,7 +5426,7 @@ func (x *ExecutionError) String() string {
 func (*ExecutionError) ProtoMessage() {}
 
 func (x *ExecutionError) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[60]
+	mi := &file_proto_python_executor_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5195,7 +5439,7 @@ func (x *ExecutionError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionError.ProtoReflect.Descriptor instead.
 func (*ExecutionError) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{60}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *ExecutionError) GetMessage() string {
@@ -5234,7 +5478,7 @@ type HealthCheckRequest struct {
 
 func (x *HealthCheckRequest) Reset() {
 	*x = HealthCheckRequest{}
-	mi := &file_proto_python_executor_proto_msgTypes[61]
+	mi := &file_proto_python_executor_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5246,7 +5490,7 @@ func (x *HealthCheckRequest) String() string {
 func (*HealthCheckRequest) ProtoMessage() {}
 
 func (x *HealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[61]
+	mi := &file_proto_python_executor_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5259,7 +5503,7 @@ func (x *HealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*HealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{61}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{63}
 }
 
 type HealthCheckResponse struct {
@@ -5272,7 +5516,7 @@ type HealthCheckResponse struct {
 
 func (x *HealthCheckResponse) Reset() {
 	*x = HealthCheckResponse{}
-	mi := &file_proto_python_executor_proto_msgTypes[62]
+	mi := &file_proto_python_executor_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5284,7 +5528,7 @@ func (x *HealthCheckResponse) String() string {
 func (*HealthCheckResponse) ProtoMessage() {}
 
 func (x *HealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_python_executor_proto_msgTypes[62]
+	mi := &file_proto_python_executor_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5297,7 +5541,7 @@ func (x *HealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*HealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_proto_python_executor_proto_rawDescGZIP(), []int{62}
+	return file_proto_python_executor_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *HealthCheckResponse) GetReady() bool {
@@ -5457,7 +5701,7 @@ const file_proto_python_executor_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x1b\n" +
 	"\tbase_path\x18\x03 \x01(\tR\bbasePath\x12J\n" +
-	"\bresponse\x18\x04 \x01(\v2..wso2.gateway.python.v1alpha2.UpstreamResponseR\bresponse\"\xad\x05\n" +
+	"\bresponse\x18\x04 \x01(\v2..wso2.gateway.python.v1alpha2.UpstreamResponseR\bresponse\"\xf2\x05\n" +
 	"\vAuthContext\x12$\n" +
 	"\rauthenticated\x18\x01 \x01(\bR\rauthenticated\x12\x1e\n" +
 	"\n" +
@@ -5475,13 +5719,41 @@ const file_proto_python_executor_proto_rawDesc = "" +
 	"\bprevious\x18\n" +
 	" \x01(\v2).wso2.gateway.python.v1alpha2.AuthContextR\bprevious\x12\x19\n" +
 	"\btoken_id\x18\v \x01(\tR\atokenId\x12B\n" +
-	"\x10typed_properties\x18\f \x01(\v2\x17.google.protobuf.StructR\x0ftypedProperties\x1a9\n" +
+	"\x10typed_properties\x18\f \x01(\v2\x17.google.protobuf.StructR\x0ftypedProperties\x12C\n" +
+	"\x06caller\x18\r \x01(\v2+.wso2.gateway.python.v1alpha2.CallerContextR\x06caller\x1a9\n" +
 	"\vScopesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf2\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x83\x02\n" +
+	"\tActorInfo\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\x12\x16\n" +
+	"\x06issuer\x18\x02 \x01(\tR\x06issuer\x12\x1b\n" +
+	"\tclient_id\x18\x03 \x01(\tR\bclientId\x12\x12\n" +
+	"\x04type\x18\x04 \x01(\tR\x04type\x12\x1f\n" +
+	"\vtype_source\x18\x05 \x01(\tR\n" +
+	"typeSource\x12\x1a\n" +
+	"\bexternal\x18\x06 \x01(\bR\bexternal\x12\x1c\n" +
+	"\tmalformed\x18\a \x01(\bR\tmalformed\x12 \n" +
+	"\vsynthesised\x18\b \x01(\bR\vsynthesised\x12\x16\n" +
+	"\x06lookup\x18\t \x01(\tR\x06lookup\"\xf0\x03\n" +
+	"\rCallerContext\x12!\n" +
+	"\fsubject_type\x18\x01 \x01(\tR\vsubjectType\x12.\n" +
+	"\x13subject_type_source\x18\x02 \x01(\tR\x11subjectTypeSource\x12=\n" +
+	"\x05actor\x18\x03 \x01(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\x05actor\x12H\n" +
+	"\vactor_chain\x18\x04 \x03(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\n" +
+	"actorChain\x12\x1c\n" +
+	"\tdelegated\x18\x05 \x01(\bR\tdelegated\x12)\n" +
+	"\x10delegation_depth\x18\x06 \x01(\x05R\x0fdelegationDepth\x12'\n" +
+	"\x0fchain_truncated\x18\a \x01(\bR\x0echainTruncated\x12*\n" +
+	"\x11external_in_chain\x18\b \x01(\bR\x0fexternalInChain\x12\x1d\n" +
+	"\n" +
+	"trust_tier\x18\t \x01(\tR\ttrustTier\x12\x1f\n" +
+	"\vkey_manager\x18\n" +
+	" \x01(\tR\n" +
+	"keyManager\x12%\n" +
+	"\x0esubject_lookup\x18\v \x01(\tR\rsubjectLookup\"\xf2\x02\n" +
 	"\x14RequestHeaderContext\x12?\n" +
 	"\aheaders\x18\x01 \x01(\v2%.wso2.gateway.python.v1alpha2.HeadersR\aheaders\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
@@ -5842,7 +6114,7 @@ func file_proto_python_executor_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_python_executor_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_proto_python_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
+var file_proto_python_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 87)
 var file_proto_python_executor_proto_goTypes = []any{
 	(HeaderProcessingMode)(0),                     // 0: wso2.gateway.python.v1alpha2.HeaderProcessingMode
 	(BodyProcessingMode)(0),                       // 1: wso2.gateway.python.v1alpha2.BodyProcessingMode
@@ -5869,265 +6141,270 @@ var file_proto_python_executor_proto_goTypes = []any{
 	(*UpstreamResponse)(nil),                      // 22: wso2.gateway.python.v1alpha2.UpstreamResponse
 	(*UpstreamResponseContext)(nil),               // 23: wso2.gateway.python.v1alpha2.UpstreamResponseContext
 	(*AuthContext)(nil),                           // 24: wso2.gateway.python.v1alpha2.AuthContext
-	(*RequestHeaderContext)(nil),                  // 25: wso2.gateway.python.v1alpha2.RequestHeaderContext
-	(*RequestContext)(nil),                        // 26: wso2.gateway.python.v1alpha2.RequestContext
-	(*ResponseHeaderContext)(nil),                 // 27: wso2.gateway.python.v1alpha2.ResponseHeaderContext
-	(*ResponseContext)(nil),                       // 28: wso2.gateway.python.v1alpha2.ResponseContext
-	(*FaultContext)(nil),                          // 29: wso2.gateway.python.v1alpha2.FaultContext
-	(*RequestStreamContext)(nil),                  // 30: wso2.gateway.python.v1alpha2.RequestStreamContext
-	(*ResponseStreamContext)(nil),                 // 31: wso2.gateway.python.v1alpha2.ResponseStreamContext
-	(*RequestHeadersPayload)(nil),                 // 32: wso2.gateway.python.v1alpha2.RequestHeadersPayload
-	(*RequestBodyPayload)(nil),                    // 33: wso2.gateway.python.v1alpha2.RequestBodyPayload
-	(*ResponseHeadersPayload)(nil),                // 34: wso2.gateway.python.v1alpha2.ResponseHeadersPayload
-	(*ResponseBodyPayload)(nil),                   // 35: wso2.gateway.python.v1alpha2.ResponseBodyPayload
-	(*FaultPayload)(nil),                          // 36: wso2.gateway.python.v1alpha2.FaultPayload
-	(*NeedsMoreRequestDataPayload)(nil),           // 37: wso2.gateway.python.v1alpha2.NeedsMoreRequestDataPayload
-	(*RequestChunkPayload)(nil),                   // 38: wso2.gateway.python.v1alpha2.RequestChunkPayload
-	(*NeedsMoreResponseDataPayload)(nil),          // 39: wso2.gateway.python.v1alpha2.NeedsMoreResponseDataPayload
-	(*ResponseChunkPayload)(nil),                  // 40: wso2.gateway.python.v1alpha2.ResponseChunkPayload
-	(*CancelExecutionPayload)(nil),                // 41: wso2.gateway.python.v1alpha2.CancelExecutionPayload
-	(*PolicyMetadata)(nil),                        // 42: wso2.gateway.python.v1alpha2.PolicyMetadata
-	(*DropHeaderAction)(nil),                      // 43: wso2.gateway.python.v1alpha2.DropHeaderAction
-	(*FaultDetails)(nil),                          // 44: wso2.gateway.python.v1alpha2.FaultDetails
-	(*GuardrailDetails)(nil),                      // 45: wso2.gateway.python.v1alpha2.GuardrailDetails
-	(*JSONRPCError)(nil),                          // 46: wso2.gateway.python.v1alpha2.JSONRPCError
-	(*ImmediateResponse)(nil),                     // 47: wso2.gateway.python.v1alpha2.ImmediateResponse
-	(*UpstreamRequestHeaderModifications)(nil),    // 48: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications
-	(*UpstreamRequestModifications)(nil),          // 49: wso2.gateway.python.v1alpha2.UpstreamRequestModifications
-	(*DownstreamResponseHeaderModifications)(nil), // 50: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications
-	(*DownstreamResponseModifications)(nil),       // 51: wso2.gateway.python.v1alpha2.DownstreamResponseModifications
-	(*ForwardRequestChunk)(nil),                   // 52: wso2.gateway.python.v1alpha2.ForwardRequestChunk
-	(*ForwardResponseChunk)(nil),                  // 53: wso2.gateway.python.v1alpha2.ForwardResponseChunk
-	(*TerminateResponseChunk)(nil),                // 54: wso2.gateway.python.v1alpha2.TerminateResponseChunk
-	(*RequestHeaderActionPayload)(nil),            // 55: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload
-	(*RequestActionPayload)(nil),                  // 56: wso2.gateway.python.v1alpha2.RequestActionPayload
-	(*ResponseHeaderActionPayload)(nil),           // 57: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload
-	(*ResponseActionPayload)(nil),                 // 58: wso2.gateway.python.v1alpha2.ResponseActionPayload
-	(*FaultResponse)(nil),                         // 59: wso2.gateway.python.v1alpha2.FaultResponse
-	(*FaultResponsePayload)(nil),                  // 60: wso2.gateway.python.v1alpha2.FaultResponsePayload
-	(*NeedsMoreDecisionPayload)(nil),              // 61: wso2.gateway.python.v1alpha2.NeedsMoreDecisionPayload
-	(*StreamingRequestActionPayload)(nil),         // 62: wso2.gateway.python.v1alpha2.StreamingRequestActionPayload
-	(*StreamingResponseActionPayload)(nil),        // 63: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload
-	(*ExecutionError)(nil),                        // 64: wso2.gateway.python.v1alpha2.ExecutionError
-	(*HealthCheckRequest)(nil),                    // 65: wso2.gateway.python.v1alpha2.HealthCheckRequest
-	(*HealthCheckResponse)(nil),                   // 66: wso2.gateway.python.v1alpha2.HealthCheckResponse
-	nil,                                           // 67: wso2.gateway.python.v1alpha2.SharedContext.ResolutionAttributesEntry
-	nil,                                           // 68: wso2.gateway.python.v1alpha2.Headers.ValuesEntry
-	nil,                                           // 69: wso2.gateway.python.v1alpha2.AuthContext.ScopesEntry
-	nil,                                           // 70: wso2.gateway.python.v1alpha2.AuthContext.PropertiesEntry
-	nil,                                           // 71: wso2.gateway.python.v1alpha2.ImmediateResponse.HeadersEntry
-	nil,                                           // 72: wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry
-	nil,                                           // 73: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.HeadersToSetEntry
-	nil,                                           // 74: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry
-	nil,                                           // 75: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry
-	nil,                                           // 76: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.HeadersToSetEntry
-	nil,                                           // 77: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry
-	nil,                                           // 78: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry
-	nil,                                           // 79: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.HeadersToSetEntry
-	nil,                                           // 80: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry
-	nil,                                           // 81: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.HeadersToSetEntry
-	nil,                                           // 82: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry
-	nil,                                           // 83: wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry
-	nil,                                           // 84: wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry
-	nil,                                           // 85: wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry
-	nil,                                           // 86: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToSetEntry
-	nil,                                           // 87: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry
-	nil,                                           // 88: wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry
-	(*structpb.Struct)(nil),                       // 89: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),                 // 90: google.protobuf.Timestamp
-	(*wrapperspb.Int32Value)(nil),                 // 91: google.protobuf.Int32Value
-	(*structpb.Value)(nil),                        // 92: google.protobuf.Value
-	(*wrapperspb.BytesValue)(nil),                 // 93: google.protobuf.BytesValue
-	(*wrapperspb.StringValue)(nil),                // 94: google.protobuf.StringValue
+	(*ActorInfo)(nil),                             // 25: wso2.gateway.python.v1alpha2.ActorInfo
+	(*CallerContext)(nil),                         // 26: wso2.gateway.python.v1alpha2.CallerContext
+	(*RequestHeaderContext)(nil),                  // 27: wso2.gateway.python.v1alpha2.RequestHeaderContext
+	(*RequestContext)(nil),                        // 28: wso2.gateway.python.v1alpha2.RequestContext
+	(*ResponseHeaderContext)(nil),                 // 29: wso2.gateway.python.v1alpha2.ResponseHeaderContext
+	(*ResponseContext)(nil),                       // 30: wso2.gateway.python.v1alpha2.ResponseContext
+	(*FaultContext)(nil),                          // 31: wso2.gateway.python.v1alpha2.FaultContext
+	(*RequestStreamContext)(nil),                  // 32: wso2.gateway.python.v1alpha2.RequestStreamContext
+	(*ResponseStreamContext)(nil),                 // 33: wso2.gateway.python.v1alpha2.ResponseStreamContext
+	(*RequestHeadersPayload)(nil),                 // 34: wso2.gateway.python.v1alpha2.RequestHeadersPayload
+	(*RequestBodyPayload)(nil),                    // 35: wso2.gateway.python.v1alpha2.RequestBodyPayload
+	(*ResponseHeadersPayload)(nil),                // 36: wso2.gateway.python.v1alpha2.ResponseHeadersPayload
+	(*ResponseBodyPayload)(nil),                   // 37: wso2.gateway.python.v1alpha2.ResponseBodyPayload
+	(*FaultPayload)(nil),                          // 38: wso2.gateway.python.v1alpha2.FaultPayload
+	(*NeedsMoreRequestDataPayload)(nil),           // 39: wso2.gateway.python.v1alpha2.NeedsMoreRequestDataPayload
+	(*RequestChunkPayload)(nil),                   // 40: wso2.gateway.python.v1alpha2.RequestChunkPayload
+	(*NeedsMoreResponseDataPayload)(nil),          // 41: wso2.gateway.python.v1alpha2.NeedsMoreResponseDataPayload
+	(*ResponseChunkPayload)(nil),                  // 42: wso2.gateway.python.v1alpha2.ResponseChunkPayload
+	(*CancelExecutionPayload)(nil),                // 43: wso2.gateway.python.v1alpha2.CancelExecutionPayload
+	(*PolicyMetadata)(nil),                        // 44: wso2.gateway.python.v1alpha2.PolicyMetadata
+	(*DropHeaderAction)(nil),                      // 45: wso2.gateway.python.v1alpha2.DropHeaderAction
+	(*FaultDetails)(nil),                          // 46: wso2.gateway.python.v1alpha2.FaultDetails
+	(*GuardrailDetails)(nil),                      // 47: wso2.gateway.python.v1alpha2.GuardrailDetails
+	(*JSONRPCError)(nil),                          // 48: wso2.gateway.python.v1alpha2.JSONRPCError
+	(*ImmediateResponse)(nil),                     // 49: wso2.gateway.python.v1alpha2.ImmediateResponse
+	(*UpstreamRequestHeaderModifications)(nil),    // 50: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications
+	(*UpstreamRequestModifications)(nil),          // 51: wso2.gateway.python.v1alpha2.UpstreamRequestModifications
+	(*DownstreamResponseHeaderModifications)(nil), // 52: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications
+	(*DownstreamResponseModifications)(nil),       // 53: wso2.gateway.python.v1alpha2.DownstreamResponseModifications
+	(*ForwardRequestChunk)(nil),                   // 54: wso2.gateway.python.v1alpha2.ForwardRequestChunk
+	(*ForwardResponseChunk)(nil),                  // 55: wso2.gateway.python.v1alpha2.ForwardResponseChunk
+	(*TerminateResponseChunk)(nil),                // 56: wso2.gateway.python.v1alpha2.TerminateResponseChunk
+	(*RequestHeaderActionPayload)(nil),            // 57: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload
+	(*RequestActionPayload)(nil),                  // 58: wso2.gateway.python.v1alpha2.RequestActionPayload
+	(*ResponseHeaderActionPayload)(nil),           // 59: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload
+	(*ResponseActionPayload)(nil),                 // 60: wso2.gateway.python.v1alpha2.ResponseActionPayload
+	(*FaultResponse)(nil),                         // 61: wso2.gateway.python.v1alpha2.FaultResponse
+	(*FaultResponsePayload)(nil),                  // 62: wso2.gateway.python.v1alpha2.FaultResponsePayload
+	(*NeedsMoreDecisionPayload)(nil),              // 63: wso2.gateway.python.v1alpha2.NeedsMoreDecisionPayload
+	(*StreamingRequestActionPayload)(nil),         // 64: wso2.gateway.python.v1alpha2.StreamingRequestActionPayload
+	(*StreamingResponseActionPayload)(nil),        // 65: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload
+	(*ExecutionError)(nil),                        // 66: wso2.gateway.python.v1alpha2.ExecutionError
+	(*HealthCheckRequest)(nil),                    // 67: wso2.gateway.python.v1alpha2.HealthCheckRequest
+	(*HealthCheckResponse)(nil),                   // 68: wso2.gateway.python.v1alpha2.HealthCheckResponse
+	nil,                                           // 69: wso2.gateway.python.v1alpha2.SharedContext.ResolutionAttributesEntry
+	nil,                                           // 70: wso2.gateway.python.v1alpha2.Headers.ValuesEntry
+	nil,                                           // 71: wso2.gateway.python.v1alpha2.AuthContext.ScopesEntry
+	nil,                                           // 72: wso2.gateway.python.v1alpha2.AuthContext.PropertiesEntry
+	nil,                                           // 73: wso2.gateway.python.v1alpha2.ImmediateResponse.HeadersEntry
+	nil,                                           // 74: wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry
+	nil,                                           // 75: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.HeadersToSetEntry
+	nil,                                           // 76: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry
+	nil,                                           // 77: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry
+	nil,                                           // 78: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.HeadersToSetEntry
+	nil,                                           // 79: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry
+	nil,                                           // 80: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry
+	nil,                                           // 81: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.HeadersToSetEntry
+	nil,                                           // 82: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry
+	nil,                                           // 83: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.HeadersToSetEntry
+	nil,                                           // 84: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry
+	nil,                                           // 85: wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry
+	nil,                                           // 86: wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry
+	nil,                                           // 87: wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry
+	nil,                                           // 88: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToSetEntry
+	nil,                                           // 89: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry
+	nil,                                           // 90: wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry
+	(*structpb.Struct)(nil),                       // 91: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),                 // 92: google.protobuf.Timestamp
+	(*wrapperspb.Int32Value)(nil),                 // 93: google.protobuf.Int32Value
+	(*structpb.Value)(nil),                        // 94: google.protobuf.Value
+	(*wrapperspb.BytesValue)(nil),                 // 95: google.protobuf.BytesValue
+	(*wrapperspb.StringValue)(nil),                // 96: google.protobuf.StringValue
 }
 var file_proto_python_executor_proto_depIdxs = []int32{
-	89,  // 0: wso2.gateway.python.v1alpha2.StreamRequest.params:type_name -> google.protobuf.Struct
+	91,  // 0: wso2.gateway.python.v1alpha2.StreamRequest.params:type_name -> google.protobuf.Struct
 	14,  // 1: wso2.gateway.python.v1alpha2.StreamRequest.shared_context:type_name -> wso2.gateway.python.v1alpha2.SharedContext
 	12,  // 2: wso2.gateway.python.v1alpha2.StreamRequest.execution_metadata:type_name -> wso2.gateway.python.v1alpha2.ExecutionMetadata
-	32,  // 3: wso2.gateway.python.v1alpha2.StreamRequest.request_headers:type_name -> wso2.gateway.python.v1alpha2.RequestHeadersPayload
-	33,  // 4: wso2.gateway.python.v1alpha2.StreamRequest.request_body:type_name -> wso2.gateway.python.v1alpha2.RequestBodyPayload
-	34,  // 5: wso2.gateway.python.v1alpha2.StreamRequest.response_headers:type_name -> wso2.gateway.python.v1alpha2.ResponseHeadersPayload
-	35,  // 6: wso2.gateway.python.v1alpha2.StreamRequest.response_body:type_name -> wso2.gateway.python.v1alpha2.ResponseBodyPayload
-	37,  // 7: wso2.gateway.python.v1alpha2.StreamRequest.needs_more_request_data:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreRequestDataPayload
-	38,  // 8: wso2.gateway.python.v1alpha2.StreamRequest.request_chunk:type_name -> wso2.gateway.python.v1alpha2.RequestChunkPayload
-	39,  // 9: wso2.gateway.python.v1alpha2.StreamRequest.needs_more_response_data:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreResponseDataPayload
-	40,  // 10: wso2.gateway.python.v1alpha2.StreamRequest.response_chunk:type_name -> wso2.gateway.python.v1alpha2.ResponseChunkPayload
-	41,  // 11: wso2.gateway.python.v1alpha2.StreamRequest.cancel_execution:type_name -> wso2.gateway.python.v1alpha2.CancelExecutionPayload
-	36,  // 12: wso2.gateway.python.v1alpha2.StreamRequest.fault_context:type_name -> wso2.gateway.python.v1alpha2.FaultPayload
-	89,  // 13: wso2.gateway.python.v1alpha2.StreamResponse.updated_metadata:type_name -> google.protobuf.Struct
-	55,  // 14: wso2.gateway.python.v1alpha2.StreamResponse.request_header_action:type_name -> wso2.gateway.python.v1alpha2.RequestHeaderActionPayload
-	56,  // 15: wso2.gateway.python.v1alpha2.StreamResponse.request_action:type_name -> wso2.gateway.python.v1alpha2.RequestActionPayload
-	57,  // 16: wso2.gateway.python.v1alpha2.StreamResponse.response_header_action:type_name -> wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload
-	58,  // 17: wso2.gateway.python.v1alpha2.StreamResponse.response_action:type_name -> wso2.gateway.python.v1alpha2.ResponseActionPayload
-	61,  // 18: wso2.gateway.python.v1alpha2.StreamResponse.needs_more_decision:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreDecisionPayload
-	62,  // 19: wso2.gateway.python.v1alpha2.StreamResponse.streaming_request_action:type_name -> wso2.gateway.python.v1alpha2.StreamingRequestActionPayload
-	63,  // 20: wso2.gateway.python.v1alpha2.StreamResponse.streaming_response_action:type_name -> wso2.gateway.python.v1alpha2.StreamingResponseActionPayload
-	64,  // 21: wso2.gateway.python.v1alpha2.StreamResponse.error:type_name -> wso2.gateway.python.v1alpha2.ExecutionError
-	60,  // 22: wso2.gateway.python.v1alpha2.StreamResponse.fault_response_action:type_name -> wso2.gateway.python.v1alpha2.FaultResponsePayload
+	34,  // 3: wso2.gateway.python.v1alpha2.StreamRequest.request_headers:type_name -> wso2.gateway.python.v1alpha2.RequestHeadersPayload
+	35,  // 4: wso2.gateway.python.v1alpha2.StreamRequest.request_body:type_name -> wso2.gateway.python.v1alpha2.RequestBodyPayload
+	36,  // 5: wso2.gateway.python.v1alpha2.StreamRequest.response_headers:type_name -> wso2.gateway.python.v1alpha2.ResponseHeadersPayload
+	37,  // 6: wso2.gateway.python.v1alpha2.StreamRequest.response_body:type_name -> wso2.gateway.python.v1alpha2.ResponseBodyPayload
+	39,  // 7: wso2.gateway.python.v1alpha2.StreamRequest.needs_more_request_data:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreRequestDataPayload
+	40,  // 8: wso2.gateway.python.v1alpha2.StreamRequest.request_chunk:type_name -> wso2.gateway.python.v1alpha2.RequestChunkPayload
+	41,  // 9: wso2.gateway.python.v1alpha2.StreamRequest.needs_more_response_data:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreResponseDataPayload
+	42,  // 10: wso2.gateway.python.v1alpha2.StreamRequest.response_chunk:type_name -> wso2.gateway.python.v1alpha2.ResponseChunkPayload
+	43,  // 11: wso2.gateway.python.v1alpha2.StreamRequest.cancel_execution:type_name -> wso2.gateway.python.v1alpha2.CancelExecutionPayload
+	38,  // 12: wso2.gateway.python.v1alpha2.StreamRequest.fault_context:type_name -> wso2.gateway.python.v1alpha2.FaultPayload
+	91,  // 13: wso2.gateway.python.v1alpha2.StreamResponse.updated_metadata:type_name -> google.protobuf.Struct
+	57,  // 14: wso2.gateway.python.v1alpha2.StreamResponse.request_header_action:type_name -> wso2.gateway.python.v1alpha2.RequestHeaderActionPayload
+	58,  // 15: wso2.gateway.python.v1alpha2.StreamResponse.request_action:type_name -> wso2.gateway.python.v1alpha2.RequestActionPayload
+	59,  // 16: wso2.gateway.python.v1alpha2.StreamResponse.response_header_action:type_name -> wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload
+	60,  // 17: wso2.gateway.python.v1alpha2.StreamResponse.response_action:type_name -> wso2.gateway.python.v1alpha2.ResponseActionPayload
+	63,  // 18: wso2.gateway.python.v1alpha2.StreamResponse.needs_more_decision:type_name -> wso2.gateway.python.v1alpha2.NeedsMoreDecisionPayload
+	64,  // 19: wso2.gateway.python.v1alpha2.StreamResponse.streaming_request_action:type_name -> wso2.gateway.python.v1alpha2.StreamingRequestActionPayload
+	65,  // 20: wso2.gateway.python.v1alpha2.StreamResponse.streaming_response_action:type_name -> wso2.gateway.python.v1alpha2.StreamingResponseActionPayload
+	66,  // 21: wso2.gateway.python.v1alpha2.StreamResponse.error:type_name -> wso2.gateway.python.v1alpha2.ExecutionError
+	62,  // 22: wso2.gateway.python.v1alpha2.StreamResponse.fault_response_action:type_name -> wso2.gateway.python.v1alpha2.FaultResponsePayload
 	0,   // 23: wso2.gateway.python.v1alpha2.ProcessingMode.request_header_mode:type_name -> wso2.gateway.python.v1alpha2.HeaderProcessingMode
 	1,   // 24: wso2.gateway.python.v1alpha2.ProcessingMode.request_body_mode:type_name -> wso2.gateway.python.v1alpha2.BodyProcessingMode
 	0,   // 25: wso2.gateway.python.v1alpha2.ProcessingMode.response_header_mode:type_name -> wso2.gateway.python.v1alpha2.HeaderProcessingMode
 	1,   // 26: wso2.gateway.python.v1alpha2.ProcessingMode.response_body_mode:type_name -> wso2.gateway.python.v1alpha2.BodyProcessingMode
-	42,  // 27: wso2.gateway.python.v1alpha2.InitPolicyRequest.policy_metadata:type_name -> wso2.gateway.python.v1alpha2.PolicyMetadata
-	89,  // 28: wso2.gateway.python.v1alpha2.InitPolicyRequest.params:type_name -> google.protobuf.Struct
+	44,  // 27: wso2.gateway.python.v1alpha2.InitPolicyRequest.policy_metadata:type_name -> wso2.gateway.python.v1alpha2.PolicyMetadata
+	91,  // 28: wso2.gateway.python.v1alpha2.InitPolicyRequest.params:type_name -> google.protobuf.Struct
 	6,   // 29: wso2.gateway.python.v1alpha2.InitPolicyResponse.processing_mode:type_name -> wso2.gateway.python.v1alpha2.ProcessingMode
 	7,   // 30: wso2.gateway.python.v1alpha2.InitPolicyResponse.capabilities:type_name -> wso2.gateway.python.v1alpha2.PolicyCapabilities
 	2,   // 31: wso2.gateway.python.v1alpha2.ExecutionMetadata.phase:type_name -> wso2.gateway.python.v1alpha2.Phase
-	90,  // 32: wso2.gateway.python.v1alpha2.ExecutionMetadata.deadline:type_name -> google.protobuf.Timestamp
+	92,  // 32: wso2.gateway.python.v1alpha2.ExecutionMetadata.deadline:type_name -> google.protobuf.Timestamp
 	13,  // 33: wso2.gateway.python.v1alpha2.ExecutionMetadata.trace:type_name -> wso2.gateway.python.v1alpha2.TraceMetadata
-	89,  // 34: wso2.gateway.python.v1alpha2.SharedContext.metadata:type_name -> google.protobuf.Struct
+	91,  // 34: wso2.gateway.python.v1alpha2.SharedContext.metadata:type_name -> google.protobuf.Struct
 	24,  // 35: wso2.gateway.python.v1alpha2.SharedContext.auth_context:type_name -> wso2.gateway.python.v1alpha2.AuthContext
-	67,  // 36: wso2.gateway.python.v1alpha2.SharedContext.resolution_attributes:type_name -> wso2.gateway.python.v1alpha2.SharedContext.ResolutionAttributesEntry
-	68,  // 37: wso2.gateway.python.v1alpha2.Headers.values:type_name -> wso2.gateway.python.v1alpha2.Headers.ValuesEntry
+	69,  // 36: wso2.gateway.python.v1alpha2.SharedContext.resolution_attributes:type_name -> wso2.gateway.python.v1alpha2.SharedContext.ResolutionAttributesEntry
+	70,  // 37: wso2.gateway.python.v1alpha2.Headers.values:type_name -> wso2.gateway.python.v1alpha2.Headers.ValuesEntry
 	15,  // 38: wso2.gateway.python.v1alpha2.DownstreamRequest.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
 	19,  // 39: wso2.gateway.python.v1alpha2.DownstreamContext.request:type_name -> wso2.gateway.python.v1alpha2.DownstreamRequest
 	15,  // 40: wso2.gateway.python.v1alpha2.UpstreamResponse.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
 	22,  // 41: wso2.gateway.python.v1alpha2.UpstreamResponseContext.response:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponse
-	69,  // 42: wso2.gateway.python.v1alpha2.AuthContext.scopes:type_name -> wso2.gateway.python.v1alpha2.AuthContext.ScopesEntry
-	70,  // 43: wso2.gateway.python.v1alpha2.AuthContext.properties:type_name -> wso2.gateway.python.v1alpha2.AuthContext.PropertiesEntry
+	71,  // 42: wso2.gateway.python.v1alpha2.AuthContext.scopes:type_name -> wso2.gateway.python.v1alpha2.AuthContext.ScopesEntry
+	72,  // 43: wso2.gateway.python.v1alpha2.AuthContext.properties:type_name -> wso2.gateway.python.v1alpha2.AuthContext.PropertiesEntry
 	24,  // 44: wso2.gateway.python.v1alpha2.AuthContext.previous:type_name -> wso2.gateway.python.v1alpha2.AuthContext
-	89,  // 45: wso2.gateway.python.v1alpha2.AuthContext.typed_properties:type_name -> google.protobuf.Struct
-	15,  // 46: wso2.gateway.python.v1alpha2.RequestHeaderContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	20,  // 47: wso2.gateway.python.v1alpha2.RequestHeaderContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	21,  // 48: wso2.gateway.python.v1alpha2.RequestHeaderContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
-	15,  // 49: wso2.gateway.python.v1alpha2.RequestContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 50: wso2.gateway.python.v1alpha2.RequestContext.body:type_name -> wso2.gateway.python.v1alpha2.Body
-	20,  // 51: wso2.gateway.python.v1alpha2.RequestContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	21,  // 52: wso2.gateway.python.v1alpha2.RequestContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
-	15,  // 53: wso2.gateway.python.v1alpha2.ResponseHeaderContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 54: wso2.gateway.python.v1alpha2.ResponseHeaderContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	15,  // 55: wso2.gateway.python.v1alpha2.ResponseHeaderContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	20,  // 56: wso2.gateway.python.v1alpha2.ResponseHeaderContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	23,  // 57: wso2.gateway.python.v1alpha2.ResponseHeaderContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
-	15,  // 58: wso2.gateway.python.v1alpha2.ResponseContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 59: wso2.gateway.python.v1alpha2.ResponseContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	15,  // 60: wso2.gateway.python.v1alpha2.ResponseContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 61: wso2.gateway.python.v1alpha2.ResponseContext.response_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	20,  // 62: wso2.gateway.python.v1alpha2.ResponseContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	23,  // 63: wso2.gateway.python.v1alpha2.ResponseContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
-	15,  // 64: wso2.gateway.python.v1alpha2.FaultContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 65: wso2.gateway.python.v1alpha2.FaultContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	15,  // 66: wso2.gateway.python.v1alpha2.FaultContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 67: wso2.gateway.python.v1alpha2.FaultContext.response_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	20,  // 68: wso2.gateway.python.v1alpha2.FaultContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	23,  // 69: wso2.gateway.python.v1alpha2.FaultContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
-	44,  // 70: wso2.gateway.python.v1alpha2.FaultContext.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
-	15,  // 71: wso2.gateway.python.v1alpha2.RequestStreamContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	20,  // 72: wso2.gateway.python.v1alpha2.RequestStreamContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	21,  // 73: wso2.gateway.python.v1alpha2.RequestStreamContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
-	15,  // 74: wso2.gateway.python.v1alpha2.ResponseStreamContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	17,  // 75: wso2.gateway.python.v1alpha2.ResponseStreamContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
-	15,  // 76: wso2.gateway.python.v1alpha2.ResponseStreamContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
-	20,  // 77: wso2.gateway.python.v1alpha2.ResponseStreamContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
-	23,  // 78: wso2.gateway.python.v1alpha2.ResponseStreamContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
-	25,  // 79: wso2.gateway.python.v1alpha2.RequestHeadersPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestHeaderContext
-	26,  // 80: wso2.gateway.python.v1alpha2.RequestBodyPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestContext
-	27,  // 81: wso2.gateway.python.v1alpha2.ResponseHeadersPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseHeaderContext
-	28,  // 82: wso2.gateway.python.v1alpha2.ResponseBodyPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseContext
-	29,  // 83: wso2.gateway.python.v1alpha2.FaultPayload.context:type_name -> wso2.gateway.python.v1alpha2.FaultContext
-	30,  // 84: wso2.gateway.python.v1alpha2.RequestChunkPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestStreamContext
-	18,  // 85: wso2.gateway.python.v1alpha2.RequestChunkPayload.chunk:type_name -> wso2.gateway.python.v1alpha2.StreamBody
-	31,  // 86: wso2.gateway.python.v1alpha2.ResponseChunkPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseStreamContext
-	18,  // 87: wso2.gateway.python.v1alpha2.ResponseChunkPayload.chunk:type_name -> wso2.gateway.python.v1alpha2.StreamBody
-	2,   // 88: wso2.gateway.python.v1alpha2.CancelExecutionPayload.target_phase:type_name -> wso2.gateway.python.v1alpha2.Phase
-	3,   // 89: wso2.gateway.python.v1alpha2.DropHeaderAction.action:type_name -> wso2.gateway.python.v1alpha2.DropHeaderActionType
-	46,  // 90: wso2.gateway.python.v1alpha2.FaultDetails.jsonrpc:type_name -> wso2.gateway.python.v1alpha2.JSONRPCError
-	45,  // 91: wso2.gateway.python.v1alpha2.FaultDetails.guardrail:type_name -> wso2.gateway.python.v1alpha2.GuardrailDetails
-	89,  // 92: wso2.gateway.python.v1alpha2.GuardrailDetails.assessments:type_name -> google.protobuf.Struct
-	91,  // 93: wso2.gateway.python.v1alpha2.JSONRPCError.code:type_name -> google.protobuf.Int32Value
-	92,  // 94: wso2.gateway.python.v1alpha2.JSONRPCError.id:type_name -> google.protobuf.Value
-	71,  // 95: wso2.gateway.python.v1alpha2.ImmediateResponse.headers:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse.HeadersEntry
-	93,  // 96: wso2.gateway.python.v1alpha2.ImmediateResponse.body:type_name -> google.protobuf.BytesValue
-	89,  // 97: wso2.gateway.python.v1alpha2.ImmediateResponse.analytics_metadata:type_name -> google.protobuf.Struct
-	72,  // 98: wso2.gateway.python.v1alpha2.ImmediateResponse.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry
-	43,  // 99: wso2.gateway.python.v1alpha2.ImmediateResponse.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	44,  // 100: wso2.gateway.python.v1alpha2.ImmediateResponse.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
-	73,  // 101: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.HeadersToSetEntry
-	94,  // 102: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.upstream_name:type_name -> google.protobuf.StringValue
-	94,  // 103: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.path:type_name -> google.protobuf.StringValue
-	94,  // 104: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.host:type_name -> google.protobuf.StringValue
-	94,  // 105: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.method:type_name -> google.protobuf.StringValue
-	74,  // 106: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.query_parameters_to_add:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry
-	89,  // 107: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.analytics_metadata:type_name -> google.protobuf.Struct
-	75,  // 108: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry
-	43,  // 109: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	93,  // 110: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.body:type_name -> google.protobuf.BytesValue
-	76,  // 111: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.HeadersToSetEntry
-	94,  // 112: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.upstream_name:type_name -> google.protobuf.StringValue
-	94,  // 113: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.path:type_name -> google.protobuf.StringValue
-	94,  // 114: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.host:type_name -> google.protobuf.StringValue
-	94,  // 115: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.method:type_name -> google.protobuf.StringValue
-	77,  // 116: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.query_parameters_to_add:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry
-	89,  // 117: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.analytics_metadata:type_name -> google.protobuf.Struct
-	78,  // 118: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry
-	43,  // 119: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	79,  // 120: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.HeadersToSetEntry
-	89,  // 121: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.analytics_metadata:type_name -> google.protobuf.Struct
-	80,  // 122: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry
-	43,  // 123: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	93,  // 124: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.body:type_name -> google.protobuf.BytesValue
-	91,  // 125: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.status_code:type_name -> google.protobuf.Int32Value
-	81,  // 126: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications.HeadersToSetEntry
-	89,  // 127: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.analytics_metadata:type_name -> google.protobuf.Struct
-	82,  // 128: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry
-	43,  // 129: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	44,  // 130: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
-	93,  // 131: wso2.gateway.python.v1alpha2.ForwardRequestChunk.body:type_name -> google.protobuf.BytesValue
-	89,  // 132: wso2.gateway.python.v1alpha2.ForwardRequestChunk.analytics_metadata:type_name -> google.protobuf.Struct
-	83,  // 133: wso2.gateway.python.v1alpha2.ForwardRequestChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry
-	93,  // 134: wso2.gateway.python.v1alpha2.ForwardResponseChunk.body:type_name -> google.protobuf.BytesValue
-	89,  // 135: wso2.gateway.python.v1alpha2.ForwardResponseChunk.analytics_metadata:type_name -> google.protobuf.Struct
-	84,  // 136: wso2.gateway.python.v1alpha2.ForwardResponseChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry
-	93,  // 137: wso2.gateway.python.v1alpha2.TerminateResponseChunk.body:type_name -> google.protobuf.BytesValue
-	89,  // 138: wso2.gateway.python.v1alpha2.TerminateResponseChunk.analytics_metadata:type_name -> google.protobuf.Struct
-	85,  // 139: wso2.gateway.python.v1alpha2.TerminateResponseChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry
-	44,  // 140: wso2.gateway.python.v1alpha2.TerminateResponseChunk.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
-	48,  // 141: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload.upstream_request_header_modifications:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications
-	47,  // 142: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
-	49,  // 143: wso2.gateway.python.v1alpha2.RequestActionPayload.upstream_request_modifications:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications
-	47,  // 144: wso2.gateway.python.v1alpha2.RequestActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
-	50,  // 145: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload.downstream_response_header_modifications:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications
-	47,  // 146: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
-	51,  // 147: wso2.gateway.python.v1alpha2.ResponseActionPayload.downstream_response_modifications:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications
-	47,  // 148: wso2.gateway.python.v1alpha2.ResponseActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
-	91,  // 149: wso2.gateway.python.v1alpha2.FaultResponse.status_code:type_name -> google.protobuf.Int32Value
-	93,  // 150: wso2.gateway.python.v1alpha2.FaultResponse.body:type_name -> google.protobuf.BytesValue
-	44,  // 151: wso2.gateway.python.v1alpha2.FaultResponse.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
-	86,  // 152: wso2.gateway.python.v1alpha2.FaultResponse.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.HeadersToSetEntry
-	87,  // 153: wso2.gateway.python.v1alpha2.FaultResponse.headers_to_append:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry
-	89,  // 154: wso2.gateway.python.v1alpha2.FaultResponse.analytics_metadata:type_name -> google.protobuf.Struct
-	88,  // 155: wso2.gateway.python.v1alpha2.FaultResponse.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry
-	43,  // 156: wso2.gateway.python.v1alpha2.FaultResponse.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
-	59,  // 157: wso2.gateway.python.v1alpha2.FaultResponsePayload.fault_response:type_name -> wso2.gateway.python.v1alpha2.FaultResponse
-	52,  // 158: wso2.gateway.python.v1alpha2.StreamingRequestActionPayload.forward_request_chunk:type_name -> wso2.gateway.python.v1alpha2.ForwardRequestChunk
-	53,  // 159: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload.forward_response_chunk:type_name -> wso2.gateway.python.v1alpha2.ForwardResponseChunk
-	54,  // 160: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload.terminate_response_chunk:type_name -> wso2.gateway.python.v1alpha2.TerminateResponseChunk
-	16,  // 161: wso2.gateway.python.v1alpha2.Headers.ValuesEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
-	89,  // 162: wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	16,  // 163: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
-	89,  // 164: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	16,  // 165: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
-	89,  // 166: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	89,  // 167: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	89,  // 168: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	89,  // 169: wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	89,  // 170: wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	89,  // 171: wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	16,  // 172: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
-	89,  // 173: wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
-	4,   // 174: wso2.gateway.python.v1alpha2.PythonExecutorService.ExecuteStream:input_type -> wso2.gateway.python.v1alpha2.StreamRequest
-	65,  // 175: wso2.gateway.python.v1alpha2.PythonExecutorService.HealthCheck:input_type -> wso2.gateway.python.v1alpha2.HealthCheckRequest
-	8,   // 176: wso2.gateway.python.v1alpha2.PythonExecutorService.InitPolicy:input_type -> wso2.gateway.python.v1alpha2.InitPolicyRequest
-	10,  // 177: wso2.gateway.python.v1alpha2.PythonExecutorService.DestroyPolicy:input_type -> wso2.gateway.python.v1alpha2.DestroyPolicyRequest
-	5,   // 178: wso2.gateway.python.v1alpha2.PythonExecutorService.ExecuteStream:output_type -> wso2.gateway.python.v1alpha2.StreamResponse
-	66,  // 179: wso2.gateway.python.v1alpha2.PythonExecutorService.HealthCheck:output_type -> wso2.gateway.python.v1alpha2.HealthCheckResponse
-	9,   // 180: wso2.gateway.python.v1alpha2.PythonExecutorService.InitPolicy:output_type -> wso2.gateway.python.v1alpha2.InitPolicyResponse
-	11,  // 181: wso2.gateway.python.v1alpha2.PythonExecutorService.DestroyPolicy:output_type -> wso2.gateway.python.v1alpha2.DestroyPolicyResponse
-	178, // [178:182] is the sub-list for method output_type
-	174, // [174:178] is the sub-list for method input_type
-	174, // [174:174] is the sub-list for extension type_name
-	174, // [174:174] is the sub-list for extension extendee
-	0,   // [0:174] is the sub-list for field type_name
+	91,  // 45: wso2.gateway.python.v1alpha2.AuthContext.typed_properties:type_name -> google.protobuf.Struct
+	26,  // 46: wso2.gateway.python.v1alpha2.AuthContext.caller:type_name -> wso2.gateway.python.v1alpha2.CallerContext
+	25,  // 47: wso2.gateway.python.v1alpha2.CallerContext.actor:type_name -> wso2.gateway.python.v1alpha2.ActorInfo
+	25,  // 48: wso2.gateway.python.v1alpha2.CallerContext.actor_chain:type_name -> wso2.gateway.python.v1alpha2.ActorInfo
+	15,  // 49: wso2.gateway.python.v1alpha2.RequestHeaderContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	20,  // 50: wso2.gateway.python.v1alpha2.RequestHeaderContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	21,  // 51: wso2.gateway.python.v1alpha2.RequestHeaderContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
+	15,  // 52: wso2.gateway.python.v1alpha2.RequestContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 53: wso2.gateway.python.v1alpha2.RequestContext.body:type_name -> wso2.gateway.python.v1alpha2.Body
+	20,  // 54: wso2.gateway.python.v1alpha2.RequestContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	21,  // 55: wso2.gateway.python.v1alpha2.RequestContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
+	15,  // 56: wso2.gateway.python.v1alpha2.ResponseHeaderContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 57: wso2.gateway.python.v1alpha2.ResponseHeaderContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	15,  // 58: wso2.gateway.python.v1alpha2.ResponseHeaderContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	20,  // 59: wso2.gateway.python.v1alpha2.ResponseHeaderContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	23,  // 60: wso2.gateway.python.v1alpha2.ResponseHeaderContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
+	15,  // 61: wso2.gateway.python.v1alpha2.ResponseContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 62: wso2.gateway.python.v1alpha2.ResponseContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	15,  // 63: wso2.gateway.python.v1alpha2.ResponseContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 64: wso2.gateway.python.v1alpha2.ResponseContext.response_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	20,  // 65: wso2.gateway.python.v1alpha2.ResponseContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	23,  // 66: wso2.gateway.python.v1alpha2.ResponseContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
+	15,  // 67: wso2.gateway.python.v1alpha2.FaultContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 68: wso2.gateway.python.v1alpha2.FaultContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	15,  // 69: wso2.gateway.python.v1alpha2.FaultContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 70: wso2.gateway.python.v1alpha2.FaultContext.response_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	20,  // 71: wso2.gateway.python.v1alpha2.FaultContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	23,  // 72: wso2.gateway.python.v1alpha2.FaultContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
+	46,  // 73: wso2.gateway.python.v1alpha2.FaultContext.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
+	15,  // 74: wso2.gateway.python.v1alpha2.RequestStreamContext.headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	20,  // 75: wso2.gateway.python.v1alpha2.RequestStreamContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	21,  // 76: wso2.gateway.python.v1alpha2.RequestStreamContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestContext
+	15,  // 77: wso2.gateway.python.v1alpha2.ResponseStreamContext.request_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	17,  // 78: wso2.gateway.python.v1alpha2.ResponseStreamContext.request_body:type_name -> wso2.gateway.python.v1alpha2.Body
+	15,  // 79: wso2.gateway.python.v1alpha2.ResponseStreamContext.response_headers:type_name -> wso2.gateway.python.v1alpha2.Headers
+	20,  // 80: wso2.gateway.python.v1alpha2.ResponseStreamContext.downstream:type_name -> wso2.gateway.python.v1alpha2.DownstreamContext
+	23,  // 81: wso2.gateway.python.v1alpha2.ResponseStreamContext.upstream:type_name -> wso2.gateway.python.v1alpha2.UpstreamResponseContext
+	27,  // 82: wso2.gateway.python.v1alpha2.RequestHeadersPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestHeaderContext
+	28,  // 83: wso2.gateway.python.v1alpha2.RequestBodyPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestContext
+	29,  // 84: wso2.gateway.python.v1alpha2.ResponseHeadersPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseHeaderContext
+	30,  // 85: wso2.gateway.python.v1alpha2.ResponseBodyPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseContext
+	31,  // 86: wso2.gateway.python.v1alpha2.FaultPayload.context:type_name -> wso2.gateway.python.v1alpha2.FaultContext
+	32,  // 87: wso2.gateway.python.v1alpha2.RequestChunkPayload.context:type_name -> wso2.gateway.python.v1alpha2.RequestStreamContext
+	18,  // 88: wso2.gateway.python.v1alpha2.RequestChunkPayload.chunk:type_name -> wso2.gateway.python.v1alpha2.StreamBody
+	33,  // 89: wso2.gateway.python.v1alpha2.ResponseChunkPayload.context:type_name -> wso2.gateway.python.v1alpha2.ResponseStreamContext
+	18,  // 90: wso2.gateway.python.v1alpha2.ResponseChunkPayload.chunk:type_name -> wso2.gateway.python.v1alpha2.StreamBody
+	2,   // 91: wso2.gateway.python.v1alpha2.CancelExecutionPayload.target_phase:type_name -> wso2.gateway.python.v1alpha2.Phase
+	3,   // 92: wso2.gateway.python.v1alpha2.DropHeaderAction.action:type_name -> wso2.gateway.python.v1alpha2.DropHeaderActionType
+	48,  // 93: wso2.gateway.python.v1alpha2.FaultDetails.jsonrpc:type_name -> wso2.gateway.python.v1alpha2.JSONRPCError
+	47,  // 94: wso2.gateway.python.v1alpha2.FaultDetails.guardrail:type_name -> wso2.gateway.python.v1alpha2.GuardrailDetails
+	91,  // 95: wso2.gateway.python.v1alpha2.GuardrailDetails.assessments:type_name -> google.protobuf.Struct
+	93,  // 96: wso2.gateway.python.v1alpha2.JSONRPCError.code:type_name -> google.protobuf.Int32Value
+	94,  // 97: wso2.gateway.python.v1alpha2.JSONRPCError.id:type_name -> google.protobuf.Value
+	73,  // 98: wso2.gateway.python.v1alpha2.ImmediateResponse.headers:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse.HeadersEntry
+	95,  // 99: wso2.gateway.python.v1alpha2.ImmediateResponse.body:type_name -> google.protobuf.BytesValue
+	91,  // 100: wso2.gateway.python.v1alpha2.ImmediateResponse.analytics_metadata:type_name -> google.protobuf.Struct
+	74,  // 101: wso2.gateway.python.v1alpha2.ImmediateResponse.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry
+	45,  // 102: wso2.gateway.python.v1alpha2.ImmediateResponse.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	46,  // 103: wso2.gateway.python.v1alpha2.ImmediateResponse.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
+	75,  // 104: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.HeadersToSetEntry
+	96,  // 105: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.upstream_name:type_name -> google.protobuf.StringValue
+	96,  // 106: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.path:type_name -> google.protobuf.StringValue
+	96,  // 107: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.host:type_name -> google.protobuf.StringValue
+	96,  // 108: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.method:type_name -> google.protobuf.StringValue
+	76,  // 109: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.query_parameters_to_add:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry
+	91,  // 110: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.analytics_metadata:type_name -> google.protobuf.Struct
+	77,  // 111: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry
+	45,  // 112: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	95,  // 113: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.body:type_name -> google.protobuf.BytesValue
+	78,  // 114: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.HeadersToSetEntry
+	96,  // 115: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.upstream_name:type_name -> google.protobuf.StringValue
+	96,  // 116: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.path:type_name -> google.protobuf.StringValue
+	96,  // 117: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.host:type_name -> google.protobuf.StringValue
+	96,  // 118: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.method:type_name -> google.protobuf.StringValue
+	79,  // 119: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.query_parameters_to_add:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry
+	91,  // 120: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.analytics_metadata:type_name -> google.protobuf.Struct
+	80,  // 121: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry
+	45,  // 122: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	81,  // 123: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.HeadersToSetEntry
+	91,  // 124: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.analytics_metadata:type_name -> google.protobuf.Struct
+	82,  // 125: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry
+	45,  // 126: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	95,  // 127: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.body:type_name -> google.protobuf.BytesValue
+	93,  // 128: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.status_code:type_name -> google.protobuf.Int32Value
+	83,  // 129: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications.HeadersToSetEntry
+	91,  // 130: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.analytics_metadata:type_name -> google.protobuf.Struct
+	84,  // 131: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry
+	45,  // 132: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	46,  // 133: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
+	95,  // 134: wso2.gateway.python.v1alpha2.ForwardRequestChunk.body:type_name -> google.protobuf.BytesValue
+	91,  // 135: wso2.gateway.python.v1alpha2.ForwardRequestChunk.analytics_metadata:type_name -> google.protobuf.Struct
+	85,  // 136: wso2.gateway.python.v1alpha2.ForwardRequestChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry
+	95,  // 137: wso2.gateway.python.v1alpha2.ForwardResponseChunk.body:type_name -> google.protobuf.BytesValue
+	91,  // 138: wso2.gateway.python.v1alpha2.ForwardResponseChunk.analytics_metadata:type_name -> google.protobuf.Struct
+	86,  // 139: wso2.gateway.python.v1alpha2.ForwardResponseChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry
+	95,  // 140: wso2.gateway.python.v1alpha2.TerminateResponseChunk.body:type_name -> google.protobuf.BytesValue
+	91,  // 141: wso2.gateway.python.v1alpha2.TerminateResponseChunk.analytics_metadata:type_name -> google.protobuf.Struct
+	87,  // 142: wso2.gateway.python.v1alpha2.TerminateResponseChunk.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry
+	46,  // 143: wso2.gateway.python.v1alpha2.TerminateResponseChunk.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
+	50,  // 144: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload.upstream_request_header_modifications:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications
+	49,  // 145: wso2.gateway.python.v1alpha2.RequestHeaderActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
+	51,  // 146: wso2.gateway.python.v1alpha2.RequestActionPayload.upstream_request_modifications:type_name -> wso2.gateway.python.v1alpha2.UpstreamRequestModifications
+	49,  // 147: wso2.gateway.python.v1alpha2.RequestActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
+	52,  // 148: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload.downstream_response_header_modifications:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications
+	49,  // 149: wso2.gateway.python.v1alpha2.ResponseHeaderActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
+	53,  // 150: wso2.gateway.python.v1alpha2.ResponseActionPayload.downstream_response_modifications:type_name -> wso2.gateway.python.v1alpha2.DownstreamResponseModifications
+	49,  // 151: wso2.gateway.python.v1alpha2.ResponseActionPayload.immediate_response:type_name -> wso2.gateway.python.v1alpha2.ImmediateResponse
+	93,  // 152: wso2.gateway.python.v1alpha2.FaultResponse.status_code:type_name -> google.protobuf.Int32Value
+	95,  // 153: wso2.gateway.python.v1alpha2.FaultResponse.body:type_name -> google.protobuf.BytesValue
+	46,  // 154: wso2.gateway.python.v1alpha2.FaultResponse.fault:type_name -> wso2.gateway.python.v1alpha2.FaultDetails
+	88,  // 155: wso2.gateway.python.v1alpha2.FaultResponse.headers_to_set:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.HeadersToSetEntry
+	89,  // 156: wso2.gateway.python.v1alpha2.FaultResponse.headers_to_append:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry
+	91,  // 157: wso2.gateway.python.v1alpha2.FaultResponse.analytics_metadata:type_name -> google.protobuf.Struct
+	90,  // 158: wso2.gateway.python.v1alpha2.FaultResponse.dynamic_metadata:type_name -> wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry
+	45,  // 159: wso2.gateway.python.v1alpha2.FaultResponse.analytics_header_filter:type_name -> wso2.gateway.python.v1alpha2.DropHeaderAction
+	61,  // 160: wso2.gateway.python.v1alpha2.FaultResponsePayload.fault_response:type_name -> wso2.gateway.python.v1alpha2.FaultResponse
+	54,  // 161: wso2.gateway.python.v1alpha2.StreamingRequestActionPayload.forward_request_chunk:type_name -> wso2.gateway.python.v1alpha2.ForwardRequestChunk
+	55,  // 162: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload.forward_response_chunk:type_name -> wso2.gateway.python.v1alpha2.ForwardResponseChunk
+	56,  // 163: wso2.gateway.python.v1alpha2.StreamingResponseActionPayload.terminate_response_chunk:type_name -> wso2.gateway.python.v1alpha2.TerminateResponseChunk
+	16,  // 164: wso2.gateway.python.v1alpha2.Headers.ValuesEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
+	91,  // 165: wso2.gateway.python.v1alpha2.ImmediateResponse.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	16,  // 166: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.QueryParametersToAddEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
+	91,  // 167: wso2.gateway.python.v1alpha2.UpstreamRequestHeaderModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	16,  // 168: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.QueryParametersToAddEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
+	91,  // 169: wso2.gateway.python.v1alpha2.UpstreamRequestModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	91,  // 170: wso2.gateway.python.v1alpha2.DownstreamResponseHeaderModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	91,  // 171: wso2.gateway.python.v1alpha2.DownstreamResponseModifications.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	91,  // 172: wso2.gateway.python.v1alpha2.ForwardRequestChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	91,  // 173: wso2.gateway.python.v1alpha2.ForwardResponseChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	91,  // 174: wso2.gateway.python.v1alpha2.TerminateResponseChunk.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	16,  // 175: wso2.gateway.python.v1alpha2.FaultResponse.HeadersToAppendEntry.value:type_name -> wso2.gateway.python.v1alpha2.StringList
+	91,  // 176: wso2.gateway.python.v1alpha2.FaultResponse.DynamicMetadataEntry.value:type_name -> google.protobuf.Struct
+	4,   // 177: wso2.gateway.python.v1alpha2.PythonExecutorService.ExecuteStream:input_type -> wso2.gateway.python.v1alpha2.StreamRequest
+	67,  // 178: wso2.gateway.python.v1alpha2.PythonExecutorService.HealthCheck:input_type -> wso2.gateway.python.v1alpha2.HealthCheckRequest
+	8,   // 179: wso2.gateway.python.v1alpha2.PythonExecutorService.InitPolicy:input_type -> wso2.gateway.python.v1alpha2.InitPolicyRequest
+	10,  // 180: wso2.gateway.python.v1alpha2.PythonExecutorService.DestroyPolicy:input_type -> wso2.gateway.python.v1alpha2.DestroyPolicyRequest
+	5,   // 181: wso2.gateway.python.v1alpha2.PythonExecutorService.ExecuteStream:output_type -> wso2.gateway.python.v1alpha2.StreamResponse
+	68,  // 182: wso2.gateway.python.v1alpha2.PythonExecutorService.HealthCheck:output_type -> wso2.gateway.python.v1alpha2.HealthCheckResponse
+	9,   // 183: wso2.gateway.python.v1alpha2.PythonExecutorService.InitPolicy:output_type -> wso2.gateway.python.v1alpha2.InitPolicyResponse
+	11,  // 184: wso2.gateway.python.v1alpha2.PythonExecutorService.DestroyPolicy:output_type -> wso2.gateway.python.v1alpha2.DestroyPolicyResponse
+	181, // [181:185] is the sub-list for method output_type
+	177, // [177:181] is the sub-list for method input_type
+	177, // [177:177] is the sub-list for extension type_name
+	177, // [177:177] is the sub-list for extension extendee
+	0,   // [0:177] is the sub-list for field type_name
 }
 
 func init() { file_proto_python_executor_proto_init() }
@@ -6158,23 +6435,23 @@ func file_proto_python_executor_proto_init() {
 		(*StreamResponse_Error)(nil),
 		(*StreamResponse_FaultResponseAction)(nil),
 	}
-	file_proto_python_executor_proto_msgTypes[51].OneofWrappers = []any{
+	file_proto_python_executor_proto_msgTypes[53].OneofWrappers = []any{
 		(*RequestHeaderActionPayload_UpstreamRequestHeaderModifications)(nil),
 		(*RequestHeaderActionPayload_ImmediateResponse)(nil),
 	}
-	file_proto_python_executor_proto_msgTypes[52].OneofWrappers = []any{
+	file_proto_python_executor_proto_msgTypes[54].OneofWrappers = []any{
 		(*RequestActionPayload_UpstreamRequestModifications)(nil),
 		(*RequestActionPayload_ImmediateResponse)(nil),
 	}
-	file_proto_python_executor_proto_msgTypes[53].OneofWrappers = []any{
+	file_proto_python_executor_proto_msgTypes[55].OneofWrappers = []any{
 		(*ResponseHeaderActionPayload_DownstreamResponseHeaderModifications)(nil),
 		(*ResponseHeaderActionPayload_ImmediateResponse)(nil),
 	}
-	file_proto_python_executor_proto_msgTypes[54].OneofWrappers = []any{
+	file_proto_python_executor_proto_msgTypes[56].OneofWrappers = []any{
 		(*ResponseActionPayload_DownstreamResponseModifications)(nil),
 		(*ResponseActionPayload_ImmediateResponse)(nil),
 	}
-	file_proto_python_executor_proto_msgTypes[59].OneofWrappers = []any{
+	file_proto_python_executor_proto_msgTypes[61].OneofWrappers = []any{
 		(*StreamingResponseActionPayload_ForwardResponseChunk)(nil),
 		(*StreamingResponseActionPayload_TerminateResponseChunk)(nil),
 	}
@@ -6184,7 +6461,7 @@ func file_proto_python_executor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_python_executor_proto_rawDesc), len(file_proto_python_executor_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   85,
+			NumMessages:   87,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

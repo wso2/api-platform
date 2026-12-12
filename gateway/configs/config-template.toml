@@ -1636,7 +1636,13 @@ insecure_skip_verify = false
 # subject = "$ctx:auth.subject != '' ? auth.subject : 'anonymous'"
 # tenant = "$ctx:'tenant' in auth.property ? auth.property['tenant'] : ''"
 # appId = "$ctx:'applicationId' in metadata ? metadata['applicationId'] : ''"
-
+# The request's last authorization decision (any policy that records one, or an
+# authentication or authorization fault), every decision, and the caller's delegation:
+# decision = "$ctx:authorization.decision"          # allow | deny | challenge
+# reason = "$ctx:authorization.reason"              # closed code, e.g. approved_token
+# decidedBy = "$ctx:authorization.policy + ' ' + authorization.policy_version"
+# decisions = "$ctx:authorization.decisions"          # every decision, with its details (a JSON list)
+# delegation = "$ctx:caller.delegation"             # direct | delegated | synthesised | truncated | malformed
 
 # =============================================================================
 # POLICY CONFIGURATIONS
@@ -1742,3 +1748,7 @@ max_export_batch_size = 512
 # the router's decision for a request, so its spans are kept or dropped together with
 # the router's.
 sampling_rate = 1.0
+# Put the caller's ids on the auth policy's span: user.id (the subject, only when
+# it is a user) and gateway.caller.actor_id (the acting agent). Off by default:
+# spans are sampled and widely shared, so ids belong in analytics and the traffic log.
+enable_caller_ids = false

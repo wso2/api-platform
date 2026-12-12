@@ -32,6 +32,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/headers"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 )
 
 // Constants for analytics metadata
@@ -381,6 +382,18 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 	if execCtx != nil && execCtx.sharedCtx != nil {
 
 		sharedCtx := execCtx.sharedCtx
+		// The authorization decision, from the engine's own record of it (recordDecisions). It
+		// is copied here rather than by the analytics system policy, because a challenge or
+		// denial ends the request before that policy's response phase runs.
+		if execCtx.traceID != "" {
+			fields[analytics.TraceIDKey] = structpb.NewStringValue(execCtx.traceID)
+			fields[analytics.SpanIDKey] = structpb.NewStringValue(execCtx.spanID)
+		}
+		for mdKey, analyticsKey := range constants.AuthorizationAnalyticsKeys {
+			if v, ok := sharedCtx.Metadata[mdKey].(string); ok && v != "" {
+				fields[analyticsKey] = structpb.NewStringValue(v)
+			}
+		}
 		if sharedCtx.APIId != "" {
 			fields[APIIDKey] = structpb.NewStringValue(sharedCtx.APIId)
 		}

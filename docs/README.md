@@ -45,6 +45,7 @@ Standalone design tool for REST, GraphQL, and AsyncAPI specifications.
 - [AI Gateway Overview](gateway/README.md) — Key concepts and architecture of the AI Gateway for LLM, MCP, and A2A traffic
 - [AI Gateway Quick Start Guide](gateway/quick-start-guide.md) — Download, run, and route a first LLM request through the AI Gateway
 - [AI Gateway Agent Governance](gateway/agent-governance/index.md) — Expose, secure, and govern A2A agents through the AI Gateway
+- [AI Gateway Agent Identity and Delegation](gateway/agent-identity/index.md) — Tell AI agents from users, apply policies by caller, and audit authorization decisions
 - [CLI](cli/README.md) — Command-line tool for managing the API Platform Gateway Controller
 - [REST APIs](rest-apis/) — REST API references for platform components
 - [Policies and Guardrails](https://github.com/wso2/gateway-controllers/blob/main/docs/README.md) — Gateway policies and guardrails for API traffic control

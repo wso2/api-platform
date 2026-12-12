@@ -32,6 +32,7 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-builder/internal/testutils"
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/types"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 func TestSanitizeIdentifier_SimpleString(t *testing.T) {
@@ -742,4 +743,30 @@ func TestGeneratePythonArtifacts_KeepsPolicyVersionsInSeparateModules(t *testing
 	require.NoError(t, err)
 	assert.Contains(t, string(registry), `"py-policy:v1": "policies.py_policy_v1.policy"`)
 	assert.Contains(t, string(registry), `"py-policy:v2": "policies.py_policy_v2.policy"`)
+}
+
+// The generated registry carries each policy's declared parameter names; the engine isolates
+// params with them, so a missing or wrong list would drop parameters a policy relies on.
+func TestGeneratePluginRegistry_DeclaredParameterNames(t *testing.T) {
+	policies := []*types.DiscoveredPolicy{
+		{
+			Name: "authp", Version: "v1.0.0", Path: "/policies/authp", GoModulePath: "github.com/x/authp",
+			Definition: &policy.PolicyDefinition{
+				Parameters: map[string]interface{}{
+					"properties": map[string]interface{}{"issuers": map[string]interface{}{}},
+					"oneOf": []interface{}{
+						map[string]interface{}{"properties": map[string]interface{}{"audiences": map[string]interface{}{}}},
+					},
+				},
+				SystemParameters: map[string]interface{}{"properties": map[string]interface{}{"keyManagers": map[string]interface{}{}}},
+			},
+		},
+		{Name: "nodef", Version: "v1.0.0", Path: "/policies/nodef", GoModulePath: "github.com/x/nodef"},
+	}
+	result, err := GeneratePluginRegistry(policies, "/src")
+	require.NoError(t, err)
+	assert.Contains(t, result, `ParameterNames:       []string{"audiences", "issuers", },`)
+	assert.Contains(t, result, `SystemParameterNames: []string{"keyManagers", },`)
+	// A policy without a definition declares nothing: an empty, non-nil list.
+	assert.Contains(t, result, `ParameterNames:       []string{},`)
 }

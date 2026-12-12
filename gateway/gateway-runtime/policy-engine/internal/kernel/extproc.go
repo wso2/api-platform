@@ -527,6 +527,7 @@ func endsResponse(req *extprocv3.ProcessingRequest, resp *extprocv3.ProcessingRe
 
 // handleProcessingPhase routes processing to the appropriate phase handler
 func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req *extprocv3.ProcessingRequest, execCtx **PolicyExecutionContext, parentSpan trace.Span) (*extprocv3.ProcessingResponse, error) {
+	(*execCtx).noteTrace(parentSpan)
 	switch req.Request.(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
 		startTime := time.Now()
@@ -538,6 +539,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 
 		// Initialize execution context for this request
 		rm, outcome, denial := s.initializeExecutionContext(ctx, req, execCtx)
+		(*execCtx).noteTrace(parentSpan)
 		if parentSpan.IsRecording() {
 			parentSpan.SetAttributes(
 				attribute.String(constants.AttrRouteName, rm.RouteName),
@@ -1089,6 +1091,7 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	// so setting TLS once covers the response phase too.
 	if ec.requestHeaderCtx != nil && ec.requestHeaderCtx.Downstream != nil {
 		ec.requestHeaderCtx.Downstream.TLS = extractDownstreamTLS(req.Attributes)
+		ec.requestHeaderCtx.Downstream.RemoteAddress = extractSourceAddress(req.Attributes)
 	}
 	return ec
 }
@@ -1152,6 +1155,28 @@ func extractDownstreamTLS(attrs map[string]*structpb.Struct) *policy.DownstreamT
 		tls.PeerCertValid = &valid
 	}
 	return tls
+}
+
+// maxSourceAddressBytes bounds the client address kept for the audit log; an IPv6 address with
+// a zone and port fits well within it.
+const maxSourceAddressBytes = 128
+
+// extractSourceAddress reads Envoy's source.address attribute (the client address, "ip:port"),
+// or "" when Envoy did not send it or sent something too long to be an address.
+func extractSourceAddress(attrs map[string]*structpb.Struct) string {
+	extProcAttrs, ok := attrs[constants.ExtProcFilter]
+	if !ok || extProcAttrs == nil {
+		return ""
+	}
+	v, ok := extProcAttrs.Fields[constants.ExtProcAttrSourceAddress]
+	if !ok {
+		return ""
+	}
+	addr := v.GetStringValue()
+	if len(addr) > maxSourceAddressBytes {
+		return ""
+	}
+	return addr
 }
 
 // responseCodeDetailsAttr is the CEL attribute name the router is configured to send

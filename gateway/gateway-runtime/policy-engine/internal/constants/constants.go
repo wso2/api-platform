@@ -35,6 +35,10 @@ const (
 	ExtProcAttrConnectionRequestedServerName    = "connection.requested_server_name"
 	ExtProcAttrConnectionPeerCertificateValid   = "connection.peer_certificate_valid"
 
+	// ExtProcAttrSourceAddress is the client address Envoy resolved ("ip:port"), honouring the
+	// listener's X-Forwarded-For trust settings. Must match the controller's copy.
+	ExtProcAttrSourceAddress = "source.address"
+
 	// Dynamic metadata key for target upstream/cluster routing
 	// Used by policies to dynamically select which upstream definition to route to
 	TargetUpstreamNameKey = "target_upstream_name"
@@ -200,3 +204,27 @@ const (
 	RequestModelPropertyKey  = "requestModel" // Holds the model named in the request
 	RequestPathPropertyKey   = "requestPath"  // Holds the concrete request path, query string removed.
 )
+
+// The authorization decision on a request, as the engine records it in SharedContext.Metadata
+// (readable in the traffic log as $ctx:metadata['authorization_decision']) and copies into
+// analytics_data under the matching AuthorizationAnalytics key. One request can carry several
+// decisions: the single-value keys hold the last one, and each decision replaces all of them;
+// AuthorizationDecisionsMetadataKey holds every one, in order, as a JSON array.
+const (
+	AuthorizationDecisionMetadataKey      = "authorization_decision"       // allow | deny | challenge
+	AuthorizationReasonMetadataKey        = "authorization_reason"         // closed reason code
+	AuthorizationPolicyMetadataKey        = "authorization_policy"         // policy name
+	AuthorizationPolicyVersionMetadataKey = "authorization_policy_version" // version of the implementation that ran
+	// AuthorizationDecisionsMetadataKey is a JSON array of every decision made on the request,
+	// oldest first: [{"policy","policy_version","decision","reason","details"}].
+	AuthorizationDecisionsMetadataKey = "authorization_decisions"
+)
+
+// AuthorizationAnalyticsKeys maps each decision metadata key to its analytics_data key.
+var AuthorizationAnalyticsKeys = map[string]string{
+	AuthorizationDecisionMetadataKey:      "x-wso2-authorization-decision",
+	AuthorizationReasonMetadataKey:        "x-wso2-authorization-reason",
+	AuthorizationPolicyMetadataKey:        "x-wso2-authorization-policy",
+	AuthorizationPolicyVersionMetadataKey: "x-wso2-authorization-policy-version",
+	AuthorizationDecisionsMetadataKey:     "x-wso2-authorization-decisions",
+}

@@ -288,6 +288,20 @@ func (m *Moesif) Publish(event *dto.Event) {
 		metadataMap["apiResourceTemplate"] = apiResourceTemplate
 	}
 
+	// Caller context (agent identity): metadata.caller.{subject_type, actor_id, actor_type,
+	// delegation_depth, trust_tier, ...}; absent when no auth policy derived a caller.
+	if caller := callerAnalyticsFields(event.Properties); caller != nil {
+		metadataMap["caller"] = caller
+	}
+	// The request's trace, so a Moesif event links to it: metadata.trace_id / span_id.
+	if traceID, spanID := traceIDs(event.Properties); traceID != "" {
+		metadataMap["trace_id"], metadataMap["span_id"] = traceID, spanID
+	}
+	// The authorization decision: metadata.authorization.{decision, reason, policy, ...}.
+	if authz := authorizationAnalyticsFields(event.Properties); authz != nil {
+		metadataMap["authorization"] = authz
+	}
+
 	// AI Metadata.
 	// Only include aiMetadata and aiTokenUsage for LlmProvider and LlmProxy events.
 	var aiContext *models.AiContextModel

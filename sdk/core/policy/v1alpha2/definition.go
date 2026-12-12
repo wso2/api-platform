@@ -17,6 +17,8 @@
 
 package policyv1alpha2
 
+import "sort"
+
 // PolicyParameters holds policy configuration with type-safe validated values
 type PolicyParameters struct {
 	// Raw parameter values as received from xDS config (JSON/YAML)
@@ -43,6 +45,50 @@ type PolicyDefinition struct {
 
 	// SystemParameters for THIS version
 	SystemParameters map[string]interface{} `yaml:"systemParameters" json:"systemParameters"`
+
+	// ParameterNames and SystemParameterNames are the property names the policy declares under
+	// parameters and systemParameters. The gateway builder fills them; the engine keeps only
+	// ParameterNames from an API's params, so an API cannot override an operator-only system
+	// parameter. Nil means the definition was built without them (older builder): params are
+	// merged as before and not isolated.
+	ParameterNames       []string `yaml:"-" json:"-"`
+	SystemParameterNames []string `yaml:"-" json:"-"`
+}
+
+// PropertyNames returns the sorted property names of a JSON-schema object, or an empty
+// (non-nil) slice when it declares none. Names declared inside allOf, anyOf or oneOf
+// branches count too, so a schema that declares its fields only in a combinator does not
+// have every parameter dropped by parameter isolation.
+func PropertyNames(schema map[string]interface{}) []string {
+	seen := map[string]bool{}
+	collectPropertyNames(schema, seen, 0)
+	names := make([]string, 0, len(seen))
+	for k := range seen {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// maxSchemaCombinatorDepth bounds the walk through nested combinators.
+const maxSchemaCombinatorDepth = 8
+
+func collectPropertyNames(schema map[string]interface{}, seen map[string]bool, depth int) {
+	if schema == nil || depth > maxSchemaCombinatorDepth {
+		return
+	}
+	props, _ := schema["properties"].(map[string]interface{})
+	for k := range props {
+		seen[k] = true
+	}
+	for _, key := range []string{"allOf", "anyOf", "oneOf"} {
+		branches, _ := schema[key].([]interface{})
+		for _, b := range branches {
+			if m, ok := b.(map[string]interface{}); ok {
+				collectPropertyNames(m, seen, depth+1)
+			}
+		}
+	}
 }
 
 // PolicySpec is a configuration instance specifying how to use a policy

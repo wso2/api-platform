@@ -402,7 +402,52 @@ func (t *Translator) toProtoAuthContext(ctx *policy.AuthContext) (*proto.AuthCon
 		Properties:      properties,
 		TypedProperties: typedProperties,
 		Previous:        previous,
+		Caller:          toProtoCallerContext(ctx.Caller),
 	}, nil
+}
+
+// toProtoCallerContext carries the caller context field for field (S14). Every field is a
+// scalar or a nested message of scalars, so the conversion cannot fail; nil stays nil.
+func toProtoCallerContext(c *policy.CallerContext) *proto.CallerContext {
+	if c == nil {
+		return nil
+	}
+	out := &proto.CallerContext{
+		SubjectType:       c.SubjectType,
+		SubjectTypeSource: c.SubjectTypeSource,
+		Actor:             toProtoActorInfo(c.Actor),
+		Delegated:         c.Delegated,
+		DelegationDepth:   int32(c.DelegationDepth),
+		ChainTruncated:    c.ChainTruncated,
+		ExternalInChain:   c.ExternalInChain,
+		TrustTier:         c.TrustTier,
+		KeyManager:        c.KeyManager,
+		SubjectLookup:     string(c.SubjectLookup),
+	}
+	if len(c.ActorChain) > 0 {
+		out.ActorChain = make([]*proto.ActorInfo, 0, len(c.ActorChain))
+		for i := range c.ActorChain {
+			out.ActorChain = append(out.ActorChain, toProtoActorInfo(&c.ActorChain[i]))
+		}
+	}
+	return out
+}
+
+func toProtoActorInfo(a *policy.ActorInfo) *proto.ActorInfo {
+	if a == nil {
+		return nil
+	}
+	return &proto.ActorInfo{
+		Subject:     a.Subject,
+		Issuer:      a.Issuer,
+		ClientId:    a.ClientID,
+		Type:        a.Type,
+		TypeSource:  a.TypeSource,
+		External:    a.External,
+		Malformed:   a.Malformed,
+		Synthesised: a.Synthesised,
+		Lookup:      string(a.Lookup),
+	}
 }
 
 func (t *Translator) toGoImmediateResponse(resp *proto.ImmediateResponse) policy.ImmediateResponse {

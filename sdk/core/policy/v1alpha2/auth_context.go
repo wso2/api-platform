@@ -67,4 +67,9 @@ type AuthContext struct {
 	// Previous points to the AuthContext set by an earlier auth policy in a
 	// multi-layer auth chain. Nil if this is the only auth layer.
 	Previous *AuthContext
+
+	// Caller describes who is calling: user, agent or application, and who acts for whom.
+	// Set by jwt-auth, opaque-token-auth and mcp-auth on the node they write; nil on nodes
+	// written by other policies. Read it only through ResolveCaller.
+	Caller *CallerContext
 }

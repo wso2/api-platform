@@ -1571,3 +1571,48 @@ func TestOnResponseBodyChunk_GraphQL_ExtractsErrorPropertiesAtEndOfStream(t *tes
 		})
 	}
 }
+
+// The caller keys come from the first authenticated layer; a layer without a caller stamps none.
+func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
+	authCtx := &policy.AuthContext{
+		Authenticated: true,
+		Subject:       "u-alice",
+		Caller: &policy.CallerContext{
+			SubjectType: "user", SubjectTypeSource: "claim", Delegated: true, DelegationDepth: 2,
+			TrustTier: "trusted", KeyManager: "auth0",
+			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent", TypeSource: "lookup"},
+			ActorChain: []policy.ActorInfo{{Subject: "ag-inner"}},
+		},
+	}
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{Previous: authCtx})
+
+	want := map[string]string{
+		CallerSubjectTypeMetadataKey:      "user",
+		CallerSubjectSourceMetadataKey:    "claim",
+		CallerActorIDMetadataKey:          "ag-travel",
+		CallerActorTypeMetadataKey:        "agent",
+		CallerActorSourceMetadataKey:      "lookup",
+		CallerActorExternalMetadataKey:    "false",
+		CallerActorSynthesisedMetadataKey: "false",
+		CallerActorChainMetadataKey:       `[{"sub":"ag-travel","iss":"https://as"},{"sub":"ag-inner"}]`,
+		CallerDelegationDepthMetadataKey:  "2",
+		CallerExternalInChainMetadataKey:  "false",
+		CallerTrustTierMetadataKey:        "trusted",
+		CallerKeyManagerMetadataKey:       "auth0",
+		CallerDelegationMetadataKey:       "delegated",
+	}
+	for k, v := range want {
+		if metadata[k] != v {
+			t.Errorf("%s = %v, want %s", k, metadata[k], v)
+		}
+	}
+
+	none := make(map[string]any)
+	populateAuthAnalyticsMetadata(none, &policy.AuthContext{Authenticated: true, Subject: "key-1"})
+	for k := range want {
+		if _, ok := none[k]; ok {
+			t.Errorf("%s stamped for a layer without a caller", k)
+		}
+	}
+}

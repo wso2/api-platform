@@ -22,6 +22,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/wso2/api-platform/sdk/core/callerctx"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	"io"
 	"log/slog"
 	"net"
@@ -165,6 +167,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer tracingShutdown()
+	executor.SetCallerIDsOnSpans(cfg.TracingConfig.Enabled && cfg.TracingConfig.EnableCallerIDs)
 
 	// Initialize core components
 	k := kernel.NewKernel()
@@ -209,6 +212,37 @@ func main() {
 	}
 	sdkutils.SetSharedHTTPClient(sharedHTTPClient)
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
+
+	// Parameter isolation (D3) is active when every registered policy definition carries its
+	// declared parameter names. Policies read it before offering a registry lookup (S17).
+	isolated, unisolated := registry.GetRegistry().ParamIsolationCoverage()
+	policy.SetParamIsolationActive(isolated)
+	if !isolated {
+		slog.WarnContext(ctx, "Some policies were built without parameter name lists: their API parameters are not isolated and caller lookups are disabled",
+			"policies", unisolated)
+	}
+	callerctx.SetObserver(callerctx.Observer{
+		LookupDuration: func(km, outcome string, d time.Duration) {
+			if metrics.CallerLookupDurationSeconds != nil {
+				metrics.CallerLookupDurationSeconds.WithLabelValues(km, outcome).Observe(d.Seconds())
+			}
+		},
+		BreakerChanged: func(km string, open bool) {
+			if metrics.CallerLookupBreakerOpen != nil {
+				metrics.CallerLookupBreakerOpen.WithLabelValues(km).Set(boolGauge(open))
+			}
+		},
+		CacheEvicted: func(km string, n int) {
+			if metrics.CallerLookupCacheEvictionsTotal != nil {
+				metrics.CallerLookupCacheEvictionsTotal.WithLabelValues(km).Add(float64(n))
+			}
+		},
+		ConfigInvalid: func(policyName, km string, invalid bool) {
+			if metrics.CallerConfigInvalid != nil {
+				metrics.CallerConfigInvalid.WithLabelValues(policyName, km).Set(boolGauge(invalid))
+			}
+		},
+	})
 
 	// Install the gateway signing keys every signing policy uses through
 	// sdk/core/signing, and that the gateway JWKS endpoint publishes. Installed
@@ -649,4 +683,11 @@ func extProcServerOptions(cfg *config.Config) []grpc.ServerOption {
 		grpc.MaxSendMsgSize(int(server.MaxSendMsgBytes)),
 		grpc.MaxConcurrentStreams(server.MaxConcurrentStreams),
 	}
+}
+
+func boolGauge(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }

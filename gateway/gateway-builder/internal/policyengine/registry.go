@@ -27,6 +27,7 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/types"
 	"github.com/wso2/api-platform/gateway/gateway-builder/templates"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 // PolicyImport represents a policy import for code generation
@@ -36,7 +37,22 @@ type PolicyImport struct {
 	ImportPath       string
 	ImportAlias      string
 	SystemParameters map[string]interface{} // from policy-definition.yaml
-	Runtime          string                 // "go" or "python"
+	// ParameterNames and SystemParameterNames are the declared property names (D3).
+	ParameterNames       []string
+	SystemParameterNames []string
+	Runtime              string // "go" or "python"
+}
+
+// declaredNames lists the property names a policy declares under parameters or
+// systemParameters; empty (never nil) when it declares none.
+func declaredNames(p *types.DiscoveredPolicy, system bool) []string {
+	if p.Definition == nil {
+		return []string{}
+	}
+	if system {
+		return policy.PropertyNames(p.Definition.SystemParameters)
+	}
+	return policy.PropertyNames(p.Definition.Parameters)
 }
 
 // GeneratePluginRegistry generates the plugin_registry.go file
@@ -52,11 +68,13 @@ func GeneratePluginRegistry(policies []*types.DiscoveredPolicy, srcDir string) (
 	for _, p := range policies {
 		if p.Runtime == "python" {
 			pythonPolicies = append(pythonPolicies, PolicyImport{
-				Name:             p.Name,
-				Version:          p.Version,
-				ImportAlias:      generateImportAlias(p.Name, p.Version),
-				SystemParameters: p.SystemParameters,
-				Runtime:          "python",
+				Name:                 p.Name,
+				Version:              p.Version,
+				ImportAlias:          generateImportAlias(p.Name, p.Version),
+				SystemParameters:     p.SystemParameters,
+				ParameterNames:       declaredNames(p, false),
+				SystemParameterNames: declaredNames(p, true),
+				Runtime:              "python",
 			})
 		} else {
 			// Go policy
@@ -71,12 +89,14 @@ func GeneratePluginRegistry(policies []*types.DiscoveredPolicy, srcDir string) (
 				"phase", "generation")
 
 			goPolicies = append(goPolicies, PolicyImport{
-				Name:             p.Name,
-				Version:          p.Version,
-				ImportPath:       importPath,
-				ImportAlias:      importAlias,
-				SystemParameters: p.SystemParameters,
-				Runtime:          "go",
+				Name:                 p.Name,
+				Version:              p.Version,
+				ImportPath:           importPath,
+				ImportAlias:          importAlias,
+				SystemParameters:     p.SystemParameters,
+				ParameterNames:       declaredNames(p, false),
+				SystemParameterNames: declaredNames(p, true),
+				Runtime:              "go",
 			})
 		}
 	}

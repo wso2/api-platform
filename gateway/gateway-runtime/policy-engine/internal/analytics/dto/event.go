@@ -57,6 +57,37 @@ const (
 	PropKeyAuthProperties   = "x-wso2-auth-properties"
 	PropKeyAuthAuthorized   = "x-wso2-auth-authorized"
 
+	// Caller-context property keys (agent identity), stamped by the collector system policy
+	// from policy.ResolveCaller. Same 1:1 naming as the auth keys above. Consumed by the
+	// traffic-logging publisher's "$ctx:caller.*" properties.
+	PropKeyCallerSubjectType      = "x-wso2-caller-subject-type"
+	PropKeyCallerSubjectSource    = "x-wso2-caller-subject-source"
+	PropKeyCallerActorID          = "x-wso2-caller-actor-id"
+	PropKeyCallerActorType        = "x-wso2-caller-actor-type"
+	PropKeyCallerActorSource      = "x-wso2-caller-actor-source"
+	PropKeyCallerActorExternal    = "x-wso2-caller-actor-external"
+	PropKeyCallerActorSynthesised = "x-wso2-caller-actor-synthesised"
+	PropKeyCallerActorChain       = "x-wso2-caller-actor-chain"
+	PropKeyCallerDelegationDepth  = "x-wso2-caller-delegation-depth"
+	PropKeyCallerExternalInChain  = "x-wso2-caller-external-in-chain"
+	PropKeyCallerTrustTier        = "x-wso2-caller-trust-tier"
+	PropKeyCallerKeyManager       = "x-wso2-caller-key-manager"
+	PropKeyCallerDelegation       = "x-wso2-caller-delegation"
+
+	// PropKeyTraceID and PropKeySpanID are the request's trace ids (analytics.TraceIDKey).
+	PropKeyTraceID = "x-wso2-trace-id"
+	PropKeySpanID  = "x-wso2-span-id"
+
+	// Authorization decision keys, copied by the engine from its record of the request's
+	// last decision (constants.AuthorizationAnalyticsKeys).
+	PropKeyAuthorizationDecision      = "x-wso2-authorization-decision"
+	PropKeyAuthorizationReason        = "x-wso2-authorization-reason"
+	PropKeyAuthorizationPolicy        = "x-wso2-authorization-policy"
+	PropKeyAuthorizationPolicyVersion = "x-wso2-authorization-policy-version"
+	// PropKeyAuthorizationDecisions is every decision made on the request, oldest first, as a
+	// JSON array of {policy, policy_version, decision, reason, details}.
+	PropKeyAuthorizationDecisions = "x-wso2-authorization-decisions"
+
 	// PropKeyMetadata carries the JSON-encoded contents of SharedContext.Metadata —
 	// a generic map[string]interface{} bag ANY policy (including third-party/Python
 	// policies) can write to for inter-policy communication, populated generically

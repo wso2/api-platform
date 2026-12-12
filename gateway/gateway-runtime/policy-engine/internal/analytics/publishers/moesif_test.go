@@ -660,7 +660,6 @@ func TestPublish_APIResourceTemplateMetadata(t *testing.T) {
 		assert.Equal(t, "/pets/{petId}", metadata["apiResourceTemplate"])
 	})
 
-
 	t.Run("GraphQL uses operationName when present", func(t *testing.T) {
 		moesif := createTestMoesifWithoutAPI()
 
@@ -1114,4 +1113,69 @@ func TestPublish_NoCompanyWithoutBillingCustomer(t *testing.T) {
 		require.NotNil(t, published.UserId)
 		assert.Equal(t, "anonymous", *published.UserId)
 	}
+}
+
+func TestPublish_CallerContextMetadata(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	event := createBaseEvent()
+	callerEventProps(event)
+	moesif.Publish(event)
+
+	caller, ok := getMetadata(moesif.events[0])["caller"].(map[string]interface{})
+	assert.True(t, ok, "metadata.caller should be present")
+	assert.Equal(t, "agent", caller["actor_type"])
+	assert.Equal(t, "agent-7", caller["actor_id"])
+	assert.Equal(t, int64(1), caller["delegation_depth"])
+	assert.Equal(t, false, caller["external_in_chain"])
+	assert.Equal(t, "first-party", caller["trust_tier"])
+}
+
+func TestPublish_NoCallerNoCallerMetadata(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	moesif.Publish(createBaseEvent())
+	_, ok := getMetadata(moesif.events[0])["caller"]
+	assert.False(t, ok, "metadata.caller must be absent when no caller was derived")
+}
+
+func TestPublish_AuthorizationMetadata(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	event := createBaseEvent()
+	callerEventProps(event)
+	authorizationEventProps(event)
+	moesif.Publish(event)
+	moesif.Publish(createBaseEvent())
+
+	authz, ok := getMetadata(moesif.events[0])["authorization"].(map[string]interface{})
+	require.True(t, ok, "metadata.authorization should be present")
+	assert.Equal(t, map[string]interface{}{"decision": "challenge", "reason": "challenged",
+		"policy": "booking-rules", "policy_version": "v0.3.0",
+		"decisions": []interface{}{
+			map[string]interface{}{"policy": "jwt-auth", "policy_version": "v1.8.0", "decision": "allow", "reason": "valid_token"},
+			map[string]interface{}{"policy": "booking-rules", "policy_version": "v0.3.0", "decision": "challenge", "reason": "challenged",
+				"details": map[string]interface{}{"rule": "amount_limit", "limit_state": "over"}},
+		}}, authz)
+
+	// A value that is not a JSON list is left out, not exported.
+	bad := createBaseEvent()
+	authorizationEventProps(bad)
+	bad.Properties[dto.PropKeyAuthorizationDecisions] = "not json"
+	assert.NotContains(t, authorizationAnalyticsFields(bad.Properties), "decisions")
+	caller, _ := getMetadata(moesif.events[0])["caller"].(map[string]interface{})
+	assert.Equal(t, "delegated", caller["delegation"])
+	_, ok = getMetadata(moesif.events[1])["authorization"]
+	assert.False(t, ok, "metadata.authorization must be absent when no policy decided")
+}
+
+func TestPublish_TraceMetadata(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	event := createBaseEvent()
+	event.Properties[dto.PropKeyTraceID] = "4c36d6ebf7b252a92b3d8341817342b1"
+	event.Properties[dto.PropKeySpanID] = "59d348ea2bb10ed4"
+	moesif.Publish(event)
+	moesif.Publish(createBaseEvent())
+	md := getMetadata(moesif.events[0])
+	assert.Equal(t, "4c36d6ebf7b252a92b3d8341817342b1", md["trace_id"])
+	assert.Equal(t, "59d348ea2bb10ed4", md["span_id"])
+	_, ok := getMetadata(moesif.events[1])["trace_id"]
+	assert.False(t, ok)
 }

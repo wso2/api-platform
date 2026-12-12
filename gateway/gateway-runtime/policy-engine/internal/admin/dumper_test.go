@@ -580,3 +580,50 @@ func TestDumpRouteMetadata_BodyResolvedRouteReportsNoChainKey(t *testing.T) {
 	assert.Empty(t, entry.ChainKey, "a per-request chain cannot be named at dump time")
 	assert.NotEmpty(t, entry.ChainKeyPrefix, "the prefix is what an operator matches against instead")
 }
+
+// S9: credential-named parameters are redacted at any depth in the dump, and the chain's
+// shared parameter snapshot is left untouched.
+func TestDumpPolicySpecsRedactsCredentialKeys(t *testing.T) {
+	raw := map[string]interface{}{
+		"headerName": "Authorization",
+		"keyManagers": []interface{}{map[string]interface{}{
+			"name": "auth0",
+			"jwks": map[string]interface{}{"local": map[string]interface{}{"inline": "-----BEGIN CERT-----"}},
+			"caller": map[string]interface{}{"lookup": map[string]interface{}{
+				"url":  "https://registry/agents/{id}",
+				"auth": map[string]interface{}{"type": "client_credentials", "clientId": "gw", "ClientSecret": "s3cr3t", "token": "t0k"},
+			}},
+		}},
+		"apiKey": "k-123",
+	}
+	specs := []policy.PolicySpec{{Name: "jwt-auth", Version: "v1", Parameters: policy.PolicyParameters{Raw: raw}}}
+	dumped := dumpPolicySpecs(specs)[0].Parameters
+
+	km := dumped["keyManagers"].([]interface{})[0].(map[string]interface{})
+	auth := km["caller"].(map[string]interface{})["lookup"].(map[string]interface{})["auth"].(map[string]interface{})
+	assert.Equal(t, redactedValue, auth["ClientSecret"])
+	assert.Equal(t, redactedValue, auth["token"])
+	assert.Equal(t, "gw", auth["clientId"])
+	assert.Equal(t, redactedValue, km["jwks"].(map[string]interface{})["local"].(map[string]interface{})["inline"])
+	assert.Equal(t, redactedValue, dumped["apiKey"])
+	assert.Equal(t, "Authorization", dumped["headerName"])
+
+	// The source snapshot is unchanged.
+	srcAuth := raw["keyManagers"].([]interface{})[0].(map[string]interface{})["caller"].(map[string]interface{})["lookup"].(map[string]interface{})["auth"].(map[string]interface{})
+	assert.Equal(t, "s3cr3t", srcAuth["ClientSecret"])
+}
+
+func TestIsSensitiveKey(t *testing.T) {
+	for _, k := range []string{"clientSecret", "client_secret", "CLIENT-SECRET", "api_key", "llmApiKey", "jevApiKey",
+		"awsSecretAccessKey", "awsSessionToken", "private_key", "password", "token", "bearerToken", "accessToken", "inline"} {
+		if !isSensitiveKey(k, "v") {
+			t.Errorf("%s must be redacted", k)
+		}
+	}
+	for k, v := range map[string]interface{}{"forwardToken": true, "tokenUrl": "https://idp/token", "tokenCacheTtl": "5m",
+		"clientId": "c", "issuer": "https://idp", "forwardedTokenHeader": "x-forwarded-authorization"} {
+		if isSensitiveKey(k, v) {
+			t.Errorf("%s must stay visible", k)
+		}
+	}
+}

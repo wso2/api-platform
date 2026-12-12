@@ -575,6 +575,8 @@ func (pv *PolicyValidator) validatePolicy(policy api.Policy, fieldPath string) [
 		return errors
 	}
 
+	errors = append(errors, validateExecutionCondition(policy.ExecutionCondition, fieldPath+".executionCondition")...)
+
 	// Coerce then validate policy parameters against the declared JSON schema.
 	if policyDef.Parameters != nil {
 		params := make(map[string]interface{})

@@ -51,6 +51,23 @@ const (
 	AuthPropertiesMetadataKey   = "x-wso2-auth-properties"
 	AuthAuthorizedMetadataKey   = "x-wso2-auth-authorized"
 
+	// Caller-context keys (agent identity), read through policy.ResolveCaller so the first
+	// authenticated layer describes the request. Mirrored by name in the policy engine
+	// (internal/analytics/dto) and exposed as the traffic-log variables $ctx:caller.*.
+	CallerSubjectTypeMetadataKey      = "x-wso2-caller-subject-type"
+	CallerSubjectSourceMetadataKey    = "x-wso2-caller-subject-source"
+	CallerActorIDMetadataKey          = "x-wso2-caller-actor-id"
+	CallerActorTypeMetadataKey        = "x-wso2-caller-actor-type"
+	CallerActorSourceMetadataKey      = "x-wso2-caller-actor-source"
+	CallerActorExternalMetadataKey    = "x-wso2-caller-actor-external"
+	CallerActorSynthesisedMetadataKey = "x-wso2-caller-actor-synthesised"
+	CallerActorChainMetadataKey       = "x-wso2-caller-actor-chain"
+	CallerDelegationDepthMetadataKey  = "x-wso2-caller-delegation-depth"
+	CallerExternalInChainMetadataKey  = "x-wso2-caller-external-in-chain"
+	CallerTrustTierMetadataKey        = "x-wso2-caller-trust-tier"
+	CallerKeyManagerMetadataKey       = "x-wso2-caller-key-manager"
+	CallerDelegationMetadataKey       = "x-wso2-caller-delegation"
+
 	// Subscription metadata keys for subscription and monetization information.
 	BillingCustomerIDMetadataKey     = "x-wso2-billing-customer-id"
 	BillingSubscriptionIDMetadataKey = "x-wso2-billing-subscription-id"
@@ -630,6 +647,7 @@ func (a *AnalyticsPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.Req
 // file. Fields are omitted (not empty-stringed) when absent, consistent with every other
 // optional key in this policy.
 func populateAuthAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
+	populateCallerAnalyticsMetadata(analyticsMetadata, authChain)
 	for authCtx := authChain; authCtx != nil; authCtx = authCtx.Previous {
 		if !authCtx.Authenticated || authCtx.Subject == "" {
 			continue
@@ -2838,4 +2856,49 @@ func deriveGraphQLRequestType(query string) string {
 		return graphqlRequestTypeIntrospection
 	}
 	return graphqlRequestTypeOperation
+}
+
+// actorChainEntry is one element of the x-wso2-caller-actor-chain JSON list.
+type actorChainEntry struct {
+	Sub string `json:"sub"`
+	Iss string `json:"iss,omitempty"`
+}
+
+// populateCallerAnalyticsMetadata stamps the caller context of the first authenticated layer
+// (policy.ResolveCaller). Nothing is stamped when that layer carries no caller (api-key-auth,
+// basic-auth, mtls-auth). The actor chain lists the outermost actor first.
+func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
+	c, ok := policy.ResolveCaller(authChain)
+	if !ok {
+		return
+	}
+	analyticsMetadata[CallerSubjectTypeMetadataKey] = c.SubjectType
+	analyticsMetadata[CallerSubjectSourceMetadataKey] = c.SubjectTypeSource
+	analyticsMetadata[CallerDelegationDepthMetadataKey] = strconv.Itoa(c.DelegationDepth)
+	analyticsMetadata[CallerExternalInChainMetadataKey] = strconv.FormatBool(c.ExternalInChain)
+	analyticsMetadata[CallerDelegationMetadataKey] = c.Delegation()
+	if c.TrustTier != "" {
+		analyticsMetadata[CallerTrustTierMetadataKey] = c.TrustTier
+	}
+	if c.KeyManager != "" {
+		analyticsMetadata[CallerKeyManagerMetadataKey] = c.KeyManager
+	}
+	if c.Actor == nil {
+		return
+	}
+	if c.Actor.Subject != "" {
+		analyticsMetadata[CallerActorIDMetadataKey] = c.Actor.Subject
+	}
+	analyticsMetadata[CallerActorTypeMetadataKey] = c.Actor.Type
+	analyticsMetadata[CallerActorSourceMetadataKey] = c.Actor.TypeSource
+	analyticsMetadata[CallerActorExternalMetadataKey] = strconv.FormatBool(c.Actor.External)
+	analyticsMetadata[CallerActorSynthesisedMetadataKey] = strconv.FormatBool(c.Actor.Synthesised)
+	chain := make([]actorChainEntry, 0, 1+len(c.ActorChain))
+	chain = append(chain, actorChainEntry{Sub: c.Actor.Subject, Iss: c.Actor.Issuer})
+	for _, a := range c.ActorChain {
+		chain = append(chain, actorChainEntry{Sub: a.Subject, Iss: a.Issuer})
+	}
+	if data, err := json.Marshal(chain); err == nil {
+		analyticsMetadata[CallerActorChainMetadataKey] = string(data)
+	}
 }

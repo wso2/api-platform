@@ -11,6 +11,14 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Caller context for agent identity: `CallerContext` and `ActorInfo` on
+  `AuthContext.caller` (subject and actor types with their sources, the delegation chain,
+  `delegation_depth`, `external_in_chain`, `trust_tier`, `key_manager`), the
+  `CALLER_TYPE_*` and `TYPE_SOURCE_*` constants, and `resolve_auth_node` /
+  `resolve_caller` to read the layer that authenticated the request. Filled by
+  `jwt-auth`, `mcp-auth` and `opaque-token-auth` and carried across the Python bridge;
+  `None` for auth policies that do not set it. The gateway runtime that sends it needs
+  this release (`apip-sdk-core~=0.3.0`).
 - `SharedContext.resolved_operation` — the canonical protocol operation the request
   resolved to, for an API kind whose operation cannot be read off the route
   (`operation_path` is identical for every operation on a multiplexed endpoint).

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -91,6 +92,68 @@ class Headers:
         return len(self._values)
 
 
+CALLER_TYPE_USER = "user"
+CALLER_TYPE_AGENT = "agent"
+CALLER_TYPE_APPLICATION = "application"
+CALLER_TYPE_UNKNOWN = "unknown"
+
+TYPE_SOURCE_CLAIM = "claim"
+TYPE_SOURCE_LOOKUP = "lookup"
+TYPE_SOURCE_LOOKUP_NOT_FOUND = "lookup_not_found"
+TYPE_SOURCE_NONE = "none"
+
+
+@dataclass(slots=True)
+class ActorInfo:
+    """One party of a delegation chain (RFC 8693 ``act``). Mirrors Go ``policy.ActorInfo``."""
+
+    subject: str = ""
+    issuer: str = ""
+    client_id: str = ""
+    type: str = CALLER_TYPE_UNKNOWN
+    type_source: str = TYPE_SOURCE_NONE
+    external: bool = False
+    malformed: bool = False
+    synthesised: bool = False
+    lookup: str = ""
+
+
+@dataclass(slots=True)
+class CallerContext:
+    """Who is calling: the subject's type, the acting party and the delegation chain.
+
+    Set by the authenticating policy (jwt-auth, opaque-token-auth, mcp-auth) on the auth node it
+    writes. Read it with :func:`resolve_caller`, not from the head node, because some policies
+    prepend unauthenticated nodes. Mirrors Go ``policy.CallerContext``.
+    """
+
+    subject_type: str = CALLER_TYPE_UNKNOWN
+    subject_type_source: str = TYPE_SOURCE_NONE
+    actor: ActorInfo | None = None
+    actor_chain: list[ActorInfo] = field(default_factory=list)
+    delegated: bool = False
+    delegation_depth: int = 0
+    chain_truncated: bool = False
+    external_in_chain: bool = False
+    trust_tier: str = ""
+    key_manager: str = ""
+    subject_lookup: str = ""
+
+    def acting_type(self) -> str:
+        """The type of the party making the call: the actor's type if there is an actor, else
+        the subject's."""
+        return self.actor.type if self.actor is not None else self.subject_type
+
+    def agent_id(self, subject: str) -> str:
+        """The acting agent's id: the actor's if it is an agent, else ``subject`` if the subject
+        is an agent, else ``""``."""
+        if self.actor is not None and self.actor.type == CALLER_TYPE_AGENT:
+            return self.actor.subject
+        if self.subject_type == CALLER_TYPE_AGENT:
+            return subject
+        return ""
+
+
 @dataclass(slots=True)
 class AuthContext:
     authenticated: bool = False
@@ -104,6 +167,30 @@ class AuthContext:
     properties: dict[str, str] = field(default_factory=dict)
     previous: "AuthContext | None" = None
     typed_properties: dict[str, Any] = field(default_factory=dict)
+    caller: CallerContext | None = None
+
+
+def resolve_auth_node(ac: AuthContext | None) -> AuthContext | None:
+    """The first authenticated node, walking from the head through ``previous``."""
+    node, hops = ac, 0
+    while node is not None and hops < 64:
+        if node.authenticated:
+            return node
+        node, hops = node.previous, hops + 1
+    return None
+
+
+def resolve_caller(ac: AuthContext | None) -> tuple[CallerContext, bool]:
+    """A copy of the caller on the first authenticated node, and ``True``.
+
+    Without an authenticated node, or when that node carries no caller (api-key-auth,
+    basic-auth, mtls-auth), returns an unknown caller and ``False``. Mirrors Go
+    ``policy.ResolveCaller``.
+    """
+    node = resolve_auth_node(ac)
+    if node is None or node.caller is None:
+        return CallerContext(), False
+    return copy.deepcopy(node.caller), True
 
 
 @dataclass(slots=True)

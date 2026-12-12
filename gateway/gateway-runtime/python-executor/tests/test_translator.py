@@ -18,6 +18,7 @@ from apip_sdk_core import (
     TerminateResponseChunk,
     SharedContext,
     UpstreamRequestModifications,
+    resolve_caller,
 )
 
 
@@ -78,6 +79,61 @@ class TranslatorTest(unittest.TestCase):
         self.assertEqual(["one", "two"], request_ctx.headers.get("X-Trace"))
         self.assertEqual("public.example.com", request_ctx.vhost)
         self.assertEqual(b"payload", request_ctx.body.content)
+
+    def test_translator_without_caller_types(self):
+        """An SDK older than 0.3.0 has no caller types: the executor still translates auth."""
+        from unittest import mock
+        import executor.translator as tr
+
+        msg = proto.AuthContext(authenticated=True, subject="alice",
+                                caller=proto.CallerContext(subject_type="user"))
+        with mock.patch.object(tr, "CallerContext", None), \
+                mock.patch.object(tr, "AuthContext", lambda **kw: kw):
+            out = Translator._to_python_auth_context(msg)
+        self.assertEqual(out["subject"], "alice")
+        self.assertNotIn("caller", out)
+
+    def test_caller_context_crosses_the_bridge(self):
+        caller = proto.CallerContext(
+            subject_type="user",
+            subject_type_source="claim",
+            actor=proto.ActorInfo(subject="ag-travel", type="agent", type_source="lookup",
+                                  external=True, lookup="fetched", client_id="c1"),
+            actor_chain=[proto.ActorInfo(subject="ag-inner", type="unknown", type_source="none")],
+            delegated=True,
+            delegation_depth=2,
+            trust_tier="trusted",
+            key_manager="auth0",
+            subject_lookup="hit",
+        )
+        shared_proto = proto.SharedContext(auth_context=proto.AuthContext(
+            authenticated=False,
+            previous=proto.AuthContext(authenticated=True, subject="alice", caller=caller),
+        ))
+        shared = self.translator.to_python_shared_context(shared_proto)
+
+        self.assertIsNone(shared.auth_context.caller)
+        got, ok = resolve_caller(shared.auth_context)
+        self.assertTrue(ok)
+        self.assertEqual("user", got.subject_type)
+        self.assertEqual("ag-travel", got.actor.subject)
+        self.assertEqual("agent", got.actor.type)
+        self.assertTrue(got.actor.external)
+        self.assertEqual("fetched", got.actor.lookup)
+        self.assertEqual(["ag-inner"], [a.subject for a in got.actor_chain])
+        self.assertEqual(2, got.delegation_depth)
+        self.assertEqual("trusted", got.trust_tier)
+        self.assertEqual("hit", got.subject_lookup)
+        self.assertEqual("ag-travel", got.agent_id("alice"))
+        self.assertEqual("agent", got.acting_type())
+        # resolve_caller hands back a copy: changing it never reaches the shared context.
+        got.actor.type = "mutated"
+        self.assertEqual("agent", shared.auth_context.previous.caller.actor.type)
+
+        none, ok = resolve_caller(self.translator.to_python_shared_context(
+            proto.SharedContext(auth_context=proto.AuthContext(authenticated=True))).auth_context)
+        self.assertFalse(ok)
+        self.assertEqual("unknown", none.subject_type)
 
     def test_downstream_and_upstream_snapshot_translation(self):
         shared = self.translator.to_python_shared_context(proto.SharedContext())

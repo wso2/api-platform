@@ -20,9 +20,12 @@ package registry
 
 import (
 	"fmt"
+	"log/slog"
+	"sort"
 	"sync"
 
 	"github.com/wso2/api-platform/common/version"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
@@ -78,6 +81,70 @@ func mergeParams(initParams, params map[string]interface{}) map[string]interface
 	return merged
 }
 
+// droppedParams remembers which route|policy|param drops were already reported, so a chain
+// rebuild (every xDS update) neither logs nor counts them again. It is bounded: when full it is
+// cleared, which at worst reports a drop a second time.
+var droppedParams = struct {
+	sync.Mutex
+	seen map[string]struct{}
+}{seen: map[string]struct{}{}}
+
+const maxDroppedParamsTracked = 4096
+
+// firstDrop reports whether this route, policy and param drop is new.
+func firstDrop(key string) bool {
+	droppedParams.Lock()
+	defer droppedParams.Unlock()
+	if _, ok := droppedParams.seen[key]; ok {
+		return false
+	}
+	if len(droppedParams.seen) >= maxDroppedParamsTracked {
+		droppedParams.seen = map[string]struct{}{}
+	}
+	droppedParams.seen[key] = struct{}{}
+	return true
+}
+
+// isolateParams keeps only the declared parameter names. Each dropped name is logged and counted
+// once per route and policy, without its value.
+func isolateParams(def *policy.PolicyDefinition, route string, params map[string]interface{}) map[string]interface{} {
+	if len(params) == 0 {
+		return params
+	}
+	declared := make(map[string]struct{}, len(def.ParameterNames))
+	for _, n := range def.ParameterNames {
+		declared[n] = struct{}{}
+	}
+	kept := make(map[string]interface{}, len(params))
+	for k, v := range params {
+		if _, ok := declared[k]; ok {
+			kept[k] = v
+			continue
+		}
+		if firstDrop(route + "|" + def.Name + "|" + k) {
+			if metrics.PolicyParamsDroppedTotal != nil {
+				metrics.PolicyParamsDroppedTotal.WithLabelValues(def.Name, def.Version).Inc()
+			}
+			slog.Warn("Dropped an API parameter the policy does not declare",
+				"policy", def.Name, "version", def.Version, "route", route, "param", k)
+		}
+	}
+	return kept
+}
+
+// ParamIsolationCoverage reports whether every registered definition carries its parameter
+// name lists, and names the ones that do not.
+func (r *PolicyRegistry) ParamIsolationCoverage() (bool, []string) {
+	var missing []string
+	for key, e := range r.Policies {
+		if e.Definition == nil || e.Definition.ParameterNames == nil {
+			missing = append(missing, key)
+		}
+	}
+	sort.Strings(missing)
+	return len(missing) == 0, missing
+}
+
 // GetInstance returns a policy instance for a specific route-policy combination.
 // The factory may return a new instance or a cached one — this is up to the policy implementation.
 // Returns the policy instance and the merged parameters (initParams + params)
@@ -107,6 +174,13 @@ func (r *PolicyRegistry) GetInstance(
 	initParams, err = r.ConfigResolver.ResolveMap(initParams)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to resolve config for policy %s: %w", key, err)
+	}
+
+	// Parameter isolation (D3): an API may set only the parameters the policy declares, so it
+	// cannot override an operator-only system parameter. A definition built without the name
+	// lists keeps the old merge.
+	if entry.Definition.ParameterNames != nil {
+		params = isolateParams(entry.Definition, metadata.RouteName, params)
 	}
 
 	// Merge resolved initParams with runtime params (params override initParams)
@@ -168,6 +242,20 @@ func (r *PolicyRegistry) SetConfig(config map[string]interface{}) error {
 // compositeKey creates a composite key from name and version
 func compositeKey(name, version string) string {
 	return fmt.Sprintf("%s:%s", name, version)
+}
+
+// ImplementationVersion returns the full version of the registered implementation a chain
+// entry resolves to (a chain names "v1" and gets the one v1.x.y registered), or version itself
+// when the policy is not registered. Records that name a policy use it, so they say which code
+// made the decision.
+func (r *PolicyRegistry) ImplementationVersion(name, ver string) string {
+	if r == nil {
+		return ver
+	}
+	if e, ok := r.Policies[compositeKey(name, version.MajorVersion(ver))]; ok && e.Definition != nil && e.Definition.Version != "" {
+		return e.Definition.Version
+	}
+	return ver
 }
 
 // DumpPolicies returns all registered policy definitions for debugging

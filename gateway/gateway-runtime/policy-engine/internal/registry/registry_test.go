@@ -600,3 +600,58 @@ func TestPolicyChain(t *testing.T) {
 		assert.False(t, chain.RequiresResponseBody)
 	})
 }
+
+// D3: an API may set only the parameters a policy declares. A system parameter such as
+// keyManagers keeps the operator's value whatever the API sends.
+func TestGetInstanceParamIsolation(t *testing.T) {
+	reg := newTestRegistry()
+	require.NoError(t, reg.SetConfig(map[string]interface{}{
+		"policy_configurations": map[string]interface{}{"jwtauth": map[string]interface{}{"keymanagers": "operator"}},
+	}))
+	def := &policy.PolicyDefinition{
+		Name:                 "jwt-auth",
+		Version:              "v1.8.0",
+		SystemParameters:     map[string]interface{}{"keyManagers": "${config.policy_configurations.jwtauth.keymanagers}"},
+		ParameterNames:       []string{"audiences", "issuers"},
+		SystemParameterNames: []string{"keyManagers"},
+	}
+	require.NoError(t, reg.Register(def, testutils.NewMockPolicyFactory("jwt-auth", "v1.8.0")))
+
+	_, merged, err := reg.GetInstance("jwt-auth", "v1", policy.PolicyMetadata{RouteName: "r1"}, map[string]interface{}{
+		"audiences":   []interface{}{"travel"},
+		"keyManagers": "attacker",
+		"undeclared":  true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "operator", merged["keyManagers"])
+	assert.Equal(t, []interface{}{"travel"}, merged["audiences"])
+	assert.NotContains(t, merged, "undeclared")
+
+	ok, missing := reg.ParamIsolationCoverage()
+	assert.True(t, ok)
+	assert.Empty(t, missing)
+
+	// A definition built without name lists keeps today's merge and is reported.
+	legacy := &policy.PolicyDefinition{Name: "old", Version: "v1.0.0"}
+	require.NoError(t, reg.Register(legacy, testutils.NewMockPolicyFactory("old", "v1.0.0")))
+	_, merged, err = reg.GetInstance("old", "v1", policy.PolicyMetadata{}, map[string]interface{}{"anything": 1})
+	require.NoError(t, err)
+	assert.Equal(t, 1, merged["anything"])
+	ok, missing = reg.ParamIsolationCoverage()
+	assert.False(t, ok)
+	assert.Equal(t, []string{"old:v1"}, missing)
+}
+
+// A decision record names the implementation that ran: a chain entry asking for "v0" (or any
+// v0.x) resolves to the registered v0.3.0; an unknown policy keeps what the chain said.
+func TestImplementationVersion(t *testing.T) {
+	reg := newTestRegistry()
+	require.NoError(t, reg.Register(&policy.PolicyDefinition{Name: "booking-rules", Version: "v0.3.0"},
+		func(policy.PolicyMetadata, map[string]interface{}) (policy.Policy, error) { return nil, nil }))
+	assert.Equal(t, "v0.3.0", reg.ImplementationVersion("booking-rules", "v0"))
+	assert.Equal(t, "v0.3.0", reg.ImplementationVersion("booking-rules", "v0.1.0"))
+	assert.Equal(t, "v2", reg.ImplementationVersion("booking-rules", "v2"))
+	assert.Equal(t, "v1", reg.ImplementationVersion("unknown", "v1"))
+	var none *PolicyRegistry
+	assert.Equal(t, "v1", none.ImplementationVersion("x", "v1"))
+}
