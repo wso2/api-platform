@@ -1639,9 +1639,10 @@ insecure_skip_verify = false
 # The request's last authorization decision (any policy that records one, or an
 # authentication or authorization fault), every decision, and the caller's delegation:
 # decision = "$ctx:authorization.decision"          # allow | deny | challenge
-# reason = "$ctx:authorization.reason"              # closed code, e.g. approved_token
+# reason = "$ctx:authorization.reason"              # closed code, e.g. role_missing
 # decidedBy = "$ctx:authorization.policy + ' ' + authorization.policy_version"
 # decisions = "$ctx:authorization.decisions"          # every decision, with its details (a JSON list)
+# decisionsOmitted = "$ctx:authorization.decisions_omitted"  # decisions missing from that list; 0 when complete
 # delegation = "$ctx:caller.delegation"             # direct | delegated | synthesised | truncated | malformed
 
 # =============================================================================

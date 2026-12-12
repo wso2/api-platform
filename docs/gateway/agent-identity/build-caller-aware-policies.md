@@ -184,8 +184,8 @@ Keep these in mind:
 - **Never put request data in `Reason` or `Details`**: no tokens, credentials, ids, amounts or other request content. Reasons and details reach metric labels, analytics and the traffic log, which are widely shared.
 - **Report while handling the request** (request header or body phase). Decisions reported while handling the response are dropped, with a warning.
 - **At most 8 decisions per policy run**; more are dropped, with a warning naming your policy. Each reason, detail key and value is cut to 256 bytes.
-- **Every decision on a request is reported.** Analytics and the traffic log list them all, in order (up to 16 per request and 16 KiB, details dropped first); their single-value decision fields show the last.
-- **A 401 or 403 you return is recorded as a `deny`.** If you also report a `deny` or `challenge` for it, the gateway keeps yours and doesn't add a second one. To have a rejection recorded as a `challenge`, report it.
+- **Every decision on a request is reported.** Analytics and the traffic log list them all, in order (up to 16 per request and 16 KiB, details dropped first, and a count of any left out); their single-value decision fields show the last.
+- **A 401 or 403 you return with an authentication or authorization fault is recorded as a `deny`**, with the fault code as its reason (in Go, set `Fault` with `Type: policy.FaultTypeAuthentication` or `policy.FaultTypeAuthorization`). A 401 or 403 without such a fault isn't recorded: report the decision yourself, as the example above does. If you report a `deny` or `challenge` for a rejection, the gateway keeps yours and doesn't add a second one. To have a rejection recorded as a `challenge`, report it.
 
 ## Declare every parameter you read
 
@@ -211,6 +211,9 @@ Python policies read the same context with `resolve_caller` and `resolve_auth_no
 
 ```python
 from apip_sdk_core.policy.v1alpha2 import (
+    FaultCode,
+    FaultDetails,
+    FaultType,
     ImmediateResponse,
     UpstreamRequestHeaderModifications,
     resolve_auth_node,
@@ -222,8 +225,11 @@ def on_request_headers(self, execution_ctx, ctx, params):
     if found and caller.external_in_chain:
         return ImmediateResponse(
             status_code=403,
-            headers={"content-type": "application/json"},
-            body=b'{"error":"forbidden","message":"Agents from other organisations can\'t call this API."}',
+            fault=FaultDetails(
+                code=FaultCode.AUTH_FORBIDDEN,
+                type=FaultType.AUTHORIZATION,
+                message="Agents from other organisations can't call this API.",
+            ),
         )
     node = resolve_auth_node(ctx.shared.auth_context)
     agent = caller.agent_id(node.subject if node else "")
@@ -233,7 +239,7 @@ def on_request_headers(self, execution_ctx, ctx, params):
     return mods
 ```
 
-Python policies can't report decisions with `RecordDecision`. A 401 or 403 they return for an authentication or authorization failure is still recorded.
+Python policies can't report decisions with `RecordDecision`. A 401 or 403 they return with an authentication or authorization `fault`, as above, is recorded as a `deny` whose reason is the fault code (`900908` here). Without the `fault`, the rejection isn't recorded. The gateway writes the error body from the fault, in the caller's format, so the example sets no body of its own.
 
 ## Test your policy
 

@@ -130,6 +130,14 @@ Okta marks the actor with `act.sub_profile`:
 
 A mapping compares whole values. If your IdP can put several words in one value, as Auth0 does (`"service ai_agent"`), use rules with patterns instead.
 
+None of the IdPs in the table above sends its type marker as a JSON list. A list appears only when you type callers from a claim you configured yourself, for example a Keycloak user-attribute mapper with **Multivalued** on, which gives `"caller_kind": ["agent", "travel"]`. With a mapping of `agent = ["agent"]` and `user = ["user"]`, that list gives `agent`, because `travel` isn't listed. A list such as `["agent", "user"]` is ambiguous, so the mapping gives no type: the [rules](#rules) decide, and with none matching the party is `unknown`. The gateway doesn't pick one for you. To make `agent` win, add a rule; a rule matches a list when any element matches:
+
+```toml
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  type  = "agent"
+  match = [ { claim = "$.caller_kind", values = ["agent"] } ]
+```
+
 ## Conditions
 
 When a whole-value mapping isn't enough, write [rules](#rules) made of conditions. A **condition** tests one claim. It has `claim`, a [path](#claim-paths), and exactly one test.
@@ -193,7 +201,7 @@ When an agent hands work to another agent, the token nests `act` claims. Thunder
 { "sub": "alice", "act": { "sub": "planner-agent", "act": { "sub": "booking-agent" } } }
 ```
 
-Here the actor is `planner-agent`, `booking-agent` is an inner actor, and the depth is 2. Mappings and rules type the acting party only. Inner actors are reported in analytics with type `unknown`, and are never looked up. This follows RFC 8693 §4.1: only the current actor counts for access control, and prior actors are informational.
+Here the actor is `planner-agent`, `booking-agent` is an inner actor, and the depth is 2. Mappings and rules type the acting party only. Inner actors are reported in analytics with type `unknown`, and are never looked up. This follows RFC 8693 §4.1: only the current actor counts for access control, and prior actors are informational. The one exception is `externalInChain`, which can only restrict (see [Trust tiers](#trust-tiers)).
 
 The gateway reads at most 10 levels. A deeper chain is cut at 10 and reported as **truncated**.
 
@@ -217,6 +225,8 @@ A **trust tier** names a class of callers. Each tier has a `name` and a `match` 
 ```
 
 Put `external` first: a token from your own IdP that carries an external actor should land in `external`, not `first-party`.
+
+**Use the chain only to restrict.** RFC 8693 §4.1 treats prior actors as informational, not as a basis for access control, and the gateway types and looks up only the acting party. `externalInChain` is the one deliberate exception, and it only adds caution: it holds only when an external actor is present, so it can move a caller out of a trusted tier but never into one. It stops an external agent from exchanging its token once at your IdP to pass as `first-party`. Don't give a tier that uses `externalInChain` anything extra, such as a higher limit.
 
 Tier names use lower-case letters, digits and `-`, up to 64 characters, and are unique within a key manager. They appear as metric labels, so keep the set small.
 

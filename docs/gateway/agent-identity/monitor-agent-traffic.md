@@ -21,10 +21,10 @@ Several signals below report **authorization decisions**. A decision is one of:
 
 The gateway records a decision in two ways:
 
-- **From a policy's rejection.** When an authentication policy (`jwt-auth`, `opaque-token-auth`, `mcp-auth` and others) rejects a request with an authentication or authorization error and status 401 or 403, the gateway records a `deny`. It doesn't read the response to guess anything more. The decision's reason is the error's fault code, such as `900901` (invalid credentials); see [Error codes](../error-codes.md). A server error (5xx) from an authentication policy is a failure, not a decision, and isn't recorded.
+- **From a policy's rejection.** When a policy rejects a request with status 401 or 403 and an authentication or authorization error, as `jwt-auth`, `opaque-token-auth`, `mcp-auth` and the other authentication policies do, the gateway records a `deny`. It reads only the error's type and the status, never the response or the error's text. A 401 or 403 without such an error isn't a decision. The decision's reason is the error's fault code, such as `900901` (invalid credentials); see [Error codes](../error-codes.md). A server error (5xx) from an authentication policy is a failure, not a decision, and isn't recorded.
 - **Reported by a policy.** A custom policy can report its own `allow`, `deny` and `challenge` decisions with a reason it chooses. When it reports a `deny` or `challenge` and also rejects the request, the gateway keeps the policy's decision and doesn't add its own. See [Report decisions](build-caller-aware-policies.md#report-decisions).
 
-Built-in policies don't report decisions themselves, so with built-in policies only, you see denies.
+Built-in policies report one decision themselves: `jwt-auth`, `mcp-auth` and `opaque-token-auth` report a `deny` with reason `caller_config_invalid` when they reject a token because the `caller` table of its key manager or introspection provider was [refused](classify-callers.md#when-the-rules-are-invalid). Otherwise, with built-in policies only, you see the denies their rejections record.
 
 Each decision carries the **name and version of the policy** that made it, filled in by the gateway (for example `jwt-auth` and `v1.8.0`, the version that actually ran), and a **reason**: a short code of lower-case letters, digits and `_`, at most 40 characters. A reason in any other form is reported as `other`, and so is any reason after the first 32 different reasons a policy has reported since the gateway runtime started.
 
@@ -53,6 +53,8 @@ Label values:
 | `trust_tier` | Your tier names, or `none` |
 | `delegation` | `direct`, `delegated`, `synthesised` (actor from `actorFromClaims`), `truncated` (chain longer than 10), `malformed` (unreadable `act`) |
 | `external_in_chain` | `true` when an actor in the chain was issued by another IdP |
+
+A direct call has no actor: metrics label it `none` (source `n/a`), `executionCondition` and the traffic log use `""`, and analytics and traces leave the field out. A request with no trust tier is likewise `none` in metrics and `""` elsewhere.
 
 ### Decision metrics
 
@@ -98,7 +100,7 @@ With `[tracing] enabled = true`, the span of the authentication policy that buil
 | `gateway.caller.key_manager` | |
 | `gateway.caller.lookup.outcome` | When a lookup ran. If both the subject and the actor were looked up, the actor's outcome |
 
-The span of a policy that made a decision carries `gateway.authorization.decision` and `gateway.authorization.reason`, together with the caller's type attributes, so a trace search for denied requests also shows who they were about.
+The span of a policy that made a decision carries `gateway.authorization.decision` and `gateway.authorization.reason` (a policy that reports several decisions in one call has its last one there; the [decision list](#decision-fields) has them all), together with the caller's type attributes, so a trace search for denied requests also shows who they were about.
 
 Spans don't carry ids by default, because traces are usually sampled and widely shared. To add them:
 
@@ -138,6 +140,7 @@ The subject's id is reported in the existing user id field, as before.
 | `reason` | The decision's reason |
 | `policy`, `policy_version` | The policy that decided, and the version that ran |
 | `decisions` | **Every** decision made on the request, oldest first: a JSON list of `{"policy", "policy_version", "decision", "reason", "details"}` |
+| `decisions_omitted` | How many decisions are missing from `decisions` because a limit was reached (see below). Absent when the list is complete |
 
 `decision`, `reason`, `policy` and `policy_version` describe the request's **last** decision, for simple dashboards and filters. `decisions` has all of them, with each decision's details. For example, a booking that one custom policy, `booking-rules`, allowed and a second, `booking-limits`, then challenged has:
 
@@ -151,7 +154,7 @@ The subject's id is reported in the existing user id field, as before.
 
 The gateway gives no detail a meaning of its own: details are whatever the policy reported.
 
-A request that was refused before reaching the backend (for example a 401) carries these fields too. The list holds at most 16 decisions and 16 KiB: a decision whose details don't fit is listed without them (`"details_dropped": true`), and one past either limit is left out, with a warning naming the policy. Every decision is also counted in `policy_engine_authorization_decisions_total` and set on its policy's trace span.
+A request that was refused before reaching the backend (for example a 401) carries these fields too. The list holds at most 16 decisions and 16 KiB: a decision whose details don't fit is listed without them (`"details_dropped": true`), and one past either limit is left out. The event then carries `decisions_omitted`, so you can tell its list is incomplete, and the runtime logs a warning naming the policy. `decision`, `reason`, `policy` and `policy_version` still hold the request's last decision, even when it was left out of the list. A policy that reports more than 8 decisions in one call has the extra ones dropped; they are counted in `decisions_omitted` too. Every decision is also counted in `policy_engine_authorization_decisions_total` and set on its policy's trace span.
 
 ### Trace link
 
@@ -161,8 +164,8 @@ When tracing is on, each analytics event also carries the request's W3C trace id
 
 | Publisher | Caller fields | Decision fields | Trace link |
 |---|---|---|---|
-| OpenTelemetry (`otel`) | Log record attributes `wso2.caller.<field>` | `wso2.authorization.<field>`; `decisions` is the JSON text | The log record's own `traceId` and `spanId` fields |
-| Moesif (`moesif`) | `metadata.caller.<field>` | `metadata.authorization.<field>`; `decisions` is a list | `metadata.trace_id`, `metadata.span_id` |
+| OpenTelemetry (`otel`) | Log record attributes `wso2.caller.<field>` | `wso2.authorization.<field>`; `decisions` is the JSON text and `decisions_omitted` an integer | The log record's own `traceId` and `spanId` fields |
+| Moesif (`moesif`) | `metadata.caller.<field>` | `metadata.authorization.<field>`; `decisions` is a list and `decisions_omitted` a number | `metadata.trace_id`, `metadata.span_id` |
 
 For example, the Travel Assistant's booking appears in an OpenTelemetry backend with `wso2.caller.actor_id = "agent-travel-42"`, `wso2.caller.actor_type = "agent"` and `wso2.caller.delegation = "delegated"`.
 
@@ -200,6 +203,7 @@ traceId     = "$ctx:trace.id"
 | `authorization.decision`, `authorization.reason` | string | The request's last decision |
 | `authorization.policy`, `authorization.policy_version` | string | The policy that made it |
 | `authorization.decisions` | list of maps | Every decision, as in analytics. Written to the line as a JSON list. Use CEL to pick from it, for example `$ctx:authorization.decisions.map(d, d.policy + ':' + d.decision)` |
+| `authorization.decisions_omitted` | int | How many decisions the list is missing; 0 when it is complete |
 | `trace.id`, `trace.span_id` | string | When tracing is on |
 
 Every variable is `""`, `false`, `0` or an empty list when it doesn't apply, so you don't need to guard against missing values.
@@ -215,7 +219,7 @@ Analytics and the traffic log have one record per request. For an audit trail, e
 | Who acted, and for whom | `actor_id`, `actor_type`, the user id, `delegation`, `actor_chain` | `caller.actor_id`, `caller.actor_type`, `caller.delegation`, `caller.actor_chain`; the subject is `auth.subject` |
 | On what | The API, operation and method fields | The line's `api` and `operation` |
 | When | The event's timestamp | The line's `timestamp` |
-| What was decided, by which policy, and why | `decisions` (every decision, with details), `decision`, `reason`, `policy` | `authorization.decisions`, `authorization.decision`, `authorization.reason`, `authorization.policy` |
+| What was decided, by which policy, and why | `decisions` (every decision, with details), `decisions_omitted`, `decision`, `reason`, `policy` | `authorization.decisions`, `authorization.decisions_omitted`, `authorization.decision`, `authorization.reason`, `authorization.policy` |
 | Which trace and request | The [trace link](#trace-link) and the correlation id | `trace.id`, the line's `correlationId` |
 
 Then:

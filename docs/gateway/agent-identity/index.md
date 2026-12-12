@@ -104,7 +104,7 @@ Read these before you move an existing gateway to this release.
 - **Key managers are tried in the order you list them.** When more than one `jwt-auth` key manager could verify a token, they are now tried in the order they appear in `config.toml`.
 - **`mcp-auth` accepts a key manager without `issuer`.** Such a key manager is still used to verify tokens, but it is left out of the authorization servers that `mcp-auth` advertises to MCP clients.
 - **`executionCondition` is validated when you deploy.** An API whose `executionCondition` is not a valid expression is now rejected when you deploy or update it, instead of failing on every request after deployment. See [Apply policies by caller](apply-policies-by-caller.md#validation-when-you-deploy).
-- **Rolling back.** If you roll the gateway back to an earlier release, first remove every `executionCondition` that uses `caller.*`. An earlier gateway does not know these variables, so those routes would fail on every request. The `caller` blocks in `config.toml` are ignored by earlier policy versions and can stay.
+- **Rolling back.** Before you roll the gateway back to an earlier release, remove every `executionCondition` that uses `caller.*`, and the `caller` tables from `config.toml`. An earlier gateway does not know the `caller.*` variables, so routes that use them would fail on every request. Earlier policy versions don't define `caller`, and their policy definitions don't allow keys they don't define, so configuration checked against those definitions would be rejected.
 
 ## Pages in this guide
 
