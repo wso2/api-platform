@@ -35,10 +35,6 @@ const (
 	ExtProcAttrConnectionRequestedServerName    = "connection.requested_server_name"
 	ExtProcAttrConnectionPeerCertificateValid   = "connection.peer_certificate_valid"
 
-	// ExtProcAttrSourceAddress is the client address Envoy resolved ("ip:port"), honouring the
-	// listener's X-Forwarded-For trust settings. Must match the controller's copy.
-	ExtProcAttrSourceAddress = "source.address"
-
 	// Dynamic metadata key for target upstream/cluster routing
 	// Used by policies to dynamically select which upstream definition to route to
 	TargetUpstreamNameKey = "target_upstream_name"

@@ -101,9 +101,6 @@ const (
 	ExtProcHeaderModeSend            = "SEND"
 	ExtProcHeaderModeSkip            = "SKIP"
 	ExtProcRequestAttributeRouteName = "xds.route_name"
-	// ExtProcRequestAttributeSourceAddress is the client address Envoy resolved (honouring the
-	// listener's X-Forwarded-For trust settings); the audit log records it as source.address.
-	ExtProcRequestAttributeSourceAddress = "source.address"
 
 	// Connection attributes sent to the policy engine so mtls-auth can
 	// authenticate the certificate presented on the connection.

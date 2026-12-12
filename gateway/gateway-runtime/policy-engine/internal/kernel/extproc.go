@@ -1091,7 +1091,6 @@ func (s *ExternalProcessorServer) newBoundExecutionContext(
 	// so setting TLS once covers the response phase too.
 	if ec.requestHeaderCtx != nil && ec.requestHeaderCtx.Downstream != nil {
 		ec.requestHeaderCtx.Downstream.TLS = extractDownstreamTLS(req.Attributes)
-		ec.requestHeaderCtx.Downstream.RemoteAddress = extractSourceAddress(req.Attributes)
 	}
 	return ec
 }
@@ -1155,28 +1154,6 @@ func extractDownstreamTLS(attrs map[string]*structpb.Struct) *policy.DownstreamT
 		tls.PeerCertValid = &valid
 	}
 	return tls
-}
-
-// maxSourceAddressBytes bounds the client address kept for the audit log; an IPv6 address with
-// a zone and port fits well within it.
-const maxSourceAddressBytes = 128
-
-// extractSourceAddress reads Envoy's source.address attribute (the client address, "ip:port"),
-// or "" when Envoy did not send it or sent something too long to be an address.
-func extractSourceAddress(attrs map[string]*structpb.Struct) string {
-	extProcAttrs, ok := attrs[constants.ExtProcFilter]
-	if !ok || extProcAttrs == nil {
-		return ""
-	}
-	v, ok := extProcAttrs.Fields[constants.ExtProcAttrSourceAddress]
-	if !ok {
-		return ""
-	}
-	addr := v.GetStringValue()
-	if len(addr) > maxSourceAddressBytes {
-		return ""
-	}
-	return addr
 }
 
 // responseCodeDetailsAttr is the CEL attribute name the router is configured to send

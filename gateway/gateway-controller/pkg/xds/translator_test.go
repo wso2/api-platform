@@ -2022,7 +2022,7 @@ func TestTranslator_CreateExtProcFilter(t *testing.T) {
 
 	// mtls-auth needs every connection.* attribute; a missing one silently
 	// starves the policy engine of a fact.
-	t.Run("RequestAttributes carries every connection.* fact, the route name and the client address", func(t *testing.T) {
+	t.Run("RequestAttributes carries every connection.* fact plus the route name", func(t *testing.T) {
 		routerCfg := testRouterConfig()
 		cfg := testConfig()
 		translator, err := NewTranslator(logger, routerCfg, nil, cfg)
@@ -2036,7 +2036,6 @@ func TestTranslator_CreateExtProcFilter(t *testing.T) {
 
 		want := []string{
 			constants.ExtProcRequestAttributeRouteName,
-			constants.ExtProcRequestAttributeSourceAddress,
 			constants.ExtProcRequestAttributeConnectionMTLS,
 			constants.ExtProcRequestAttributeConnectionPeerCertificate,
 			constants.ExtProcRequestAttributeConnectionPeerCertificateDigest,

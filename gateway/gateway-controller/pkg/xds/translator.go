@@ -3941,7 +3941,6 @@ func (t *Translator) createExtProcFilter() (*hcm.HttpFilter, error) {
 		AllowModeOverride: true,
 		RequestAttributes: []string{
 			constants.ExtProcRequestAttributeRouteName,
-			constants.ExtProcRequestAttributeSourceAddress,
 			constants.ExtProcRequestAttributeConnectionMTLS,
 			constants.ExtProcRequestAttributeConnectionPeerCertificate,
 			constants.ExtProcRequestAttributeConnectionPeerCertificateDigest,

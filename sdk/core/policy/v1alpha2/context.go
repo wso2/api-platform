@@ -43,13 +43,6 @@ type DownstreamContext struct {
 	// populate them. Callers deciding on a certificate must treat nil as an
 	// authentication failure, never as "no certificate required".
 	TLS *DownstreamTLS
-
-	// RemoteAddress is the client address Envoy resolved for the request (its source.address
-	// attribute, "ip:port"). Envoy derives it from X-Forwarded-For according to the listener's
-	// settings, and with the gateway's current settings a client that reaches the gateway
-	// directly can set it, so it is not a verified identity: never authorize on it. Empty when
-	// the gateway did not report it.
-	RemoteAddress string
 }
 
 // DownstreamRequest holds a snapshot of the request as received from the
