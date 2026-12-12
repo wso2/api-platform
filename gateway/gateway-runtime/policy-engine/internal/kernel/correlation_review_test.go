@@ -289,7 +289,7 @@ func TestBuildAnalyticsStruct_CopiesAuthorizationDecision(t *testing.T) {
 // The engine's analytics keys and the ones the analytics pipeline reads are the same set.
 func TestAuthorizationAnalyticsKeysMatchDTO(t *testing.T) {
 	want := []string{dto.PropKeyAuthorizationDecision, dto.PropKeyAuthorizationReason, dto.PropKeyAuthorizationPolicy,
-		dto.PropKeyAuthorizationPolicyVersion, dto.PropKeyAuthorizationDecisions}
+		dto.PropKeyAuthorizationPolicyVersion, dto.PropKeyAuthorizationDecisions, dto.PropKeyAuthorizationDecisionsOmitted}
 	var got []string
 	for _, v := range constants.AuthorizationAnalyticsKeys {
 		got = append(got, v)

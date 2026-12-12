@@ -249,6 +249,9 @@ var globalPropertyVariables = []globalPropertyVariable{
 	// Every decision made on the request, oldest first: a list of maps with policy,
 	// policy_version, decision, reason and details (a map). Empty when none was made.
 	{"authorization.decisions", cel.ListType(cel.MapType(cel.StringType, cel.DynType)), []interface{}{}},
+	// How many decisions authorization.decisions is missing because a limit was reached; 0 when
+	// the list is complete.
+	{"authorization.decisions_omitted", cel.IntType, int64(0)},
 
 	// Backed by SharedContext.Metadata — a generic bag ANY policy (including
 	// third-party/Python policies) can write to, unlike the strongly-typed auth.*
@@ -411,19 +414,19 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 
 	// Auth-context, backed by analytics metadata the collector system policy stamps
 	// generically for any authenticated request (see globalPropertyEvaluator doc
-	// comment). auth.subject presence is what auth.authenticated derives from, rather
-	// than a separately stamped flag, since the collector only ever stamps these keys
-	// together, gated on Authenticated && Subject != "" (see populateAuthAnalyticsMetadata
-	// in gateway/system-policies/analytics/analytics.go). Both are derived from the same
-	// lookup, so it's guarded by either being referenced.
+	// comment). auth.authenticated is derived rather than separately stamped: the collector
+	// stamps these keys only for an authenticated layer (see populateAuthAnalyticsMetadata in
+	// gateway/system-policies/analytics/analytics.go), with the subject or, for a layer that
+	// classified the caller but has no subject, the auth type. Both are derived from the same
+	// lookups, so they're guarded by either being referenced.
 	if referenced["auth.subject"] || referenced["auth.authenticated"] {
-		if subject, ok := event.Properties[dto.PropKeyAuthUserID].(string); ok && subject != "" {
-			if referenced["auth.subject"] {
-				ctx["auth.subject"] = subject
-			}
-			if referenced["auth.authenticated"] {
-				ctx["auth.authenticated"] = true
-			}
+		subject, _ := event.Properties[dto.PropKeyAuthUserID].(string)
+		authType, _ := event.Properties[dto.PropKeyAuthType].(string)
+		if referenced["auth.subject"] && subject != "" {
+			ctx["auth.subject"] = subject
+		}
+		if referenced["auth.authenticated"] && (subject != "" || authType != "") {
+			ctx["auth.authenticated"] = true
 		}
 	}
 	if referenced["auth.type"] {
@@ -569,6 +572,13 @@ func bindCallerProperties(ctx map[string]interface{}, referenced map[string]bool
 			var list []interface{}
 			if err := json.Unmarshal([]byte(v), &list); err == nil {
 				ctx["authorization.decisions"] = list
+			}
+		}
+	}
+	if referenced["authorization.decisions_omitted"] {
+		if v, ok := props[dto.PropKeyAuthorizationDecisionsOmitted].(string); ok {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				ctx["authorization.decisions_omitted"] = n
 			}
 		}
 	}

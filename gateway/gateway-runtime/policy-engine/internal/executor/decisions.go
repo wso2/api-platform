@@ -22,7 +22,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"regexp"
-	"strings"
+	"strconv"
 	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -52,21 +52,6 @@ const (
 	maxListedDecisions   = 16
 	maxDecisionListBytes = 16 << 10
 )
-
-// refusedDescriptionPrefixes mark the D14 refusal of a key manager (jwt-auth, mcp-auth through
-// jwt-auth) or an introspection provider (opaque-token-auth) whose caller block is invalid. The
-// policies report it as a fault whose description starts with one of these; it is reported as a
-// deny whatever the fault type (opaque-token-auth uses FaultTypeConfiguration).
-var refusedDescriptionPrefixes = []string{"key manager refused", "introspection provider refused"}
-
-func isRefusal(description string) bool {
-	for _, p := range refusedDescriptionPrefixes {
-		if strings.HasPrefix(description, p) {
-			return true
-		}
-	}
-	return false
-}
 
 var reasonPattern = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
 
@@ -107,26 +92,23 @@ func closedReason(policyName, reason string) string {
 }
 
 // collectDecisions returns the decisions the policy recorded, plus one derived from the policy's
-// rejection: an authentication or authorization fault with a 401 or 403 status (a 5xx from an
-// auth policy is an infrastructure error, not a decision), or a caller refusal (see
-// refusedDescriptionPrefixes) with any 4xx status. A derived decision is always a deny: the engine
-// does not interpret the response further. When the policy itself recorded a deny or a challenge,
-// that decision explains the rejection and the fault adds nothing, so nothing is counted twice.
+// rejection: a 401 or 403 that carries an authentication or authorization fault. A bare status
+// without such a fault, any other fault type, and a 5xx from an auth policy (an infrastructure
+// error) are not decisions. A derived decision is always a deny: the engine reads only the fault
+// type and the status, never the fault's text. When the policy itself recorded a deny or a
+// challenge, that decision explains the rejection and the fault adds nothing, so nothing is
+// counted twice. A policy whose rejection doesn't fit this, such as a refusal for invalid
+// configuration, reports its decision itself.
 func collectDecisions(shared *policy.SharedContext, action any) []policy.Decision {
 	out := policy.TakeDecisions(shared)
 	ir, ok := action.(policy.ImmediateResponse)
 	if !ok || ir.Fault == nil {
 		return out
 	}
-	refused := isRefusal(ir.Fault.Description)
-	switch {
-	case refused:
-		if ir.StatusCode < 400 || ir.StatusCode > 499 {
-			return out
-		}
-	case ir.Fault.Type != policy.FaultTypeAuthentication && ir.Fault.Type != policy.FaultTypeAuthorization:
+	if ir.Fault.Type != policy.FaultTypeAuthentication && ir.Fault.Type != policy.FaultTypeAuthorization {
 		return out
-	case ir.StatusCode != 401 && ir.StatusCode != 403:
+	}
+	if ir.StatusCode != 401 && ir.StatusCode != 403 {
 		return out
 	}
 	for _, d := range out {
@@ -148,8 +130,13 @@ func recordDecisions(span trace.Span, spec policy.PolicySpec, shared *policy.Sha
 	if shared == nil {
 		return
 	}
-	// Decisions the policy recorded beyond the SDK's limit never reach any signal; say so once.
+	// Decisions the policy recorded beyond the SDK's limit never reach any signal; the request
+	// records that its list is incomplete, and the policy is told once.
 	if n := policy.TakeDecisionsOverLimit(shared); n > 0 {
+		if shared.Metadata == nil {
+			shared.Metadata = map[string]interface{}{}
+		}
+		addOmittedDecisions(shared.Metadata, n)
 		if _, seen := overLimitWarned.LoadOrStore(spec.Name, struct{}{}); !seen {
 			slog.Warn("Policy recorded more authorization decisions than one invocation may; the extra ones are not reported",
 				"policy", spec.Name, "limit", policy.MaxRecordedDecisions)
@@ -206,7 +193,7 @@ var listFullWarned sync.Map
 // AuthorizationDecisionsMetadataKey). An entry that would take the list past
 // maxDecisionListBytes is kept without its details; a decision past maxListedDecisions, or one
 // that does not fit even without details, is left out of the list (the metric and the span still
-// have it) and the policy is warned once. A value another policy wrote under the key that is not
+// have it): the request's omitted count goes up, and the policy is warned once. A value another policy wrote under the key that is not
 // such a list is replaced.
 func appendDecisionList(md map[string]interface{}, d policy.Decision, reason string, spec policy.PolicySpec) {
 	var list []listedDecision
@@ -237,10 +224,21 @@ func appendDecisionList(md map[string]interface{}, d policy.Decision, reason str
 	if b, ok := encode(list); ok && len(list) > 0 {
 		md[constants.AuthorizationDecisionsMetadataKey] = string(b)
 	}
+	addOmittedDecisions(md, 1)
 	if _, seen := listFullWarned.LoadOrStore(spec.Name, struct{}{}); !seen {
-		slog.Warn("The request's authorization decision list is full; this decision is counted and traced but not listed in analytics",
+		slog.Warn("The request's authorization decision list is full; this decision is counted and traced but not listed, and the request's authorization_decisions_omitted count records it",
 			"policy", spec.Name, "max_decisions", maxListedDecisions, "max_bytes", maxDecisionListBytes)
 	}
+}
+
+// addOmittedDecisions adds n to the request's count of decisions missing from its decision list,
+// so a consumer of the analytics event or the traffic log can tell the list is incomplete.
+func addOmittedDecisions(md map[string]interface{}, n int) {
+	have := 0
+	if s, ok := md[constants.AuthorizationDecisionsOmittedMetadataKey].(string); ok {
+		have, _ = strconv.Atoi(s)
+	}
+	md[constants.AuthorizationDecisionsOmittedMetadataKey] = strconv.Itoa(have + n)
 }
 
 // setDecisionMetadata records the decision for analytics and the traffic log. Every key is

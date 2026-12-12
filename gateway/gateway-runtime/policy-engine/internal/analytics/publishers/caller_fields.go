@@ -51,14 +51,16 @@ var callerFields = []callerField{
 }
 
 // authorizationFields lists the authorization decision keys, in export order: the last
-// decision made on the request and by which policy; then
-// every decision, as a JSON array ('j': exported as the string by OTel, as a list to Moesif).
+// decision made on the request and by which policy; then every decision, as a JSON array
+// ('j': exported as the string by OTel, as a list to Moesif); then how many decisions the list
+// is missing ('i', present only when it is incomplete).
 var authorizationFields = []callerField{
 	{dto.PropKeyAuthorizationDecision, "decision", 's'},
 	{dto.PropKeyAuthorizationReason, "reason", 's'},
 	{dto.PropKeyAuthorizationPolicy, "policy", 's'},
 	{dto.PropKeyAuthorizationPolicyVersion, "policy_version", 's'},
 	{dto.PropKeyAuthorizationDecisions, "decisions", 'j'},
+	{dto.PropKeyAuthorizationDecisionsOmitted, "decisions_omitted", 'i'},
 }
 
 // authorizationAnalyticsFields returns the decision recorded on an event, keyed by export name;
@@ -71,12 +73,19 @@ func authorizationAnalyticsFields(props map[string]interface{}) map[string]inter
 			continue
 		}
 		var v interface{} = s
-		if f.kind == 'j' {
+		switch f.kind {
+		case 'j':
 			var list []interface{}
 			if err := json.Unmarshal([]byte(s), &list); err != nil {
 				continue // not a list the engine wrote: leave it out rather than export junk
 			}
 			v = list
+		case 'i':
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				continue
+			}
+			v = n
 		}
 		if out == nil {
 			out = make(map[string]interface{}, len(authorizationFields))

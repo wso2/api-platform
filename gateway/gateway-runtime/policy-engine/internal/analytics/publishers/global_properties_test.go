@@ -256,6 +256,22 @@ func TestGlobalPropertyEvaluator_AuthDefaultsToZeroValuesWhenUnauthenticated(t *
 	assert.Equal(t, []interface{}{}, resolved["scopes"])
 }
 
+// An authenticated layer that classified the caller but has no subject (an introspection
+// result without sub) reports its auth type and no subject: the request is still authenticated.
+func TestGlobalPropertyEvaluator_AuthenticatedWithoutSubject(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{
+		"subject":       "$ctx:auth.subject",
+		"authenticated": "$ctx:auth.authenticated",
+	}, nil)
+	event := createBaseEvent()
+	event.Properties[dto.PropKeyAuthType] = "opaque"
+
+	resolved := e.resolve(event)
+
+	assert.Equal(t, "", resolved["subject"])
+	assert.Equal(t, true, resolved["authenticated"])
+}
+
 // Unlike scalar auth.* variables, indexing into auth.property (a map) for a
 // claim that isn't present raises a "no such key" evaluation error rather than
 // resolving to a zero value — so an unguarded auth.property['tenant'] omits the
@@ -439,6 +455,7 @@ func TestGlobalPropertyEvaluator_ResolvesAuthorization(t *testing.T) {
 		"delegation": "$ctx:caller.delegation",
 		"trace":      "$ctx:trace.id + '/' + trace.span_id",
 		"decisions":  "$ctx:authorization.decisions",
+		"omitted":    "$ctx:authorization.decisions_omitted",
 		"deciders":   "$ctx:authorization.decisions.map(d, d.policy + ':' + d.decision)",
 		"why":        "$ctx:authorization.decisions.exists(d, 'details' in d && 'limit_state' in d.details) ? authorization.decisions.filter(d, 'details' in d && 'limit_state' in d.details)[0].details.limit_state : ''",
 	}, nil)
@@ -456,6 +473,9 @@ func TestGlobalPropertyEvaluator_ResolvesAuthorization(t *testing.T) {
 	list, ok := resolved["decisions"].([]interface{})
 	require.True(t, ok, "decisions is a list, got %T", resolved["decisions"])
 	assert.Len(t, list, 2)
+	assert.EqualValues(t, 0, resolved["omitted"])
+	event.Properties[dto.PropKeyAuthorizationDecisionsOmitted] = "3"
+	assert.EqualValues(t, 3, e.resolve(event)["omitted"])
 
 	zero := e.resolve(createBaseEvent())
 	assert.Equal(t, "", zero["decision"])

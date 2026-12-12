@@ -589,6 +589,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		dto.PropKeyCallerDelegation, dto.PropKeyTraceID, dto.PropKeySpanID,
 		dto.PropKeyAuthorizationDecision, dto.PropKeyAuthorizationReason, dto.PropKeyAuthorizationPolicy,
 		dto.PropKeyAuthorizationPolicyVersion, dto.PropKeyAuthorizationDecisions,
+		dto.PropKeyAuthorizationDecisionsOmitted,
 	} {
 		if v, exists := keyValuePairsFromMetadata[key]; exists && v != "" {
 			event.Properties[key] = v

@@ -755,6 +755,14 @@ func (o *OTel) buildRecord(event *dto.Event) *otelLogRecord {
 	appendCallerAttributes(event, attrs)
 	// The authorization decision: wso2.authorization.{decision, reason, policy, ...}.
 	for _, f := range authorizationFields {
+		if f.kind == 'i' {
+			if s, ok := event.Properties[f.key].(string); ok {
+				if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+					attrs.i64(ns("authorization."+f.name), n)
+				}
+			}
+			continue
+		}
 		attrs.anyStr(ns("authorization."+f.name), event.Properties[f.key])
 	}
 	if event.Application != nil {

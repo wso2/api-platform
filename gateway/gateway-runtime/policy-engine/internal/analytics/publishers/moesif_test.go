@@ -1160,6 +1160,13 @@ func TestPublish_AuthorizationMetadata(t *testing.T) {
 	authorizationEventProps(bad)
 	bad.Properties[dto.PropKeyAuthorizationDecisions] = "not json"
 	assert.NotContains(t, authorizationAnalyticsFields(bad.Properties), "decisions")
+	assert.NotContains(t, authz, "decisions_omitted", "a complete list has no omitted count")
+
+	// An incomplete list says how many decisions it is missing, as a number.
+	partial := createBaseEvent()
+	authorizationEventProps(partial)
+	partial.Properties[dto.PropKeyAuthorizationDecisionsOmitted] = "2"
+	assert.Equal(t, int64(2), authorizationAnalyticsFields(partial.Properties)["decisions_omitted"])
 	caller, _ := getMetadata(moesif.events[0])["caller"].(map[string]interface{})
 	assert.Equal(t, "delegated", caller["delegation"])
 	_, ok = getMetadata(moesif.events[1])["authorization"]

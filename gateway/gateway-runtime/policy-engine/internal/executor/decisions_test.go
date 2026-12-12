@@ -83,14 +83,10 @@ func TestCollectDecisionsFromFaults(t *testing.T) {
 	thr := policy.ImmediateResponse{StatusCode: 429, Fault: &policy.FaultDetails{Code: "900800", Type: policy.FaultTypeThrottling}}
 	assert.Empty(t, collectDecisions(&policy.SharedContext{}, thr))
 
-	// A D14 refusal is a deny.
-	ref := policy.ImmediateResponse{StatusCode: 401,
-		Fault: &policy.FaultDetails{Code: "900900", Type: policy.FaultTypeAuthentication,
-			Description: "key manager refused: invalid caller configuration"}}
-	got = collectDecisions(&policy.SharedContext{}, ref)
-	require.Len(t, got, 1)
-	assert.Equal(t, policy.DecisionDeny, got[0].Outcome)
-	assert.Equal(t, "900900", got[0].Reason)
+	// A bare 403 without a fault is not a decision; the same 403 with an authorization fault is.
+	assert.Empty(t, collectDecisions(&policy.SharedContext{}, policy.ImmediateResponse{StatusCode: 403}))
+	typed := policy.ImmediateResponse{StatusCode: 403, Fault: &policy.FaultDetails{Code: policy.FaultCodeAuthForbidden, Type: policy.FaultTypeAuthorization}}
+	require.Len(t, collectDecisions(&policy.SharedContext{}, typed), 1)
 }
 
 func TestClosedReason(t *testing.T) {
@@ -122,18 +118,28 @@ func TestRecordDecisionsSpanAndMetadata(t *testing.T) {
 	assert.Equal(t, "booking-rules", s.Metadata[MetadataKeyAuthzPolicy])
 }
 
-// opaque-token-auth refuses a provider with a configuration fault; it is still a deny.
-func TestCollectDecisionsOpaqueTokenRefusal(t *testing.T) {
-	ref := policy.ImmediateResponse{StatusCode: 401, Fault: &policy.FaultDetails{Code: policy.FaultCodeMediationFailed,
-		Type: policy.FaultTypeConfiguration, Description: "introspection provider refused: invalid caller configuration"}}
-	got := collectDecisions(&policy.SharedContext{}, ref)
-	require.Len(t, got, 1)
-	assert.Equal(t, policy.DecisionDeny, got[0].Outcome)
+// The fault's text never matters. A refusal for invalid configuration (opaque-token-auth) is a
+// decision only because the policy reports it; rewording the description changes nothing.
+func TestCollectDecisionsIgnoresFaultText(t *testing.T) {
+	for _, desc := range []string{"introspection provider refused: invalid caller configuration", "reworded"} {
+		ref := policy.ImmediateResponse{StatusCode: 401, Fault: &policy.FaultDetails{Code: policy.FaultCodeMediationFailed,
+			Type: policy.FaultTypeConfiguration, Description: desc}}
+		assert.Empty(t, collectDecisions(&policy.SharedContext{}, ref), desc)
 
-	// Another configuration fault is not a decision.
-	cfg := policy.ImmediateResponse{StatusCode: 500, Fault: &policy.FaultDetails{Code: policy.FaultCodeMediationFailed,
-		Type: policy.FaultTypeConfiguration, Description: "bad config"}}
-	assert.Empty(t, collectDecisions(&policy.SharedContext{}, cfg))
+		s := &policy.SharedContext{}
+		policy.RecordDecision(s, policy.Decision{Outcome: policy.DecisionDeny, Reason: "caller_config_invalid"})
+		got := collectDecisions(s, ref)
+		require.Len(t, got, 1, desc)
+		assert.Equal(t, "caller_config_invalid", got[0].Reason)
+
+		auth := policy.ImmediateResponse{StatusCode: 401, Fault: &policy.FaultDetails{Code: "900900",
+			Type: policy.FaultTypeAuthentication, Description: desc}}
+		s = &policy.SharedContext{}
+		policy.RecordDecision(s, policy.Decision{Outcome: policy.DecisionDeny, Reason: "caller_config_invalid"})
+		got = collectDecisions(s, auth)
+		require.Len(t, got, 1, desc) // the recorded deny explains it; no second, derived one
+		assert.Equal(t, "caller_config_invalid", got[0].Reason)
+	}
 }
 
 // An auth policy's 5xx is an infrastructure error, not an authorization decision.
@@ -191,6 +197,7 @@ func TestRecordDecisionsOverLimit(t *testing.T) {
 	assert.Equal(t, "challenge", s.Metadata[MetadataKeyAuthzDecision])
 	assert.Zero(t, policy.TakeDecisionsOverLimit(s), "the over-limit count is consumed")
 	assert.Empty(t, policy.TakeDecisions(s))
+	assert.Equal(t, "2", s.Metadata[constants.AuthorizationDecisionsOmittedMetadataKey], "the request says its list misses them")
 }
 
 // Each decision rewrites every decision key, so they describe the latest decision. Details get no
@@ -268,6 +275,24 @@ func TestDecisionListBounds(t *testing.T) {
 		recordDecisions(nil, policy.PolicySpec{Name: "p-many", Version: "v1"}, s, nil)
 	}
 	assert.Len(t, decisionList(t, s), maxListedDecisions)
+	assert.Equal(t, "3", s.Metadata[constants.AuthorizationDecisionsOmittedMetadataKey])
+
+	// 16 allows, then a deny: the list is full and ends in allow, but the summary keys hold the
+	// deny and the request says one decision is missing from the list.
+	s = &policy.SharedContext{}
+	for i := 0; i < maxListedDecisions; i++ {
+		policy.RecordDecision(s, policy.Decision{Outcome: policy.DecisionAllow, Reason: "ok"})
+		recordDecisions(nil, policy.PolicySpec{Name: "p-full", Version: "v1"}, s, nil)
+	}
+	_, present := s.Metadata[constants.AuthorizationDecisionsOmittedMetadataKey]
+	assert.False(t, present, "a complete list has no omitted count")
+	policy.RecordDecision(s, policy.Decision{Outcome: policy.DecisionDeny, Reason: "r17"})
+	recordDecisions(nil, policy.PolicySpec{Name: "p-17", Version: "v1"}, s, nil)
+	l17 := decisionList(t, s)
+	assert.Len(t, l17, maxListedDecisions)
+	assert.Equal(t, "allow", l17[len(l17)-1].Decision)
+	assert.Equal(t, "deny", s.Metadata[MetadataKeyAuthzDecision])
+	assert.Equal(t, "1", s.Metadata[constants.AuthorizationDecisionsOmittedMetadataKey])
 
 	big := map[string]string{}
 	for i := 0; i < 16; i++ {
@@ -283,5 +308,7 @@ func TestDecisionListBounds(t *testing.T) {
 	assert.NotNil(t, l[0].Details)
 	assert.True(t, l[5].DetailsDropped)
 	assert.Nil(t, l[5].Details)
+	_, present = s.Metadata[constants.AuthorizationDecisionsOmittedMetadataKey]
+	assert.False(t, present, "an entry kept without its details is not omitted")
 	assert.LessOrEqual(t, len(s.Metadata[constants.AuthorizationDecisionsMetadataKey].(string)), maxDecisionListBytes)
 }

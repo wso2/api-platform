@@ -87,6 +87,9 @@ const (
 	// PropKeyAuthorizationDecisions is every decision made on the request, oldest first, as a
 	// JSON array of {policy, policy_version, decision, reason, details}.
 	PropKeyAuthorizationDecisions = "x-wso2-authorization-decisions"
+	// PropKeyAuthorizationDecisionsOmitted is how many decisions are missing from that list
+	// (a decimal string); absent when the list is complete.
+	PropKeyAuthorizationDecisionsOmitted = "x-wso2-authorization-decisions-omitted"
 
 	// PropKeyMetadata carries the JSON-encoded contents of SharedContext.Metadata —
 	// a generic map[string]interface{} bag ANY policy (including third-party/Python

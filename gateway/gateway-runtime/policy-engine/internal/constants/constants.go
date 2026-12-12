@@ -218,13 +218,17 @@ const (
 	// AuthorizationDecisionsMetadataKey is a JSON array of every decision made on the request,
 	// oldest first: [{"policy","policy_version","decision","reason","details"}].
 	AuthorizationDecisionsMetadataKey = "authorization_decisions"
+	// AuthorizationDecisionsOmittedMetadataKey counts the decisions left out of that list
+	// because the list or a policy's per-invocation limit was full. Absent when none was.
+	AuthorizationDecisionsOmittedMetadataKey = "authorization_decisions_omitted"
 )
 
 // AuthorizationAnalyticsKeys maps each decision metadata key to its analytics_data key.
 var AuthorizationAnalyticsKeys = map[string]string{
-	AuthorizationDecisionMetadataKey:      "x-wso2-authorization-decision",
-	AuthorizationReasonMetadataKey:        "x-wso2-authorization-reason",
-	AuthorizationPolicyMetadataKey:        "x-wso2-authorization-policy",
-	AuthorizationPolicyVersionMetadataKey: "x-wso2-authorization-policy-version",
-	AuthorizationDecisionsMetadataKey:     "x-wso2-authorization-decisions",
+	AuthorizationDecisionMetadataKey:         "x-wso2-authorization-decision",
+	AuthorizationReasonMetadataKey:           "x-wso2-authorization-reason",
+	AuthorizationPolicyMetadataKey:           "x-wso2-authorization-policy",
+	AuthorizationPolicyVersionMetadataKey:    "x-wso2-authorization-policy-version",
+	AuthorizationDecisionsMetadataKey:        "x-wso2-authorization-decisions",
+	AuthorizationDecisionsOmittedMetadataKey: "x-wso2-authorization-decisions-omitted",
 }

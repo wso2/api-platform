@@ -2359,6 +2359,16 @@ func TestBuildRecordAuthorizationDecision(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", k, got[k], v)
 		}
 	}
+	if _, ok := got["wso2.authorization.decisions_omitted"]; ok {
+		t.Error("wso2.authorization.decisions_omitted on a complete list")
+	}
+	partial := restEvent()
+	authorizationEventProps(partial)
+	partial.Properties[dto.PropKeyAuthorizationDecisionsOmitted] = "2"
+	// An OTLP intValue is a JSON string; attrMap returns it as such.
+	if v := attrMap(t, o.buildRecord(partial))["wso2.authorization.decisions_omitted"]; v != "2" {
+		t.Errorf("wso2.authorization.decisions_omitted = %#v, want int 2", v)
+	}
 	for k := range attrMap(t, o.buildRecord(restEvent())) {
 		if strings.HasPrefix(k, "wso2.authorization.") {
 			t.Errorf("unexpected %s on an event no policy decided on", k)
