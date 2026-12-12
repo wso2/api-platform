@@ -573,7 +573,44 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 		}
 	}
 
+	if routeBypassesPolicyEngine(routeKey, rdcRoute, rdc) {
+		if disabledAny, err := extProcDisabledPerRoute(); err == nil {
+			if r.TypedPerFilterConfig == nil {
+				r.TypedPerFilterConfig = map[string]*anypb.Any{}
+			}
+			r.TypedPerFilterConfig[constants.ExtProcFilterName] = disabledAny
+		} else {
+			// Fail safe: keep the policy engine in the path rather than drop the route.
+			slog.Warn("Failed to build ExtProcPerRoute override; keeping ext_proc on route",
+				"route", routeKey, "error", err)
+		}
+	}
+
 	return r
+}
+
+// routeBypassesPolicyEngine reports whether a route can skip the policy-engine
+// ext_proc call entirely. That holds only when the policy engine would do nothing
+// for it: the route-key resolver is in use, the route's effective chain (API +
+// operation + injected system policies) is empty, and no policy has to pick the
+// upstream via the cluster header. Skipping saves a gRPC round trip per request.
+func routeBypassesPolicyEngine(routeKey string, rdcRoute *models.Route, rdc *models.RuntimeDeployConfig) bool {
+	if rdc == nil || rdcRoute == nil || rdc.PolicyChainResolver != "route-key" {
+		return false
+	}
+	if rdcRoute.Upstream.UseClusterHeader {
+		return false
+	}
+	chain := rdc.PolicyChains[routeKey]
+	return chain == nil || len(chain.Policies) == 0
+}
+
+// extProcDisabledPerRoute returns the per-route config that turns the
+// policy-engine ext_proc filter off for a single route.
+func extProcDisabledPerRoute() (*anypb.Any, error) {
+	return anypb.New(&extproc.ExtProcPerRoute{
+		Override: &extproc.ExtProcPerRoute_Disabled{Disabled: true},
+	})
 }
 
 // buildMatchHeaders builds the Envoy header matchers for a route: the mandatory :method matcher
