@@ -406,3 +406,36 @@ scenarios:
       refs:
         - feature: suites/it/features/cli/gateway/budget.feature
           scenario: "A budget is applied, listed, read, checked and deleted with the ap CLI"
+  - id: BUDGET-039
+    title: "Apply a budget with ap gateway apply, then apply it again with an invalid amount; the second apply fails with Amount is invalid, and get still shows the first amount."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/budget.feature
+          scenario: "A budget with an invalid amount is refused and the stored budget keeps its amount"
+  - id: BUDGET-040
+    title: "Apply a budget with ap gateway apply, then apply another whose name is not a valid handle; the second apply fails with Name is invalid and the budget list does not show it."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/budget.feature
+          scenario: "A budget whose name is not a valid handle is refused and nothing is stored"
+  - id: BUDGET-041
+    title: "Apply a budget with a budget key, then apply another budget with the same key; the second apply fails with Budget key is already in use and get reports Budget not found for it."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway has no UI; budgets are managed through its management API.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/budget.feature
+          scenario: "A budget whose key another budget uses is refused and nothing is stored"

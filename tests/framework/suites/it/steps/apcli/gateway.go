@@ -311,7 +311,18 @@ func (s *Steps) deployFromTemplate(ctx context.Context, verb, kind, templateName
 		return err
 	}
 	if res.Exit != 0 {
-		return nil // nothing was deployed; the published result carries the rejection
+		// A rejected deployment saved nothing, except a Budget: it is saved before it is published, so
+		// one whose publish failed is stored although apply failed. Register it for the sweep, which
+		// counts a budget that was never saved as already deleted.
+		if cleanupKind == cleanup.KindBudget {
+			if err := cleanup.Register(ctx, cleanup.Resource{
+				Kind: cleanupKind, ID: name, Actor: "admin", Description: "applied through the ap CLI, which failed",
+			}); err != nil {
+				return fmt.Errorf("registering %s %q for cleanup: %w", kind, name, err)
+			}
+			s.deployed[resource.group+"/"+name] = cleanupKind
+		}
+		return nil // the published result carries the rejection
 	}
 	id := name
 	if !resource.artifact {

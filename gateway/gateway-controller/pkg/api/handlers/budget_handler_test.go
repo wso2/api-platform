@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math"
@@ -226,6 +227,27 @@ func TestCreateBudget_DuplicateNameConflicts(t *testing.T) {
 	rec := postBudget(server, testBudgetBody)
 
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
+// failingBudgetPublisher stands in for a policy-engine update that cannot be made.
+type failingBudgetPublisher struct{}
+
+func (failingBudgetPublisher) Publish(string) error { return errors.New("snapshot failed") }
+
+// A budget is saved before it is published, so one whose publish fails is stored although the
+// answer is an error, and the publisher's own text is not shown.
+func TestCreateBudget_PublishFailureAnswers500AfterTheBudgetIsSaved(t *testing.T) {
+	server := newBudgetTestServer(t)
+	server.budgetService = budget.NewService(server.db.(budget.Store), failingBudgetPublisher{}, &mockEventHub{}, "test-gateway", server.logger)
+
+	rec := postBudget(server, testBudgetBody)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), budget.ErrPublish.Error())
+	assert.NotContains(t, rec.Body.String(), "snapshot failed")
+	stored, err := server.budgetService.List()
+	require.NoError(t, err)
+	assert.Len(t, stored, 1)
 }
 
 func TestConfigDumpListsBudgets(t *testing.T) {

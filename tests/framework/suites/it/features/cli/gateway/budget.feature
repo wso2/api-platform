@@ -64,3 +64,81 @@ Feature: ap CLI budget commands
     When I run ap with arguments "gateway budget get --id ${CTX:budgetName}"
     Then the CLI command should fail
     And the CLI error output should contain "Budget not found"
+
+  # The next three show what a refused apply leaves behind: nothing, or the budget as it was. Each
+  # applies a valid budget first, so the refusal is not an apply that fails for every input.
+  @BUDGET-039 @type:negative
+  Scenario: A budget with an invalid amount is refused and the stored budget keeps its amount
+    Given I generate a unique resource name from "cli-budget-bad" and store it as "budgetName"
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion   | ${CTX:budgetSpecVersion}                                                                     |
+      | name         | ${CTX:budgetName}                                                                            |
+      | amount       | "500.00"                                                                                     |
+      | period       | month                                                                                        |
+      | action       | block                                                                                        |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the CLI command should succeed
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion   | ${CTX:budgetSpecVersion}                                                                     |
+      | name         | ${CTX:budgetName}                                                                            |
+      | amount       | "-5"                                                                                         |
+      | period       | month                                                                                        |
+      | action       | block                                                                                        |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the CLI command should fail
+    And the CLI error output should contain "Amount is invalid"
+    When I run ap with arguments "gateway budget get --id ${CTX:budgetName}"
+    Then the CLI command should succeed
+    And the CLI output should contain "500.00"
+
+  @BUDGET-040 @type:negative
+  Scenario: A budget whose name is not a valid handle is refused and nothing is stored
+    Given I generate a unique resource name from "cli-budget-name" and store it as "budgetName"
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion   | ${CTX:budgetSpecVersion}                                                                     |
+      | name         | ${CTX:budgetName}                                                                            |
+      | amount       | "500.00"                                                                                     |
+      | period       | month                                                                                        |
+      | action       | block                                                                                        |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the CLI command should succeed
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion   | ${CTX:budgetSpecVersion}                                                                     |
+      | name         | ${CTX:budgetName}_BAD                                                                        |
+      | amount       | "500.00"                                                                                     |
+      | period       | month                                                                                        |
+      | action       | block                                                                                        |
+      | spec.filters | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+    Then the CLI command should fail
+    And the CLI error output should contain "Name is invalid"
+    When I run ap with arguments "gateway budget list"
+    Then the CLI command should succeed
+    And the CLI output should contain "${CTX:budgetName}"
+    And the CLI output should not contain "${CTX:budgetName}_BAD"
+
+  @BUDGET-041 @type:negative
+  Scenario: A budget whose key another budget uses is refused and nothing is stored
+    Given I generate a unique resource name from "cli-budget-key1" and store it as "budgetName"
+    And I generate a unique resource name from "cli-budget-key2" and store it as "otherName"
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion     | ${CTX:budgetSpecVersion}                                                                     |
+      | name           | ${CTX:budgetName}                                                                            |
+      | amount         | "500.00"                                                                                     |
+      | period         | month                                                                                        |
+      | action         | block                                                                                        |
+      | spec.filters   | [{"type":"attribute","expression":"'${CTX:budgetName}' in request.Auth.Claims[\"groups\"]"}] |
+      | spec.budgetKey | ${CTX:budgetName}-key                                                                        |
+    Then the CLI command should succeed
+    When I apply Budget from "resources/templates/budget.yaml" through the CLI with values:
+      | apiVersion     | ${CTX:budgetSpecVersion}                                                                    |
+      | name           | ${CTX:otherName}                                                                            |
+      | amount         | "500.00"                                                                                    |
+      | period         | month                                                                                       |
+      | action         | block                                                                                       |
+      | spec.filters   | [{"type":"attribute","expression":"'${CTX:otherName}' in request.Auth.Claims[\"groups\"]"}] |
+      | spec.budgetKey | ${CTX:budgetName}-key                                                                       |
+    Then the CLI command should fail
+    And the CLI error output should contain "Budget key is already in use"
+    When I run ap with arguments "gateway budget get --id ${CTX:otherName}"
+    Then the CLI command should fail
+    And the CLI error output should contain "Budget not found"
