@@ -16,7 +16,7 @@ An authentication policy (`jwt-auth`, `mcp-auth` or `opaque-token-auth`) builds 
              │ writes AuthContext    │ policy.ResolveCaller(shared.AuthContext)
              │   Subject  = alice    │   → Actor.Subject = agent-travel-42
              │   Issuer   = idp…     │   → Actor.Type    = agent
-             │   Caller   = {...}    │   → ExternalInChain = false
+             │   Caller   = {...}    │   → Actor.External = false
 ```
 
 Three rules follow from this:
@@ -120,8 +120,8 @@ func (p *AgentGuard) Mode() policy.ProcessingMode {
 func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
 	caller, ok := policy.ResolveCaller(req.AuthContext)
 
-	// 1. Refuse any chain that contains an agent from another IdP.
-	if ok && caller.ExternalInChain {
+	// 1. Refuse an acting agent that another IdP vouched for.
+	if ok && caller.Actor != nil && caller.Actor.External {
 		policy.RecordDecision(req.SharedContext, policy.Decision{
 			Outcome: policy.DecisionDeny,
 			Reason:  "external_actor",
@@ -155,6 +155,8 @@ func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHead
 | Alice uses the website herself | Forwarded without `x-acting-agent` |
 | The API uses `api-key-auth` | `ok` is `false`; forwarded without `x-acting-agent` |
 
+To also refuse when another organisation's agent appears earlier in the chain, test `caller.ExternalInChain`; that looks at the delegation history, a gateway extension beyond RFC 8693 (see [Use the chain only as a gateway extension](classify-callers.md#use-the-chain-only-as-a-gateway-extension)).
+
 Step 1 alone could be an `executionCondition` on the built-in `respond` policy (see [Apply policies by caller](apply-policies-by-caller.md)). A policy is needed for step 2, and for decisions that combine the caller with the request, such as a booking limit that depends on whether an agent is acting.
 
 ## Write decisions that fail safe
@@ -163,8 +165,8 @@ The caller context describes; it never blocks a request by itself. Your policy d
 
 - **`unknown` is common.** A party is `unknown` when no mapping, rule or lookup typed it, and every inner actor of a nested chain is `unknown`. A policy that **adds protection** should also apply to `unknown` (test `caller.ActingType() != "user"`, not `== "agent"`). A policy that **grants something** should require a known type.
 - **Check `ok`.** With `ok == false` there is no caller context at all, for example because the API uses `api-key-auth`, or `jwt-auth` older than v1.8.0. Don't treat that as "no agent involved" in a protection.
-- **Decide on the acting party.** For "may this request proceed", look at `caller.Actor` (or `ActingType()` and `AgentID()`): it is the party making this call. Inner actors are informational only (RFC 8693 §4.1).
-- **Know how a type was learnt.** `TypeSource` tells you whether the type came from a token claim (`claim`), the IdP's registry (`lookup`), or a 404 the operator chose to read as a type (`lookup_not_found`). Grant only on the sources you trust.
+- **Decide on the acting party.** For "may this request proceed", look at `caller.Actor` (or `ActingType()` and `AgentID()`): it is the party making this call. Inner actors are informational (RFC 8693 §4.1); `ExternalInChain` and `ActorChain` are there to add caution, never to grant.
+- **Know how a type was learnt.** `TypeSource` tells you where the type came from, not how far to trust it: a token claim (`claim`), the IdP's registry (`lookup`), or a 404 the operator chose to read as a type (`lookup_not_found`). Grant only on the sources you trust.
 - **Distrust odd chains.** `Malformed`, `ChainTruncated` and `Synthesised` (or `Delegation()` other than `direct` and `delegated`) mean the chain is less certain. A protection should apply to them too.
 - **Never forward identity a client could forge.** Remove a header before you set it, as the example does, and don't copy request headers into it.
 
@@ -222,7 +224,7 @@ from apip_sdk_core.policy.v1alpha2 import (
 
 def on_request_headers(self, execution_ctx, ctx, params):
     caller, found = resolve_caller(ctx.shared.auth_context)
-    if found and caller.external_in_chain:
+    if found and caller.actor is not None and caller.actor.external:
         return ImmediateResponse(
             status_code=403,
             fault=FaultDetails(

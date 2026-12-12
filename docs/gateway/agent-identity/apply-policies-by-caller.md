@@ -34,13 +34,15 @@ spec:
       policies:
         - name: respond
           version: v1
-          executionCondition: "caller.ExternalInChain"
+          executionCondition: "caller.ExternalActor"
           params:
             statusCode: 403
             body: '{"error": "external agents cannot book"}'
 ```
 
-When Travel Assistant (an agent of your own IdP) books for Alice, `caller.ExternalInChain` is `false`, so `respond` is skipped and the booking reaches the backend. When an agent that another IdP vouched for appears anywhere in the delegation chain, the gateway answers 403 itself.
+When Travel Assistant (an agent of your own IdP) books for Alice, `caller.ExternalActor` is `false`, so `respond` is skipped and the booking reaches the backend. When the agent making the call was vouched for by another IdP (its `act.iss` differs from the token's issuer), the gateway answers 403 itself.
+
+To also refuse a booking where another organisation's agent appears earlier in the delegation chain, use `caller.ExternalInChain`. That looks at the delegation history, which goes beyond RFC 8693; read [Use the chain only as a gateway extension](classify-callers.md#use-the-chain-only-as-a-gateway-extension) first.
 
 ## The `caller.*` variables
 
@@ -79,8 +81,10 @@ When a request has no caller context (it wasn't authenticated, or was authentica
 Only when an agent is acting (for the user or on its own):
 
 ```yaml
-executionCondition: "caller.Agent != ''"
+executionCondition: "caller.ActingType == 'agent'"
 ```
+
+Don't use `caller.Agent != ''` for this: when the subject is an agent, `caller.Agent` is set even if a party of another type is acting for it. Use `caller.Agent` when you need the agent's id.
 
 Only for delegated calls:
 
@@ -139,7 +143,7 @@ More conditions in the same style:
 | Everything that isn't a direct call by a known person | `caller.ActingType != 'user' \|\| caller.Delegated` |
 | Any request where the gateway is unsure of a party | `caller.ActingType == 'unknown' \|\| caller.SubjectType == 'unknown'` |
 
-Conditions about the acting party (`caller.ActingType`, `caller.Agent`, `caller.ExternalActor`) are about the party making this call, which is usually what decides whether a request may proceed. Inner actors of a nested chain are never typed; use `caller.ExternalInChain` or `caller.Depth` if they matter to you, and only to add protection, as in the example at the top of this page. RFC 8693 treats prior actors as informational, so never grant anything because of them.
+Conditions about the acting party (`caller.ActingType`, `caller.Agent`, `caller.ExternalActor`) are about the party making this call, which is usually what decides whether a request may proceed. Inner actors of a nested chain are never typed. RFC 8693 treats prior actors as informational. `caller.ExternalInChain` and `caller.Depth` look at them anyway, as a gateway extension: use them only to add protection, never to grant anything (see [Use the chain only as a gateway extension](classify-callers.md#use-the-chain-only-as-a-gateway-extension)).
 
 ## Order of policies
 
@@ -157,7 +161,7 @@ A misspelt variable is caught this way too: `caller.subjecttype` (wrong case) is
 
 ## Things to know
 
-- **Classification never blocks a request by itself.** Only the policies you attach, under the conditions you write, change what happens.
+- **Classification never blocks a request by itself.** Only the policies you attach, under the conditions you write, change what happens. The exception is a `caller` table with a mistake: the gateway refuses it and rejects that key manager's tokens (see [When the rules are invalid](classify-callers.md#when-the-rules-are-invalid)). The gateway has no built-in setting that blocks agents; you do it with policies and conditions.
 - **The caller is described by the last authentication.** If an API runs `jwt-auth` and then `api-key-auth`, the caller context comes from `api-key-auth` and is `unknown`.
 - **Earlier authentication policy versions don't build a caller context.** With `jwt-auth` older than v1.8.0, every request is `unknown`. A condition written as `caller.SubjectType == 'agent'` would then never be true. This is another reason to write protections that name the safe case, such as `caller.ActingType != 'user'`: with no caller context, `caller.ActingType` is `unknown`, so the protection still runs.
 - **Rolling back the gateway.** An earlier gateway doesn't know the `caller.*` variables, and a route whose condition uses them fails on every request. Remove those conditions, and the `caller` tables in `config.toml`, before you roll back (see [Before you upgrade](index.md#before-you-upgrade)).

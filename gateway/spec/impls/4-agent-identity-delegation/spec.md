@@ -36,7 +36,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 - G4. An operator can define trust tiers from token claims. The matched tier is part of the caller context.
 - G5. The same caller context is produced for JWTs (jwt-auth), for opaque tokens through introspection (opaque-token-auth), and for MCP traffic (mcp-auth).
 - G6. Later policies can use the context without reimplementing token parsing, from Go, Python, `executionCondition`, analytics, the traffic log and traces.
-- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The single deliberate exception is the parameter isolation in D3 (§6.4).
+- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The deliberate exceptions, all announced in §6.4, are: the parameter isolation in D3; jwt-auth key managers tried in configuration order; mcp-auth accepting a key manager without `issuer` (left out of the advertised authorization servers); `executionCondition` validated at deploy time (D20); and analytics taking `auth.*` from the latest authenticated layer when it carries the caller context. Analytics also gains the new caller fields, including `actor_id` and `actor_chain` (whether these two are exported by default is pending, §6.4).
 
 ### 1.2 Non-goals (this increment)
 
@@ -70,7 +70,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 | D2 | Where the per-IdP rules live | **Operator configuration, per key manager / introspection provider**; never API parameters | Per-API params; a global table keyed by issuer |
 | D3 | API params versus operator params | **The engine passes an API param to a policy only if the policy's `parameters` schema declares it.** Every other API param is dropped, logged and counted. The gateway builder emits the declared name lists. | Today's override (`registry.go:65-79`); a denylist of system-only names; rejecting the deployment |
 | D4 | Shape of the context in the SDK | **One new pointer field `AuthContext.Caller *CallerContext`** | Flat fields on `AuthContext`; strings in `Properties` |
-| D5 | Which actor counts for access | **Only the acting party** (the outermost `act`, or the synthesised actor of D19) fills `Caller.Actor`. Inner actors fill `ActorChain` and are informational (RFC 8693 section 4.1): they are never typed or looked up (D23) and never become the actor. Their one access-relevant use is `externalInChain` (D7, D8), which can only restrict (threat A5) | Every hop; the innermost hop |
+| D5 | Which actor counts for access | **Only the acting party** (the outermost `act`, or the synthesised actor of D19) fills `Caller.Actor`. Inner actors fill `ActorChain` and are informational (RFC 8693 section 4.1): they are never typed or looked up (D23) and never become the actor. The RFC 8693 profile ends there. Actor-history facts (`ExternalInChain`, the `externalInChain` tier condition of D7 and D8, `Depth`, `Truncated`, and claim paths into a nested `act`) are a gateway extension: always reported, used for access only by the operator's choice, and never described as RFC 8693 behaviour. Tiers are first-match labels, so using history only to add caution (threat A5) is guidance, not an invariant the gateway enforces | Every hop; the innermost hop |
 | D6 | Type when nothing says | **`unknown`**, never inferred from token shape. Order: the type mapping (D24), then claim rules, then lookup, then `unknown`. A type taken from a registry 404 (`notFoundMeans`) is allowed only by explicit operator choice, and its source is `lookup_not_found`, distinct from every other source. | "No marker = user"; "has `act` = agent"; "unmatched actor = agent"; an unmarked 404 inference |
 | D7 | Rule and claim-path syntax | **One condition grammar** for subject rules, actor rules and tiers: `claim` is a claim path (a JSONPath subset from the token root, D22), with exactly one test (`values` / `pattern` / `present`; tiers also accept `externalActor` / `externalInChain`) | Dotted strings; full JSONPath; CEL over claims |
 | D8 | What a trust tier may read | **Only verified token claims** and the structural facts `externalActor` / `externalInChain` | Lookup results; request headers |
@@ -223,7 +223,7 @@ The rules are those in §3.3.5. Tokens are shown decoded, with only the relevant
 | E8 | ThunderID: `{sub: "svc-batch", sub_type: "application"}` | `application` (`claim`) |
 | E9 | Any token from a key manager with no `caller` block | Subject `unknown`, chain filled structurally, tier `""` |
 | E10 | ThunderID client-credentials token whose `sub_type` an admin removed: `{sub: "app-legacy"}` | Subject lookup 404 gives `user`, source `lookup_not_found`. This is a mislabel that consumers can see and exclude (`caller.SubjectSource`). |
-| E11 | Entra Agent ID on behalf of a user: `{sub: "<pairwise>", azp: "<agent app id>", xms_act_fct: "11", xms_sub_fct: "…"}` | With `actorFromClaims = {claim = "$.azp", match = [{claim = "$.xms_act_fct", pattern = "(^\| )11( \|$)"}]}`, actor `<agent app id>`, `Synthesised`, typed `agent` by an actor rule on the top-level `$.xms_act_fct`; depth 1 |
+| E11 | Entra Agent ID on behalf of a user (v2): `{sub: "<pairwise>", azp: "<agent app id>", idtyp: "user", xms_act_fct: "11", xms_sub_fct: "…"}` | With `actorFromClaims = {claim = "$.azp", match = [{claim = "$.idtyp", values = ["user"]}, {claim = "$.xms_act_fct", pattern = "(^\| )11( \|$)"}]}`, actor `<agent app id>`, `Synthesised`, typed `agent` by an actor rule on the top-level `$.xms_act_fct`; depth 1. The agent's app-only token (`idtyp: "app"`, `11` in both facet claims) gets no actor, and a subject rule on `$.xms_sub_fct` (`11` or `13`) types its subject `agent`. An agent user account token (`idtyp: "user"`, `13` in `xms_sub_fct`) gets an actor and an `agent` subject. v1 tokens carry the client in `appid`, so they need `claim = "$.appid"`. Entra emits `idtyp` in user tokens only with the `idtyp` optional claim and `include_user_token` |
 | E12 | `{sub: "u-alice", act: {sub: "ag-local", act: {sub: "ext-1", iss: "https://other.example"}}}` | Actor `ag-local` (not external); `ExternalInChain=true`, so the tier rule `externalInChain` matches |
 
 #### 3.2.4 Reading the context: `ResolveCaller` (D21)
@@ -417,7 +417,7 @@ uri = "https://tenant.auth0.com/.well-known/jwks.json"
 Notes:
 - **The ThunderID example types actors through the registry.** It does not type users by default. Turning on the subject lookup labels a non-agent subject `user` with source `lookup_not_found`, which consumers can tell apart from a claim-based `user`. It also costs one cached call per active user (§3.9).
 - **`foundMeans` assumes the id in the token is the registry key.** For ThunderID that means `sub` and `act.sub` must equal the `/agents/{id}` key for every grant. This is confirmed in M0 (§9.1).
-- **Coverage of other IdPs.** WSO2 IS `aut` is covered by a `subjectType` mapping or subject rules. Okta `act.sub_profile` is covered by actor rules on `$.act.sub_profile`. Entra Agent ID is covered by `actorFromClaims` on `$.azp` plus actor rules on the optional top-level `$.xms_act_fct` claim (E11). The Entra registry needs the object id, so Entra lookups need `idClaim = "$.oid"`, which applies to the subject only. Keycloak is limited to claim rules (N10). The facts are in [`research-idps.md`](./research-idps.md) sections 1–6.
+- **Coverage of other IdPs.** WSO2 IS `aut` is covered by a `subjectType` mapping or subject rules. Okta `act.sub_profile` can hold several words (`"ai_agent web_app"`), so it is covered by an actor rule with the word pattern `(^| )ai_agent( |$)` on `$.act.sub_profile`, not by a whole-value mapping. Entra Agent ID is covered by `actorFromClaims` on `$.azp` (`$.appid` for v1 tokens), limited to delegated tokens by `idtyp = user` (which needs the `idtyp` optional claim with `include_user_token`) because `xms_act_fct` holds `11` in app-only tokens too, plus actor rules on the optional top-level `$.xms_act_fct` claim and subject rules on `$.xms_sub_fct` (E11). Type and tier claims must come from sources the IdP's administrators control; a signature does not prove who chose a value. The Entra registry needs the object id, so Entra lookups need `idClaim = "$.oid"`, which applies to the subject only. Keycloak is limited to claim rules (N10). The facts are in [`research-idps.md`](./research-idps.md) sections 1–6.
 
 #### 3.3.6 Load-time validation and refusals
 
@@ -540,8 +540,8 @@ The critical path is gateway builder → SDK → engine → jwt-auth → mcp-aut
 On the data plane, this feature adds **no new response body, status or fault code**. Classification, lookup outcomes, malformed or truncated chains and unknown types never change a response (S7).
 
 Two existing failure paths gain new triggers:
-- **D14.** A refused key manager answers with 401 / 900900 (jwt-auth), or with the provider's existing 960000 failure (opaque-token-auth).
-- **D3.** An API param that is not declared is dropped. If an API relied on overriding an operator-only setting such as `errorMessageFormat` or `onFailureStatusCode`, its responses now follow the operator's setting. This is the one deliberate behaviour change (§6.4).
+- **D14.** A refused key manager answers with 401 / 900900 (jwt-auth), or with the provider's existing 960000 failure (opaque-token-auth), and records a `deny` decision with reason `caller_config_invalid`.
+- **D3.** An API param that is not declared is dropped. If an API relied on overriding an operator-only setting such as `errorMessageFormat` or `onFailureStatusCode`, its responses now follow the operator's setting. It is one of the deliberate behaviour changes listed in G7 (§6.4).
 
 On the management plane, D20 rejects API YAML whose `executionCondition` does not compile (§5.2.2). Before, such YAML deployed and then failed on every request.
 
@@ -630,8 +630,8 @@ Subject and actor ids are not span attributes by default (S12). With `tracing.en
 | P2 | Added latency, verdict miss, 32+32+32 rules × 8 conditions, 10-level chain | p99 ≤ 50 µs | evaluator benchmark |
 | P3 | Added latency, lookup-cache hit | p99 ≤ 5 µs | benchmark |
 | P4 | Added latency, lookup miss | ≤ `timeout` (500 ms by default) + 1 ms in total for the request: both parties and the token fetch share one deadline | IT with a slow mock |
-| P5 | Memory | ≤ (`maxEntries` + 1 000) × ~256 B per key manager per party; verdict entries grow by ~200 B + 100 B per actor | heap profile |
-| P6 | Outbound calls | ≤ 32 concurrent per key manager, 256 per process. ≤ 1 call per key per `cacheTtl` / `negativeCacheTtl` / 5 s error window. Breaker caps a dead registry at about 5 calls per 5 s per key manager. | mock hit counters |
+| P5 | Memory | ≤ (`maxEntries` + 1 000) × ~256 B per key manager (subjects and actors share one cache); verdict entries grow by ~200 B + 100 B per actor | heap profile |
+| P6 | Outbound calls | ≤ 32 concurrent per key manager, 256 per process. ≤ 1 call per key per `cacheTtl` / `negativeCacheTtl` / 5 s error window while the entry stays cached (LRU eviction under `maxEntries` pressure can cause another call inside the TTL). The breaker opens after 5 consecutive completed failures; up to 32 calls can already be in flight before it opens, after which it lets one probe through per 5 s per key manager. | mock hit counters |
 | P7 | Throughput | ≤ 2 % RPS regression on the `gateway/perf` JWT scenario with rules and no lookup | `gateway/perf` before/after |
 
 **Sizing.**
@@ -757,6 +757,8 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - **Compatibility note (D3), for the release notes.** An API whose YAML sets a param that the policy does not declare in `parameters` now has it dropped, with a warn log and a metric. For jwt-auth this includes `keyManagers`, `onFailureStatusCode`, `errorMessageFormat`, `errorMessage` and `authHeaderScheme`. For mcp-auth it includes `gatewayUrl` and `gatewayHost`.
   - Responses of such APIs follow the operator's settings after the upgrade.
   - M0 provides a pre-upgrade scan over the controller's stored API YAML that lists affected APIs.
+- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). Analytics takes all `auth.*` fields from the latest authenticated layer when it carries the caller context, and leaves a missing subject absent instead of taking an earlier layer's.
+- **New analytics fields, for the release notes.** Analytics events gain the caller and authorization fields (§3.7), with no configuration change. Among them `actor_id` and `actor_chain` carry agent ids, and the chain can hold another organisation's ids and IdP addresses. The notice names these fields and every analytics destination, Moesif included. Whether they are exported by default is an open question for the team.
 - **Downgrade** restores today's behaviour, including its gaps. There is no stored decision to corrupt. `caller.*` conditions must be removed first (§6.3).
 
 ---
@@ -815,7 +817,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - **A2.** An agent obtains a user-style token through a misconfigured client. The gateway reports what the rules say. This is residual (§7.5).
 - **A3.** An attacker with a client registration mints many distinct `sub` values to force lookups. Defences: S11 bounds, the error LRU, the breaker, and lookups only after all token checks pass (D13). §8.10.
 - **A4.** A federated agent sets `act.sub` to a first-party agent's id. Defences: no lookup for external actors (D12) and `externalInChain` tiers. An IdP that federates an outside actor without writing `act.iss` is out of scope (D26). §8.8.
-- **A5.** An external agent is laundered through one local exchange hop to gain `first-party`. Defence: `externalInChain` tiers (E12). §8.8.
+- **A5.** An external agent is laundered through one local exchange hop to gain `first-party`. Primary defence: the IdP's token-exchange policy. Defence in depth: `externalInChain` tiers (E12), a gateway extension beyond RFC 8693 (D5) that can't see a chain the IdP discarded. §8.8.
 - **A6.** A self-registered identity is named `..`. Defence: S6. §8.8.
 
 ### 7.4 Security requirements
@@ -963,6 +965,10 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - List-valued `sub_profile`; claim keys containing dots; Unicode ids.
 - Agent-for-agent (the subject is an agent and `act` is present).
 - An Entra token with `xms_act_fct` but `azp == sub` (no actor).
+- An Entra app-only token (`idtyp: "app"`, `xms_act_fct` and `xms_sub_fct` containing `11`, `sub` ≠ `azp`) with the E11 configuration: no actor, subject `agent`.
+- An Entra delegated token without `idtyp`, with the E11 configuration: no actor, `Delegated=false`.
+- An Entra agent user account token (`idtyp: "user"`, `xms_act_fct` `11`, `xms_sub_fct` `13`): synthesised actor `agent`, subject `agent`.
+- An Okta token with `act.sub_profile` `"ai_agent"` and one with `"ai_agent web_app"`: both give actor `agent`.
 
 ### 8.10 Fault injection
 
@@ -1004,7 +1010,9 @@ One test per row F1–F5 and F11 against the mocks. Each test asserts:
 | `act {iss: other}` | External, `skipped_external` |
 | `act` without `iss` | `External=false`, looked up as the token issuer's (D26) |
 | Token without `iss`, delegated | lookup skipped, `skipped_no_issuer` |
-| Entra `azp` + `xms_act_fct=11` | synthesised actor agent / claim |
+| Entra `azp` + `idtyp=user` + `xms_act_fct=11` | synthesised actor agent / claim |
+| Entra app-only (`idtyp=app`, `xms_act_fct=11`, `xms_sub_fct=11`) | no actor; subject agent / claim |
+| Entra agent user account (`idtyp=user`, `xms_act_fct=11`, `xms_sub_fct=13`) | synthesised actor agent; subject agent / claim |
 | `act {sub: planner, act {sub: booker, sub_profile: ai_agent}}` | actor per its own claims; inner `booker` unknown / none, no lookup |
 | `act` malformed | Delegated, Malformed, unknown |
 | 11 levels | depth 10, truncated |
@@ -1117,7 +1125,9 @@ One nil check means "this layer did not classify". Flat fields would make empty 
 
 ### A.5 D5 — The acting party only
 
-RFC 8693 section 4.1: "the consumer of a token MUST only consider the token's top-level claims and the party identified as the current actor by the act claim. Prior actors identified by any nested act claims are informational only and are not to be considered in access control decisions." Inner hops remain visible for audit, `caller.ExternalInChain` and `caller.Depth`. Since D23 they are reported untyped (`unknown`).
+RFC 8693 section 4.1: "the consumer of a token MUST only consider the token's top-level claims and the party identified as the current actor by the act claim. Prior actors identified by any nested act claims are informational only and are not to be considered in access control decisions." Inner hops remain visible for audit, `caller.ExternalInChain` and `caller.Depth`. Since D23 they are reported untyped (`unknown`) to policies; analytics `actor_chain` entries hold only `sub` and the optional `iss`.
+
+Using those history facts for access goes beyond RFC 8693 section 4.1. They are kept because of threat A5: the IdP's token-exchange policy is the primary control against laundering, and none of the IdPs checked emits a claim saying that an exchanged token carried an external actor, so the history is the gateway's only signal. It is defence in depth, and it can't see a chain the IdP discarded during exchange.
 
 ### A.6 D6 — `unknown`, and `lookup_not_found` as a separate source
 

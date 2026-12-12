@@ -91,6 +91,8 @@ Research date: 2026-12-10. Every external claim carries a URL plus a short quote
 
 ## 4. Microsoft Entra Agent ID
 
+**Note, 2026-12-12.** [Agent token claims](https://learn.microsoft.com/en-us/entra/agent-id/agent-token-claims) lists `11` in `xms_act_fct` for app-only (autonomous) tokens too, where `xms_sub_fct` also holds `11`; delegated tokens are told apart by `idtyp = user`, and an agent's user account by `13` in `xms_sub_fct`. Entra's optional-claims reference says `idtyp` is emitted only in app-only tokens unless the `idtyp` optional claim is added with `include_user_token`.
+
 | Q | Finding | Source |
 |---|---|---|
 | (a) Marker | `xms_sub_fct` (subject) and `xms_act_fct` (actor) hold space-separated odd values in any order. **Only `11` (AgentIdentity) and `13` (AgentIDUser) are documented.** The sample's `3` and `9` are undefined. `xms_tnt_fct` describes the tenant. | https://learn.microsoft.com/en-us/entra/agent-id/agent-token-claims (updated 2026-12-08): "The valid values are always odd numbers starting from 1." / "`11` \| AgentIdentity" / "`13` \| AgentIDUser" / "Don't assume any order of the values in these claims." / "The `xms_sub_fct` and `xms_act_fct` claims are used to describe facts about the subject (`sub`) and the actor (`azp` or `appid`)" |
@@ -107,6 +109,8 @@ Research date: 2026-12-10. Every external claim carries a URL plus a short quote
 ---
 
 ## 5. Okta (Okta for AI Agents, Cross App Access, ID-JAG)
+
+**Note, 2026-12-12.** `act.sub_profile` can hold several words: Okta's [Secure a Tines AI agent](https://developer.okta.com/docs/guides/ai-agent-secure-tines/main/) guide shows `"ai_agent web_app"`. Match `ai_agent` as a word, not as the whole value.
 
 | Q | Finding | Source |
 |---|---|---|

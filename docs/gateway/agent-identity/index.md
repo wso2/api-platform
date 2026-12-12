@@ -81,7 +81,7 @@ For each authenticated request, the gateway puts all of this together into the *
 3. **Apply policies by caller**, for example mask personal data only when an agent is involved, or refuse external agents on one operation. See [Apply policies by caller](apply-policies-by-caller.md).
 4. **Observe and audit** agent traffic and authorization decisions in metrics, traces, analytics and the traffic log. See [Monitor agent traffic](monitor-agent-traffic.md).
 
-Classification never changes a response by itself. A rule that does not match, a lookup that fails, or a malformed `act` claim leaves the party `unknown`, and the request continues as it would have before. Only the policies you attach decide what happens to agent traffic.
+Classification never changes a response by itself. A rule that does not match, a lookup that fails, or a malformed `act` claim leaves the party `unknown`, and the request continues as it would have before. Only the policies you attach decide what happens to agent traffic. The one exception is a `caller` table with a mistake, which the gateway refuses: that key manager's tokens are rejected until you fix it (see [When the rules are invalid](classify-callers.md#when-the-rules-are-invalid)). The gateway has no built-in setting that blocks agents; you do it with the policies you attach.
 
 ## Which policies classify callers
 
@@ -104,6 +104,7 @@ Read these before you move an existing gateway to this release.
 - **Key managers are tried in the order you list them.** When more than one `jwt-auth` key manager could verify a token, they are now tried in the order they appear in `config.toml`.
 - **`mcp-auth` accepts a key manager without `issuer`.** Such a key manager is still used to verify tokens, but it is left out of the authorization servers that `mcp-auth` advertises to MCP clients.
 - **`executionCondition` is validated when you deploy.** An API whose `executionCondition` is not a valid expression is now rejected when you deploy or update it, instead of failing on every request after deployment. See [Apply policies by caller](apply-policies-by-caller.md#validation-when-you-deploy).
+- **Analytics takes the user from the layer that carries the caller.** When the last authentication policy on a request builds a caller context, analytics now takes all its `auth.*` fields (user id, authentication type, issuer, scopes and the rest) from that same layer. If that layer has no subject, the user id is left out instead of being taken from an earlier layer. Earlier releases could pair one layer's user with another layer's caller. Check dashboards that group by user id on APIs with more than one authentication policy.
 - **Rolling back.** Before you roll the gateway back to an earlier release, remove every `executionCondition` that uses `caller.*`, and the `caller` tables from `config.toml`. An earlier gateway does not know the `caller.*` variables, so routes that use them would fail on every request. Earlier policy versions don't define `caller`, and their policy definitions don't allow keys they don't define, so configuration checked against those definitions would be rejected.
 
 ## Pages in this guide

@@ -54,6 +54,8 @@ uri = "https://idp.example.com/oauth2/jwks"
 
 This looks up actors only, which is the usual case: policies mostly care about who is acting. To type subjects too, add `subject = { notFoundMeans = "user" }` and see [Size the cache](#size-the-cache).
 
+**Use `notFoundMeans = "user"` only when a 404 can only mean a user.** Every party the registry doesn't know becomes `user`, so an agent missing from the registry (registered in another tenant, issued by another IdP, or not registered yet) is typed `user`, and protections written as `caller.ActingType != 'user'` skip it. Use `user` only when the registry covers every agent and every application that the key manager's issuer can issue tokens for. Otherwise keep the default, `unknown`.
+
 The client you create at the IdP for the gateway needs permission to read the registry, and nothing more.
 
 ### Settings
@@ -128,7 +130,7 @@ A subject lookup asks about every active user, so it costs one cached call per a
 
 ## Lookup outcomes
 
-Every looked-up party gets an outcome. You see it in the `policy_engine_caller_lookups_total` metric and on the authentication policy's trace span.
+Every looked-up party gets an outcome. The `policy_engine_caller_lookups_total` metric counts each one. The authentication policy's trace span carries one outcome: the actor's when both the subject and the actor were looked up.
 
 | Outcome | Meaning |
 |---|---|
