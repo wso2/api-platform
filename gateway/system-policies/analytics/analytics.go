@@ -635,8 +635,8 @@ func (a *AnalyticsPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.Req
 }
 
 // populateAuthAnalyticsMetadata walks authChain (handling layered/multi-auth via
-// AuthContext.Previous) and, for the first layer that is both authenticated and has a
-// non-empty subject, stamps auth-derived analytics metadata into analyticsMetadata —
+// AuthContext.Previous) and, for the layer authPrincipalNode picks (the one the caller fields
+// also come from), stamps auth-derived analytics metadata into analyticsMetadata —
 // auth-type-agnostic, so it works uniformly for jwt-auth, opaque-token-auth, api-key-auth,
 // mcp-auth, or any future auth policy without that policy needing to export anything
 // itself; it only relies on the common AuthContext type any auth policy already populates.
@@ -648,52 +648,68 @@ func (a *AnalyticsPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.Req
 // optional key in this policy.
 func populateAuthAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
 	populateCallerAnalyticsMetadata(analyticsMetadata, authChain)
-	for authCtx := authChain; authCtx != nil; authCtx = authCtx.Previous {
-		if !authCtx.Authenticated || authCtx.Subject == "" {
-			continue
-		}
-
-		analyticsMetadata[AuthUserIDMetadataKey] = authCtx.Subject
-		if authCtx.AuthType != "" {
-			analyticsMetadata[AuthTypeMetadataKey] = authCtx.AuthType
-		}
-		if authCtx.Issuer != "" {
-			analyticsMetadata[AuthIssuerMetadataKey] = authCtx.Issuer
-		}
-		if authCtx.CredentialID != "" {
-			analyticsMetadata[AuthCredentialIDMetadataKey] = authCtx.CredentialID
-		}
-		if authCtx.TokenId != "" {
-			analyticsMetadata[AuthTokenIDMetadataKey] = authCtx.TokenId
-		}
-		if len(authCtx.Audience) > 0 {
-			analyticsMetadata[AuthAudienceMetadataKey] = strings.Join(authCtx.Audience, ",")
-		}
-		if len(authCtx.Scopes) > 0 {
-			scopes := make([]string, 0, len(authCtx.Scopes))
-			for name := range authCtx.Scopes {
-				scopes = append(scopes, name)
-			}
-			sort.Strings(scopes)
-			analyticsMetadata[AuthScopesMetadataKey] = strings.Join(scopes, " ")
-		}
-		if len(authCtx.Properties) > 0 {
-			if data, err := json.Marshal(authCtx.Properties); err == nil {
-				analyticsMetadata[AuthPropertiesMetadataKey] = string(data)
-			} else {
-				slog.Warn("Analytics system policy: failed to marshal auth properties", "error", err)
-			}
-		}
-		// Authorized is distinct from Authenticated (which this block already gates on):
-		// it reflects a separate authorization check (e.g. mcp-authz) and can genuinely be
-		// false even for an authenticated request, so it's always stamped rather than
-		// omitted-when-zero like the optional fields above.
-		analyticsMetadata[AuthAuthorizedMetadataKey] = strconv.FormatBool(authCtx.Authorized)
-
-		slog.Debug("Analytics system policy: auth-context metadata extracted",
-			"subject", authCtx.Subject, "authType", authCtx.AuthType)
+	authCtx := authPrincipalNode(authChain)
+	if authCtx == nil {
 		return
 	}
+	if authCtx.Subject != "" {
+		analyticsMetadata[AuthUserIDMetadataKey] = authCtx.Subject
+	}
+	if authCtx.AuthType != "" {
+		analyticsMetadata[AuthTypeMetadataKey] = authCtx.AuthType
+	}
+	if authCtx.Issuer != "" {
+		analyticsMetadata[AuthIssuerMetadataKey] = authCtx.Issuer
+	}
+	if authCtx.CredentialID != "" {
+		analyticsMetadata[AuthCredentialIDMetadataKey] = authCtx.CredentialID
+	}
+	if authCtx.TokenId != "" {
+		analyticsMetadata[AuthTokenIDMetadataKey] = authCtx.TokenId
+	}
+	if len(authCtx.Audience) > 0 {
+		analyticsMetadata[AuthAudienceMetadataKey] = strings.Join(authCtx.Audience, ",")
+	}
+	if len(authCtx.Scopes) > 0 {
+		scopes := make([]string, 0, len(authCtx.Scopes))
+		for name := range authCtx.Scopes {
+			scopes = append(scopes, name)
+		}
+		sort.Strings(scopes)
+		analyticsMetadata[AuthScopesMetadataKey] = strings.Join(scopes, " ")
+	}
+	if len(authCtx.Properties) > 0 {
+		if data, err := json.Marshal(authCtx.Properties); err == nil {
+			analyticsMetadata[AuthPropertiesMetadataKey] = string(data)
+		} else {
+			slog.Warn("Analytics system policy: failed to marshal auth properties", "error", err)
+		}
+	}
+	// Authorized is distinct from Authenticated (which this block already gates on):
+	// it reflects a separate authorization check (e.g. mcp-authz) and can genuinely be
+	// false even for an authenticated request, so it's always stamped rather than
+	// omitted-when-zero like the optional fields above.
+	analyticsMetadata[AuthAuthorizedMetadataKey] = strconv.FormatBool(authCtx.Authorized)
+
+	slog.Debug("Analytics system policy: auth-context metadata extracted",
+		"subject", authCtx.Subject, "authType", authCtx.AuthType)
+}
+
+// authPrincipalNode picks the auth layer whose principal the event reports. When the latest
+// authenticated layer classified the caller, it is that layer, even without a subject, so the
+// principal and the caller fields always describe the same authentication; its missing subject
+// stays absent rather than being taken from an earlier layer. Otherwise it is the latest
+// authenticated layer with a subject.
+func authPrincipalNode(authChain *policy.AuthContext) *policy.AuthContext {
+	if head := policy.ResolveAuthNode(authChain); head != nil && head.Caller != nil {
+		return head
+	}
+	for n, hops := authChain, 0; n != nil && hops < 64; n, hops = n.Previous, hops+1 {
+		if n.Authenticated && n.Subject != "" {
+			return n
+		}
+	}
+	return nil
 }
 
 // internalMetadataKeys are the SharedContext.Metadata entries this policy writes for

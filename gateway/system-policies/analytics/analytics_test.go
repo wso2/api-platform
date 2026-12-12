@@ -1616,3 +1616,53 @@ func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 		}
 	}
 }
+
+// The principal and the caller fields come from the same auth layer. A latest layer that
+// classified the caller but has no subject must not borrow an earlier layer's subject or issuer.
+func TestPopulateAuthAnalyticsMetadata_PrincipalFromCallerLayer(t *testing.T) {
+	earlier := &policy.AuthContext{Authenticated: true, Subject: "earlier-user", AuthType: "jwt", Issuer: "https://earlier"}
+	latest := &policy.AuthContext{
+		Authenticated: true, AuthType: "opaque", Issuer: "https://latest", Previous: earlier,
+		Caller: &policy.CallerContext{SubjectType: "agent", SubjectTypeSource: "claim", KeyManager: "current-manager"},
+	}
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, latest)
+
+	if v, ok := metadata[AuthUserIDMetadataKey]; ok {
+		t.Errorf("%s = %v, want absent (the latest layer has no subject)", AuthUserIDMetadataKey, v)
+	}
+	if metadata[AuthTypeMetadataKey] != "opaque" || metadata[AuthIssuerMetadataKey] != "https://latest" {
+		t.Errorf("auth type/issuer = %v/%v, want opaque/https://latest", metadata[AuthTypeMetadataKey], metadata[AuthIssuerMetadataKey])
+	}
+	if metadata[CallerSubjectTypeMetadataKey] != "agent" || metadata[CallerKeyManagerMetadataKey] != "current-manager" {
+		t.Errorf("caller fields = %v/%v, want agent/current-manager", metadata[CallerSubjectTypeMetadataKey], metadata[CallerKeyManagerMetadataKey])
+	}
+
+	// Positive control: with a subject on the latest layer, that subject is reported.
+	latest.Subject = "ag-1"
+	metadata = make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, latest)
+	if metadata[AuthUserIDMetadataKey] != "ag-1" {
+		t.Errorf("%s = %v, want ag-1", AuthUserIDMetadataKey, metadata[AuthUserIDMetadataKey])
+	}
+}
+
+// A latest layer without caller data (api-key-auth after jwt-auth) keeps the earlier
+// behaviour: the principal comes from the latest layer with a subject, and no caller fields
+// are reported.
+func TestPopulateAuthAnalyticsMetadata_NoCallerLayerKeepsSubjectFallback(t *testing.T) {
+	earlier := &policy.AuthContext{
+		Authenticated: true, Subject: "alice", AuthType: "jwt",
+		Caller: &policy.CallerContext{SubjectType: "user", SubjectTypeSource: "claim"},
+	}
+	latest := &policy.AuthContext{Authenticated: true, AuthType: "apikey", Previous: earlier}
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, latest)
+
+	if metadata[AuthUserIDMetadataKey] != "alice" || metadata[AuthTypeMetadataKey] != "jwt" {
+		t.Errorf("principal = %v/%v, want alice/jwt", metadata[AuthUserIDMetadataKey], metadata[AuthTypeMetadataKey])
+	}
+	if v, ok := metadata[CallerSubjectTypeMetadataKey]; ok {
+		t.Errorf("%s = %v, want absent (the latest authentication carries no caller)", CallerSubjectTypeMetadataKey, v)
+	}
+}
