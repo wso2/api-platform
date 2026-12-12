@@ -57,6 +57,8 @@ func init() {
 			"{{ $key }}": {{ printf "%#v" $value }},
 			{{- end }}
 		}{{ else }}nil{{ end }},
+		ParameterNames:       []string{ {{- range .ParameterNames }}{{ printf "%q" . }}, {{ end -}} },
+		SystemParameterNames: []string{ {{- range .SystemParameterNames }}{{ printf "%q" . }}, {{ end -}} },
 	}
 	if err := registry.GetRegistry().Register(policyDef_{{ .ImportAlias }}, {{ .ImportAlias }}.GetPolicy); err != nil {
 		slog.ErrorContext(ctx, "Failed to register policy {{ .Name }} version {{ .Version }}", "error", err)
@@ -76,6 +78,8 @@ func init() {
 			"{{ $key }}": {{ printf "%#v" $value }},
 			{{- end }}
 		}{{ else }}nil{{ end }},
+		ParameterNames:       []string{ {{- range .ParameterNames }}{{ printf "%q" . }}, {{ end -}} },
+		SystemParameterNames: []string{ {{- range .SystemParameterNames }}{{ printf "%q" . }}, {{ end -}} },
 	}
 	bridgeFactory_{{ .ImportAlias }} := &pythonbridge.BridgeFactory{
 		PolicyName:    "{{ .Name }}",

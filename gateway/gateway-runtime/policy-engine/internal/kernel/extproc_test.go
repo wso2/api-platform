@@ -594,6 +594,7 @@ func TestInitializeExecutionContext_WithPolicyChain(t *testing.T) {
 
 // TestExtractDownstreamTLS_AttributesNil guards that a nil attributes map
 // yields a nil DownstreamTLS, so a policy sees the attributes as absent.
+
 func TestExtractDownstreamTLS_AttributesNil(t *testing.T) {
 	assert.Nil(t, extractDownstreamTLS(nil))
 }

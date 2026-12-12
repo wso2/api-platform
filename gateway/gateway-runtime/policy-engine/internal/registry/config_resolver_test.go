@@ -19,7 +19,10 @@
 package registry
 
 import (
+	"bytes"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 
 	policyv1alpha "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -842,4 +845,32 @@ func TestConfigResolver_FallbackMarkers(t *testing.T) {
 			t.Fatalf("ResolveMap() expected error but got nil")
 		}
 	})
+}
+
+// S9: debug logs carry the resolved value's type and length, never the value.
+func TestConfigResolver_DebugLogsNeverCarryTheValue(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	resolver, err := NewConfigResolver(map[string]interface{}{
+		"lookup": map[string]interface{}{"clientsecret": "s3cr3t-value"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := resolver.ResolveValue("${config.lookup.clientsecret}"); err != nil || v != "s3cr3t-value" {
+		t.Fatalf("%v %v", v, err)
+	}
+	if v, err := resolver.ResolveValue("Bearer ${config.lookup.clientsecret}"); err != nil || v != "Bearer s3cr3t-value" {
+		t.Fatalf("%v %v", v, err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "s3cr3t-value") {
+		t.Fatalf("secret reached the debug log:\n%s", out)
+	}
+	if !strings.Contains(out, "resolvedLength=12") {
+		t.Fatalf("expected the length in the log:\n%s", out)
+	}
 }

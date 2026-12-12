@@ -19,6 +19,7 @@
 package admin
 
 import (
+	"strings"
 	"time"
 
 	"github.com/wso2/api-platform/common/chainkey"
@@ -186,7 +187,7 @@ func dumpPolicySpecs(specs []policy.PolicySpec) []PolicySpec {
 			Version:            spec.Version,
 			Enabled:            spec.Enabled,
 			ExecutionCondition: spec.ExecutionCondition,
-			Parameters:         spec.Parameters.Raw,
+			Parameters:         redactParams(spec.Parameters.Raw),
 		})
 	}
 	return result
@@ -215,4 +216,69 @@ func dumpLazyResources() LazyResourcesDump {
 		TotalResources:  len(allResources),
 		ResourcesByType: resourcesByType,
 	}
+}
+
+// redactedValue replaces the value of a credential-named parameter in the config dump.
+const redactedValue = "[REDACTED]"
+
+// sensitiveParamKeys are parameter names whose values the config dump never shows, at any
+// depth (S9): key-manager and lookup credentials, inline keys and certificates. This is in
+// addition to the value-based redaction of resolved secrets. Over-redacting a dump is harmless;
+// missing a credential is not.
+var sensitiveParamKeys = map[string]struct{}{"token": {}, "inline": {}}
+
+// sensitiveKeyParts redact any key that contains them (awsSecretAccessKey, llmApiKey,
+// client_secret, ...).
+var sensitiveKeyParts = []string{"secret", "password", "passwd", "apikey", "privatekey", "accesskey", "sessiontoken", "credential"}
+
+// isSensitiveKey matches a key case-insensitively and ignoring '_' and '-'. A key ending in
+// "token" is sensitive only when it holds a string, so settings such as forwardToken (a bool)
+// stay visible.
+func isSensitiveKey(k string, val interface{}) bool {
+	n := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(k))
+	if _, ok := sensitiveParamKeys[n]; ok {
+		return true
+	}
+	for _, part := range sensitiveKeyParts {
+		if strings.Contains(n, part) {
+			return true
+		}
+	}
+	if strings.HasSuffix(n, "token") {
+		_, isString := val.(string)
+		return isString
+	}
+	return false
+}
+
+// redactParams returns a copy of params with the values of sensitive keys replaced. The input
+// is the chain's shared, immutable snapshot, so it is never modified.
+func redactParams(params map[string]interface{}) map[string]interface{} {
+	if params == nil {
+		return nil
+	}
+	out, _ := redactValue(params).(map[string]interface{})
+	return out
+}
+
+func redactValue(v interface{}) interface{} {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(x))
+		for k, val := range x {
+			if val != nil && isSensitiveKey(k, val) {
+				out[k] = redactedValue
+				continue
+			}
+			out[k] = redactValue(val)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, val := range x {
+			out[i] = redactValue(val)
+		}
+		return out
+	}
+	return v
 }

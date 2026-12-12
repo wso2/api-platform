@@ -287,6 +287,37 @@ message AuthContext {
   // google.protobuf.Struct/JSON), so integers larger than 2^53 should be represented as strings
   // if exact precision is required.
   google.protobuf.Struct typed_properties = 12;
+  // caller is the caller context the authenticating policy derived (agent identity and
+  // delegation). Absent when the node carries none.
+  CallerContext caller = 13;
+}
+
+// ActorInfo is one party of a delegation chain (RFC 8693 act).
+message ActorInfo {
+  string subject = 1;
+  string issuer = 2;
+  string client_id = 3;
+  string type = 4;          // user | agent | application | unknown
+  string type_source = 5;   // claim | lookup | lookup_not_found | none
+  bool external = 6;
+  bool malformed = 7;
+  bool synthesised = 8;
+  string lookup = 9;        // lookup outcome; outermost actor only
+}
+
+// CallerContext mirrors the SDK's policy.CallerContext.
+message CallerContext {
+  string subject_type = 1;
+  string subject_type_source = 2;
+  ActorInfo actor = 3;
+  repeated ActorInfo actor_chain = 4;
+  bool delegated = 5;
+  int32 delegation_depth = 6;
+  bool chain_truncated = 7;
+  bool external_in_chain = 8;
+  string trust_tier = 9;
+  string key_manager = 10;
+  string subject_lookup = 11;
 }
 
 message RequestHeaderContext {

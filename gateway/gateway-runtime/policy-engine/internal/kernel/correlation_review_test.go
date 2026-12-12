@@ -19,6 +19,9 @@
 package kernel
 
 import (
+	"context"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 	"testing"
 	"time"
 
@@ -27,8 +30,10 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 // A later phase that filters every captured header out (an analytics header
@@ -259,4 +264,60 @@ func TestBuildAnalyticsStruct_ReusesEncodingOfUnchangedFields(t *testing.T) {
 	third, err := buildAnalyticsStruct(map[string]any{"request_headers": map[string][]string{"x-multi": {"c"}}}, execCtx)
 	require.NoError(t, err)
 	assert.NotSame(t, first.GetFields()["request_headers"], third.GetFields()["request_headers"], "a new value is encoded")
+}
+
+// The decision reaches analytics on every phase, including an immediate response (a 401
+// challenge), where the analytics system policy's response phase never runs.
+func TestBuildAnalyticsStruct_CopiesAuthorizationDecision(t *testing.T) {
+	execCtx := &PolicyExecutionContext{sharedCtx: &policy.SharedContext{Metadata: map[string]interface{}{
+		constants.AuthorizationDecisionMetadataKey:      "challenge",
+		constants.AuthorizationReasonMetadataKey:        "challenged",
+		constants.AuthorizationPolicyMetadataKey:        "booking-rules",
+		constants.AuthorizationDecisionsMetadataKey:     `[{"policy":"booking-rules","decision":"challenge","reason":"challenged"}]`,
+		constants.AuthorizationPolicyVersionMetadataKey: 42, // not a string: left out
+	}}}
+	st, err := buildAnalyticsStruct(map[string]any{}, execCtx)
+	require.NoError(t, err)
+	f := st.GetFields()
+	assert.Equal(t, "challenge", f["x-wso2-authorization-decision"].GetStringValue())
+	assert.Equal(t, "challenged", f["x-wso2-authorization-reason"].GetStringValue())
+	assert.Equal(t, "booking-rules", f["x-wso2-authorization-policy"].GetStringValue())
+	assert.Contains(t, f["x-wso2-authorization-decisions"].GetStringValue(), `"policy":"booking-rules"`)
+	assert.NotContains(t, f, "x-wso2-authorization-policy-version")
+}
+
+// The engine's analytics keys and the ones the analytics pipeline reads are the same set.
+func TestAuthorizationAnalyticsKeysMatchDTO(t *testing.T) {
+	want := []string{dto.PropKeyAuthorizationDecision, dto.PropKeyAuthorizationReason, dto.PropKeyAuthorizationPolicy,
+		dto.PropKeyAuthorizationPolicyVersion, dto.PropKeyAuthorizationDecisions, dto.PropKeyAuthorizationDecisionsOmitted}
+	var got []string
+	for _, v := range constants.AuthorizationAnalyticsKeys {
+		got = append(got, v)
+	}
+	assert.ElementsMatch(t, want, got)
+}
+
+// The request's root span ids reach analytics_data, once and from the first valid span; a
+// no-op span (tracing off) leaves them out.
+func TestNoteTraceStampsAnalytics(t *testing.T) {
+	tp := sdktrace.NewTracerProvider()
+	_, span := tp.Tracer("t").Start(context.Background(), "process")
+	ec := &PolicyExecutionContext{sharedCtx: &policy.SharedContext{}}
+	ec.noteTrace(span)
+	sc := span.SpanContext()
+	_, other := tp.Tracer("t").Start(context.Background(), "other")
+	ec.noteTrace(other) // already set: kept
+
+	st, err := buildAnalyticsStruct(map[string]any{}, ec)
+	require.NoError(t, err)
+	assert.Equal(t, sc.TraceID().String(), st.GetFields()[analytics.TraceIDKey].GetStringValue())
+	assert.Equal(t, sc.SpanID().String(), st.GetFields()[analytics.SpanIDKey].GetStringValue())
+
+	off := &PolicyExecutionContext{sharedCtx: &policy.SharedContext{}}
+	off.noteTrace(trace.SpanFromContext(context.Background())) // no-op span
+	var none *PolicyExecutionContext
+	none.noteTrace(span) // nil-safe
+	st, err = buildAnalyticsStruct(map[string]any{}, off)
+	require.NoError(t, err)
+	assert.NotContains(t, st.GetFields(), analytics.TraceIDKey)
 }

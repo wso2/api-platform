@@ -143,6 +143,7 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
+		authBefore, callerBefore := authSnapshot(reqCtx.SharedContext)
 		action, err := callPolicy(span, spec, func() policy.RequestHeaderAction {
 			return headerPol.OnRequestHeaders(spanCtx, reqCtx, spec.Parameters.Raw)
 		})
@@ -151,6 +152,8 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 			return nil, err
 		}
 		executionTime := time.Since(policyStartTime)
+		countCallerIfSet(spec.Name, span, reqCtx.SharedContext, authBefore, callerBefore)
+		recordDecisions(span, c.decisionSpec(spec), reqCtx.SharedContext, action)
 
 		// Apply header mutations to reqCtx so subsequent policies and CEL conditions see the mutated state
 		if mod, ok := action.(policy.UpstreamRequestHeaderModifications); ok {
@@ -314,6 +317,7 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[body] calling OnRequestBody", "policy", spec.Name, "version", spec.Version, "route", route)
+		authBefore, callerBefore := authSnapshot(reqCtx.SharedContext)
 		action, err := callPolicy(span, spec, func() policy.RequestAction {
 			return rp.OnRequestBody(spanCtx, reqCtx, spec.Parameters.Raw)
 		})
@@ -322,6 +326,8 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 			return nil, err
 		}
 		executionTime := time.Since(policyStartTime)
+		countCallerIfSet(spec.Name, span, reqCtx.SharedContext, authBefore, callerBefore)
+		recordDecisions(span, c.decisionSpec(spec), reqCtx.SharedContext, action)
 
 		// Record policy execution metrics
 		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
@@ -484,6 +490,7 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 			span.End()
 			return nil, err
 		}
+		dropLateDecisions(spec.Name, respCtx.SharedContext, "response_headers")
 		executionTime := time.Since(policyStartTime)
 
 		// Apply header mutations to respCtx so subsequent policies and CEL conditions see the mutated state
@@ -649,6 +656,7 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 			span.End()
 			return nil, err
 		}
+		dropLateDecisions(spec.Name, respCtx.SharedContext, "response_body")
 		executionTime := time.Since(policyStartTime)
 
 		// Record policy execution metrics
@@ -808,6 +816,7 @@ func (c *ChainExecutor) ExecuteStreamingRequestPolicies(
 			span.End()
 			return nil, err
 		}
+		dropLateDecisions(spec.Name, reqCtx.SharedContext, "request_body_chunk")
 		executionTime := time.Since(policyStartTime)
 
 		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
@@ -959,6 +968,7 @@ func (c *ChainExecutor) ExecuteStreamingResponsePolicies(
 			span.End()
 			return nil, err
 		}
+		dropLateDecisions(spec.Name, respCtx.SharedContext, "response_body_chunk")
 		executionTime := time.Since(policyStartTime)
 
 		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
@@ -1131,4 +1141,13 @@ func NewChainExecutor(reg *registry.PolicyRegistry, celEvaluator CELEvaluator, t
 // GetCELEvaluator returns the CEL evaluator used for condition evaluation.
 func (c *ChainExecutor) GetCELEvaluator() CELEvaluator {
 	return c.celEvaluator
+}
+
+// decisionSpec is the chain entry as reported decisions name it: with the full version of the
+// implementation that ran ("v0.3.0"), not the major version the chain asked for ("v0").
+func (c *ChainExecutor) decisionSpec(spec policy.PolicySpec) policy.PolicySpec {
+	if c != nil {
+		spec.Version = c.registry.ImplementationVersion(spec.Name, spec.Version)
+	}
+	return spec
 }

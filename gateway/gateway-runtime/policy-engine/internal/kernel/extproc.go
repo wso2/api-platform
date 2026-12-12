@@ -527,6 +527,7 @@ func endsResponse(req *extprocv3.ProcessingRequest, resp *extprocv3.ProcessingRe
 
 // handleProcessingPhase routes processing to the appropriate phase handler
 func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req *extprocv3.ProcessingRequest, execCtx **PolicyExecutionContext, parentSpan trace.Span) (*extprocv3.ProcessingResponse, error) {
+	(*execCtx).noteTrace(parentSpan)
 	switch req.Request.(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
 		startTime := time.Now()
@@ -538,6 +539,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 
 		// Initialize execution context for this request
 		rm, outcome, denial := s.initializeExecutionContext(ctx, req, execCtx)
+		(*execCtx).noteTrace(parentSpan)
 		if parentSpan.IsRecording() {
 			parentSpan.SetAttributes(
 				attribute.String(constants.AttrRouteName, rm.RouteName),

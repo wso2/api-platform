@@ -51,6 +51,23 @@ const (
 	AuthPropertiesMetadataKey   = "x-wso2-auth-properties"
 	AuthAuthorizedMetadataKey   = "x-wso2-auth-authorized"
 
+	// Caller-context keys (agent identity), read through policy.ResolveCaller so the first
+	// authenticated layer describes the request. Mirrored by name in the policy engine
+	// (internal/analytics/dto) and exposed as the traffic-log variables $ctx:caller.*.
+	CallerSubjectTypeMetadataKey      = "x-wso2-caller-subject-type"
+	CallerSubjectSourceMetadataKey    = "x-wso2-caller-subject-source"
+	CallerActorIDMetadataKey          = "x-wso2-caller-actor-id"
+	CallerActorTypeMetadataKey        = "x-wso2-caller-actor-type"
+	CallerActorSourceMetadataKey      = "x-wso2-caller-actor-source"
+	CallerActorExternalMetadataKey    = "x-wso2-caller-actor-external"
+	CallerActorSynthesisedMetadataKey = "x-wso2-caller-actor-synthesised"
+	CallerActorChainMetadataKey       = "x-wso2-caller-actor-chain"
+	CallerDelegationDepthMetadataKey  = "x-wso2-caller-delegation-depth"
+	CallerExternalInChainMetadataKey  = "x-wso2-caller-external-in-chain"
+	CallerTrustTierMetadataKey        = "x-wso2-caller-trust-tier"
+	CallerKeyManagerMetadataKey       = "x-wso2-caller-key-manager"
+	CallerDelegationMetadataKey       = "x-wso2-caller-delegation"
+
 	// Subscription metadata keys for subscription and monetization information.
 	BillingCustomerIDMetadataKey     = "x-wso2-billing-customer-id"
 	BillingSubscriptionIDMetadataKey = "x-wso2-billing-subscription-id"
@@ -618,8 +635,8 @@ func (a *AnalyticsPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.Req
 }
 
 // populateAuthAnalyticsMetadata walks authChain (handling layered/multi-auth via
-// AuthContext.Previous) and, for the first layer that is both authenticated and has a
-// non-empty subject, stamps auth-derived analytics metadata into analyticsMetadata —
+// AuthContext.Previous) and, for the layer authPrincipalNode picks (the one the caller fields
+// also come from), stamps auth-derived analytics metadata into analyticsMetadata —
 // auth-type-agnostic, so it works uniformly for jwt-auth, opaque-token-auth, api-key-auth,
 // mcp-auth, or any future auth policy without that policy needing to export anything
 // itself; it only relies on the common AuthContext type any auth policy already populates.
@@ -630,52 +647,69 @@ func (a *AnalyticsPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.Req
 // file. Fields are omitted (not empty-stringed) when absent, consistent with every other
 // optional key in this policy.
 func populateAuthAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
-	for authCtx := authChain; authCtx != nil; authCtx = authCtx.Previous {
-		if !authCtx.Authenticated || authCtx.Subject == "" {
-			continue
-		}
-
-		analyticsMetadata[AuthUserIDMetadataKey] = authCtx.Subject
-		if authCtx.AuthType != "" {
-			analyticsMetadata[AuthTypeMetadataKey] = authCtx.AuthType
-		}
-		if authCtx.Issuer != "" {
-			analyticsMetadata[AuthIssuerMetadataKey] = authCtx.Issuer
-		}
-		if authCtx.CredentialID != "" {
-			analyticsMetadata[AuthCredentialIDMetadataKey] = authCtx.CredentialID
-		}
-		if authCtx.TokenId != "" {
-			analyticsMetadata[AuthTokenIDMetadataKey] = authCtx.TokenId
-		}
-		if len(authCtx.Audience) > 0 {
-			analyticsMetadata[AuthAudienceMetadataKey] = strings.Join(authCtx.Audience, ",")
-		}
-		if len(authCtx.Scopes) > 0 {
-			scopes := make([]string, 0, len(authCtx.Scopes))
-			for name := range authCtx.Scopes {
-				scopes = append(scopes, name)
-			}
-			sort.Strings(scopes)
-			analyticsMetadata[AuthScopesMetadataKey] = strings.Join(scopes, " ")
-		}
-		if len(authCtx.Properties) > 0 {
-			if data, err := json.Marshal(authCtx.Properties); err == nil {
-				analyticsMetadata[AuthPropertiesMetadataKey] = string(data)
-			} else {
-				slog.Warn("Analytics system policy: failed to marshal auth properties", "error", err)
-			}
-		}
-		// Authorized is distinct from Authenticated (which this block already gates on):
-		// it reflects a separate authorization check (e.g. mcp-authz) and can genuinely be
-		// false even for an authenticated request, so it's always stamped rather than
-		// omitted-when-zero like the optional fields above.
-		analyticsMetadata[AuthAuthorizedMetadataKey] = strconv.FormatBool(authCtx.Authorized)
-
-		slog.Debug("Analytics system policy: auth-context metadata extracted",
-			"subject", authCtx.Subject, "authType", authCtx.AuthType)
+	populateCallerAnalyticsMetadata(analyticsMetadata, authChain)
+	authCtx := authPrincipalNode(authChain)
+	if authCtx == nil {
 		return
 	}
+	if authCtx.Subject != "" {
+		analyticsMetadata[AuthUserIDMetadataKey] = authCtx.Subject
+	}
+	if authCtx.AuthType != "" {
+		analyticsMetadata[AuthTypeMetadataKey] = authCtx.AuthType
+	}
+	if authCtx.Issuer != "" {
+		analyticsMetadata[AuthIssuerMetadataKey] = authCtx.Issuer
+	}
+	if authCtx.CredentialID != "" {
+		analyticsMetadata[AuthCredentialIDMetadataKey] = authCtx.CredentialID
+	}
+	if authCtx.TokenId != "" {
+		analyticsMetadata[AuthTokenIDMetadataKey] = authCtx.TokenId
+	}
+	if len(authCtx.Audience) > 0 {
+		analyticsMetadata[AuthAudienceMetadataKey] = strings.Join(authCtx.Audience, ",")
+	}
+	if len(authCtx.Scopes) > 0 {
+		scopes := make([]string, 0, len(authCtx.Scopes))
+		for name := range authCtx.Scopes {
+			scopes = append(scopes, name)
+		}
+		sort.Strings(scopes)
+		analyticsMetadata[AuthScopesMetadataKey] = strings.Join(scopes, " ")
+	}
+	if len(authCtx.Properties) > 0 {
+		if data, err := json.Marshal(authCtx.Properties); err == nil {
+			analyticsMetadata[AuthPropertiesMetadataKey] = string(data)
+		} else {
+			slog.Warn("Analytics system policy: failed to marshal auth properties", "error", err)
+		}
+	}
+	// Authorized is distinct from Authenticated (which this block already gates on):
+	// it reflects a separate authorization check (e.g. mcp-authz) and can genuinely be
+	// false even for an authenticated request, so it's always stamped rather than
+	// omitted-when-zero like the optional fields above.
+	analyticsMetadata[AuthAuthorizedMetadataKey] = strconv.FormatBool(authCtx.Authorized)
+
+	slog.Debug("Analytics system policy: auth-context metadata extracted",
+		"subject", authCtx.Subject, "authType", authCtx.AuthType)
+}
+
+// authPrincipalNode picks the auth layer whose principal the event reports. When a layer carries
+// a caller, it is that layer (policy.CallerLayer), even without a subject, so the principal and
+// the caller fields always describe the same authentication; its missing subject stays absent
+// rather than being taken from another layer. Otherwise it is the latest authenticated layer
+// with a subject.
+func authPrincipalNode(authChain *policy.AuthContext) *policy.AuthContext {
+	if layer := policy.CallerLayer(authChain); layer != nil {
+		return layer
+	}
+	for n, hops := authChain, 0; n != nil && hops < 64; n, hops = n.Previous, hops+1 {
+		if n.Authenticated && n.Subject != "" {
+			return n
+		}
+	}
+	return nil
 }
 
 // internalMetadataKeys are the SharedContext.Metadata entries this policy writes for
@@ -2838,4 +2872,50 @@ func deriveGraphQLRequestType(query string) string {
 		return graphqlRequestTypeIntrospection
 	}
 	return graphqlRequestTypeOperation
+}
+
+// actorChainEntry is one element of the x-wso2-caller-actor-chain JSON list.
+type actorChainEntry struct {
+	Sub string `json:"sub"`
+	Iss string `json:"iss,omitempty"`
+}
+
+// populateCallerAnalyticsMetadata stamps the caller (policy.ResolveCaller): the caller of the
+// newest authenticated layer that carries one. Nothing is stamped when no layer carries one (only
+// api-key-auth, basic-auth or mtls-auth authenticated). The actor chain lists the outermost actor
+// first. Values are plain strings, which is what the exporter reads.
+func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
+	c, ok := policy.ResolveCaller(authChain)
+	if !ok {
+		return
+	}
+	analyticsMetadata[CallerSubjectTypeMetadataKey] = string(c.SubjectType)
+	analyticsMetadata[CallerSubjectSourceMetadataKey] = string(c.SubjectTypeSource)
+	analyticsMetadata[CallerDelegationDepthMetadataKey] = strconv.Itoa(c.DelegationDepth)
+	analyticsMetadata[CallerExternalInChainMetadataKey] = strconv.FormatBool(c.ExternalInChain)
+	analyticsMetadata[CallerDelegationMetadataKey] = string(c.Delegation())
+	if c.TrustTier != "" {
+		analyticsMetadata[CallerTrustTierMetadataKey] = c.TrustTier
+	}
+	if c.KeyManager != "" {
+		analyticsMetadata[CallerKeyManagerMetadataKey] = c.KeyManager
+	}
+	if c.Actor == nil {
+		return
+	}
+	if c.Actor.Subject != "" {
+		analyticsMetadata[CallerActorIDMetadataKey] = c.Actor.Subject
+	}
+	analyticsMetadata[CallerActorTypeMetadataKey] = string(c.Actor.Type)
+	analyticsMetadata[CallerActorSourceMetadataKey] = string(c.Actor.TypeSource)
+	analyticsMetadata[CallerActorExternalMetadataKey] = strconv.FormatBool(c.Actor.External)
+	analyticsMetadata[CallerActorSynthesisedMetadataKey] = strconv.FormatBool(c.Actor.Synthesised)
+	chain := make([]actorChainEntry, 0, 1+len(c.ActorChain))
+	chain = append(chain, actorChainEntry{Sub: c.Actor.Subject, Iss: c.Actor.Issuer})
+	for _, a := range c.ActorChain {
+		chain = append(chain, actorChainEntry{Sub: a.Subject, Iss: a.Issuer})
+	}
+	if data, err := json.Marshal(chain); err == nil {
+		analyticsMetadata[CallerActorChainMetadataKey] = string(data)
+	}
 }

@@ -185,6 +185,12 @@ func endpointForLog(raw string) string {
 	return u.Scheme + "://" + u.Host + u.Path
 }
 
+// BuildOTelTLSConfig is buildOTelTLSConfig for other OTLP exporters in the engine (the audit
+// log), so every OTLP client applies the same TLS posture.
+func BuildOTelTLSConfig(cfg config.OTelTLSConfig) (*tls.Config, error) {
+	return buildOTelTLSConfig(cfg)
+}
+
 // buildOTelTLSConfig assembles the client TLS configuration.
 //
 // X25519MLKEM768 leads CurvePreferences per the repository's post-quantum
@@ -745,6 +751,20 @@ func (o *OTel) buildRecord(event *dto.Event) *otelLogRecord {
 	// Consumer identity.
 	attrs.anyStr("user.id", event.Properties[dto.PropKeyAuthUserID])
 	attrs.str("user.name", event.UserName)
+	// Caller context: who acted (the agent) for whom, set by auth policies that derive it.
+	appendCallerAttributes(event, attrs)
+	// The authorization decision: wso2.authorization.{decision, reason, policy, ...}.
+	for _, f := range authorizationFields {
+		if f.kind == 'i' {
+			if s, ok := event.Properties[f.key].(string); ok {
+				if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+					attrs.i64(ns("authorization."+f.name), n)
+				}
+			}
+			continue
+		}
+		attrs.anyStr(ns("authorization."+f.name), event.Properties[f.key])
+	}
 	if event.Application != nil {
 		attrs.str(ns("application.id"), event.Application.ApplicationID)
 		attrs.str(ns("application.name"), event.Application.ApplicationName)
@@ -821,15 +841,43 @@ func (o *OTel) buildRecord(event *dto.Event) *otelLogRecord {
 		body = event.Operation.APIMethod + " " + route
 	}
 
+	traceID, spanID := traceIDs(event.Properties)
 	return &otelLogRecord{
 		TimeUnixNano:         strconv.FormatInt(requestTime.UnixNano(), 10),
 		ObservedTimeUnixNano: strconv.FormatInt(now.UnixNano(), 10),
 		SeverityNumber:       otelSeverityNumberInfo,
 		SeverityText:         otelSeverityTextInfo,
 		EventName:            otelEventName,
+		TraceID:              traceID,
+		SpanID:               spanID,
 		Body:                 otelAnyValue{StringValue: &body},
 		Attributes:           attrs.list(),
 	}
+}
+
+// traceIDs returns the event's W3C trace and span ids when both are well formed (32 and 16
+// lowercase hex digits, not all zero); otherwise neither, since a collector may reject a whole
+// batch over one malformed id.
+func traceIDs(props map[string]interface{}) (string, string) {
+	t, _ := props[dto.PropKeyTraceID].(string)
+	s, _ := props[dto.PropKeySpanID].(string)
+	if !isHexID(t, 32) || !isHexID(s, 16) {
+		return "", ""
+	}
+	return t, s
+}
+
+func isHexID(v string, n int) bool {
+	if len(v) != n || strings.Trim(v, "0") == "" {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := v[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // appendHeaderAttributes emits one attribute per header under the given prefix,
@@ -928,6 +976,27 @@ func (o *OTel) appendAIAttributes(event *dto.Event, attrs *otelAttrs, route stri
 	attrs.anyBool(ns("gen_ai.egress"), event.Properties["isEgress"])
 	attrs.anyBool(ns("guardrail.hit"), event.Properties[constants.GuardrailHitMetadataKey])
 	attrs.anyStr(ns("guardrail.name"), event.Properties[constants.GuardrailNameMetadataKey])
+}
+
+// appendCallerAttributes exports the caller context as wso2.caller.* attributes, typed
+// (depth as an integer, flags as booleans). Nothing is added when the event has no caller.
+func appendCallerAttributes(event *dto.Event, attrs *otelAttrs) {
+	fields := callerAnalyticsFields(event.Properties)
+	for _, f := range callerFields {
+		v, ok := fields[f.name]
+		if !ok {
+			continue
+		}
+		name := ns("caller." + f.name)
+		switch val := v.(type) {
+		case string:
+			attrs.str(name, val)
+		case bool:
+			attrs.b(name, val)
+		case int64:
+			attrs.i64(name, val)
+		}
+	}
 }
 
 // appendMCPAttributes flattens Properties["mcpAnalytics"] onto MCP conventions.
@@ -1148,13 +1217,17 @@ type otelScope struct {
 }
 
 type otelLogRecord struct {
-	TimeUnixNano         string         `json:"timeUnixNano"`
-	ObservedTimeUnixNano string         `json:"observedTimeUnixNano"`
-	SeverityNumber       int            `json:"severityNumber"`
-	SeverityText         string         `json:"severityText"`
-	EventName            string         `json:"eventName,omitempty"`
-	Body                 otelAnyValue   `json:"body"`
-	Attributes           []otelKeyValue `json:"attributes"`
+	TimeUnixNano         string `json:"timeUnixNano"`
+	ObservedTimeUnixNano string `json:"observedTimeUnixNano"`
+	SeverityNumber       int    `json:"severityNumber"`
+	SeverityText         string `json:"severityText"`
+	EventName            string `json:"eventName,omitempty"`
+	// TraceID and SpanID link the record to the request's trace (OTLP log data model);
+	// hex, omitted when tracing is off.
+	TraceID    string         `json:"traceId,omitempty"`
+	SpanID     string         `json:"spanId,omitempty"`
+	Body       otelAnyValue   `json:"body"`
+	Attributes []otelKeyValue `json:"attributes"`
 }
 
 // otelExportResponse is the OTLP ExportLogsServiceResponse. A 2xx can still

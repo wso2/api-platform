@@ -220,6 +220,39 @@ var globalPropertyVariables = []globalPropertyVariable{
 	{"auth.authenticated", cel.BoolType, false},
 	{"auth.authorized", cel.BoolType, false},
 
+	// Caller context (agent identity), backed by the x-wso2-caller-* analytics keys. Zero
+	// values when the request carried no caller. actor_chain is the JSON list of {sub, iss},
+	// outermost actor first. None is in a default format.
+	{"caller.subject_type", cel.StringType, ""},
+	{"caller.subject_source", cel.StringType, ""},
+	{"caller.actor_id", cel.StringType, ""},
+	{"caller.actor_type", cel.StringType, ""},
+	{"caller.actor_source", cel.StringType, ""},
+	{"caller.external_in_chain", cel.BoolType, false},
+	{"caller.delegation_depth", cel.IntType, 0},
+	{"caller.trust_tier", cel.StringType, ""},
+	{"caller.key_manager", cel.StringType, ""},
+	{"caller.actor_chain", cel.StringType, ""},
+	{"caller.delegation", cel.StringType, ""},
+
+	// The request's W3C trace ids, to join a traffic-log line to its trace. Empty when
+	// tracing is off.
+	{"trace.id", cel.StringType, ""},
+	{"trace.span_id", cel.StringType, ""},
+
+	// The request's last authorization decision, backed by the x-wso2-authorization-* keys.
+	// Empty when no policy decided on the request.
+	{"authorization.decision", cel.StringType, ""},
+	{"authorization.reason", cel.StringType, ""},
+	{"authorization.policy", cel.StringType, ""},
+	{"authorization.policy_version", cel.StringType, ""},
+	// Every decision made on the request, oldest first: a list of maps with policy,
+	// policy_version, decision, reason and details (a map). Empty when none was made.
+	{"authorization.decisions", cel.ListType(cel.MapType(cel.StringType, cel.DynType)), []interface{}{}},
+	// How many decisions authorization.decisions is missing because a limit was reached; 0 when
+	// the list is complete.
+	{"authorization.decisions_omitted", cel.IntType, int64(0)},
+
 	// Backed by SharedContext.Metadata — a generic bag ANY policy (including
 	// third-party/Python policies) can write to, unlike the strongly-typed auth.*
 	// namespace above. There is no fixed schema, so values are cel.DynType rather
@@ -381,19 +414,19 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 
 	// Auth-context, backed by analytics metadata the collector system policy stamps
 	// generically for any authenticated request (see globalPropertyEvaluator doc
-	// comment). auth.subject presence is what auth.authenticated derives from, rather
-	// than a separately stamped flag, since the collector only ever stamps these keys
-	// together, gated on Authenticated && Subject != "" (see populateAuthAnalyticsMetadata
-	// in gateway/system-policies/analytics/analytics.go). Both are derived from the same
-	// lookup, so it's guarded by either being referenced.
+	// comment). auth.authenticated is derived rather than separately stamped: the collector
+	// stamps these keys only for an authenticated layer (see populateAuthAnalyticsMetadata in
+	// gateway/system-policies/analytics/analytics.go), with the subject or, for a layer that
+	// classified the caller but has no subject, the auth type. Both are derived from the same
+	// lookups, so they're guarded by either being referenced.
 	if referenced["auth.subject"] || referenced["auth.authenticated"] {
-		if subject, ok := event.Properties[dto.PropKeyAuthUserID].(string); ok && subject != "" {
-			if referenced["auth.subject"] {
-				ctx["auth.subject"] = subject
-			}
-			if referenced["auth.authenticated"] {
-				ctx["auth.authenticated"] = true
-			}
+		subject, _ := event.Properties[dto.PropKeyAuthUserID].(string)
+		authType, _ := event.Properties[dto.PropKeyAuthType].(string)
+		if referenced["auth.subject"] && subject != "" {
+			ctx["auth.subject"] = subject
+		}
+		if referenced["auth.authenticated"] && (subject != "" || authType != "") {
+			ctx["auth.authenticated"] = true
 		}
 	}
 	if referenced["auth.type"] {
@@ -444,6 +477,8 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 		}
 	}
 
+	bindCallerProperties(ctx, referenced, event.Properties)
+
 	// SharedContext.Metadata, JSON-encoded by populateGenericMetadata in
 	// gateway/system-policies/analytics/analytics.go. Raw and unfiltered: any policy
 	// author writing to SharedContext.Metadata should assume its value reaches here.
@@ -491,4 +526,67 @@ func globalPropertyCELToGoValue(val ref.Val) (interface{}, error) {
 		return nil, fmt.Errorf("unexpected CEL native conversion result type %T", native)
 	}
 	return pbVal.AsInterface(), nil
+}
+
+// callerStringProperties maps each string-valued caller.* and authorization.* variable to its
+// analytics key.
+var callerStringProperties = map[string]string{
+	"caller.subject_type":   dto.PropKeyCallerSubjectType,
+	"caller.subject_source": dto.PropKeyCallerSubjectSource,
+	"caller.actor_id":       dto.PropKeyCallerActorID,
+	"caller.actor_type":     dto.PropKeyCallerActorType,
+	"caller.actor_source":   dto.PropKeyCallerActorSource,
+	"caller.trust_tier":     dto.PropKeyCallerTrustTier,
+	"caller.key_manager":    dto.PropKeyCallerKeyManager,
+	"caller.actor_chain":    dto.PropKeyCallerActorChain,
+	"caller.delegation":     dto.PropKeyCallerDelegation,
+	"trace.id":              dto.PropKeyTraceID,
+	"trace.span_id":         dto.PropKeySpanID,
+
+	"authorization.decision":       dto.PropKeyAuthorizationDecision,
+	"authorization.reason":         dto.PropKeyAuthorizationReason,
+	"authorization.policy":         dto.PropKeyAuthorizationPolicy,
+	"authorization.policy_version": dto.PropKeyAuthorizationPolicyVersion,
+}
+
+// bindCallerProperties binds the referenced caller.* variables from the analytics keys the
+// collector stamped; unreferenced or absent ones keep their zero defaults.
+func bindCallerProperties(ctx map[string]interface{}, referenced map[string]bool, props map[string]interface{}) {
+	for name, key := range callerStringProperties {
+		if !referenced[name] {
+			continue
+		}
+		if v, ok := props[key].(string); ok {
+			ctx[name] = v
+		}
+	}
+	if referenced["caller.external_in_chain"] {
+		if v, ok := props[dto.PropKeyCallerExternalInChain].(string); ok {
+			if b, err := strconv.ParseBool(v); err == nil {
+				ctx["caller.external_in_chain"] = b
+			}
+		}
+	}
+	if referenced["authorization.decisions"] {
+		if v, ok := props[dto.PropKeyAuthorizationDecisions].(string); ok && v != "" {
+			var list []interface{}
+			if err := json.Unmarshal([]byte(v), &list); err == nil {
+				ctx["authorization.decisions"] = list
+			}
+		}
+	}
+	if referenced["authorization.decisions_omitted"] {
+		if v, ok := props[dto.PropKeyAuthorizationDecisionsOmitted].(string); ok {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				ctx["authorization.decisions_omitted"] = n
+			}
+		}
+	}
+	if referenced["caller.delegation_depth"] {
+		if v, ok := props[dto.PropKeyCallerDelegationDepth].(string); ok {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				ctx["caller.delegation_depth"] = n
+			}
+		}
+	}
 }

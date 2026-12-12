@@ -92,6 +92,13 @@ spec:
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
+            - key: tracing.enable_caller_ids
+              type: boolean
+              default: false
+          action: |
+            none - spans keep carrying no subject or actor ids. Set true to add user.id
+            and gateway.caller.actor_id to the auth policy's span.
+        - keys:
             - key: controller.server.network_security.access_control.mode
               type: string
               default: '"deny"'

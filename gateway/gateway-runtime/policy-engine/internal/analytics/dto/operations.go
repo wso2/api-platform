@@ -14,7 +14,7 @@
  *  limitations under the License.
  *
  */
- 
+
 package dto
 
 // Operation represents operation attributes in an analytics event.

@@ -107,6 +107,10 @@ const (
 	// from policy-supplied analytics metadata, so a policy cannot point a request's
 	// access-log entry at another request's stored fields.
 	CorrelationTokenKey = Wso2MetadataPrefix + "correlation-token"
+	// TraceIDKey and SpanIDKey carry the W3C ids of the request's policy-engine root span,
+	// so an analytics record links to its trace. Absent when tracing is off.
+	TraceIDKey = Wso2MetadataPrefix + "trace-id"
+	SpanIDKey  = Wso2MetadataPrefix + "span-id"
 	// APIIDKey is the key for the API ID.
 	APIIDKey = Wso2MetadataPrefix + "api-id"
 	// APICreatorKey is the key for the API creator.

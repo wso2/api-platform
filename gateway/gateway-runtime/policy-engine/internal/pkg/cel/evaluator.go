@@ -20,6 +20,8 @@ package cel
 
 import (
 	"fmt"
+	"github.com/wso2/api-platform/sdk/core/celenv"
+	"strings"
 	"sync"
 
 	"cel.dev/cel-go/cel"
@@ -51,6 +53,12 @@ type celEvaluator struct {
 	// required instead of an RWMutex.
 	programCache *programLRUCache
 
+	// compileErrs caches compile failures per expression. Compilation is deterministic for a
+	// fixed environment, so a bad expression (one deployed before deploy-time validation, or
+	// by an older controller) fails fast on every request instead of recompiling each time.
+	// Bounded: when full it is reset, which only costs a recompile.
+	compileErrs map[string]error
+
 	// Unified CEL environment supporting both request and response contexts
 	env *cel.Env
 }
@@ -65,6 +73,7 @@ func NewCELEvaluator() (CELEvaluator, error) {
 
 	return &celEvaluator{
 		programCache: newProgramLRUCache(defaultProgramCacheSize),
+		compileErrs:  make(map[string]error),
 		env:          env,
 	}, nil
 }
@@ -73,46 +82,34 @@ func NewCELEvaluator() (CELEvaluator, error) {
 // This environment is used for all phase evaluations, allowing policies to use the same
 // executionCondition expression regardless of which phase they execute in.
 func createCELEnv() (*cel.Env, error) {
-	return cel.NewEnv(
-		// Processing phase indicator — enables phase-specific logic in CEL expressions
-		// Values: "request_headers", "request_body", "response_headers", "response_body"
-		cel.Variable("processing.phase", cel.StringType),
-		// RequestContext variables
-		cel.Variable("request", cel.ObjectType("RequestContext")),
-		cel.Variable("request.Headers", cel.MapType(cel.StringType, cel.ListType(cel.StringType))),
-		cel.Variable("request.Body", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("request.Path", cel.StringType),
-		cel.Variable("request.Method", cel.StringType),
-		cel.Variable("request.RequestID", cel.StringType),
-		cel.Variable("request.Metadata", cel.MapType(cel.StringType, cel.DynType)),
-		// ResponseContext variables
-		cel.Variable("response", cel.ObjectType("ResponseContext")),
-		cel.Variable("response.RequestHeaders", cel.MapType(cel.StringType, cel.ListType(cel.StringType))),
-		cel.Variable("response.RequestBody", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("response.RequestPath", cel.StringType),
-		cel.Variable("response.RequestMethod", cel.StringType),
-		cel.Variable("response.ResponseHeaders", cel.MapType(cel.StringType, cel.ListType(cel.StringType))),
-		cel.Variable("response.ResponseBody", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("response.ResponseStatus", cel.IntType),
-		cel.Variable("response.RequestID", cel.StringType),
-		cel.Variable("response.Metadata", cel.MapType(cel.StringType, cel.DynType)),
-		// FaultContext variables — the failure itself, for a fault policy's
-		// executionCondition. See faultEvalVars for why these are declared for every phase
-		// rather than only the fault one.
-		cel.Variable("fault", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("fault.Source", cel.StringType),
-		cel.Variable("fault.Code", cel.StringType),
-		cel.Variable("fault.Type", cel.StringType),
-		cel.Variable("fault.Direction", cel.StringType),
-		cel.Variable("fault.Message", cel.StringType),
-		cel.Variable("fault.Policy", cel.StringType),
-		cel.Variable("fault.PolicyVersion", cel.StringType),
-		cel.Variable("fault.PolicyPhase", cel.StringType),
-		cel.Variable("fault.RouteKey", cel.StringType),
-		cel.Variable("fault.Status", cel.IntType),
-		cel.Variable("fault.OriginalStatus", cel.IntType),
-		cel.Variable("fault.ResponseCommitted", cel.BoolType),
-	)
+	// The variable list lives in the SDK's celenv package, shared with the controller's
+	// deploy-time validation, so both sides accept exactly the same expressions (D20).
+	return cel.NewEnv(Declarations()...)
+}
+
+// Declarations turns the celenv list into CEL variable declarations.
+func Declarations() []cel.EnvOption {
+	vars := celenv.AllVars()
+	opts := make([]cel.EnvOption, 0, len(vars))
+	for _, v := range vars {
+		var t *cel.Type
+		switch v.Kind {
+		case celenv.Bool:
+			t = cel.BoolType
+		case celenv.Int:
+			t = cel.IntType
+		case celenv.MapStringDyn:
+			t = cel.MapType(cel.StringType, cel.DynType)
+		case celenv.MapStringListString:
+			t = cel.MapType(cel.StringType, cel.ListType(cel.StringType))
+		case celenv.Object:
+			t = cel.ObjectType(v.Object)
+		default:
+			t = cel.StringType
+		}
+		opts = append(opts, cel.Variable(v.Name, t))
+	}
+	return opts
 }
 
 // faultEvalVars flattens the failure into the activation keys the error.* variables read.
@@ -164,6 +161,25 @@ func faultEvalVars(ctx *policy.FaultContext) map[string]interface{} {
 }
 
 // withFaultVars merges the fault.* activation keys into an existing activation.
+// withCallerVars adds the caller.* activation, read from the request's auth context, with
+// unknown/zero values when there is no caller, so a condition never fails for a missing
+// variable. CEL can reach a variable only by spelling its name, so an expression whose text
+// does not contain "caller" cannot read one; it skips the work (one map build and a clone of
+// the caller context per evaluation).
+func withCallerVars(activation map[string]interface{}, shared *policy.SharedContext, expression string) map[string]interface{} {
+	if !strings.Contains(expression, celenv.CallerRoot) {
+		return activation
+	}
+	var ac *policy.AuthContext
+	if shared != nil {
+		ac = shared.AuthContext
+	}
+	for k, v := range celenv.CallerActivation(ac) {
+		activation[k] = v
+	}
+	return activation
+}
+
 func withFaultVars(activation map[string]interface{}, ctx *policy.FaultContext) map[string]interface{} {
 	for k, v := range faultEvalVars(ctx) {
 		activation[k] = v
@@ -177,7 +193,7 @@ func (e *celEvaluator) EvaluateRequestHeaderCondition(expression string, ctx *po
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildRequestHeaderEvalCtx(ctx, "request_headers"))
+	return e.eval(program, withCallerVars(buildRequestHeaderEvalCtx(ctx, "request_headers"), ctx.SharedContext, expression))
 }
 
 // EvaluateRequestBodyCondition evaluates a CEL expression against a RequestContext
@@ -186,7 +202,7 @@ func (e *celEvaluator) EvaluateRequestBodyCondition(expression string, ctx *poli
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildRequestBodyEvalCtx(ctx, "request_body"))
+	return e.eval(program, withCallerVars(buildRequestBodyEvalCtx(ctx, "request_body"), ctx.SharedContext, expression))
 }
 
 // EvaluateResponseHeaderCondition evaluates a CEL expression against a ResponseHeaderContext
@@ -195,7 +211,7 @@ func (e *celEvaluator) EvaluateResponseHeaderCondition(expression string, ctx *p
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildResponseHeaderEvalCtx(ctx, "response_headers"))
+	return e.eval(program, withCallerVars(buildResponseHeaderEvalCtx(ctx, "response_headers"), ctx.SharedContext, expression))
 }
 
 // EvaluateResponseBodyCondition evaluates a CEL expression against a ResponseContext
@@ -204,7 +220,7 @@ func (e *celEvaluator) EvaluateResponseBodyCondition(expression string, ctx *pol
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildResponseBodyEvalCtx(ctx, "response_body"))
+	return e.eval(program, withCallerVars(buildResponseBodyEvalCtx(ctx, "response_body"), ctx.SharedContext, expression))
 }
 
 // EvaluateFaultCondition evaluates a CEL expression against an FaultContext, for a fault
@@ -221,7 +237,7 @@ func (e *celEvaluator) EvaluateFaultCondition(expression string, ctx *policy.Fau
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildErrorEvalCtx(ctx))
+	return e.eval(program, withCallerVars(buildErrorEvalCtx(ctx), ctx.SharedContext, expression))
 }
 
 // EvaluateStreamingRequestCondition evaluates a CEL expression against a RequestStreamContext.
@@ -231,7 +247,7 @@ func (e *celEvaluator) EvaluateStreamingRequestCondition(expression string, ctx 
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildStreamingRequestEvalCtx(ctx))
+	return e.eval(program, withCallerVars(buildStreamingRequestEvalCtx(ctx), ctx.SharedContext, expression))
 }
 
 // EvaluateStreamingResponseCondition evaluates a CEL expression against a ResponseStreamContext.
@@ -241,7 +257,7 @@ func (e *celEvaluator) EvaluateStreamingResponseCondition(expression string, ctx
 	if err != nil {
 		return false, fmt.Errorf("failed to compile CEL expression: %w", err)
 	}
-	return e.eval(program, buildStreamingResponseEvalCtx(ctx))
+	return e.eval(program, withCallerVars(buildStreamingResponseEvalCtx(ctx), ctx.SharedContext, expression))
 }
 
 // bodyToCEL converts a *policy.Body to the map representation expected by CEL.
@@ -611,17 +627,32 @@ func (e *celEvaluator) getOrCompileProgram(expression string) (cel.Program, erro
 	if program, ok := e.programCache.get(expression); ok {
 		return program, nil
 	}
+	if err, ok := e.compileErrs[expression]; ok {
+		return nil, err
+	}
 
 	ast, issues := e.env.Compile(expression)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("CEL compilation failed: %w", issues.Err())
+		return nil, e.rememberCompileErr(expression, fmt.Errorf("CEL compilation failed: %w", issues.Err()))
 	}
 
 	program, err := e.env.Program(ast)
 	if err != nil {
-		return nil, fmt.Errorf("CEL program creation failed: %w", err)
+		return nil, e.rememberCompileErr(expression, fmt.Errorf("CEL program creation failed: %w", err))
 	}
 
 	e.programCache.put(expression, program)
 	return program, nil
+}
+
+// maxCompileErrs bounds the compile-failure cache.
+const maxCompileErrs = 256
+
+// rememberCompileErr caches a compile failure; the caller holds e.mu.
+func (e *celEvaluator) rememberCompileErr(expression string, err error) error {
+	if e.compileErrs == nil || len(e.compileErrs) >= maxCompileErrs {
+		e.compileErrs = make(map[string]error)
+	}
+	e.compileErrs[expression] = err
+	return err
 }

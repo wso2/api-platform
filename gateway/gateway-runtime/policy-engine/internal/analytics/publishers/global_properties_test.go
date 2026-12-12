@@ -256,6 +256,22 @@ func TestGlobalPropertyEvaluator_AuthDefaultsToZeroValuesWhenUnauthenticated(t *
 	assert.Equal(t, []interface{}{}, resolved["scopes"])
 }
 
+// An authenticated layer that classified the caller but has no subject (an introspection
+// result without sub) reports its auth type and no subject: the request is still authenticated.
+func TestGlobalPropertyEvaluator_AuthenticatedWithoutSubject(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{
+		"subject":       "$ctx:auth.subject",
+		"authenticated": "$ctx:auth.authenticated",
+	}, nil)
+	event := createBaseEvent()
+	event.Properties[dto.PropKeyAuthType] = "opaque"
+
+	resolved := e.resolve(event)
+
+	assert.Equal(t, "", resolved["subject"])
+	assert.Equal(t, true, resolved["authenticated"])
+}
+
 // Unlike scalar auth.* variables, indexing into auth.property (a map) for a
 // claim that isn't present raises a "no such key" evaluation error rather than
 // resolving to a zero value — so an unguarded auth.property['tenant'] omits the
@@ -386,4 +402,83 @@ func TestGlobalPropertyEvaluator_ReferencedVariableWithNilEventField_ResolvesToZ
 	assert.Equal(t, float64(0), resolved["targetStatus"])
 	assert.Equal(t, "", resolved["targetDest"])
 	assert.Equal(t, "", resolved["appId"])
+}
+
+// caller.* variables resolve from the x-wso2-caller-* keys, typed; absent keys give zero values.
+func TestGlobalPropertyEvaluator_ResolvesCallerContext(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{
+		"subjectType": "$ctx:caller.subject_type",
+		"agent":       "$ctx:caller.actor_type == 'agent' ? caller.actor_id : ''",
+		"source":      "$ctx:caller.actor_source",
+		"depth":       "$ctx:caller.delegation_depth",
+		"external":    "$ctx:caller.external_in_chain",
+		"tier":        "$ctx:caller.trust_tier",
+		"km":          "$ctx:caller.key_manager",
+		"chain":       "$ctx:caller.actor_chain",
+		"subjSource":  "$ctx:caller.subject_source",
+	}, nil)
+	event := createBaseEvent()
+	event.Properties[dto.PropKeyCallerSubjectType] = "user"
+	event.Properties[dto.PropKeyCallerSubjectSource] = "claim"
+	event.Properties[dto.PropKeyCallerActorID] = "ag-travel"
+	event.Properties[dto.PropKeyCallerActorType] = "agent"
+	event.Properties[dto.PropKeyCallerActorSource] = "lookup"
+	event.Properties[dto.PropKeyCallerDelegationDepth] = "1"
+	event.Properties[dto.PropKeyCallerExternalInChain] = "false"
+	event.Properties[dto.PropKeyCallerTrustTier] = "trusted"
+	event.Properties[dto.PropKeyCallerKeyManager] = "auth0"
+	event.Properties[dto.PropKeyCallerActorChain] = `[{"sub":"ag-travel"}]`
+
+	resolved := e.resolve(event)
+	assert.Equal(t, "user", resolved["subjectType"])
+	assert.Equal(t, "claim", resolved["subjSource"])
+	assert.Equal(t, "ag-travel", resolved["agent"])
+	assert.Equal(t, "lookup", resolved["source"])
+	assert.EqualValues(t, 1, resolved["depth"])
+	assert.Equal(t, false, resolved["external"])
+	assert.Equal(t, "trusted", resolved["tier"])
+	assert.Equal(t, "auth0", resolved["km"])
+	assert.Equal(t, `[{"sub":"ag-travel"}]`, resolved["chain"])
+
+	zero := e.resolve(createBaseEvent())
+	assert.Equal(t, "", zero["subjectType"])
+	assert.Equal(t, "", zero["agent"])
+	assert.EqualValues(t, 0, zero["depth"])
+	assert.Equal(t, false, zero["external"])
+}
+
+func TestGlobalPropertyEvaluator_ResolvesAuthorization(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{
+		"decision":   "$ctx:authorization.decision",
+		"reason":     "$ctx:authorization.reason",
+		"policy":     "$ctx:authorization.policy + '@' + authorization.policy_version",
+		"delegation": "$ctx:caller.delegation",
+		"trace":      "$ctx:trace.id + '/' + trace.span_id",
+		"decisions":  "$ctx:authorization.decisions",
+		"omitted":    "$ctx:authorization.decisions_omitted",
+		"deciders":   "$ctx:authorization.decisions.map(d, d.policy + ':' + d.decision)",
+		"why":        "$ctx:authorization.decisions.exists(d, 'details' in d && 'limit_state' in d.details) ? authorization.decisions.filter(d, 'details' in d && 'limit_state' in d.details)[0].details.limit_state : ''",
+	}, nil)
+	event := createBaseEvent()
+	authorizationEventProps(event)
+	event.Properties[dto.PropKeyTraceID], event.Properties[dto.PropKeySpanID] = "4c36", "59d3"
+	resolved := e.resolve(event)
+	assert.Equal(t, "challenge", resolved["decision"])
+	assert.Equal(t, "challenged", resolved["reason"])
+	assert.Equal(t, "booking-rules@v0.3.0", resolved["policy"])
+	assert.Equal(t, "delegated", resolved["delegation"])
+	assert.Equal(t, "4c36/59d3", resolved["trace"])
+	assert.Equal(t, []interface{}{"jwt-auth:allow", "booking-rules:challenge"}, resolved["deciders"])
+	assert.Equal(t, "over", resolved["why"])
+	list, ok := resolved["decisions"].([]interface{})
+	require.True(t, ok, "decisions is a list, got %T", resolved["decisions"])
+	assert.Len(t, list, 2)
+	assert.EqualValues(t, 0, resolved["omitted"])
+	event.Properties[dto.PropKeyAuthorizationDecisionsOmitted] = "3"
+	assert.EqualValues(t, 3, e.resolve(event)["omitted"])
+
+	zero := e.resolve(createBaseEvent())
+	assert.Equal(t, "", zero["decision"])
+	assert.Equal(t, "", zero["delegation"])
+	assert.Equal(t, []interface{}{}, zero["decisions"])
 }

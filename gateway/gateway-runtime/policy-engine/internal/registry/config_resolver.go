@@ -110,10 +110,13 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 				return nil, fmt.Errorf("config not resolved: failed to evaluate %q: %w", strValue, err)
 			}
 
+			// The value may be a secret (a client secret, a key manager's credentials): log
+			// its shape only (S9).
 			slog.Debug("Config reference resolved",
 				"reference", strValue,
 				"celExpression", celExpr,
-				"resolvedValue", resolved,
+				"resolvedType", fmt.Sprintf("%T", resolved),
+				"resolvedLength", valueLength(resolved),
 				"phase", "runtime")
 
 			return resolved, nil
@@ -156,7 +159,8 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 		slog.Debug("Config reference in template resolved",
 			"placeholder", placeholder,
 			"celExpression", celExpr,
-			"resolvedValue", resolved,
+			"resolvedType", fmt.Sprintf("%T", resolved),
+			"resolvedLength", valueLength(resolved),
 			"phase", "runtime")
 	}
 
@@ -167,7 +171,7 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 
 	slog.Debug("Template resolution complete",
 		"original", strValue,
-		"resolved", result,
+		"resolvedLength", len(result),
 		"phase", "runtime")
 
 	return result, nil
@@ -353,4 +357,18 @@ func isMissingConfigKeyError(err error) bool {
 		return false
 	}
 	return strings.Contains(err.Error(), "no such key:")
+}
+
+// valueLength is the length of a resolved config value for logs: characters for a string,
+// elements for a list or map, -1 for anything else. Never the value itself (S9).
+func valueLength(v interface{}) int {
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case []interface{}:
+		return len(x)
+	case map[string]interface{}:
+		return len(x)
+	}
+	return -1
 }

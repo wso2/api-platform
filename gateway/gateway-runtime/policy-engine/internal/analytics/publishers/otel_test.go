@@ -2248,3 +2248,162 @@ func TestMCPUnusedSiblingKeyIsSwept(t *testing.T) {
 		t.Errorf("wso2.mcp.resource_uri = %v, want the unused sibling to be swept", got["wso2.mcp.resource_uri"])
 	}
 }
+
+func callerEventProps(event *dto.Event) {
+	if event.Properties == nil {
+		event.Properties = map[string]interface{}{}
+	}
+	event.Properties[dto.PropKeyCallerSubjectType] = "user"
+	event.Properties[dto.PropKeyCallerSubjectSource] = "lookup_not_found"
+	event.Properties[dto.PropKeyCallerActorID] = "agent-7"
+	event.Properties[dto.PropKeyCallerActorType] = "agent"
+	event.Properties[dto.PropKeyCallerActorSource] = "lookup"
+	event.Properties[dto.PropKeyCallerActorExternal] = "false"
+	event.Properties[dto.PropKeyCallerDelegationDepth] = "1"
+	event.Properties[dto.PropKeyCallerExternalInChain] = "false"
+	event.Properties[dto.PropKeyCallerTrustTier] = "first-party"
+	event.Properties[dto.PropKeyCallerKeyManager] = "thunderid"
+	event.Properties[dto.PropKeyCallerActorChain] = `[{"sub":"agent-7","iss":"https://idp"}]`
+}
+
+func TestBuildRecordCallerContext(t *testing.T) {
+	o := &OTel{cfg: testOTelConfig("http://collector/v1/logs")}
+	event := restEvent()
+	callerEventProps(event)
+	event.Properties[dto.PropKeyCallerActorSynthesised] = 42 // wrong type: left out, not guessed
+
+	got := attrMap(t, o.buildRecord(event))
+	want := map[string]interface{}{
+		"wso2.caller.subject_type":      "user",
+		"wso2.caller.subject_source":    "lookup_not_found",
+		"wso2.caller.actor_id":          "agent-7",
+		"wso2.caller.actor_type":        "agent",
+		"wso2.caller.actor_source":      "lookup",
+		"wso2.caller.actor_external":    false,
+		"wso2.caller.delegation_depth":  "1",
+		"wso2.caller.external_in_chain": false,
+		"wso2.caller.trust_tier":        "first-party",
+		"wso2.caller.key_manager":       "thunderid",
+		"wso2.caller.actor_chain":       `[{"sub":"agent-7","iss":"https://idp"}]`,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, got[k], v)
+		}
+	}
+	if _, ok := got["wso2.caller.actor_synthesised"]; ok {
+		t.Errorf("a non-boolean actor_synthesised must not be exported")
+	}
+}
+
+func TestBuildRecordWithoutCallerAddsNoCallerAttributes(t *testing.T) {
+	o := &OTel{cfg: testOTelConfig("http://collector/v1/logs")}
+	for k := range attrMap(t, o.buildRecord(restEvent())) {
+		if strings.HasPrefix(k, "wso2.caller.") {
+			t.Errorf("unexpected caller attribute %s on an event with no caller", k)
+		}
+	}
+}
+
+func TestCallerAnalyticsFieldsMalformed(t *testing.T) {
+	got := callerAnalyticsFields(map[string]interface{}{
+		dto.PropKeyCallerDelegationDepth: "deep",
+		dto.PropKeyCallerExternalInChain: "maybe",
+		dto.PropKeyCallerSubjectType:     "",
+		dto.PropKeyCallerTrustTier:       nil,
+	})
+	if got != nil {
+		t.Fatalf("malformed and empty values must yield no fields, got %v", got)
+	}
+	if callerAnalyticsFields(nil) != nil {
+		t.Fatal("nil properties must yield nil")
+	}
+	n := callerAnalyticsFields(map[string]interface{}{dto.PropKeyCallerDelegationDepth: 2})
+	if n["delegation_depth"] != int64(2) {
+		t.Fatalf("native int depth = %#v", n["delegation_depth"])
+	}
+}
+
+func authorizationEventProps(event *dto.Event) {
+	if event.Properties == nil {
+		event.Properties = map[string]interface{}{}
+	}
+	event.Properties[dto.PropKeyCallerDelegation] = "delegated"
+	event.Properties[dto.PropKeyAuthorizationDecision] = "challenge"
+	event.Properties[dto.PropKeyAuthorizationReason] = "challenged"
+	event.Properties[dto.PropKeyAuthorizationPolicy] = "booking-rules"
+	event.Properties[dto.PropKeyAuthorizationPolicyVersion] = "v0.3.0"
+	event.Properties[dto.PropKeyAuthorizationDecisions] = testDecisionList
+}
+
+// testDecisionList is two decisions on one request, as the engine writes them.
+const testDecisionList = `[{"policy":"jwt-auth","policy_version":"v1.8.0","decision":"allow","reason":"valid_token"},{"policy":"booking-rules","policy_version":"v0.3.0","decision":"challenge","reason":"challenged","details":{"rule":"amount_limit","limit_state":"over"}}]`
+
+// A decision is exported with the policy that made it and why; the decision list carries every
+// decision on the request, with its details.
+func TestBuildRecordAuthorizationDecision(t *testing.T) {
+	o := &OTel{cfg: testOTelConfig("http://collector/v1/logs")}
+	event := restEvent()
+	callerEventProps(event)
+	authorizationEventProps(event)
+	got := attrMap(t, o.buildRecord(event))
+	for k, v := range map[string]interface{}{
+		"wso2.caller.delegation":            "delegated",
+		"wso2.authorization.decision":       "challenge",
+		"wso2.authorization.reason":         "challenged",
+		"wso2.authorization.policy":         "booking-rules",
+		"wso2.authorization.policy_version": "v0.3.0",
+		"wso2.authorization.decisions":      testDecisionList,
+	} {
+		if got[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, got[k], v)
+		}
+	}
+	if _, ok := got["wso2.authorization.decisions_omitted"]; ok {
+		t.Error("wso2.authorization.decisions_omitted on a complete list")
+	}
+	partial := restEvent()
+	authorizationEventProps(partial)
+	partial.Properties[dto.PropKeyAuthorizationDecisionsOmitted] = "2"
+	// An OTLP intValue is a JSON string; attrMap returns it as such.
+	if v := attrMap(t, o.buildRecord(partial))["wso2.authorization.decisions_omitted"]; v != "2" {
+		t.Errorf("wso2.authorization.decisions_omitted = %#v, want int 2", v)
+	}
+	for k := range attrMap(t, o.buildRecord(restEvent())) {
+		if strings.HasPrefix(k, "wso2.authorization.") {
+			t.Errorf("unexpected %s on an event no policy decided on", k)
+		}
+	}
+}
+
+// An analytics record carries the request's trace ids in the OTLP traceId/spanId fields, so a
+// log backend links it to the trace. Malformed or partial ids are dropped, not sent.
+func TestBuildRecordTraceContext(t *testing.T) {
+	o := &OTel{cfg: testOTelConfig("http://collector/v1/logs")}
+	const tid, sid = "4c36d6ebf7b252a92b3d8341817342b1", "59d348ea2bb10ed4"
+	event := restEvent()
+	event.Properties[dto.PropKeyTraceID], event.Properties[dto.PropKeySpanID] = tid, sid
+	rec := o.buildRecord(event)
+	if rec.TraceID != tid || rec.SpanID != sid {
+		t.Fatalf("trace = %q/%q", rec.TraceID, rec.SpanID)
+	}
+	for name, ids := range map[string][2]interface{}{
+		"absent":     {nil, nil},
+		"upper case": {strings.ToUpper(tid), sid},
+		"short":      {tid[:30], sid},
+		"all zero":   {strings.Repeat("0", 32), sid},
+		"no span":    {tid, nil},
+		"not hex":    {strings.Repeat("g", 32), sid},
+		"wrong type": {42, sid},
+	} {
+		e := restEvent()
+		e.Properties[dto.PropKeyTraceID], e.Properties[dto.PropKeySpanID] = ids[0], ids[1]
+		if r := o.buildRecord(e); r.TraceID != "" || r.SpanID != "" {
+			t.Errorf("%s: trace = %q/%q, want none", name, r.TraceID, r.SpanID)
+		}
+	}
+	b, err := json.Marshal(o.buildRecord(restEvent()))
+	if err != nil || strings.Contains(string(b), "traceId") {
+		t.Fatalf("an event without a trace must omit traceId: %s", b)
+	}
+}

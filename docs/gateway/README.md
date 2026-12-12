@@ -10,6 +10,7 @@ Run the AI Gateway when AI traffic needs the controls you already apply to your 
 - Serve one OpenAI-compatible endpoint that routes requests to multiple LLM providers.
 - Expose MCP servers through a central gateway, and apply authentication and access control to MCP traffic.
 - Give an A2A agent one governed address, serve its Agent Card from the gateway, and apply policies to individual A2A operations. See [Agent governance](agent-governance/index.md).
+- Tell AI agents from users when an agent calls an API on a user's behalf, apply policies by caller, and audit every authorization decision. See [Agent identity and delegation](agent-identity/index.md).
 - Authenticate callers by the client certificates they present, and present the gateway's own certificate to backends that require mutual TLS. See [Mutual TLS](mutual-tls/index.md).
 - Collect logs, traces, and analytics for the traffic the gateway handles.
 - Cap and count what LLM traffic costs. See [AI cost management](ai-cost-management.md).
@@ -136,5 +137,6 @@ When an upstream service streams its response, the gateway relays it to the clie
 | [Quick start guide](quick-start-guide.md) | Start the gateway and route a first LLM request |
 | [Agent governance](agent-governance/index.md) | Expose, secure, and govern A2A agents |
 | [Agent configuration reference](reference/agent-configuration.md) | Every field of the `Agent` artifact and its deploy-time rules |
+| [Agent identity and delegation](agent-identity/index.md) | Classify agent and user callers, apply policies by caller, monitor and audit authorization decisions |
 | [Mutual TLS](mutual-tls/index.md) | Authenticate clients by certificate and connect to backends with mutual TLS |
 | [Gateway REST APIs](../rest-apis/gateway/README.md) | Gateway-Controller management API reference |

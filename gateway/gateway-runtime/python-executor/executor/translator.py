@@ -65,6 +65,14 @@ from apip_sdk_core import (
     UpstreamResponseContext,
 )
 
+# The caller types arrived in apip-sdk-core 0.3.0. With an older SDK the executor still starts and
+# every policy still runs; policies just see no caller (auth_context.caller absent).
+try:
+    from apip_sdk_core import ActorInfo, CallerContext, CallerType, LookupOutcome, TypeSource
+except ImportError:  # pragma: no cover - exercised by test_translator_without_caller_types
+    ActorInfo = None  # type: ignore[assignment,misc]
+    CallerContext = None  # type: ignore[assignment,misc]
+
 
 class Translator:
     """Translates between protobuf messages and Python SDK types."""
@@ -648,6 +656,13 @@ class Translator:
             if proto_ctx.HasField("previous")
             else None
         )
+        extra: dict[str, Any] = {}
+        if CallerContext is not None:
+            extra["caller"] = (
+                Translator._to_python_caller(proto_ctx)
+                if proto_ctx.HasField("caller")
+                else None
+            )
         return AuthContext(
             authenticated=proto_ctx.authenticated,
             authorized=proto_ctx.authorized,
@@ -660,6 +675,53 @@ class Translator:
             properties=dict(proto_ctx.properties),
             typed_properties=Translator.struct_to_dict(proto_ctx.typed_properties),
             previous=previous,
+            **extra,
+        )
+
+    @staticmethod
+    def _to_python_actor(proto_actor: proto.ActorInfo) -> "ActorInfo":
+        return ActorInfo(
+            subject=proto_actor.subject,
+            issuer=proto_actor.issuer,
+            client_id=proto_actor.client_id,
+            type=CallerType(proto_actor.type),
+            type_source=TypeSource(proto_actor.type_source),
+            external=proto_actor.external,
+            malformed=proto_actor.malformed,
+            synthesised=proto_actor.synthesised,
+            lookup=Translator._lookup_outcome(proto_actor.lookup),
+        )
+
+    @staticmethod
+    def _lookup_outcome(value: str) -> "LookupOutcome":
+        try:
+            return LookupOutcome(value)
+        except ValueError:
+            return LookupOutcome.ERROR
+
+    @staticmethod
+    def _to_python_caller(proto_ctx: proto.AuthContext) -> "CallerContext":
+        # The caller's subject and issuer are the layer's own (callerctx.Attach on the Go side),
+        # so they are taken from the same auth layer rather than sent twice.
+        proto_caller = proto_ctx.caller
+        return CallerContext(
+            subject=proto_ctx.subject,
+            issuer=proto_ctx.issuer,
+            subject_type=CallerType(proto_caller.subject_type),
+            subject_type_source=TypeSource(proto_caller.subject_type_source),
+            actor=(
+                Translator._to_python_actor(proto_caller.actor)
+                if proto_caller.HasField("actor")
+                else None
+            ),
+            actor_chain=[Translator._to_python_actor(a) for a in proto_caller.actor_chain],
+            delegated=proto_caller.delegated,
+            delegation_depth=proto_caller.delegation_depth,
+            chain_truncated=proto_caller.chain_truncated,
+            external_in_chain=proto_caller.external_in_chain,
+            trust_tier=proto_caller.trust_tier,
+            key_manager=proto_caller.key_manager,
+            subject_lookup=Translator._lookup_outcome(proto_caller.subject_lookup),
         )
 
     @staticmethod

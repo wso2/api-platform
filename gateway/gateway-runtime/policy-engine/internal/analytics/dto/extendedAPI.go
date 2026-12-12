@@ -14,7 +14,7 @@
  *  limitations under the License.
  *
  */
- 
+
 package dto
 
 // ExtendedAPI represents an extended API object with organization and environment details.

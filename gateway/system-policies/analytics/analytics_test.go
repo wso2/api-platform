@@ -1571,3 +1571,113 @@ func TestOnResponseBodyChunk_GraphQL_ExtractsErrorPropertiesAtEndOfStream(t *tes
 		})
 	}
 }
+
+// The caller keys come from the newest layer that carries a caller; with none, none is stamped.
+func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
+	authCtx := &policy.AuthContext{
+		Authenticated: true,
+		Subject:       "u-alice",
+		Caller: &policy.CallerContext{
+			SubjectType: "user", SubjectTypeSource: "claim", Delegated: true, DelegationDepth: 2,
+			TrustTier: "trusted", KeyManager: "auth0",
+			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent", TypeSource: "lookup"},
+			ActorChain: []policy.ActorInfo{{Subject: "ag-inner"}},
+		},
+	}
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{Previous: authCtx})
+
+	want := map[string]string{
+		CallerSubjectTypeMetadataKey:      "user",
+		CallerSubjectSourceMetadataKey:    "claim",
+		CallerActorIDMetadataKey:          "ag-travel",
+		CallerActorTypeMetadataKey:        "agent",
+		CallerActorSourceMetadataKey:      "lookup",
+		CallerActorExternalMetadataKey:    "false",
+		CallerActorSynthesisedMetadataKey: "false",
+		CallerActorChainMetadataKey:       `[{"sub":"ag-travel","iss":"https://as"},{"sub":"ag-inner"}]`,
+		CallerDelegationDepthMetadataKey:  "2",
+		CallerExternalInChainMetadataKey:  "false",
+		CallerTrustTierMetadataKey:        "trusted",
+		CallerKeyManagerMetadataKey:       "auth0",
+		CallerDelegationMetadataKey:       "delegated",
+	}
+	for k, v := range want {
+		if metadata[k] != v {
+			t.Errorf("%s = %v, want %s", k, metadata[k], v)
+		}
+	}
+
+	none := make(map[string]any)
+	populateAuthAnalyticsMetadata(none, &policy.AuthContext{Authenticated: true, Subject: "key-1"})
+	for k := range want {
+		if _, ok := none[k]; ok {
+			t.Errorf("%s stamped for a layer without a caller", k)
+		}
+	}
+}
+
+// The principal and the caller fields come from the same auth layer. A latest layer that
+// classified the caller but has no subject must not borrow an earlier layer's subject or issuer.
+func TestPopulateAuthAnalyticsMetadata_PrincipalFromCallerLayer(t *testing.T) {
+	earlier := &policy.AuthContext{Authenticated: true, Subject: "earlier-user", AuthType: "jwt", Issuer: "https://earlier"}
+	latest := &policy.AuthContext{
+		Authenticated: true, AuthType: "opaque", Issuer: "https://latest", Previous: earlier,
+		Caller: &policy.CallerContext{SubjectType: "agent", SubjectTypeSource: "claim", KeyManager: "current-manager"},
+	}
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, latest)
+
+	if v, ok := metadata[AuthUserIDMetadataKey]; ok {
+		t.Errorf("%s = %v, want absent (the latest layer has no subject)", AuthUserIDMetadataKey, v)
+	}
+	if metadata[AuthTypeMetadataKey] != "opaque" || metadata[AuthIssuerMetadataKey] != "https://latest" {
+		t.Errorf("auth type/issuer = %v/%v, want opaque/https://latest", metadata[AuthTypeMetadataKey], metadata[AuthIssuerMetadataKey])
+	}
+	if metadata[CallerSubjectTypeMetadataKey] != "agent" || metadata[CallerKeyManagerMetadataKey] != "current-manager" {
+		t.Errorf("caller fields = %v/%v, want agent/current-manager", metadata[CallerSubjectTypeMetadataKey], metadata[CallerKeyManagerMetadataKey])
+	}
+
+	// Positive control: with a subject on the latest layer, that subject is reported.
+	latest.Subject = "ag-1"
+	metadata = make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, latest)
+	if metadata[AuthUserIDMetadataKey] != "ag-1" {
+		t.Errorf("%s = %v, want ag-1", AuthUserIDMetadataKey, metadata[AuthUserIDMetadataKey])
+	}
+}
+
+// A later layer without a caller (api-key-auth, aws-authentication after jwt-auth) does not hide
+// the caller: the principal and the caller fields both come from the jwt-auth layer.
+func TestPopulateAuthAnalyticsMetadata_LaterLayerWithoutCallerKeepsCaller(t *testing.T) {
+	earlier := &policy.AuthContext{
+		Authenticated: true, Subject: "alice", AuthType: "jwt",
+		Caller: &policy.CallerContext{Subject: "alice", SubjectType: policy.CallerTypeUser, SubjectTypeSource: policy.TypeSourceClaim},
+	}
+	for _, latestType := range []string{"apikey", "aws"} {
+		latest := &policy.AuthContext{Authenticated: true, AuthType: latestType, Subject: "app-1", Previous: earlier}
+		metadata := make(map[string]any)
+		populateAuthAnalyticsMetadata(metadata, latest)
+
+		if metadata[AuthUserIDMetadataKey] != "alice" || metadata[AuthTypeMetadataKey] != "jwt" {
+			t.Errorf("%s: principal = %v/%v, want alice/jwt", latestType, metadata[AuthUserIDMetadataKey], metadata[AuthTypeMetadataKey])
+		}
+		// The exporter reads plain strings: a typed value would be dropped.
+		if v, ok := metadata[CallerSubjectTypeMetadataKey].(string); !ok || v != "user" {
+			t.Errorf("%s: %s = %#v, want the string user", latestType, CallerSubjectTypeMetadataKey, metadata[CallerSubjectTypeMetadataKey])
+		}
+		if _, ok := metadata[CallerDelegationMetadataKey].(string); !ok {
+			t.Errorf("%s: %s = %#v, want a string", latestType, CallerDelegationMetadataKey, metadata[CallerDelegationMetadataKey])
+		}
+	}
+	// With no caller anywhere, the principal is the latest layer with a subject, and no caller
+	// fields are reported.
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{Authenticated: true, AuthType: "apikey", Subject: "app-1"})
+	if metadata[AuthUserIDMetadataKey] != "app-1" {
+		t.Errorf("principal = %v, want app-1", metadata[AuthUserIDMetadataKey])
+	}
+	if v, ok := metadata[CallerSubjectTypeMetadataKey]; ok {
+		t.Errorf("%s = %v, want absent (no layer carries a caller)", CallerSubjectTypeMetadataKey, v)
+	}
+}

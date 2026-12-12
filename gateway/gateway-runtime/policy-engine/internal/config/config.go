@@ -859,6 +859,11 @@ type TracingConfig struct {
 	// MaxExportBatchSize is the maximum batch size for exports
 	MaxExportBatchSize int `koanf:"max_export_batch_size"`
 
+	// EnableCallerIDs puts the caller's ids on the auth policy's span: user.id (the subject,
+	// only when it is a user) and gateway.caller.actor_id (the acting agent). Off by default
+	// (S12); never the inner delegation chain, token ids or tokens.
+	EnableCallerIDs bool `koanf:"enable_caller_ids"`
+
 	// SamplingRate is the ratio of requests to sample (0.0 to 1.0)
 	// 1.0 = sample all requests, 0.1 = sample 10% of requests
 	// If set to 0 or not specified, defaults to 1.0 (sample all)
