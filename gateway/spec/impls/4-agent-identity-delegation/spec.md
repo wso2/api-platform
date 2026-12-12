@@ -36,7 +36,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 - G4. An operator can define trust tiers from token claims. The matched tier is part of the caller context.
 - G5. The same caller context is produced for JWTs (jwt-auth), for opaque tokens through introspection (opaque-token-auth), and for MCP traffic (mcp-auth).
 - G6. Later policies can use the context without reimplementing token parsing, from Go, Python, `executionCondition`, analytics, the traffic log and traces.
-- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The deliberate exceptions, all announced in §6.4, are: the parameter isolation in D3; jwt-auth key managers tried in configuration order; mcp-auth accepting a key manager without `issuer` (left out of the advertised authorization servers); `executionCondition` validated at deploy time (D20); and analytics taking `auth.*` from the latest authenticated layer when it carries the caller context. Analytics also gains the new caller fields, including `actor_id` and `actor_chain` (whether these two are exported by default is pending, §6.4).
+- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The deliberate exceptions, all announced in §6.4, are: the parameter isolation in D3; jwt-auth key managers tried in configuration order; mcp-auth accepting a key manager without `issuer` (left out of the advertised authorization servers); `executionCondition` validated at deploy time (D20); and analytics taking `auth.*` from the newest authenticated layer that carries the caller context. Analytics also gains the new caller fields, including `actor_id` and `actor_chain` (whether these two are exported by default is pending, §6.4).
 
 ### 1.2 Non-goals (this increment)
 
@@ -86,7 +86,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 | D18 | Key managers that can verify the same token | **Selection follows config order. Two key managers that can both verify a token (same normalised `issuer`, or either `issuer` empty) MUST have identical `caller` blocks; otherwise both are refused (D14).** | Random map order (today); first-match with differing rules |
 | D19 | IdPs without `act` (Entra Agent ID) | **`caller.actorFromClaims`:** when the token has no `act` and the conditions hold, the gateway builds a one-level actor from a claim path (for example `$.azp`, D22). It is marked `Synthesised=true`. | Not supporting such IdPs; treating `azp` as an actor for every IdP |
 | D20 | When `executionCondition` is checked | **At deploy time, by the controller, against the same CEL environment as the engine** (shared declarations package). The engine also caches compile failures. | Request-time compilation only (today) |
-| D21 | Which auth layer describes the request | **The first authenticated node from the head of the `Previous` chain.** If that node has no `Caller`, the caller is `unknown`, even if an older layer has one. Analytics and the traffic log take `auth.*` from the same node whenever it carries a `Caller`, so one record never pairs one layer's principal with another layer's caller; a head without a `Caller` keeps the earlier `auth.*` behaviour (the first authenticated node with a subject) and reports no `caller.*`. | The nearest node that carries a `Caller`; the first node with a subject |
+| D21 | Which auth layer describes the request | **The newest authenticated layer that carries a `Caller` (`CallerLayer`).** `Caller` itself is the marker: only jwt-auth, mcp-auth and opaque-token-auth set it, on every success. A later layer without one (api-key-auth, basic-auth, mtls-auth, a backend credential from aws-authentication or oauth2-generator, a failed check) does not hide it. Analytics and the traffic log take `auth.*` from that same layer, so one record never pairs one layer's principal with another layer's caller; when no layer carries a `Caller`, `auth.*` keeps the earlier behaviour (the latest authenticated layer with a subject) and no `caller.*` is reported. | The first authenticated layer from the head, `unknown` when it has no `Caller`; a separate `CallerExtracted` flag on `AuthContext`; falling back to the newest authenticated layer when none carries a `Caller` |
 | D22 | Claim-path syntax | **A JSONPath subset string from the token root:** `$` followed by 1–8 names, each `.name` (`[A-Za-z0-9_-]+`) or `['name']` / `["name"]`, for example `"$.sub_type"`, `"$.act.sub_type"`, `"$['https://example.com/roles']"`. Wildcards, filters, array indexes and `..` are refused at compile time. It applies to every condition `claim`, `actorFromClaims.claim`, type-mapping `claim` (D24) and lookup `idClaim`. For opaque-token-auth, `$` is the introspection response. Replaces the array-of-segments form of D7. | An array of segments; dotted strings without `$`; full JSONPath |
 | D23 | Base object of rules, and typing of inner actors | **No `in` key: every path reads from the token root**, so actor rules name `act` explicitly (`$.act.sub_type`). Actor mappings and rules type only the acting party (`Caller.Actor`). Inner actors stay `unknown` / `none` and are never looked up. A config that sets `in` is refused as an unknown key. | A base object that depends on the block a rule sits in (`in = "token"`); typing inner actors against their own `act` object |
 | D24 | Single-claim type mappings | **`caller.subjectType` and `caller.actorType`:** `{ claim = "<path>", agent = [...], application = [...], user = [...] }`. `claim` is required, with at least one list; each list holds 1–64 non-empty strings; a value may appear only once, under one type. The mapping is tried first and the rules only when it gives no type. Scalars compare by the condition string form; a list claim gives a type only when every listed element it holds maps to the same type. Source `claim`. | A default where values equal the type names; refusing a mapping and rules together for one party; rules only |
@@ -95,6 +95,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 | D27 | A single "who is calling" condition variable | **`caller.ActingType`**: the acting party's type (actor if any, else subject), one of the four types, `unknown` without a caller context. `caller.Involves` and the `Involves()` / `involves()` helpers are removed. | `caller.Involves` (`agent` / `unknown` / `none` over every party) |
 | D28 | Where authorization decisions are recorded | **On the existing signals only**: the decision metric, policy spans, analytics keys and traffic-log variables, including a per-request list of every decision with its details. No `[audit_logging]` section, audit sinks or audit metrics | A separate audit log with its own sinks, queue, event filter and pseudonymous-id mode |
 | D29 | What the engine reads into a decision | **Only what the policy reports, and the fault it returns.** A fault adds a deny; a challenge exists only when a policy reports one. Details are reported in the decision list and never promoted to fields of their own | Reading the response's `WWW-Authenticate` error to infer a challenge; dedicated analytics and traffic-log fields for chosen detail keys (an approval type and request hash) |
+| D30 | The SDK shape of the caller | **The caller is complete: it carries the subject's id and issuer (`Subject`, `Issuer`, copied from its layer by `callerctx.Attach`). Facts are fields; values worked out from them are methods named like the CEL variables (`ActingType`, `Agent`, `User`, `ExternalActor`, `Delegation`); Python exposes them as properties. Every closed value set is a named type with constants (`CallerType`, `TypeSource`, `Delegation`, `LookupOutcome`, `DecisionOutcome`, `callerctx.LookupAuthType`); Python uses `str` enums. Policies need only `ResolveCaller`.** | Reading the subject id from the layer and passing it to `AgentID(subject)`; storing the worked-out values as fields; `GetX()` getters on exported fields; plain `string` fields with untyped constants |
 
 The rationale for each decision, including what was rejected and why, is in Appendix A.
 
@@ -133,14 +134,21 @@ The rationale for each decision, including what was rejected and why, is in Appe
 ```go
 type AuthContext struct {
     // ... existing fields unchanged ...
-    // Caller is set by jwt-auth, opaque-token-auth and mcp-auth on the node they write.
-    // Nil on nodes written by other policies. Read it only through ResolveCaller.
+    // Caller is set by jwt-auth, opaque-token-auth and mcp-auth on every layer they
+    // authenticate. Nil on layers written by other policies. Read it through ResolveCaller.
     Caller *CallerContext
 }
 
+type CallerType string // CallerTypeUser, CallerTypeAgent, CallerTypeApplication, CallerTypeUnknown
+type TypeSource string // TypeSourceClaim, TypeSourceLookup, TypeSourceLookupNotFound, TypeSourceNone
+type Delegation string // DelegationDirect, DelegationDelegated, DelegationSynthesised, DelegationTruncated, DelegationMalformed
+
+// The caller: the parties behind the request, the subject and the actor if someone acts for it.
 type CallerContext struct {
-    SubjectType       string        // user | agent | application | unknown
-    SubjectTypeSource string        // claim | lookup | lookup_not_found | none
+    Subject           string        // the subject's id: the layer's Subject (callerctx.Attach)
+    Issuer            string        // the token's issuer: the layer's Issuer (callerctx.Attach)
+    SubjectType       CallerType
+    SubjectTypeSource TypeSource
     Actor             *ActorInfo    // the acting party; nil = direct call
     ActorChain        []ActorInfo   // inner actors, outermost first, excluding Actor; reporting only
     Delegated         bool          // the token carries a non-null act, or D19 synthesised an actor
@@ -156,8 +164,8 @@ type ActorInfo struct {
     Subject     string        // act.sub (or the D19 claim value)
     Issuer      string        // act.iss, "" if absent
     ClientID    string        // act.client_id, "" if absent
-    Type        string        // user | agent | application | unknown
-    TypeSource  string        // claim | lookup | lookup_not_found | none
+    Type        CallerType
+    TypeSource  TypeSource
     External    bool          // see §3.2.2 step 2
     Malformed   bool          // act was not an object with a non-empty string sub
     Synthesised bool          // built by caller.actorFromClaims (D19)
@@ -169,7 +177,18 @@ type ActorInfo struct {
 type LookupOutcome string
 
 const MaxDelegationDepth = 10
+
+// Methods (pointer receivers, nil-safe), worked out from the fields (D30). Each returns the
+// same value as the caller.* variable of the same name.
+func (c *CallerContext) ActingType() CallerType // Actor.Type if Actor != nil, else SubjectType; "" or nil reads as unknown
+func (c *CallerContext) Agent() string          // Actor.Subject if the actor is an agent, else Subject if the subject is, else ""
+func (c *CallerContext) User() string           // Subject if SubjectType is user, else ""
+func (c *CallerContext) ExternalActor() bool    // Actor != nil && Actor.External
+func (c *CallerContext) Delegation() Delegation // malformed > truncated > synthesised > delegated > direct
+func (c *CallerContext) Clone() *CallerContext  // deep copy
 ```
+
+`Decision.Outcome` is a `DecisionOutcome` (`DecisionAllow`, `DecisionDeny`, `DecisionChallenge`). Values written to Metadata, analytics, metric labels and span attributes are converted to plain strings at that boundary, because those consumers read strings.
 
 #### 3.2.2 Derivation
 
@@ -205,7 +224,7 @@ Steps 1–6 run once per verdict / introspection cache miss and are stored with 
    - its id, read from the party's `idClaim`, passes S6.
 
    The two parties run in parallel under one shared deadline, `lookup.timeout`. The request waits for the lookup's own credential token within the same deadline, but the token fetch itself runs detached with its own 5 s budget, so a token endpoint slower than `lookup.timeout` still yields a cached token for later requests. For each party, the answer and its outcome are recorded (§3.3.3).
-8. The policy writes the result to `AuthContext.Caller` on the node it creates. That is the node that holds `Subject` today.
+8. The policy attaches the result to the layer it creates with `callerctx.Attach(layer, caller)`, which sets `layer.Caller` and copies the layer's `Subject` and `Issuer` into the caller, so the two never disagree (D30).
 
 #### 3.2.3 Worked examples
 
@@ -229,18 +248,17 @@ The rules are those in §3.3.5. Tokens are shown decoded, with only the relevant
 #### 3.2.4 Reading the context: `ResolveCaller` (D21)
 
 ```go
-// ResolveCaller walks from the head through Previous to the FIRST node with Authenticated=true.
-// If that node has Caller != nil, it returns a copy and ok=true. Otherwise — no authenticated
-// node, or the first one has no Caller (api-key-auth, basic-auth, mtls-auth) — it returns the
-// all-unknown context (SubjectType "unknown", nil Actor, depth 0, tier "") and ok=false.
-func ResolveCaller(ac *AuthContext) (c CallerContext, ok bool)
+// CallerLayer returns the layer the caller came from: the newest authenticated layer, walking
+// from the head through Previous (at most 64 layers), whose Caller != nil. Nil if none.
+func CallerLayer(ac *AuthContext) *AuthContext
 
-// ResolveAuthNode returns that same first authenticated node, so analytics and the traffic log
-// report auth.* and caller.* from one layer.
-func ResolveAuthNode(ac *AuthContext) *AuthContext
+// ResolveCaller returns a copy of CallerLayer(ac).Caller and ok=true. With no such layer (not
+// authenticated, or only by api-key-auth, basic-auth or mtls-auth) it returns the all-unknown
+// context (SubjectType "unknown", no Subject, nil Actor, depth 0, tier "") and ok=false.
+func ResolveCaller(ac *AuthContext) (c CallerContext, ok bool)
 ```
 
-The CEL bindings, analytics, the traffic log and the Python SDK MUST use these. Analytics took `auth.*` from the first authenticated node with a non-empty `Subject`. When the node `ResolveAuthNode` returns carries a `Caller`, analytics now takes `auth.*` from that node, leaving a missing subject absent rather than borrowing an earlier layer's (an introspection result without `sub` behind an earlier `jwt-auth`); the traffic log's `auth.authenticated` is then true from the auth type. When that node has no `Caller` (`api-key-auth`, which sets no subject), `auth.*` keeps the earlier behaviour, so existing output does not change (§8.17).
+The CEL bindings, the engine's caller metrics and spans, analytics, the traffic log and the Python SDK (`caller_layer`, `resolve_caller`) MUST use these. A policy needs only `ResolveCaller`; `CallerLayer` is for gateway code that reports the whole layer. Analytics took `auth.*` from the latest authenticated layer with a non-empty `Subject`. When a layer carries a `Caller`, analytics now takes `auth.*` from `CallerLayer`, leaving a missing subject absent rather than borrowing another layer's (an introspection result without `sub` behind an earlier `jwt-auth`); the traffic log's `auth.authenticated` is then true from the auth type. When no layer carries a `Caller` (`api-key-auth` only), `auth.*` keeps the earlier behaviour, so existing output does not change (§8.17).
 
 ### 3.3 Operator configuration
 
@@ -455,7 +473,7 @@ The critical path is gateway builder → SDK → engine → jwt-auth → mcp-aut
 
 #### 3.4.1 SDK (`api-platform/sdk/core/policy/v1alpha2` and new packages)
 
-1. `auth_context.go`: add the §3.2.1 types, `ResolveCaller`, `ResolveAuthNode` and `(*CallerContext).Clone()`. `Clone` is a deep copy, because cached verdicts are shared across requests (`jwtauth.go:1894-1912` is the precedent).
+1. `auth_context.go`, `caller_context.go`: add the §3.2.1 types and methods, `CallerLayer` and `ResolveCaller`; `callerctx.Attach`. `Clone` is a deep copy, because cached verdicts are shared across requests (`jwtauth.go:1894-1912` is the precedent).
 2. New package `callerctx`, with:
    - the compiler and the refusals of §3.3.6;
    - the evaluator;
@@ -522,7 +540,7 @@ The critical path is gateway builder → SDK → engine → jwt-auth → mcp-aut
 
 #### 3.4.6 Analytics and the traffic log
 
-1. `system-policies/analytics/analytics.go` `populateAuthAnalyticsMetadata` picks its node as D21 says (`authPrincipalNode`) and adds the keys in §3.7.
+1. `system-policies/analytics/analytics.go` `populateAuthAnalyticsMetadata` picks its layer as D21 says (`authPrincipalNode`, through `CallerLayer`) and adds the keys in §3.7.
 2. `internal/analytics/analytics.go` mirrors them.
 3. `publishers/global_properties.go` adds the `caller.*` variables, read from those keys, with zero defaults.
 
@@ -531,7 +549,7 @@ The critical path is gateway builder → SDK → engine → jwt-auth → mcp-aut
 - **Order.** A consumer MUST run after the auth policy, and in the same or a later phase.
   - On legacy MCP routes, mcp-auth authenticates in the request-body phase. A header-phase consumer there sees `unknown`, so consumers on such routes must run in the body phase.
   - `executionCondition` is evaluated just before each policy (`chain.go:115`).
-- **Multiple auth layers.** The first authenticated layer describes the request (D21). For example, jwt-auth followed by api-key-auth yields `unknown`, because the head layer is the API key and has no caller.
+- **Multiple auth layers.** The newest authenticated layer that carries a caller describes the request (D21). For example, with jwt-auth followed by api-key-auth, the caller is the one jwt-auth built: the API-key layer carries none. If two policies that build a caller both run, the later one wins.
 - **mcp-authz, opa-policy, backend-jwt, subscription-validation.** Unchanged. `act` stays in `Properties`/`TypedProperties`. opa-policy input `caller` is a follow-on.
 - **Verdict cache across APIs.** Correct under D2 and D18. The rules belong to the key manager, and which key manager verifies a token is deterministic. A route's `issuers` list chooses among operator-defined key managers, and so among operator-defined rule sets. That is the existing per-API choice of trusted IdPs, and it stays an API-author choice.
 
@@ -585,7 +603,7 @@ Subject and actor ids are not span attributes by default (S12). With `tracing.en
 
 **Access log.** The Envoy access log is unchanged.
 
-**Analytics keys** (via `ResolveAuthNode`):
+**Analytics keys** (via `ResolveCaller`, from the layer `CallerLayer` picks; values are plain strings):
 - `x-wso2-caller-subject-type`, `-subject-source`;
 - `-actor-id`, `-actor-type`, `-actor-source`, `-actor-external`, `-actor-synthesised`;
 - `-actor-chain` (JSON list of `{sub, iss}`);
@@ -757,7 +775,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - **Compatibility note (D3), for the release notes.** An API whose YAML sets a param that the policy does not declare in `parameters` now has it dropped, with a warn log and a metric. For jwt-auth this includes `keyManagers`, `onFailureStatusCode`, `errorMessageFormat`, `errorMessage` and `authHeaderScheme`. For mcp-auth it includes `gatewayUrl` and `gatewayHost`.
   - Responses of such APIs follow the operator's settings after the upgrade.
   - M0 provides a pre-upgrade scan over the controller's stored API YAML that lists affected APIs.
-- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). Analytics takes all `auth.*` fields from the latest authenticated layer when it carries the caller context, and leaves a missing subject absent instead of taking an earlier layer's.
+- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). Analytics takes all `auth.*` fields from the newest authenticated layer that carries the caller context, even when a later policy such as basic-auth also authenticated, and leaves a missing subject absent instead of taking another layer's.
 - **New analytics fields, for the release notes.** Analytics events gain the caller and authorization fields (§3.7), with no configuration change. Among them `actor_id` and `actor_chain` carry agent ids, and the chain can hold another organisation's ids and IdP addresses. The notice names these fields and every analytics destination, Moesif included. Whether they are exported by default is an open question for the team.
 - **Downgrade** restores today's behaviour, including its gaps. There is no stored decision to corrupt. `caller.*` conditions must be removed first (§6.3).
 
@@ -934,7 +952,8 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
   - The resolver's debug line holds no value.
   - The dump redacts secret keys.
   - CEL zero values; compile-failure cache.
-  - `ResolveCaller` / `ResolveAuthNode` (D21): jwt-auth followed by api-key-auth gives `unknown`.
+  - `CallerLayer` / `ResolveCaller` (D21): jwt-auth followed by api-key-auth, by aws-authentication and oauth2-generator, or by a failed check keeps the JWT caller; api-key-auth alone gives `unknown`; of two layers with a caller, the newer wins; a caller on an unauthenticated layer is ignored.
+  - The caller methods (D30) for every running-example request, a nil caller and empty types (which read as `unknown`); `callerctx.Attach` copies the layer's ids; `LookupAuth` never prints its token or client secret (`%v`, `%#v`, slog JSON and text, JSON).
   - `SetObserver` is one-shot.
   - Decisions: a recorded challenge or deny plus its fault gives one decision (no double record), while a recorded allow plus a fault gives both; a fault alone gives a deny, including a 401 with a step-up `WWW-Authenticate` header; a throttling fault gives nothing; a bare 401 or 403 without a fault gives nothing; a configuration fault gives nothing whatever its text, and with the policy's recorded `caller_config_invalid` deny gives exactly that one; an auth policy's 5xx is not a decision; decisions recorded in a response phase are dropped; long reasons and details are clipped; reasons outside the regex or past 32 per policy become `other`; span attributes and Metadata keys are set; no detail key gets a Metadata key of its own.
 - **Decisions.** A policy's recorded deny or challenge and the fault it returns give one decision; a derived decision is always a deny; a D14 refusal is the policy's own `caller_config_invalid` deny, in `jwt-auth`, `mcp-auth` and `opaque-token-auth`, and rewording a fault's text changes no decision; decisions over the SDK limit are dropped and warned once per policy; a later decision replaces every single-value `authorization_*` Metadata key of an earlier one; the decision list keeps every decision in order with its details, replaces a foreign value, keeps at most 16 entries, and drops details before entries to stay within 16 KiB; 16 allows then a deny keep the deny in the single-value keys and set `authorization_decisions_omitted` to 1, as do decisions over the SDK limit, and a complete list has no count; OTel, Moesif and the traffic-log variable export it.
@@ -986,7 +1005,7 @@ One test per row F1–F5 and F11 against the mocks. Each test asserts:
 - `caller_config_invalid` is 1 after a bad config and 0 after the fix.
 - `params_dropped_total` increments for each dropped name.
 - The span carries the §3.7 attributes, and **no** subject or actor id (absence asserted).
-- Analytics and traffic-log `caller.*` values come from the same layer as `auth.*` (D21): a head that carries a `Caller` and no subject, behind an authenticated `jwt-auth` layer with one, reports that head's auth type and issuer, no subject (never the earlier layer's) and `auth.authenticated = true`; a head without a `Caller` (`api-key-auth`) keeps the earlier subject and reports no `caller.*`. The default traffic-log format is byte-identical.
+- Analytics and traffic-log `caller.*` values come from the same layer as `auth.*` (D21): a head that carries a `Caller` and no subject, behind an authenticated `jwt-auth` layer with one, reports that head's auth type and issuer, no subject (never the earlier layer's) and `auth.authenticated = true`; an `api-key-auth` or `aws-authentication` head behind a `jwt-auth` layer reports the `jwt-auth` layer's subject, auth type and caller; with no `Caller` on any layer the earlier subject rule applies and no `caller.*` is reported. Caller values in analytics are plain strings. The default traffic-log format is byte-identical.
 - A malformed `act` appears in the metric and the warn log, and never in the response.
 
 ### 8.12 Performance
@@ -1056,7 +1075,7 @@ Legend:
 
 - Every §8.16 cell is byte-identical to the previous release, except 401m (identical to the previous release's misconfiguration response) and APIs listed by the D3 pre-upgrade scan.
 - No response contains a lookup URL, id, credential or outcome.
-- For every existing writer, `auth.*` analytics values are unchanged by the switch to `ResolveAuthNode`.
+- For every request on which no layer carries a caller, `auth.*` analytics values are unchanged by the switch to `CallerLayer`.
 - The §5.2.2 error has a fixed message and field.
 
 ---
@@ -1191,9 +1210,9 @@ Entra Agent ID carries the agent in `azp` with a facet claim and no `act` (`rese
 
 Today an invalid condition, a typo or an old engine turns every request on the route into an error, and nothing catches it at deploy (`evaluator.go:607-627`). Sharing declarations between controller and engine makes deploy-time validation exact. Caching compile failures removes the per-request recompile under the evaluator's lock.
 
-### A.21 D21 — The first authenticated layer
+### A.21 D21 — The newest layer that carries a caller
 
-The most recent credential describes the request. Skipping a layer that has no caller would let an agent's API key inherit an earlier user's context, and protections keyed on `ActingType` would then fail open. Using the same node for `auth.*` and `caller.*` keeps every record about one identity.
+A layer without a caller adds no information about who is calling: an API key, a basic-auth user, a client certificate or a backend credential says that a credential was valid, not who the subject and actor are. Letting such a layer hide the caller threw away what the token established and gained no safety: the earlier rationale, that an agent's API key would inherit a user's context and fail protections open, does not hold, because a bearer token already makes whoever holds it that user even with `jwt-auth` alone. It also hid the caller behind `aws-authentication` and `oauth2-generator`, which push an authenticated layer to carry a credential for the backend. `Caller` itself marks the layers that classified a caller, so no second field is needed and the two cannot disagree. No user needs a fallback to a layer without a caller, so `CallerLayer` returns nil instead, and analytics keeps its own rule for that case. Using one layer for `auth.*` and `caller.*` still keeps every record about one identity.
 
 ### A.22 D22 — JSONPath-subset claim paths
 
@@ -1226,6 +1245,11 @@ The audit log duplicated most of the traffic log: the same three kinds of sink, 
 ### A.29 D29 — The engine gives decisions no policy's vocabulary
 
 The gateway is generic: a policy's own concepts (an approval, its type, a request hash) belong to that policy, not to the engine. Promoting chosen detail keys to dedicated fields made one policy's vocabulary part of the gateway's analytics and traffic-log contract, and the decision list already carries every detail of every decision. Inferring a challenge from a `WWW-Authenticate` error value made the engine interpret responses on a policy's behalf; no built-in policy sends such a value, and a policy that challenges says so with `RecordDecision`. A derived decision is therefore always a deny, and a policy's own deny or challenge replaces it. For the same reason the engine reads no fault text: matching the D14 refusal by its message would have made one policy's wording part of the engine, and a reworded diagnostic would silently change the telemetry. The refusing policies report their decision instead.
+
+
+### A.30 D30 — A complete caller with typed values
+
+A policy should not have to know which object holds which part of the identity. Before, the subject's id lived only on the layer, so a policy called two resolvers and passed `layer.Subject` into `AgentID`, relying on both picking the same layer. The policy that builds the caller already has the id, so `callerctx.Attach` copies it in, and the copy comes from the layer so analytics and the caller can never report different users. Worked-out values stay methods, not stored fields, so a caller built by hand (in a unit test, or a future step that changes a type) cannot hold an `ActingType` that contradicts its actor; they cost a nil check and a field read. Facts as fields and worked-out values as methods is the standard library's pattern (`net/url.URL` has `Host` and `Hostname()`); `GetX()` wrappers on exported fields are not idiomatic Go. Named types give each closed set its constants in the signature, so editors offer them and a wrong value stands out, as `LookupOutcome` already did.
 
 ---
 

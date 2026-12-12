@@ -60,14 +60,14 @@ type Condition struct {
 
 // Rule types a party when all its conditions hold. Paths are read from the token root.
 type Rule struct {
-	Type  string
+	Type  policy.CallerType
 	Match []Condition
 }
 
 // TypeMap types a party from one claim whose value names the type: subjectType and actorType.
 type TypeMap struct {
-	Path   []string          // from the token root
-	Values map[string]string // claim value -> type
+	Path   []string                     // from the token root
+	Values map[string]policy.CallerType // claim value -> type
 }
 
 // Tier names a trust tier when all its conditions hold.
@@ -111,7 +111,7 @@ type compiler struct {
 	km string
 }
 
-func (c *compiler) fail(field, format string, args ...interface{}) error {
+func (c *compiler) fail(field, format string, args ...any) error {
 	return &ConfigError{KeyManager: c.km, Field: field, Reason: fmt.Sprintf(format, args...)}
 }
 
@@ -119,7 +119,7 @@ func (c *compiler) fail(field, format string, args ...interface{}) error {
 // Two different blocks never share a digest: a block encoding/json cannot marshal (a NaN or
 // infinite number) is digested from its Go-syntax form instead, which also sorts map keys.
 // Compile refuses such a block anyway, so its digest only has to be distinct.
-func Digest(raw interface{}) string {
+func Digest(raw any) string {
 	b, err := json.Marshal(raw) // map keys are sorted by encoding/json
 	if err != nil {
 		b = []byte("unmarshalable:" + fmt.Sprintf("%#v", raw))
@@ -130,7 +130,7 @@ func Digest(raw interface{}) string {
 
 // checkFinite refuses a NaN or infinite number anywhere in a raw block. TOML allows nan and
 // inf; no caller setting means anything with them, and they would break the block's digest.
-func (c *compiler) checkFinite(field string, v interface{}) error {
+func (c *compiler) checkFinite(field string, v any) error {
 	switch x := v.(type) {
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
@@ -140,13 +140,13 @@ func (c *compiler) checkFinite(field string, v interface{}) error {
 		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
 			return c.fail(field, "must be a finite number")
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		for k, e := range x {
 			if err := c.checkFinite(field+"."+k, e); err != nil {
 				return err
 			}
 		}
-	case []interface{}:
+	case []any:
 		for i, e := range x {
 			if err := c.checkFinite(fmt.Sprintf("%s[%d]", field, i), e); err != nil {
 				return err
@@ -158,7 +158,7 @@ func (c *compiler) checkFinite(field string, v interface{}) error {
 
 // Compile validates and compiles a raw caller block (a map from config). A nil raw block
 // returns (nil, nil): the key manager has no caller rules.
-func Compile(keyManager string, raw interface{}) (*Config, error) {
+func Compile(keyManager string, raw any) (*Config, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -166,7 +166,7 @@ func Compile(keyManager string, raw interface{}) (*Config, error) {
 	if err := c.checkFinite("caller", raw); err != nil {
 		return nil, err
 	}
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, c.fail("caller", "must be a table")
 	}
@@ -203,7 +203,7 @@ func Compile(keyManager string, raw interface{}) (*Config, error) {
 	return cfg, nil
 }
 
-func (c *compiler) onlyKeys(field string, m map[string]interface{}, allowed ...string) error {
+func (c *compiler) onlyKeys(field string, m map[string]any, allowed ...string) error {
 	ok := map[string]bool{}
 	for _, a := range allowed {
 		ok[a] = true
@@ -221,18 +221,18 @@ func (c *compiler) onlyKeys(field string, m map[string]interface{}, allowed ...s
 	return nil
 }
 
-func asList(v interface{}) ([]interface{}, bool) {
+func asList(v any) ([]any, bool) {
 	switch l := v.(type) {
-	case []interface{}:
+	case []any:
 		return l, true
-	case []map[string]interface{}:
-		out := make([]interface{}, len(l))
+	case []map[string]any:
+		out := make([]any, len(l))
 		for i := range l {
 			out[i] = l[i]
 		}
 		return out, true
 	case []string:
-		out := make([]interface{}, len(l))
+		out := make([]any, len(l))
 		for i := range l {
 			out[i] = l[i]
 		}
@@ -241,7 +241,7 @@ func asList(v interface{}) ([]interface{}, bool) {
 	return nil, false
 }
 
-func (c *compiler) rules(field string, raw interface{}) ([]Rule, error) {
+func (c *compiler) rules(field string, raw any) ([]Rule, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -255,14 +255,15 @@ func (c *compiler) rules(field string, raw interface{}) ([]Rule, error) {
 	out := make([]Rule, 0, len(list))
 	for i, item := range list {
 		f := fmt.Sprintf("%s[%d]", field, i)
-		m, ok := item.(map[string]interface{})
+		m, ok := item.(map[string]any)
 		if !ok {
 			return nil, c.fail(f, "must be a table")
 		}
 		if err := c.onlyKeys(f, m, "type", "match"); err != nil {
 			return nil, err
 		}
-		t, _ := m["type"].(string)
+		s, _ := m["type"].(string)
+		t := policy.CallerType(s)
 		if t != policy.CallerTypeUser && t != policy.CallerTypeAgent && t != policy.CallerTypeApplication {
 			return nil, c.fail(f+".type", "must be one of user, agent, application")
 		}
@@ -279,11 +280,11 @@ func (c *compiler) rules(field string, raw interface{}) ([]Rule, error) {
 
 // typeMap compiles subjectType or actorType: a claim path and, for each type, the claim values
 // that mean it. A value may mean only one type, and at least one list is required.
-func (c *compiler) typeMap(field string, raw interface{}) (*TypeMap, error) {
+func (c *compiler) typeMap(field string, raw any) (*TypeMap, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, c.fail(field, "must be a table")
 	}
@@ -297,23 +298,23 @@ func (c *compiler) typeMap(field string, raw interface{}) (*TypeMap, error) {
 	if err != nil {
 		return nil, err
 	}
-	tm := &TypeMap{Path: path, Values: map[string]string{}}
-	for _, typ := range []string{policy.CallerTypeAgent, policy.CallerTypeApplication, policy.CallerTypeUser} {
-		raw, present := m[typ]
+	tm := &TypeMap{Path: path, Values: map[string]policy.CallerType{}}
+	for _, typ := range []policy.CallerType{policy.CallerTypeAgent, policy.CallerTypeApplication, policy.CallerTypeUser} {
+		raw, present := m[string(typ)]
 		if !present {
 			continue
 		}
 		vals, ok := asList(raw)
 		if !ok || len(vals) == 0 || len(vals) > maxValues {
-			return nil, c.fail(field+"."+typ, "must be a list of 1 to %d strings", maxValues)
+			return nil, c.fail(field+"."+string(typ), "must be a list of 1 to %d strings", maxValues)
 		}
 		for _, v := range vals {
 			s, ok := v.(string)
 			if !ok || s == "" {
-				return nil, c.fail(field+"."+typ, "must be non-empty strings")
+				return nil, c.fail(field+"."+string(typ), "must be non-empty strings")
 			}
 			if _, dup := tm.Values[s]; dup {
-				return nil, c.fail(field+"."+typ, "a value is listed under two types, or twice")
+				return nil, c.fail(field+"."+string(typ), "a value is listed under two types, or twice")
 			}
 			tm.Values[s] = typ
 		}
@@ -324,7 +325,7 @@ func (c *compiler) typeMap(field string, raw interface{}) (*TypeMap, error) {
 	return tm, nil
 }
 
-func (c *compiler) tiers(field string, raw interface{}) ([]Tier, error) {
+func (c *compiler) tiers(field string, raw any) ([]Tier, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -339,7 +340,7 @@ func (c *compiler) tiers(field string, raw interface{}) ([]Tier, error) {
 	out := make([]Tier, 0, len(list))
 	for i, item := range list {
 		f := fmt.Sprintf("%s[%d]", field, i)
-		m, ok := item.(map[string]interface{})
+		m, ok := item.(map[string]any)
 		if !ok {
 			return nil, c.fail(f, "must be a table")
 		}
@@ -363,7 +364,7 @@ func (c *compiler) tiers(field string, raw interface{}) ([]Tier, error) {
 	return out, nil
 }
 
-func (c *compiler) conditions(field string, raw interface{}, tier bool) ([]Condition, error) {
+func (c *compiler) conditions(field string, raw any, tier bool) ([]Condition, error) {
 	list, ok := asList(raw)
 	if !ok || len(list) == 0 {
 		return nil, c.fail(field, "must be a list of 1 to %d conditions", maxConditions)
@@ -374,7 +375,7 @@ func (c *compiler) conditions(field string, raw interface{}, tier bool) ([]Condi
 	out := make([]Condition, 0, len(list))
 	for i, item := range list {
 		f := fmt.Sprintf("%s[%d]", field, i)
-		m, ok := item.(map[string]interface{})
+		m, ok := item.(map[string]any)
 		if !ok {
 			return nil, c.fail(f, "must be a table")
 		}
@@ -463,7 +464,7 @@ const pathRule = "must be a path from the token root such as $.sub_type, $.act.s
 	"$['https://example.com/roles']: $ followed by 1 to 8 names; wildcards, filters, array " +
 	"indexes and .. are not supported"
 
-func (c *compiler) path(field string, raw interface{}) ([]string, error) {
+func (c *compiler) path(field string, raw any) ([]string, error) {
 	s, ok := raw.(string)
 	if !ok {
 		return nil, c.fail(field, pathRule)
@@ -531,9 +532,9 @@ func isNameChar(b byte) bool {
 	return b == '_' || b == '-' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-func (c *compiler) actorFromClaims(raw interface{}) (*ActorFromClaims, error) {
+func (c *compiler) actorFromClaims(raw any) (*ActorFromClaims, error) {
 	const f = "caller.actorFromClaims"
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, c.fail(f, "must be a table")
 	}
@@ -594,7 +595,7 @@ func (c *compiler) validateEndpoint(field, s string, wantID bool) error {
 	return nil
 }
 
-func (c *compiler) duration(field string, raw interface{}, def, min, max time.Duration) (time.Duration, error) {
+func (c *compiler) duration(field string, raw any, def, min, max time.Duration) (time.Duration, error) {
 	if raw == nil {
 		return def, nil
 	}
@@ -609,7 +610,7 @@ func (c *compiler) duration(field string, raw interface{}, def, min, max time.Du
 	return d, nil
 }
 
-func asInt(v interface{}) (int64, bool) {
+func asInt(v any) (int64, bool) {
 	switch n := v.(type) {
 	case int:
 		return int64(n), true

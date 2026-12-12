@@ -42,13 +42,15 @@ func TestCallerVars(t *testing.T) {
 	require.NoError(t, err)
 
 	onBehalf := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{
-		SubjectType: "user", SubjectTypeSource: "lookup_not_found",
+		Subject: "u-alice", SubjectType: "user", SubjectTypeSource: "lookup_not_found",
 		Actor:     &policy.ActorInfo{Subject: "ag-travel", Type: "agent", TypeSource: "lookup"},
 		Delegated: true, DelegationDepth: 1, TrustTier: "first-party",
 	}}
-	agentDirect := &policy.AuthContext{Authenticated: true, Subject: "ag-travel", Caller: &policy.CallerContext{SubjectType: "agent", SubjectTypeSource: "claim"}}
-	user := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{SubjectType: "user", SubjectTypeSource: "claim"}}
+	agentDirect := &policy.AuthContext{Authenticated: true, Subject: "ag-travel", Caller: &policy.CallerContext{Subject: "ag-travel", SubjectType: "agent", SubjectTypeSource: "claim"}}
+	user := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{Subject: "u-alice", SubjectType: "user", SubjectTypeSource: "claim"}}
 	apiKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey"}
+	// jwt-auth, then api-key-auth: the API-key layer carries no caller, so it does not hide one.
+	jwtThenAPIKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey", Previous: onBehalf}
 
 	cases := []struct {
 		name string
@@ -70,6 +72,7 @@ func TestCallerVars(t *testing.T) {
 		{"api key layer acting type is unknown", apiKey, "caller.ActingType == 'unknown'", true},
 		{"api key layer is unknown", apiKey, "caller.SubjectType == 'unknown' && caller.Agent == ''", true},
 		{"no auth at all", nil, "caller.ActingType == 'unknown' && caller.Depth == 0", true},
+		{"a later api-key layer keeps the caller", jwtThenAPIKey, "caller.Agent == 'ag-travel' && caller.User == 'u-alice' && caller.ActingType == 'agent'", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

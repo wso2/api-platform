@@ -62,7 +62,9 @@ An actor is **external** when its `act` object carries its own issuer (`act.iss`
 
 ### The caller context
 
-For each authenticated request, the gateway puts all of this together into the **caller context**: subject type, actor id and type, delegation depth and chain, whether any actor is external, the trust tier and the key manager that verified the token. Everything else in this guide reads from it.
+In this guide, the **caller** means the parties behind a request: the subject, and the actor if someone acts for the subject. It doesn't mean only the party sending the request. Each `caller.*` variable and field says which party it describes: `caller.User` is the subject (Alice), `caller.ActingType` is the party making the call (Travel Assistant).
+
+For each authenticated request, the gateway puts all of this together into the **caller context**: the subject's id and issuer, the subject's type, the actor's id and type, delegation depth and chain, whether any actor is external, the trust tier and the key manager that verified the token. Everything else in this guide reads from it.
 
 ## What the gateway does with it
 
@@ -93,7 +95,7 @@ The authentication policies below build the caller context. Other authentication
 | `mcp-auth` | v1.6.0 | Uses the `jwt-auth` key managers, so the same `caller` blocks apply |
 | `opaque-token-auth` | v1.2.0 | `caller` on each `[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]` entry |
 
-When a request passes through more than one authentication policy, the caller context comes from the last one in the chain that authenticated the request. For example, `jwt-auth` followed by `api-key-auth` gives an `unknown` caller, because the API key is the most recent authentication and it carries no caller context.
+When a request passes through more than one authentication policy, the caller context comes from the most recent one that built a caller context. Policies that don't build one don't hide it: with `jwt-auth` followed by `api-key-auth`, the caller is the one `jwt-auth` built from the token. The same holds for policies that add a credential for the backend, such as `aws-authentication` and `oauth2-generator`. If two policies that build a caller context both run, the later one describes the request.
 
 ## Before you upgrade
 
@@ -104,7 +106,7 @@ Read these before you move an existing gateway to this release.
 - **Key managers are tried in the order you list them.** When more than one `jwt-auth` key manager could verify a token, they are now tried in the order they appear in `config.toml`.
 - **`mcp-auth` accepts a key manager without `issuer`.** Such a key manager is still used to verify tokens, but it is left out of the authorization servers that `mcp-auth` advertises to MCP clients.
 - **`executionCondition` is validated when you deploy.** An API whose `executionCondition` is not a valid expression is now rejected when you deploy or update it, instead of failing on every request after deployment. See [Apply policies by caller](apply-policies-by-caller.md#validation-when-you-deploy).
-- **Analytics takes the user from the layer that carries the caller.** When the last authentication policy on a request builds a caller context, analytics now takes all its `auth.*` fields (user id, authentication type, issuer, scopes and the rest) from that same layer. If that layer has no subject, the user id is left out instead of being taken from an earlier layer. Earlier releases could pair one layer's user with another layer's caller. Check dashboards that group by user id on APIs with more than one authentication policy.
+- **Analytics takes the user from the layer that carries the caller.** When an authentication policy on a request builds a caller context, analytics now takes all its `auth.*` fields (user id, authentication type, issuer, scopes and the rest) from the most recent layer that carries one, even when a later policy such as `basic-auth` also authenticated the request. If that layer has no subject, the user id is left out instead of being taken from another layer. Earlier releases took them from the most recent layer with a subject, and could pair one layer's user with another layer's caller. Check dashboards that group by user id or authentication type on APIs with more than one authentication policy.
 - **Rolling back.** Before you roll the gateway back to an earlier release, remove every `executionCondition` that uses `caller.*`, and the `caller` tables from `config.toml`. An earlier gateway does not know the `caller.*` variables, so routes that use them would fail on every request. Earlier policy versions don't define `caller`, and their policy definitions don't allow keys they don't define, so configuration checked against those definitions would be rejected.
 
 ## Pages in this guide

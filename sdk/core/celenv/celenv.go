@@ -43,8 +43,8 @@ type Var struct {
 	Object string // type name, for Kind Object
 }
 
-// ContextVars lists the request, response and fault variables.
-var ContextVars = []Var{
+// contextVars lists the request, response and fault variables.
+var contextVars = []Var{
 	{Name: "processing.phase", Kind: String},
 	{Name: "request", Kind: Object, Object: "RequestContext"},
 	{Name: "request.Headers", Kind: MapStringListString},
@@ -78,12 +78,13 @@ var ContextVars = []Var{
 	{Name: "fault.ResponseCommitted", Kind: Bool},
 }
 
-// AllVars is every declared variable: ContextVars, then CallerVars. There is no caller root
-// map, so a misspelt caller.* name is a compile error rather than a missing map key.
+// AllVars returns a new slice of every declared variable: the request, response and fault
+// variables, then the caller.* variables. There is no caller root map, so a misspelt caller.*
+// name is a compile error rather than a missing map key.
 func AllVars() []Var {
-	out := make([]Var, 0, len(ContextVars)+len(CallerVars))
-	out = append(out, ContextVars...)
-	return append(out, CallerVars...)
+	out := make([]Var, 0, len(contextVars)+len(callerVars))
+	out = append(out, contextVars...)
+	return append(out, callerVars...)
 }
 
 // CallerRoot is the name every caller.* variable starts with. An expression whose text does
@@ -92,8 +93,8 @@ const CallerRoot = "caller"
 
 const callerPrefix = CallerRoot + "."
 
-// CallerVars lists the caller.* variables (spec §5.4).
-var CallerVars = []Var{
+// callerVars lists the caller.* variables (spec §5.4).
+var callerVars = []Var{
 	{Name: "caller.SubjectType", Kind: String},
 	{Name: "caller.SubjectSource", Kind: String},
 	{Name: "caller.ActorType", Kind: String},
@@ -110,36 +111,35 @@ var CallerVars = []Var{
 }
 
 // CallerActivation returns the activation entries for the caller.* variables, read through
-// ResolveCaller. Without an authenticated caller every value is the unknown/zero value.
-func CallerActivation(ac *policy.AuthContext) map[string]interface{} {
-	c, ok := policy.ResolveCaller(ac)
-	subject := ""
-	if ok {
-		if n := policy.ResolveAuthNode(ac); n != nil {
-			subject = n.Subject
+// ResolveCaller and the caller's own methods, so CEL and policy code share one implementation.
+// Without a caller every value is the unknown/zero value. Types are plain strings for CEL.
+func CallerActivation(ac *policy.AuthContext) map[string]any {
+	c, _ := policy.ResolveCaller(ac)
+	subjectType := c.SubjectType
+	if subjectType == "" {
+		subjectType = policy.CallerTypeUnknown
+	}
+	var actorType policy.CallerType
+	var actorSource policy.TypeSource
+	if c.Actor != nil {
+		actorType, actorSource = c.Actor.Type, c.Actor.TypeSource
+		if actorType == "" {
+			actorType = policy.CallerTypeUnknown
 		}
 	}
-	actorType, actorSource, external := "", "", false
-	if c.Actor != nil {
-		actorType, actorSource, external = c.Actor.Type, c.Actor.TypeSource, c.Actor.External
-	}
-	user := ""
-	if c.SubjectType == policy.CallerTypeUser {
-		user = subject
-	}
-	return map[string]interface{}{
-		callerPrefix + "SubjectType":     c.SubjectType,
-		callerPrefix + "SubjectSource":   c.SubjectTypeSource,
-		callerPrefix + "ActorType":       actorType,
-		callerPrefix + "ActorSource":     actorSource,
-		callerPrefix + "Agent":           c.AgentID(subject),
-		callerPrefix + "User":            user,
+	return map[string]any{
+		callerPrefix + "SubjectType":     string(subjectType),
+		callerPrefix + "SubjectSource":   string(c.SubjectTypeSource),
+		callerPrefix + "ActorType":       string(actorType),
+		callerPrefix + "ActorSource":     string(actorSource),
+		callerPrefix + "Agent":           c.Agent(),
+		callerPrefix + "User":            c.User(),
 		callerPrefix + "Delegated":       c.Delegated,
 		callerPrefix + "Depth":           int64(c.DelegationDepth),
 		callerPrefix + "Truncated":       c.ChainTruncated,
-		callerPrefix + "ExternalActor":   external,
+		callerPrefix + "ExternalActor":   c.ExternalActor(),
 		callerPrefix + "ExternalInChain": c.ExternalInChain,
 		callerPrefix + "Tier":            c.TrustTier,
-		callerPrefix + "ActingType":      c.ActingType(),
+		callerPrefix + "ActingType":      string(c.ActingType()),
 	}
 }

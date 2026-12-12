@@ -74,7 +74,7 @@ Examples:
 
 For a direct call, `caller.ActorType` and `caller.ActorSource` are `""`; the metrics label the same case `none` (see [Metrics](monitor-agent-traffic.md#caller-metrics)). To ask whether a call is delegated, use `caller.Delegated`.
 
-When a request has no caller context (it wasn't authenticated, or was authenticated by a policy that doesn't build one, such as `api-key-auth`), `caller.ActingType` and `caller.SubjectType` are `unknown`, `caller.SubjectSource` is `none`, every other string variable is `""`, every boolean is `false` and `caller.Depth` is 0. Because `caller.ActingType` is `unknown`, a protection written with `caller.ActingType != 'user'` also applies to such requests.
+When a request has no caller context (it wasn't authenticated, or only by policies that don't build one, such as `api-key-auth`), `caller.ActingType` and `caller.SubjectType` are `unknown`, `caller.SubjectSource` is `none`, every other string variable is `""`, every boolean is `false` and `caller.Depth` is 0. Because `caller.ActingType` is `unknown`, a protection written with `caller.ActingType != 'user'` also applies to such requests.
 
 ## Examples
 
@@ -162,6 +162,6 @@ A misspelt variable is caught this way too: `caller.subjecttype` (wrong case) is
 ## Things to know
 
 - **Classification never blocks a request by itself.** Only the policies you attach, under the conditions you write, change what happens. The exception is a `caller` table with a mistake: the gateway refuses it and rejects that key manager's tokens (see [When the rules are invalid](classify-callers.md#when-the-rules-are-invalid)). The gateway has no built-in setting that blocks agents; you do it with policies and conditions.
-- **The caller is described by the last authentication.** If an API runs `jwt-auth` and then `api-key-auth`, the caller context comes from `api-key-auth` and is `unknown`.
+- **A later authentication without a caller context doesn't hide it.** If an API runs `jwt-auth` and then `api-key-auth`, the caller context is the one `jwt-auth` built: the API key adds no caller of its own. The caller comes from the most recent authentication policy that builds one.
 - **Earlier authentication policy versions don't build a caller context.** With `jwt-auth` older than v1.8.0, every request is `unknown`. A condition written as `caller.SubjectType == 'agent'` would then never be true. This is another reason to write protections that name the safe case, such as `caller.ActingType != 'user'`: with no caller context, `caller.ActingType` is `unknown`, so the protection still runs.
 - **Rolling back the gateway.** An earlier gateway doesn't know the `caller.*` variables, and a route whose condition uses them fails on every request. Remove those conditions, and the `caller` tables in `config.toml`, before you roll back (see [Before you upgrade](index.md#before-you-upgrade)).

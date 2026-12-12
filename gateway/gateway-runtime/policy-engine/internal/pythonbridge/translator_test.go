@@ -626,7 +626,10 @@ func TestTranslatorToProtoAuthContextCarriesCaller(t *testing.T) {
 	assert.Equal(t, "ag-inner", c.GetActorChain()[0].GetSubject())
 	assert.Equal(t, "agent", result.GetAuthContext().GetPrevious().GetCaller().GetSubjectType())
 
-	assert.Equal(t, 11, reflect.TypeOf(policy.CallerContext{}).NumField(), "map the new CallerContext field in toProtoCallerContext")
+	// 13 fields, of which Subject and Issuer are not sent: callerctx.Attach copies them from the
+	// layer, and the layer's subject and issuer already cross the bridge, so the Python side
+	// copies them from the same layer (executor/translator.py).
+	assert.Equal(t, 13, reflect.TypeOf(policy.CallerContext{}).NumField(), "map the new CallerContext field in toProtoCallerContext")
 	assert.Equal(t, 9, reflect.TypeOf(policy.ActorInfo{}).NumField(), "map the new ActorInfo field in toProtoActorInfo")
 
 	// No caller: the field stays absent.

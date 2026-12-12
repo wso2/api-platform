@@ -162,11 +162,11 @@ func recordDecisions(span trace.Span, spec policy.PolicySpec, shared *policy.Sha
 	for _, d := range decisions {
 		reason := closedReason(spec.Name, d.Reason)
 		if metrics.AuthzDecisionsTotal != nil {
-			metrics.AuthzDecisionsTotal.WithLabelValues(spec.Name, d.Outcome, reason,
+			metrics.AuthzDecisionsTotal.WithLabelValues(spec.Name, string(d.Outcome), reason,
 				closedType(caller.SubjectType), actorType, tier).Inc()
 		}
 		if span != nil && span.IsRecording() {
-			span.SetAttributes(attribute.String(attrAuthzDecision, d.Outcome), attribute.String(attrAuthzReason, reason))
+			span.SetAttributes(attribute.String(attrAuthzDecision, string(d.Outcome)), attribute.String(attrAuthzReason, reason))
 		}
 		if shared.Metadata == nil {
 			shared.Metadata = map[string]interface{}{}
@@ -202,7 +202,7 @@ func appendDecisionList(md map[string]interface{}, d policy.Decision, reason str
 			list = nil
 		}
 	}
-	entry := listedDecision{Policy: spec.Name, PolicyVersion: spec.Version, Decision: d.Outcome, Reason: reason}
+	entry := listedDecision{Policy: spec.Name, PolicyVersion: spec.Version, Decision: string(d.Outcome), Reason: reason}
 	if len(d.Details) > 0 {
 		entry.Details = d.Details
 	}
@@ -245,7 +245,7 @@ func addOmittedDecisions(md map[string]interface{}, n int) {
 // rewritten, so the keys always describe one decision, the latest. Details are reported only in
 // the decision list (appendDecisionList); the engine gives no detail key a meaning of its own.
 func setDecisionMetadata(md map[string]interface{}, d policy.Decision, reason string, spec policy.PolicySpec) {
-	md[constants.AuthorizationDecisionMetadataKey] = d.Outcome
+	md[constants.AuthorizationDecisionMetadataKey] = string(d.Outcome) // consumers read a plain string
 	md[constants.AuthorizationReasonMetadataKey] = reason
 	md[constants.AuthorizationPolicyMetadataKey] = spec.Name
 	md[constants.AuthorizationPolicyVersionMetadataKey] = spec.Version

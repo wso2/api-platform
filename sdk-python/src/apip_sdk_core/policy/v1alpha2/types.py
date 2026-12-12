@@ -92,15 +92,75 @@ class Headers:
         return len(self._values)
 
 
-CALLER_TYPE_USER = "user"
-CALLER_TYPE_AGENT = "agent"
-CALLER_TYPE_APPLICATION = "application"
-CALLER_TYPE_UNKNOWN = "unknown"
+class CallerType(str, Enum):
+    """The kind of party behind a request. Mirrors Go ``policy.CallerType``.
 
-TYPE_SOURCE_CLAIM = "claim"
-TYPE_SOURCE_LOOKUP = "lookup"
-TYPE_SOURCE_LOOKUP_NOT_FOUND = "lookup_not_found"
-TYPE_SOURCE_NONE = "none"
+    A ``str`` subclass, so ``caller.acting_type == "agent"`` works. A value the gateway does
+    not know, or an empty one, reads as ``UNKNOWN``.
+    """
+
+    USER = "user"
+    AGENT = "agent"
+    APPLICATION = "application"
+    UNKNOWN = "unknown"
+
+    def __str__(self) -> str:
+        return self.value
+
+    @classmethod
+    def _missing_(cls, value: object) -> "CallerType":
+        return cls.UNKNOWN
+
+
+class TypeSource(str, Enum):
+    """Where a party's type came from: where, not how far to trust it. Mirrors Go
+    ``policy.TypeSource``. An unknown or empty value reads as ``NONE``."""
+
+    CLAIM = "claim"
+    LOOKUP = "lookup"
+    LOOKUP_NOT_FOUND = "lookup_not_found"
+    NONE = "none"
+
+    def __str__(self) -> str:
+        return self.value
+
+    @classmethod
+    def _missing_(cls, value: object) -> "TypeSource":
+        return cls.NONE
+
+
+class LookupOutcome(str, Enum):
+    """The result of a registry lookup for one party. ``NONE`` (the empty string) means no lookup
+    was attempted. Mirrors Go ``policy.LookupOutcome``."""
+
+    NONE = ""
+    HIT = "hit"
+    FETCHED = "fetched"
+    NOT_FOUND = "not_found"
+    ERROR = "error"
+    TIMEOUT = "timeout"
+    SHED = "shed"
+    BREAKER_OPEN = "breaker_open"
+    SKIPPED_EXTERNAL = "skipped_external"
+    SKIPPED_NO_ISSUER = "skipped_no_issuer"
+    DISABLED = "disabled"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class Delegation(str, Enum):
+    """How a call was delegated, and so how far its chain can be trusted. Mirrors Go
+    ``policy.Delegation``."""
+
+    DIRECT = "direct"
+    DELEGATED = "delegated"
+    SYNTHESISED = "synthesised"
+    TRUNCATED = "truncated"
+    MALFORMED = "malformed"
+
+    def __str__(self) -> str:
+        return self.value
 
 
 @dataclass(slots=True)
@@ -110,25 +170,28 @@ class ActorInfo:
     subject: str = ""
     issuer: str = ""
     client_id: str = ""
-    type: str = CALLER_TYPE_UNKNOWN
-    type_source: str = TYPE_SOURCE_NONE
+    type: CallerType = CallerType.UNKNOWN
+    type_source: TypeSource = TypeSource.NONE
     external: bool = False
     malformed: bool = False
     synthesised: bool = False
-    lookup: str = ""
+    lookup: LookupOutcome = LookupOutcome.NONE
 
 
 @dataclass(slots=True)
 class CallerContext:
-    """Who is calling: the subject's type, the acting party and the delegation chain.
+    """The caller: the parties behind the request. That is the subject (whom the token is about)
+    and, when someone acts for the subject, the actor and any earlier actors.
 
-    Set by the authenticating policy (jwt-auth, opaque-token-auth, mcp-auth) on the auth node it
-    writes. Read it with :func:`resolve_caller`, not from the head node, because some policies
-    prepend unauthenticated nodes. Mirrors Go ``policy.CallerContext``.
+    Set by the authenticating policy (jwt-auth, opaque-token-auth, mcp-auth) on the auth layer it
+    authenticates. Read it with :func:`resolve_caller`. Fields are the facts the authentication
+    policy established; properties work values out from them. Mirrors Go ``policy.CallerContext``.
     """
 
-    subject_type: str = CALLER_TYPE_UNKNOWN
-    subject_type_source: str = TYPE_SOURCE_NONE
+    subject: str = ""
+    issuer: str = ""
+    subject_type: CallerType = CallerType.UNKNOWN
+    subject_type_source: TypeSource = TypeSource.NONE
     actor: ActorInfo | None = None
     actor_chain: list[ActorInfo] = field(default_factory=list)
     delegated: bool = False
@@ -137,21 +200,48 @@ class CallerContext:
     external_in_chain: bool = False
     trust_tier: str = ""
     key_manager: str = ""
-    subject_lookup: str = ""
+    subject_lookup: LookupOutcome = LookupOutcome.NONE
 
-    def acting_type(self) -> str:
-        """The type of the party making the call: the actor's type if there is an actor, else
-        the subject's."""
-        return self.actor.type if self.actor is not None else self.subject_type
+    @property
+    def acting_type(self) -> CallerType:
+        """The type of the party making the call: the actor's type when someone acts for the
+        subject, otherwise the subject's. Always one of the four values."""
+        return CallerType(self.actor.type if self.actor is not None else self.subject_type)
 
-    def agent_id(self, subject: str) -> str:
-        """The acting agent's id: the actor's if it is an agent, else ``subject`` if the subject
-        is an agent, else ``""``."""
-        if self.actor is not None and self.actor.type == CALLER_TYPE_AGENT:
+    @property
+    def agent(self) -> str:
+        """The id of the agent in the request, or ``""``: the actor's id when the actor is an
+        agent, otherwise the subject's id when the subject is an agent. To ask whether an agent
+        is making the call, compare :attr:`acting_type` with ``CallerType.AGENT`` instead."""
+        if self.actor is not None and self.actor.type == CallerType.AGENT:
             return self.actor.subject
-        if self.subject_type == CALLER_TYPE_AGENT:
-            return subject
+        if self.subject_type == CallerType.AGENT:
+            return self.subject
         return ""
+
+    @property
+    def user(self) -> str:
+        """The subject's id when the subject is a person, otherwise ``""``."""
+        return self.subject if self.subject_type == CallerType.USER else ""
+
+    @property
+    def external_actor(self) -> bool:
+        """Whether the acting party was vouched for by another identity provider."""
+        return self.actor is not None and self.actor.external
+
+    @property
+    def delegation(self) -> Delegation:
+        """How the call was delegated. The least trustworthy condition wins: a malformed act,
+        then a truncated chain, then a synthesised actor."""
+        if self.actor is not None and self.actor.malformed:
+            return Delegation.MALFORMED
+        if self.chain_truncated:
+            return Delegation.TRUNCATED
+        if self.actor is not None and self.actor.synthesised:
+            return Delegation.SYNTHESISED
+        if self.delegated:
+            return Delegation.DELEGATED
+        return Delegation.DIRECT
 
 
 @dataclass(slots=True)
@@ -170,24 +260,31 @@ class AuthContext:
     caller: CallerContext | None = None
 
 
-def resolve_auth_node(ac: AuthContext | None) -> AuthContext | None:
-    """The first authenticated node, walking from the head through ``previous``."""
+_MAX_AUTH_LAYERS = 64
+
+
+def caller_layer(ac: AuthContext | None) -> AuthContext | None:
+    """The auth layer the caller came from: the newest authenticated layer that carries a caller,
+    walking from the head through ``previous``; ``None`` if no layer does. A later layer without
+    a caller (api-key-auth, a backend credential, a failed check) does not hide it. Mirrors Go
+    ``policy.CallerLayer``.
+    """
     node, hops = ac, 0
-    while node is not None and hops < 64:
-        if node.authenticated:
+    while node is not None and hops < _MAX_AUTH_LAYERS:
+        if node.authenticated and node.caller is not None:
             return node
         node, hops = node.previous, hops + 1
     return None
 
 
 def resolve_caller(ac: AuthContext | None) -> tuple[CallerContext, bool]:
-    """A copy of the caller on the first authenticated node, and ``True``.
+    """A copy of the caller on :func:`caller_layer`, and ``True``.
 
-    Without an authenticated node, or when that node carries no caller (api-key-auth,
-    basic-auth, mtls-auth), returns an unknown caller and ``False``. Mirrors Go
+    When no layer carries a caller (the request was not authenticated, or only by api-key-auth,
+    basic-auth or mtls-auth), returns an unknown caller and ``False``. Mirrors Go
     ``policy.ResolveCaller``.
     """
-    node = resolve_auth_node(ac)
+    node = caller_layer(ac)
     if node is None or node.caller is None:
         return CallerContext(), False
     return copy.deepcopy(node.caller), True

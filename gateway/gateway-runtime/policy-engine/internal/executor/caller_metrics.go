@@ -55,21 +55,22 @@ var callerIDsOnSpans atomic.Bool
 // SetCallerIDsOnSpans applies [tracing] enable_caller_ids.
 func SetCallerIDsOnSpans(on bool) { callerIDsOnSpans.Store(on) }
 
-// authSnapshot records the auth node the caller resolves from, and its caller, before a policy
-// runs (D16). It is the resolved node, not the head: a later policy that fails pushes an
-// unauthenticated head over the same resolved node, and that must not count the caller again.
+// authSnapshot records the layer the caller comes from (policy.CallerLayer), and its caller,
+// before a policy runs (D16). It is that layer, not the head: a later policy that pushes a layer
+// without a caller (a failure, an API key, a backend credential) leaves the same caller layer,
+// and that must not count the caller again.
 func authSnapshot(shared *policy.SharedContext) (*policy.AuthContext, *policy.CallerContext) {
 	if shared == nil {
 		return nil, nil
 	}
-	n := policy.ResolveAuthNode(shared.AuthContext)
+	n := policy.CallerLayer(shared.AuthContext)
 	if n == nil {
 		return nil, nil
 	}
 	return n, n.Caller
 }
 
-// countCallerIfSet records the classification once when the policy changed the head auth node
+// countCallerIfSet records the classification once when the policy changed the caller layer
 // or its caller and a caller now resolves: the metrics (every label from a closed set), the
 // attributes on the policy's own span, and one debug line without ids or tokens.
 func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedContext, authBefore *policy.AuthContext, callerBefore *policy.CallerContext) {
@@ -83,8 +84,8 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 	}
 	annotateCallerSpan(span, c)
 	if callerIDsOnSpans.Load() && span != nil && span.IsRecording() {
-		if c.SubjectType == policy.CallerTypeUser && node.Subject != "" {
-			span.SetAttributes(attribute.String(attrUserID, node.Subject))
+		if user := c.User(); user != "" {
+			span.SetAttributes(attribute.String(attrUserID, user))
 		}
 		if c.Actor != nil && c.Actor.Subject != "" {
 			span.SetAttributes(attribute.String(attrCallerActorID, c.Actor.Subject))
@@ -93,7 +94,7 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
 		actor := "none"
 		if c.Actor != nil {
-			actor = c.Actor.Type
+			actor = closedType(c.Actor.Type)
 		}
 		slog.Debug("caller classified", "policy", policyName, "subject_type", c.SubjectType,
 			"subject_source", c.SubjectTypeSource, "actor_type", actor, "delegation", c.Delegation(),
@@ -111,7 +112,7 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 		tier = "none"
 	}
 	metrics.CallerClassificationsTotal.WithLabelValues(policyName, closedType(c.SubjectType),
-		closedSource(c.SubjectTypeSource), actorType, actorSource, tier, c.Delegation(),
+		closedSource(c.SubjectTypeSource), actorType, actorSource, tier, string(c.Delegation()),
 		strconv.FormatBool(c.ExternalInChain)).Inc()
 
 	keyManager := c.KeyManager
@@ -123,20 +124,22 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 	}
 }
 
-func closedType(t string) string {
+// closedType is the metric and span label for a type: one of the four values, never free text.
+func closedType(t policy.CallerType) string {
 	switch t {
 	case policy.CallerTypeUser, policy.CallerTypeAgent, policy.CallerTypeApplication:
-		return t
+		return string(t)
 	}
-	return policy.CallerTypeUnknown
+	return string(policy.CallerTypeUnknown)
 }
 
-func closedSource(s string) string {
+// closedSource is the metric and span label for a type source.
+func closedSource(s policy.TypeSource) string {
 	switch s {
 	case policy.TypeSourceClaim, policy.TypeSourceLookup, policy.TypeSourceLookupNotFound:
-		return s
+		return string(s)
 	}
-	return policy.TypeSourceNone
+	return string(policy.TypeSourceNone)
 }
 
 func annotateCallerSpan(span trace.Span, c policy.CallerContext) {
@@ -144,14 +147,14 @@ func annotateCallerSpan(span trace.Span, c policy.CallerContext) {
 		return
 	}
 	attrs := []attribute.KeyValue{
-		attribute.String(attrCallerSubjectType, c.SubjectType),
-		attribute.String(attrCallerSubjectSource, c.SubjectTypeSource),
+		attribute.String(attrCallerSubjectType, closedType(c.SubjectType)),
+		attribute.String(attrCallerSubjectSource, closedSource(c.SubjectTypeSource)),
 		attribute.Int(attrCallerDelegationDepth, c.DelegationDepth),
 		attribute.Bool(attrCallerExternalInChain, c.ExternalInChain),
-		attribute.String(attrCallerDelegation, c.Delegation()),
+		attribute.String(attrCallerDelegation, string(c.Delegation())),
 	}
 	if c.Actor != nil {
-		attrs = append(attrs, attribute.String(attrCallerActorType, c.Actor.Type),
+		attrs = append(attrs, attribute.String(attrCallerActorType, closedType(c.Actor.Type)),
 			attribute.String(attrCallerActorSource, closedSource(c.Actor.TypeSource)))
 	}
 	if c.KeyManager != "" {

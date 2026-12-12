@@ -20,6 +20,8 @@ The analytics walk shows the same mismatch. It takes the first authenticated nod
 
 **Fix.** `ResolveCaller` stops at the first authenticated node. If that node's `Caller` is nil, it returns the "all unknown" context with `ok=false`. Analytics and the traffic log use the same node as `auth.*` so a record is internally consistent. Add a test: jwt-auth (user), then api-key-auth, gives `Involves == 'unknown'`.
 
+*Note, 12 Dec 2026:* the rule was later revised (spec D21, A.21). The mismatch this finding describes stays fixed: `auth.*` and `caller.*` still come from one layer, now the newest authenticated layer that carries a caller.
+
 ### R2 (High): `notFoundMeans = "user" | "application"` contradicts S3, and the "safe direction" argument does not hold.
 
 **Finding.** S3 says "No code path MAY default a party to `user` or `application`". §3.3.2 adds exactly such a default (`subject.notFoundMeans`, `actor.notFoundMeans`), and the ThunderID example uses both (§3.3.4). E1, E3, E10, O1 and §8.2 depend on it. `TestUnclassifiedNeverUser` (§8.7) only covers `notFoundMeans=unknown`, so the contradiction is never tested. §8.13 also contradicts §3.3.4: "`act {sub}` Thunder, lookup 404 → actor unknown (`not_found`)" against the example's `actor.notFoundMeans = "application"` and §8.2's last bullet ("ActorType `application`").
@@ -364,7 +366,7 @@ All 22 findings were accepted and folded into `spec.md`. None was rejected.
 
 | # | Disposition | Where in the spec |
 |---|---|---|
-| R1 | Accepted. `ResolveCaller` stops at the first authenticated node; nil `Caller` there gives `unknown`. Analytics uses the same node (`ResolveAuthNode`). | D21, §3.2.4, §3.4.6, §8.7, §8.17 |
+| R1 | Accepted. `ResolveCaller` stops at the first authenticated node; nil `Caller` there gives `unknown`. Analytics uses the same node (`ResolveAuthNode`). **Superseded 12 Dec 2026 (D21 revised):** the caller now comes from the newest authenticated layer that carries one (`CallerLayer`), so a later layer without a caller no longer hides it; analytics still takes `auth.*` from that same layer, which keeps this finding fixed. | D21, §3.2.4, §3.4.6, §8.7, §8.17 |
 | R2 | Accepted. `notFoundMeans` kept as an explicit opt-in, with the distinct source `lookup_not_found` exposed in CEL, metrics and analytics. S3 amended. M0 confirms `sub` equals the registry key. | D6, §3.3.3, S3, §5.4, §8.13, §9.1 |
 | R3 | Accepted. A refused key manager stays selectable and fails its tokens (900900 / 960000); no fall-through. opaque-token-auth compiles `caller` per provider. | D14, §3.3.6, §3.4.3–§3.4.4, S10, T14 |
 | R4 | Accepted. Ordered selection; overlapping key managers must have identical `caller` blocks or both are refused. | D18, S15, T15 |

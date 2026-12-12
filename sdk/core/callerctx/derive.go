@@ -37,7 +37,7 @@ type Derived struct {
 // Derive runs steps 1–6 on verified claims. cfg may be nil (no caller block): the chain is still
 // filled structurally and every type stays unknown. tokenIssuer is the token's iss, or for an
 // opaque token raw["iss"] else the provider's issuer.
-func Derive(claims map[string]interface{}, cfg *Config, tokenIssuer, keyManager string) *Derived {
+func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) *Derived {
 	c := &policy.CallerContext{
 		SubjectType:       policy.CallerTypeUnknown,
 		SubjectTypeSource: policy.TypeSourceNone,
@@ -141,7 +141,7 @@ func Derive(claims map[string]interface{}, cfg *Config, tokenIssuer, keyManager 
 // not an object with a non-empty string sub (a string, a number, an array, an object without
 // sub) is kept as a Malformed entry, counted in the depth, and ends the walk. ChainTruncated
 // means only that the chain went past MaxDelegationDepth.
-func walkAct(claims map[string]interface{}, c *policy.CallerContext) []policy.ActorInfo {
+func walkAct(claims map[string]any, c *policy.CallerContext) []policy.ActorInfo {
 	raw, present := claims["act"]
 	if !present || raw == nil {
 		return nil
@@ -155,7 +155,7 @@ func walkAct(claims map[string]interface{}, c *policy.CallerContext) []policy.Ac
 			break
 		}
 		switch v := cur.(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			sub, ok := v["sub"].(string)
 			if !ok || sub == "" {
 				// Malformed at any level is kept, never dropped (D11): the chain ends here.
@@ -182,20 +182,20 @@ func normaliseIssuer(s string) string {
 	return strings.TrimSuffix(s, "/")
 }
 
-func stringClaim(m map[string]interface{}, k string) string {
+func stringClaim(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
 }
 
 // resolve walks a path of object keys. A path that meets anything but an object before its
 // last segment does not resolve (nil).
-func resolve(base map[string]interface{}, path []string) interface{} {
+func resolve(base map[string]any, path []string) any {
 	if base == nil || len(path) == 0 {
 		return nil
 	}
-	var cur interface{} = base
+	var cur any = base
 	for _, seg := range path {
-		m, ok := cur.(map[string]interface{})
+		m, ok := cur.(map[string]any)
 		if !ok {
 			return nil
 		}
@@ -209,7 +209,7 @@ func resolve(base map[string]interface{}, path []string) interface{} {
 
 // typeFrom returns the type the mapping gives, else the type of the first rule whose conditions
 // all hold, else ok=false.
-func typeFrom(tm *TypeMap, rules []Rule, claims map[string]interface{}, c *policy.CallerContext) (string, bool) {
+func typeFrom(tm *TypeMap, rules []Rule, claims map[string]any, c *policy.CallerContext) (policy.CallerType, bool) {
 	if t, ok := mapType(tm, claims); ok {
 		return t, true
 	}
@@ -224,13 +224,13 @@ func typeFrom(tm *TypeMap, rules []Rule, claims map[string]interface{}, c *polic
 // mapType reads the mapping's claim. A scalar gives the type its value is listed under. A list
 // gives a type only when every listed element it holds means the same type: ["agent", "user"]
 // is ambiguous and gives none. Unlisted values and other shapes give none.
-func mapType(tm *TypeMap, claims map[string]interface{}) (string, bool) {
+func mapType(tm *TypeMap, claims map[string]any) (policy.CallerType, bool) {
 	if tm == nil {
 		return "", false
 	}
 	v := resolve(claims, tm.Path)
-	if list, ok := v.([]interface{}); ok {
-		found := ""
+	if list, ok := v.([]any); ok {
+		var found policy.CallerType
 		for _, item := range list {
 			s, ok := scalarString(item)
 			if !ok {
@@ -255,7 +255,7 @@ func mapType(tm *TypeMap, claims map[string]interface{}) (string, bool) {
 	return t, ok
 }
 
-func allHold(conds []Condition, base map[string]interface{}, c *policy.CallerContext) bool {
+func allHold(conds []Condition, base map[string]any, c *policy.CallerContext) bool {
 	for i := range conds {
 		if !holds(&conds[i], base, c) {
 			return false
@@ -264,7 +264,7 @@ func allHold(conds []Condition, base map[string]interface{}, c *policy.CallerCon
 	return true
 }
 
-func holds(cond *Condition, base map[string]interface{}, c *policy.CallerContext) bool {
+func holds(cond *Condition, base map[string]any, c *policy.CallerContext) bool {
 	switch {
 	case cond.ExternalActor:
 		return c != nil && c.Actor != nil && c.Actor.External
@@ -275,7 +275,7 @@ func holds(cond *Condition, base map[string]interface{}, c *policy.CallerContext
 	if cond.Present {
 		return v != nil
 	}
-	if list, ok := v.([]interface{}); ok {
+	if list, ok := v.([]any); ok {
 		for _, item := range list {
 			if scalarMatches(cond, item) {
 				return true
@@ -286,7 +286,7 @@ func holds(cond *Condition, base map[string]interface{}, c *policy.CallerContext
 	return scalarMatches(cond, v)
 }
 
-func scalarMatches(cond *Condition, v interface{}) bool {
+func scalarMatches(cond *Condition, v any) bool {
 	s, ok := scalarString(v)
 	if !ok {
 		return false
@@ -302,7 +302,7 @@ func scalarMatches(cond *Condition, v interface{}) bool {
 	return false
 }
 
-func scalarString(v interface{}) (string, bool) {
+func scalarString(v any) (string, bool) {
 	switch x := v.(type) {
 	case string:
 		return x, true
@@ -321,4 +321,15 @@ func scalarString(v interface{}) (string, bool) {
 		return strconv.FormatInt(x, 10), true
 	}
 	return "", false
+}
+
+// Attach puts the caller on the auth layer the policy authenticated, copying the layer's Subject
+// and Issuer into it, so the caller's ids always match what the layer (and analytics) report.
+// Call it once the caller is final (after Finish). A nil layer or caller does nothing.
+func Attach(layer *policy.AuthContext, c *policy.CallerContext) {
+	if layer == nil || c == nil {
+		return
+	}
+	c.Subject, c.Issuer = layer.Subject, layer.Issuer
+	layer.Caller = c
 }

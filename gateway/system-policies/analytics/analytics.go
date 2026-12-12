@@ -695,14 +695,14 @@ func populateAuthAnalyticsMetadata(analyticsMetadata map[string]any, authChain *
 		"subject", authCtx.Subject, "authType", authCtx.AuthType)
 }
 
-// authPrincipalNode picks the auth layer whose principal the event reports. When the latest
-// authenticated layer classified the caller, it is that layer, even without a subject, so the
-// principal and the caller fields always describe the same authentication; its missing subject
-// stays absent rather than being taken from an earlier layer. Otherwise it is the latest
-// authenticated layer with a subject.
+// authPrincipalNode picks the auth layer whose principal the event reports. When a layer carries
+// a caller, it is that layer (policy.CallerLayer), even without a subject, so the principal and
+// the caller fields always describe the same authentication; its missing subject stays absent
+// rather than being taken from another layer. Otherwise it is the latest authenticated layer
+// with a subject.
 func authPrincipalNode(authChain *policy.AuthContext) *policy.AuthContext {
-	if head := policy.ResolveAuthNode(authChain); head != nil && head.Caller != nil {
-		return head
+	if layer := policy.CallerLayer(authChain); layer != nil {
+		return layer
 	}
 	for n, hops := authChain, 0; n != nil && hops < 64; n, hops = n.Previous, hops+1 {
 		if n.Authenticated && n.Subject != "" {
@@ -2880,19 +2880,20 @@ type actorChainEntry struct {
 	Iss string `json:"iss,omitempty"`
 }
 
-// populateCallerAnalyticsMetadata stamps the caller context of the first authenticated layer
-// (policy.ResolveCaller). Nothing is stamped when that layer carries no caller (api-key-auth,
-// basic-auth, mtls-auth). The actor chain lists the outermost actor first.
+// populateCallerAnalyticsMetadata stamps the caller (policy.ResolveCaller): the caller of the
+// newest authenticated layer that carries one. Nothing is stamped when no layer carries one (only
+// api-key-auth, basic-auth or mtls-auth authenticated). The actor chain lists the outermost actor
+// first. Values are plain strings, which is what the exporter reads.
 func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain *policy.AuthContext) {
 	c, ok := policy.ResolveCaller(authChain)
 	if !ok {
 		return
 	}
-	analyticsMetadata[CallerSubjectTypeMetadataKey] = c.SubjectType
-	analyticsMetadata[CallerSubjectSourceMetadataKey] = c.SubjectTypeSource
+	analyticsMetadata[CallerSubjectTypeMetadataKey] = string(c.SubjectType)
+	analyticsMetadata[CallerSubjectSourceMetadataKey] = string(c.SubjectTypeSource)
 	analyticsMetadata[CallerDelegationDepthMetadataKey] = strconv.Itoa(c.DelegationDepth)
 	analyticsMetadata[CallerExternalInChainMetadataKey] = strconv.FormatBool(c.ExternalInChain)
-	analyticsMetadata[CallerDelegationMetadataKey] = c.Delegation()
+	analyticsMetadata[CallerDelegationMetadataKey] = string(c.Delegation())
 	if c.TrustTier != "" {
 		analyticsMetadata[CallerTrustTierMetadataKey] = c.TrustTier
 	}
@@ -2905,8 +2906,8 @@ func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain
 	if c.Actor.Subject != "" {
 		analyticsMetadata[CallerActorIDMetadataKey] = c.Actor.Subject
 	}
-	analyticsMetadata[CallerActorTypeMetadataKey] = c.Actor.Type
-	analyticsMetadata[CallerActorSourceMetadataKey] = c.Actor.TypeSource
+	analyticsMetadata[CallerActorTypeMetadataKey] = string(c.Actor.Type)
+	analyticsMetadata[CallerActorSourceMetadataKey] = string(c.Actor.TypeSource)
 	analyticsMetadata[CallerActorExternalMetadataKey] = strconv.FormatBool(c.Actor.External)
 	analyticsMetadata[CallerActorSynthesisedMetadataKey] = strconv.FormatBool(c.Actor.Synthesised)
 	chain := make([]actorChainEntry, 0, 1+len(c.ActorChain))

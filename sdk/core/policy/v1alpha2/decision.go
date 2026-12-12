@@ -22,11 +22,14 @@ import (
 	"unicode/utf8"
 )
 
+// DecisionOutcome is what an authorization decision concluded.
+type DecisionOutcome string
+
 // Decision outcomes a policy reports with RecordDecision.
 const (
-	DecisionAllow     = "allow"
-	DecisionDeny      = "deny"
-	DecisionChallenge = "challenge"
+	DecisionAllow     DecisionOutcome = "allow"
+	DecisionDeny      DecisionOutcome = "deny"
+	DecisionChallenge DecisionOutcome = "challenge"
 )
 
 // Bounds on what a policy can record. The engine reads (and clears) the decisions after each
@@ -45,7 +48,7 @@ const (
 // so a policy cannot report a decision on another policy's behalf.
 type Decision struct {
 	// Outcome is DecisionAllow, DecisionDeny or DecisionChallenge.
-	Outcome string
+	Outcome DecisionOutcome
 	// Reason is a short, closed code such as "role_missing" (lower case, digits and '_',
 	// at most 40 characters). Anything else is reported as "other".
 	Reason string
@@ -128,12 +131,12 @@ func ClipDecisionText(s string) string {
 	return clipUTF8(s, MaxDecisionTextBytes)
 }
 
-func clipUTF8(s string, max int) string {
-	if len(s) <= max {
+func clipUTF8(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
 	const ellipsis = "…"
-	cut := max - len(ellipsis)
+	cut := limit - len(ellipsis)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}

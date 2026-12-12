@@ -222,9 +222,9 @@ func main() {
 			"policies", unisolated)
 	}
 	callerctx.SetObserver(callerctx.Observer{
-		LookupDuration: func(km, outcome string, d time.Duration) {
+		LookupDuration: func(km string, outcome policy.LookupOutcome, d time.Duration) {
 			if metrics.CallerLookupDurationSeconds != nil {
-				metrics.CallerLookupDurationSeconds.WithLabelValues(km, outcome).Observe(d.Seconds())
+				metrics.CallerLookupDurationSeconds.WithLabelValues(km, string(outcome)).Observe(d.Seconds())
 			}
 		},
 		BreakerChanged: func(km string, open bool) {

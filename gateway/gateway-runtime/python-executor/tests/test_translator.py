@@ -18,6 +18,7 @@ from apip_sdk_core import (
     TerminateResponseChunk,
     SharedContext,
     UpstreamRequestModifications,
+    CallerType,
     resolve_caller,
 )
 
@@ -106,9 +107,15 @@ class TranslatorTest(unittest.TestCase):
             key_manager="auth0",
             subject_lookup="hit",
         )
+        # jwt-auth's layer, then an api-key-auth layer, then a failed check: neither later layer
+        # carries a caller, so neither hides it.
         shared_proto = proto.SharedContext(auth_context=proto.AuthContext(
             authenticated=False,
-            previous=proto.AuthContext(authenticated=True, subject="alice", caller=caller),
+            previous=proto.AuthContext(
+                authenticated=True, subject="app-1", auth_type="apikey",
+                previous=proto.AuthContext(authenticated=True, subject="alice",
+                                           issuer="https://idp.example", caller=caller),
+            ),
         ))
         shared = self.translator.to_python_shared_context(shared_proto)
 
@@ -124,11 +131,17 @@ class TranslatorTest(unittest.TestCase):
         self.assertEqual(2, got.delegation_depth)
         self.assertEqual("trusted", got.trust_tier)
         self.assertEqual("hit", got.subject_lookup)
-        self.assertEqual("ag-travel", got.agent_id("alice"))
-        self.assertEqual("agent", got.acting_type())
+        # The caller's ids come from its own layer.
+        self.assertEqual("alice", got.subject)
+        self.assertEqual("https://idp.example", got.issuer)
+        self.assertEqual("alice", got.user)
+        self.assertEqual("ag-travel", got.agent)
+        self.assertIs(CallerType.AGENT, got.acting_type)
+        self.assertIs(CallerType.USER, got.subject_type)
+        self.assertTrue(got.external_actor)
         # resolve_caller hands back a copy: changing it never reaches the shared context.
-        got.actor.type = "mutated"
-        self.assertEqual("agent", shared.auth_context.previous.caller.actor.type)
+        got.actor.subject = "mutated"
+        self.assertEqual("ag-travel", shared.auth_context.previous.previous.caller.actor.subject)
 
         none, ok = resolve_caller(self.translator.to_python_shared_context(
             proto.SharedContext(auth_context=proto.AuthContext(authenticated=True))).auth_context)

@@ -406,15 +406,17 @@ func (t *Translator) toProtoAuthContext(ctx *policy.AuthContext) (*proto.AuthCon
 	}, nil
 }
 
-// toProtoCallerContext carries the caller context field for field (S14). Every field is a
+// toProtoCallerContext carries the caller context field for field (S14), except Subject and
+// Issuer: those equal the layer's own Subject and Issuer (callerctx.Attach), which the auth
+// context message already carries, and the Python side copies them from there. Every field is a
 // scalar or a nested message of scalars, so the conversion cannot fail; nil stays nil.
 func toProtoCallerContext(c *policy.CallerContext) *proto.CallerContext {
 	if c == nil {
 		return nil
 	}
 	out := &proto.CallerContext{
-		SubjectType:       c.SubjectType,
-		SubjectTypeSource: c.SubjectTypeSource,
+		SubjectType:       string(c.SubjectType),
+		SubjectTypeSource: string(c.SubjectTypeSource),
 		Actor:             toProtoActorInfo(c.Actor),
 		Delegated:         c.Delegated,
 		DelegationDepth:   int32(c.DelegationDepth),
@@ -441,8 +443,8 @@ func toProtoActorInfo(a *policy.ActorInfo) *proto.ActorInfo {
 		Subject:     a.Subject,
 		Issuer:      a.Issuer,
 		ClientId:    a.ClientID,
-		Type:        a.Type,
-		TypeSource:  a.TypeSource,
+		Type:        string(a.Type),
+		TypeSource:  string(a.TypeSource),
 		External:    a.External,
 		Malformed:   a.Malformed,
 		Synthesised: a.Synthesised,

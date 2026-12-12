@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -39,9 +40,9 @@ import (
 const thunderIss = "https://thunder.example.com/oauth2/token"
 
 // parse turns a JSON literal into the generic map shape config and claims arrive in.
-func parse(t *testing.T, s string) map[string]interface{} {
+func parse(t *testing.T, s string) map[string]any {
 	t.Helper()
-	var m map[string]interface{}
+	var m map[string]any
 	if err := json.Unmarshal([]byte(s), &m); err != nil {
 		t.Fatalf("bad JSON %s: %v", s, err)
 	}
@@ -97,8 +98,9 @@ func TestWorkedExamples(t *testing.T) {
 		if c.SubjectType != "agent" || c.SubjectTypeSource != "claim" || c.Actor != nil {
 			t.Fatalf("%+v", c)
 		}
-		if c.AgentID("ag-travel") != "ag-travel" {
-			t.Fatal("AgentID should be the subject")
+		Attach(&policy.AuthContext{Subject: "ag-travel"}, c)
+		if c.Agent() != "ag-travel" || c.User() != "" {
+			t.Fatal("Agent should be the subject")
 		}
 	})
 	t.Run("E3 on behalf, actor untyped by claims", func(t *testing.T) {
@@ -112,7 +114,8 @@ func TestWorkedExamples(t *testing.T) {
 		if c.SubjectType != "user" || c.Actor.Type != "agent" || c.Actor.TypeSource != "claim" || c.Actor.ClientID != "c1" {
 			t.Fatalf("%+v %+v", c, c.Actor)
 		}
-		if c.AgentID("auth0|alice") != "agt_7Hq" || c.ActingType() != "agent" {
+		Attach(&policy.AuthContext{Subject: "auth0|alice"}, c)
+		if c.Agent() != "agt_7Hq" || c.ActingType() != policy.CallerTypeAgent || c.User() != "auth0|alice" {
 			t.Fatal("acting party should be the actor")
 		}
 	})
@@ -232,7 +235,7 @@ func TestConditionSemantics(t *testing.T) {
 		`{"roles":["Agent"]}`:                "unknown", // exact
 	}
 	for tok, want := range cases {
-		if got := Derive(parse(t, tok), cfg, "i", "km").Caller.SubjectType; got != want {
+		if got := Derive(parse(t, tok), cfg, "i", "km").Caller.SubjectType; string(got) != want {
 			t.Errorf("%s: got %s want %s", tok, got, want)
 		}
 	}
@@ -434,9 +437,9 @@ func obsHas(list *[]string, want string) bool {
 func TestMain(m *testing.M) {
 	policy.SetParamIsolationActive(true)
 	SetObserver(Observer{
-		LookupDuration: func(km, outcome string, _ time.Duration) {
+		LookupDuration: func(km string, outcome policy.LookupOutcome, _ time.Duration) {
 			obs.Lock()
-			obs.durations = append(obs.durations, km+"/"+outcome)
+			obs.durations = append(obs.durations, km+"/"+string(outcome))
 			obs.Unlock()
 		},
 		BreakerChanged: func(km string, open bool) {
@@ -656,35 +659,54 @@ func TestLookupDisabledWithoutIsolation(t *testing.T) {
 	}
 	r := newRegistry(t)
 	cfg := lookupCfg(t, r, "")
-	paramIsolationOff = true
-	defer func() { paramIsolationOff = false }()
+	paramIsolationActive = func() bool { return false }
+	defer func() { paramIsolationActive = policy.ParamIsolationActive }()
 	c := Finish(context.Background(), Derive(parse(t, `{"sub":"ag-1","act":{"sub":"ag-2"}}`), cfg, "iss", "km"), cfg)
 	if c.SubjectLookup != policy.LookupDisabled || c.Actor.Lookup != policy.LookupDisabled || r.count("ag-1") != 0 {
 		t.Fatalf("%+v", c)
 	}
 }
 
-func TestResolveCallerAndActingType(t *testing.T) {
-	agentCaller := &policy.CallerContext{SubjectType: "user", Actor: &policy.ActorInfo{Subject: "ag", Type: "agent"}}
-	ac := &policy.AuthContext{Authenticated: false, Previous: &policy.AuthContext{Authenticated: true, Caller: agentCaller}}
-	c, ok := policy.ResolveCaller(ac)
-	if !ok || c.Actor.Subject != "ag" || c.ActingType() != "agent" {
+// Attach copies the layer's ids into the caller, so the caller and the layer never disagree.
+func TestAttach(t *testing.T) {
+	layer := &policy.AuthContext{Authenticated: true, Subject: "alice", Issuer: "https://idp"}
+	c := &policy.CallerContext{Subject: "stale", SubjectType: policy.CallerTypeUser}
+	Attach(layer, c)
+	if layer.Caller != c || c.Subject != "alice" || c.Issuer != "https://idp" || c.User() != "alice" {
 		t.Fatalf("%+v", c)
 	}
-	c.Actor.Subject = "changed"
-	if agentCaller.Actor.Subject != "ag" {
-		t.Fatal("ResolveCaller must return a copy")
+	Attach(nil, c)
+	Attach(layer, nil)
+	if layer.Caller != c {
+		t.Fatal("a nil caller must not clear the layer's caller")
 	}
-	// First authenticated layer without a caller (api-key-auth) gives unknown.
-	ac = &policy.AuthContext{Authenticated: true, Previous: &policy.AuthContext{Authenticated: true, Caller: agentCaller}}
-	if c, ok := policy.ResolveCaller(ac); ok || c.SubjectType != "unknown" {
-		t.Fatal("head layer decides")
+	// A later layer without a caller (api-key-auth) does not hide it.
+	head := &policy.AuthContext{Authenticated: true, AuthType: "apikey", Previous: layer}
+	if got, ok := policy.ResolveCaller(head); !ok || got.User() != "alice" {
+		t.Fatalf("%+v %v", got, ok)
 	}
-	// The acting party: the subject on a direct call, the actor otherwise; unknown with no caller.
-	if (policy.CallerContext{SubjectType: "application"}).ActingType() != "application" ||
-		(policy.CallerContext{SubjectType: "user", Actor: &policy.ActorInfo{Type: "unknown"}}).ActingType() != "unknown" ||
-		policy.UnknownCaller().ActingType() != "unknown" {
-		t.Fatal("ActingType")
+}
+
+// The registry credentials never appear when a configuration is printed, logged or encoded.
+func TestLookupAuthRedactsSecrets(t *testing.T) {
+	a := LookupAuth{Type: LookupAuthClientCredentials, TokenURL: "https://idp/token", ClientID: "cid", ClientSecret: "s3cr3t-value", Token: "t0k3n-value"}
+	var buf strings.Builder
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("cfg", "auth", a)
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("cfg", "auth", a)
+	js, err := json.Marshal(struct{ Auth LookupAuth }{a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{fmt.Sprint(a), fmt.Sprintf("%+v", a), fmt.Sprintf("%#v", a), fmt.Sprintf("%v", &LookupConfig{Auth: a}), buf.String(), string(js)} {
+		if strings.Contains(out, "s3cr3t") || strings.Contains(out, "t0k3n") {
+			t.Fatalf("secret printed: %s", out)
+		}
+		if !strings.Contains(out, "cid") {
+			t.Fatalf("non-secret field missing: %s", out)
+		}
+	}
+	if a.ClientSecret != "s3cr3t-value" {
+		t.Fatal("redaction must not change the value used for the request")
 	}
 }
 
@@ -692,19 +714,19 @@ func TestResolveCallerAndActingType(t *testing.T) {
 
 func TestCompileRefusesNonFiniteNumbers(t *testing.T) {
 	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		a := map[string]interface{}{
-			"subject": []interface{}{map[string]interface{}{"type": "agent", "match": []interface{}{map[string]interface{}{"claim": "$.t", "present": true}}}},
-			"lookup":  map[string]interface{}{"enabled": false, "maxEntries": v},
+		a := map[string]any{
+			"subject": []any{map[string]any{"type": "agent", "match": []any{map[string]any{"claim": "$.t", "present": true}}}},
+			"lookup":  map[string]any{"enabled": false, "maxEntries": v},
 		}
 		if _, err := Compile("km", a); err == nil {
 			t.Fatalf("a %v inside a disabled lookup must be refused", v)
 		}
 	}
 	// Two blocks that differ only in rules must never share a digest, marshalable or not.
-	mk := func(typ string) map[string]interface{} {
-		return map[string]interface{}{
-			"subject": []interface{}{map[string]interface{}{"type": typ}},
-			"lookup":  map[string]interface{}{"enabled": false, "maxEntries": math.NaN()},
+	mk := func(typ string) map[string]any {
+		return map[string]any{
+			"subject": []any{map[string]any{"type": typ}},
+			"lookup":  map[string]any{"enabled": false, "maxEntries": math.NaN()},
 		}
 	}
 	if Digest(mk("agent")) == Digest(mk("user")) {
@@ -988,7 +1010,10 @@ func TestTypeMaps(t *testing.T) {
 	  "actorType":{"claim":"$.act.sub_type","agent":["agent"]}
 	}`)
 	cases := []struct {
-		token, subject, subjectSource, actor string
+		token         string
+		subject       policy.CallerType
+		subjectSource policy.TypeSource
+		actor         policy.CallerType
 	}{
 		{`{"sub":"s","sub_type":"service"}`, "application", "claim", ""},
 		{`{"sub":"s","sub_type":"agent"}`, "agent", "claim", ""},
@@ -1010,7 +1035,7 @@ func TestTypeMaps(t *testing.T) {
 		if c.SubjectType != tc.subject || c.SubjectTypeSource != tc.subjectSource {
 			t.Errorf("%s: subject %s/%s, want %s/%s", tc.token, c.SubjectType, c.SubjectTypeSource, tc.subject, tc.subjectSource)
 		}
-		got := ""
+		var got policy.CallerType
 		if c.Actor != nil {
 			got = c.Actor.Type
 		}

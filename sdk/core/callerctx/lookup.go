@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -49,13 +50,25 @@ const (
 
 // PartyLookup is the lookup table for one party.
 type PartyLookup struct {
-	IDClaim       []string // path from the token root, e.g. [sub] or [act sub]
-	NotFoundMeans string   // unknown | user | application
+	IDClaim       []string          // path from the token root, e.g. [sub] or [act sub]
+	NotFoundMeans policy.CallerType // unknown | user | application
 }
 
-// LookupAuth is how the gateway authenticates to the registry.
+// LookupAuthType is how the gateway authenticates to the registry.
+type LookupAuthType string
+
+// Registry authentication types.
+const (
+	LookupAuthNone              LookupAuthType = "none"
+	LookupAuthBearer            LookupAuthType = "bearer"
+	LookupAuthClientCredentials LookupAuthType = "client_credentials"
+)
+
+// LookupAuth is how the gateway authenticates to the registry. Token and ClientSecret are
+// secrets: String, GoString, LogValue and MarshalJSON print them as "[redacted]", so logging
+// or dumping a compiled configuration does not leak them.
 type LookupAuth struct {
-	Type         string // none | bearer | client_credentials
+	Type         LookupAuthType
 	Token        string
 	TokenURL     string
 	ClientID     string
@@ -67,6 +80,45 @@ type LookupAuth struct {
 	Audience string
 }
 
+// redactedText replaces a secret in every printed form of LookupAuth.
+const redactedText = "[redacted]"
+
+// lookupAuthFields has LookupAuth's fields and none of its methods, so printing it does not
+// recurse into String, GoString or MarshalJSON.
+type lookupAuthFields LookupAuth
+
+func (a LookupAuth) redacted() lookupAuthFields {
+	if a.Token != "" {
+		a.Token = redactedText
+	}
+	if a.ClientSecret != "" {
+		a.ClientSecret = redactedText
+	}
+	return lookupAuthFields(a)
+}
+
+// String prints the fields with the secrets redacted.
+func (a LookupAuth) String() string { return fmt.Sprintf("%+v", a.redacted()) }
+
+// GoString prints the %#v form with the secrets redacted.
+func (a LookupAuth) GoString() string {
+	return "callerctx.LookupAuth" + fmt.Sprintf("%#v", a.redacted())[len("callerctx.lookupAuthFields"):]
+}
+
+// LogValue logs the fields with the secrets redacted.
+func (a LookupAuth) LogValue() slog.Value {
+	r := a.redacted()
+	return slog.GroupValue(
+		slog.String("type", string(r.Type)), slog.String("token", r.Token),
+		slog.String("tokenUrl", r.TokenURL), slog.String("clientId", r.ClientID),
+		slog.String("clientSecret", r.ClientSecret), slog.String("scope", r.Scope),
+		slog.String("resource", r.Resource), slog.String("audience", r.Audience),
+	)
+}
+
+// MarshalJSON encodes the fields with the secrets redacted.
+func (a LookupAuth) MarshalJSON() ([]byte, error) { return json.Marshal(a.redacted()) }
+
 // LookupConfig is the compiled caller.lookup table plus its runtime state (caches, breaker).
 // The runtime belongs to the compiled object, so two configs never share entries (S8).
 type LookupConfig struct {
@@ -74,7 +126,7 @@ type LookupConfig struct {
 	URL              string
 	Subject          *PartyLookup
 	Actor            *PartyLookup
-	FoundMeans       string // the type every 200 gives: user | agent | application
+	FoundMeans       policy.CallerType // the type every 200 gives: user | agent | application
 	Auth             LookupAuth
 	Timeout          time.Duration
 	CacheTTL         time.Duration
@@ -84,9 +136,9 @@ type LookupConfig struct {
 	rt *lookupRuntime
 }
 
-func (c *compiler) lookup(raw interface{}) (*LookupConfig, error) {
+func (c *compiler) lookup(raw any) (*LookupConfig, error) {
 	const f = "caller.lookup"
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, c.fail(f, "must be a table")
 	}
@@ -126,10 +178,11 @@ func (c *compiler) lookup(raw interface{}) (*LookupConfig, error) {
 	// foundMeans is required when enabled and, like every other key, checked when present.
 	if fm, present := m["foundMeans"]; present || lc.Enabled {
 		s, _ := fm.(string)
-		if s != policy.CallerTypeUser && s != policy.CallerTypeAgent && s != policy.CallerTypeApplication {
+		t := policy.CallerType(s)
+		if t != policy.CallerTypeUser && t != policy.CallerTypeAgent && t != policy.CallerTypeApplication {
 			return nil, c.fail(f+".foundMeans", "must be one of user, agent, application")
 		}
-		lc.FoundMeans = s
+		lc.FoundMeans = t
 	}
 	if lc.Auth, err = c.lookupAuth(m["auth"]); err != nil {
 		return nil, err
@@ -159,11 +212,11 @@ func (c *compiler) lookup(raw interface{}) (*LookupConfig, error) {
 
 // partyLookup compiles a subject or actor lookup table. defaultID is the idClaim used when the
 // table sets none: $.sub for the subject, $.act.sub for the actor.
-func (c *compiler) partyLookup(field string, raw interface{}, defaultID []string) (*PartyLookup, error) {
+func (c *compiler) partyLookup(field string, raw any, defaultID []string) (*PartyLookup, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, c.fail(field, "must be a table")
 	}
@@ -180,21 +233,22 @@ func (c *compiler) partyLookup(field string, raw interface{}, defaultID []string
 	}
 	if v, present := m["notFoundMeans"]; present {
 		s, _ := v.(string)
-		if s != policy.CallerTypeUnknown && s != policy.CallerTypeUser && s != policy.CallerTypeApplication {
+		t := policy.CallerType(s)
+		if t != policy.CallerTypeUnknown && t != policy.CallerTypeUser && t != policy.CallerTypeApplication {
 			return nil, c.fail(field+".notFoundMeans", "must be one of unknown, user, application")
 		}
-		p.NotFoundMeans = s
+		p.NotFoundMeans = t
 	}
 	return p, nil
 }
 
-func (c *compiler) lookupAuth(raw interface{}) (LookupAuth, error) {
+func (c *compiler) lookupAuth(raw any) (LookupAuth, error) {
 	const f = "caller.lookup.auth"
-	a := LookupAuth{Type: "none"}
+	a := LookupAuth{Type: LookupAuthNone}
 	if raw == nil {
 		return a, nil
 	}
-	m, ok := raw.(map[string]interface{})
+	m, ok := raw.(map[string]any)
 	if !ok {
 		return a, c.fail(f, "must be a table")
 	}
@@ -204,17 +258,17 @@ func (c *compiler) lookupAuth(raw interface{}) (LookupAuth, error) {
 			return a, c.fail(f+".type", "must be one of none, bearer, client_credentials")
 		}
 		if t != "" {
-			a.Type = t
+			a.Type = LookupAuthType(t)
 		}
 	}
 	// Each type takes only its own keys: a key of another type would be accepted and ignored.
 	var keys []string
 	switch a.Type {
-	case "none":
+	case LookupAuthNone:
 		keys = []string{"type"}
-	case "bearer":
+	case LookupAuthBearer:
 		keys = []string{"type", "token"}
-	case "client_credentials":
+	case LookupAuthClientCredentials:
 		keys = []string{"type", "tokenUrl", "clientId", "clientSecret", "scope", "resource", "audience"}
 	default:
 		return a, c.fail(f+".type", "must be one of none, bearer, client_credentials")
@@ -231,13 +285,13 @@ func (c *compiler) lookupAuth(raw interface{}) (LookupAuth, error) {
 	}
 	str := func(k string) string { s, _ := m[k].(string); return s }
 	switch a.Type {
-	case "none":
-	case "bearer":
+	case LookupAuthNone:
+	case LookupAuthBearer:
 		a.Token = str("token")
 		if strings.TrimSpace(a.Token) == "" {
 			return a, c.fail(f+".token", "required for bearer")
 		}
-	case "client_credentials":
+	case LookupAuthClientCredentials:
 		a.TokenURL, a.ClientID, a.ClientSecret, a.Scope = str("tokenUrl"), str("clientId"), str("clientSecret"), str("scope")
 		if a.ClientID == "" || a.ClientSecret == "" {
 			return a, c.fail(f, "client_credentials requires tokenUrl, clientId and clientSecret")
@@ -264,15 +318,16 @@ func (c *compiler) lookupAuth(raw interface{}) (LookupAuth, error) {
 
 var processInFlight atomic.Int32
 
-// paramIsolationOff lets tests exercise S17; the engine flag itself is one-shot.
-var paramIsolationOff bool
+// paramIsolationActive is policy.ParamIsolationActive; a test replaces it to exercise S17,
+// because the engine's own flag can be set only once per process.
+var paramIsolationActive = policy.ParamIsolationActive
 
 // Observer receives the signals the engine turns into metrics (D16). Every field is optional.
 // Labels are key-manager and policy names from operator configuration, and closed outcome sets.
 type Observer struct {
-	// LookupDuration is called once per remote registry call; outcome is fetched, not_found,
-	// error or timeout.
-	LookupDuration func(keyManager, outcome string, d time.Duration)
+	// LookupDuration is called once per remote registry call; outcome is LookupFetched,
+	// LookupNotFound, LookupError or LookupTimeout.
+	LookupDuration func(keyManager string, outcome policy.LookupOutcome, d time.Duration)
 	// BreakerChanged is called when a key manager's lookup breaker opens or closes.
 	BreakerChanged func(keyManager string, open bool)
 	// ConfigInvalid is called when a policy compiles a key manager's caller block, with
@@ -293,7 +348,7 @@ func SetObserver(o Observer) {
 	}
 }
 
-func observe(km, outcome string, d time.Duration) {
+func observe(km string, outcome policy.LookupOutcome, d time.Duration) {
 	if p := observer.Load(); p != nil && p.LookupDuration != nil {
 		p.LookupDuration(km, outcome, d)
 	}
@@ -314,7 +369,7 @@ func ReportConfig(policyName, keyManager string, invalid bool) {
 }
 
 type answer struct {
-	typ     string // for fetched: the mapped type; for not_found: "" (notFoundMeans applies)
+	typ     policy.CallerType // for fetched: the mapped type; for not_found: "" (notFoundMeans applies)
 	outcome policy.LookupOutcome
 }
 
@@ -376,7 +431,7 @@ func Finish(ctx context.Context, d *Derived, cfg *Config) *policy.CallerContext 
 	if !wantSubject && !wantActor {
 		return c
 	}
-	if !policy.ParamIsolationActive() || paramIsolationOff {
+	if !paramIsolationActive() {
 		if wantSubject {
 			c.SubjectLookup = policy.LookupDisabled
 		}
@@ -418,7 +473,7 @@ func Finish(ctx context.Context, d *Derived, cfg *Config) *policy.CallerContext 
 	return c
 }
 
-func applyAnswer(a answer, notFoundMeans string) (string, string) {
+func applyAnswer(a answer, notFoundMeans policy.CallerType) (policy.CallerType, policy.TypeSource) {
 	switch a.outcome {
 	case policy.LookupFetched, policy.LookupHit:
 		if a.typ == "" || a.typ == policy.CallerTypeUnknown {
@@ -600,9 +655,9 @@ func lookupClient() *http.Client {
 func (rt *lookupRuntime) fetch(ctx context.Context, id string) answer {
 	start := time.Now()
 	a := rt.doFetch(ctx, id)
-	outcome := string(a.outcome)
-	if a.outcome != policy.LookupFetched && a.outcome != policy.LookupNotFound && a.outcome != policy.LookupTimeout {
-		outcome = string(policy.LookupError)
+	outcome := a.outcome
+	if outcome != policy.LookupFetched && outcome != policy.LookupNotFound && outcome != policy.LookupTimeout {
+		outcome = policy.LookupError
 	}
 	observe(rt.km, outcome, time.Since(start))
 	return a
@@ -624,9 +679,9 @@ func (rt *lookupRuntime) doFetch(ctx context.Context, id string) answer {
 	req.Header.Set("Accept", "application/json")
 	var usedToken string
 	switch rt.cfg.Auth.Type {
-	case "bearer":
+	case LookupAuthBearer:
 		req.Header.Set("Authorization", "Bearer "+rt.cfg.Auth.Token)
-	case "client_credentials":
+	case LookupAuthClientCredentials:
 		tok, err := rt.credentialToken(ctx, client)
 		if err != nil {
 			return timeoutOr(ctx, policy.LookupError)
@@ -660,7 +715,7 @@ func (rt *lookupRuntime) doFetch(ctx context.Context, id string) answer {
 	if len(body) > maxBodyBytes {
 		return answer{outcome: policy.LookupError}
 	}
-	var obj map[string]interface{}
+	var obj map[string]any
 	if err := json.Unmarshal(body, &obj); err != nil || obj == nil {
 		return answer{outcome: policy.LookupError}
 	}
