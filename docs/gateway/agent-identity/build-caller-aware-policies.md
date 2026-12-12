@@ -54,7 +54,7 @@ Each closed set of values has its own type with constants, so you compare agains
 | `policy.LookupOutcome` | the [lookup outcomes](look-up-callers.md#lookup-outcomes), such as `hit` and `not_found` (`policy.LookupHit`, …); `""` (`policy.LookupNone`) when none was attempted |
 | `policy.DecisionOutcome` | `allow`, `deny`, `challenge` (`policy.DecisionAllow`, `DecisionDeny`, `DecisionChallenge`) |
 
-All are string types: `string(caller.ActingType())` gives `"agent"`.
+All are string types: `string(caller.ActingType())` gives `"agent"`. The fields hold whatever the authentication policy set. `CallerType` and `TypeSource` have a `Known()` method that returns the value when it is one of its constants and otherwise `unknown` (`none` for a source), which is what conditions, metrics and analytics report. `ActingType()` already applies it.
 
 ### Fields
 
@@ -98,7 +98,7 @@ The methods work values out from the fields, so they always agree with them:
 
 | Method | Returns | Value |
 |---|---|---|
-| `caller.ActingType()` | `CallerType` | The type of the party making the call: the actor's type when someone acts for the subject, otherwise the subject's. Always one of the four values: `unknown` when there is no caller or a type is empty |
+| `caller.ActingType()` | `CallerType` | The type of the party making the call: the actor's type when someone acts for the subject, otherwise the subject's. Always one of the four values: `unknown` when there is no caller or a type is empty or unrecognised |
 | `caller.Agent()` | `string` | The id of the agent in the request, or `""`: the actor's id if the actor is an `agent` (an agent acting for a user), otherwise the subject's id if the subject is an `agent` (an agent calling with its own token) |
 | `caller.User()` | `string` | The subject's id if the subject is a `user`, otherwise `""` |
 | `caller.ExternalActor()` | `bool` | The acting party was vouched for by another IdP (`Actor.External`) |
@@ -109,7 +109,7 @@ They return the same values as the `caller.*` variables in `executionCondition` 
 
 ## Example: refuse outside agents and tell the backend who is acting
 
-In the running example, the Travel API's backend wants to know which agent made a booking, and refuses agents that another organisation's IdP vouched for. This policy does both:
+In the running example, the Travel API's backend wants to know which agent made a booking, and the API refuses any acting party that another organisation's IdP vouched for, whether it is an agent, a person or of unknown type. This policy does both:
 
 ```go
 package agentguard
@@ -138,25 +138,29 @@ func (p *AgentGuard) Mode() policy.ProcessingMode {
 func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
 	caller, ok := policy.ResolveCaller(req.AuthContext)
 
-	// 1. Refuse an acting agent that another IdP vouched for.
+	// 1. Refuse an acting party that another IdP vouched for: an agent, a person or a party
+	//    the gateway couldn't type. An unrecognised party from elsewhere is refused too.
 	if ok && caller.ExternalActor() {
 		policy.RecordDecision(req.SharedContext, policy.Decision{
 			Outcome: policy.DecisionDeny,
 			Reason:  "external_actor",
-			Details: map[string]string{"rule": "no_external_agents"},
+			Details: map[string]string{"rule": "no_external_actors"},
 		})
 		return policy.ImmediateResponse{
 			StatusCode: 403,
 			Headers:    map[string]string{"content-type": "application/json"},
-			Body:       []byte(`{"error":"forbidden","message":"Agents from other organisations can't call this API."}`),
+			Body:       []byte(`{"error":"forbidden","message":"Callers acting from other organisations can't use this API."}`),
 		}
 	}
 
 	// 2. Tell the backend which agent is acting. Always remove the header first,
-	//    so a client can't send its own value.
+	//    so a client can't send its own value. Set it only when the acting party is an
+	//    agent: when a person acts for an agent subject, Agent() is that subject.
 	mods := policy.UpstreamRequestHeaderModifications{HeadersToRemove: []string{"x-acting-agent"}}
-	if agent := caller.Agent(); agent != "" {
-		mods.HeadersToSet = map[string]string{"x-acting-agent": agent}
+	if caller.ActingType() == policy.CallerTypeAgent {
+		if agent := caller.Agent(); agent != "" {
+			mods.HeadersToSet = map[string]string{"x-acting-agent": agent}
+		}
 	}
 	return mods
 }
@@ -166,7 +170,10 @@ func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHead
 |---|---|
 | Travel Assistant (`agent-travel-42`, typed `agent`) books for Alice | Forwarded with `x-acting-agent: agent-travel-42` |
 | Acme's `booking-bot` (its `act.iss` is Acme's IdP) books for Alice | 403, and a `deny` decision with reason `external_actor` in the decision metric, the trace and analytics |
+| Travel Assistant calls with its own token (`sub: agent-travel-42`, typed `agent`) | Forwarded with `x-acting-agent: agent-travel-42` |
 | Alice uses the website herself | Forwarded without `x-acting-agent` |
+| Bob, a person, acts for the agent `automation` (subject typed `agent`, actor typed `user`) | Forwarded without `x-acting-agent`: the acting party is a person |
+| A person, or an actor the gateway couldn't type, vouched for by Acme's IdP | 403 with reason `external_actor`, like an external agent |
 | The API uses `api-key-auth` | `ok` is `false`; forwarded without `x-acting-agent` |
 
 To also refuse when another organisation's agent appears earlier in the chain, test `caller.ExternalInChain`; that looks at the delegation history, a gateway extension beyond RFC 8693 (see [Use the chain only as a gateway extension](classify-callers.md#use-the-chain-only-as-a-gateway-extension)).
@@ -238,17 +245,17 @@ from apip_sdk_core import (
 
 def on_request_headers(self, execution_ctx, ctx, params):
     caller, found = resolve_caller(ctx.shared.auth_context)
-    if found and caller.external_actor:
+    if found and caller.external_actor:  # any acting party another IdP vouched for
         return ImmediateResponse(
             status_code=403,
             fault=FaultDetails(
                 code=FaultCode.AUTH_FORBIDDEN,
                 type=FaultType.AUTHORIZATION,
-                message="Agents from other organisations can't call this API.",
+                message="Callers acting from other organisations can't use this API.",
             ),
         )
     mods = UpstreamRequestHeaderModifications(headers_to_remove=["x-acting-agent"])
-    if caller.agent:
+    if caller.acting_type is CallerType.AGENT and caller.agent:
         mods.headers_to_set["x-acting-agent"] = caller.agent
     return mods
 ```
@@ -257,7 +264,7 @@ Python policies can't report decisions with `RecordDecision`. A 401 or 403 they 
 
 ## Test your policy
 
-Build the request context with a caller context in your unit tests, and cover at least an agent of your own IdP, an external agent, a direct call and a request with no caller context:
+Build the request context with a caller context in your unit tests, and cover at least an agent of your own IdP, an external agent, a person acting for an agent subject, a direct call and a request with no caller context:
 
 ```go
 func request(caller *policy.CallerContext) *policy.RequestHeaderContext {

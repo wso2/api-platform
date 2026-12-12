@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -65,13 +66,21 @@ from apip_sdk_core import (
     UpstreamResponseContext,
 )
 
-# The caller types arrived in apip-sdk-core 0.3.0. With an older SDK the executor still starts and
-# every policy still runs; policies just see no caller (auth_context.caller absent).
+logger = logging.getLogger(__name__)
+
+# The caller API (CallerContext and its enums) is new in the apip-sdk-core release that follows
+# 0.2.x. With an older SDK the executor still starts and every policy still runs, but policies see
+# no caller (auth_context.caller absent). That is logged once at start-up, so an image built
+# against an old SDK is visible instead of silently losing caller information.
 try:
     from apip_sdk_core import ActorInfo, CallerContext, CallerType, LookupOutcome, TypeSource
 except ImportError:  # pragma: no cover - exercised by test_translator_without_caller_types
     ActorInfo = None  # type: ignore[assignment,misc]
     CallerContext = None  # type: ignore[assignment,misc]
+    logger.warning(
+        "apip-sdk-core has no caller API: Python policies will not see the caller context "
+        "(auth_context.caller). Install an apip-sdk-core release that provides CallerContext."
+    )
 
 
 class Translator:

@@ -51,6 +51,13 @@ func TestCallerVars(t *testing.T) {
 	apiKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey"}
 	// jwt-auth, then api-key-auth: the API-key layer carries no caller, so it does not hide one.
 	jwtThenAPIKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey", Previous: onBehalf}
+	// Values outside the closed sets, from a hand-built caller: conditions see unknown / none,
+	// as Python, metrics and analytics do. A direct call's actor variables stay "".
+	odd := &policy.AuthContext{Authenticated: true, Subject: "r2", Caller: &policy.CallerContext{
+		Subject: "r2", SubjectType: "robot", SubjectTypeSource: "guess",
+		Actor: &policy.ActorInfo{Subject: "r3", Type: "robot", TypeSource: "guess"}, Delegated: true, DelegationDepth: 1,
+	}}
+	oddDirect := &policy.AuthContext{Authenticated: true, Subject: "r2", Caller: &policy.CallerContext{Subject: "r2", SubjectType: "robot"}}
 
 	cases := []struct {
 		name string
@@ -72,6 +79,8 @@ func TestCallerVars(t *testing.T) {
 		{"api key layer acting type is unknown", apiKey, "caller.ActingType == 'unknown'", true},
 		{"api key layer is unknown", apiKey, "caller.SubjectType == 'unknown' && caller.Agent == ''", true},
 		{"no auth at all", nil, "caller.ActingType == 'unknown' && caller.Depth == 0", true},
+		{"unrecognised types read as unknown", odd, "caller.SubjectType == 'unknown' && caller.SubjectSource == 'none' && caller.ActorType == 'unknown' && caller.ActorSource == 'none' && caller.ActingType == 'unknown' && caller.Agent == ''", true},
+		{"unrecognised type on a direct call", oddDirect, "caller.SubjectType == 'unknown' && caller.ActorType == '' && caller.ActorSource == '' && caller.ActingType == 'unknown'", true},
 		{"a later api-key layer keeps the caller", jwtThenAPIKey, "caller.Agent == 'ag-travel' && caller.User == 'u-alice' && caller.ActingType == 'agent'", true},
 	}
 	for _, tc := range cases {

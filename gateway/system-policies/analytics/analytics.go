@@ -2889,8 +2889,8 @@ func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain
 	if !ok {
 		return
 	}
-	analyticsMetadata[CallerSubjectTypeMetadataKey] = string(c.SubjectType)
-	analyticsMetadata[CallerSubjectSourceMetadataKey] = string(c.SubjectTypeSource)
+	analyticsMetadata[CallerSubjectTypeMetadataKey] = string(c.SubjectType.Known())
+	analyticsMetadata[CallerSubjectSourceMetadataKey] = string(c.SubjectTypeSource.Known())
 	analyticsMetadata[CallerDelegationDepthMetadataKey] = strconv.Itoa(c.DelegationDepth)
 	analyticsMetadata[CallerExternalInChainMetadataKey] = strconv.FormatBool(c.ExternalInChain)
 	analyticsMetadata[CallerDelegationMetadataKey] = string(c.Delegation())
@@ -2906,8 +2906,8 @@ func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain
 	if c.Actor.Subject != "" {
 		analyticsMetadata[CallerActorIDMetadataKey] = c.Actor.Subject
 	}
-	analyticsMetadata[CallerActorTypeMetadataKey] = string(c.Actor.Type)
-	analyticsMetadata[CallerActorSourceMetadataKey] = string(c.Actor.TypeSource)
+	analyticsMetadata[CallerActorTypeMetadataKey] = string(c.Actor.Type.Known())
+	analyticsMetadata[CallerActorSourceMetadataKey] = string(c.Actor.TypeSource.Known())
 	analyticsMetadata[CallerActorExternalMetadataKey] = strconv.FormatBool(c.Actor.External)
 	analyticsMetadata[CallerActorSynthesisedMetadataKey] = strconv.FormatBool(c.Actor.Synthesised)
 	chain := make([]actorChainEntry, 0, 1+len(c.ActorChain))

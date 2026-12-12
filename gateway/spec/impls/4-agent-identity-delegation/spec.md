@@ -141,6 +141,11 @@ type AuthContext struct {
 
 type CallerType string // CallerTypeUser, CallerTypeAgent, CallerTypeApplication, CallerTypeUnknown
 type TypeSource string // TypeSourceClaim, TypeSourceLookup, TypeSourceLookupNotFound, TypeSourceNone
+
+// Known maps any value outside the constants ("" included) to unknown / none. CEL, metrics,
+// spans, analytics and the Python enums all report these, so they never disagree.
+func (t CallerType) Known() CallerType
+func (s TypeSource) Known() TypeSource
 type Delegation string // DelegationDirect, DelegationDelegated, DelegationSynthesised, DelegationTruncated, DelegationMalformed
 
 // The caller: the parties behind the request, the subject and the actor if someone acts for it.
@@ -180,7 +185,7 @@ const MaxDelegationDepth = 10
 
 // Methods (pointer receivers, nil-safe), worked out from the fields (D30). Each returns the
 // same value as the caller.* variable of the same name.
-func (c *CallerContext) ActingType() CallerType // Actor.Type if Actor != nil, else SubjectType; "" or nil reads as unknown
+func (c *CallerContext) ActingType() CallerType // (Actor.Type if Actor != nil, else SubjectType).Known(); nil reads as unknown
 func (c *CallerContext) Agent() string          // Actor.Subject if the actor is an agent, else Subject if the subject is, else ""
 func (c *CallerContext) User() string           // Subject if SubjectType is user, else ""
 func (c *CallerContext) ExternalActor() bool    // Actor != nil && Actor.External
@@ -204,7 +209,7 @@ Steps 1–6 run once per verdict / introspection cache miss and are stored with 
    - **No `act`, with `caller.actorFromClaims` configured (D19).** If its conditions hold and its `claim` resolves to a non-empty string that differs from `sub`, the gateway builds `Actor = {Subject: <value>, Synthesised: true}` and sets `Delegated=true`, depth 1.
 2. **External.**
    - Issuers are normalised by removing one trailing `/`; otherwise the comparison is exact.
-   - Let `tokIss` be the token's `iss`. For opaque tokens, use `raw["iss"]`, else the provider's `issuer`.
+   - Let `tokIss` be the token's `iss`. For opaque tokens, use `raw["iss"]`, else the provider's `issuer`; opaque-token-auth also puts this value on the auth context's `Issuer`, so the caller's `Issuer` is the issuer actors were compared with.
    - For each actor:
      - `act.iss` present and differs from `tokIss` → `External=true`.
      - `act.iss` absent → `External=false`: the actor is taken to come from the token's issuer and can be looked up (D26).
@@ -775,7 +780,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - **Compatibility note (D3), for the release notes.** An API whose YAML sets a param that the policy does not declare in `parameters` now has it dropped, with a warn log and a metric. For jwt-auth this includes `keyManagers`, `onFailureStatusCode`, `errorMessageFormat`, `errorMessage` and `authHeaderScheme`. For mcp-auth it includes `gatewayUrl` and `gatewayHost`.
   - Responses of such APIs follow the operator's settings after the upgrade.
   - M0 provides a pre-upgrade scan over the controller's stored API YAML that lists affected APIs.
-- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). Analytics takes all `auth.*` fields from the newest authenticated layer that carries the caller context, even when a later policy such as basic-auth also authenticated, and leaves a missing subject absent instead of taking another layer's.
+- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). opaque-token-auth puts the provider's configured `issuer` on the auth context when the introspection response has no `iss`, the issuer it already classifies with, so `auth.issuer` in analytics is no longer empty for such tokens. Analytics takes all `auth.*` fields from the newest authenticated layer that carries the caller context, even when a later policy such as basic-auth also authenticated, and leaves a missing subject absent instead of taking another layer's.
 - **New analytics fields, for the release notes.** Analytics events gain the caller and authorization fields (§3.7), with no configuration change. Among them `actor_id` and `actor_chain` carry agent ids, and the chain can hold another organisation's ids and IdP addresses. The notice names these fields and every analytics destination, Moesif included. Whether they are exported by default is an open question for the team.
 - **Downgrade** restores today's behaviour, including its gaps. There is no stored decision to corrupt. `caller.*` conditions must be removed first (§6.3).
 
@@ -953,7 +958,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
   - The dump redacts secret keys.
   - CEL zero values; compile-failure cache.
   - `CallerLayer` / `ResolveCaller` (D21): jwt-auth followed by api-key-auth, by aws-authentication and oauth2-generator, or by a failed check keeps the JWT caller; api-key-auth alone gives `unknown`; of two layers with a caller, the newer wins; a caller on an unauthenticated layer is ignored.
-  - The caller methods (D30) for every running-example request, a nil caller and empty types (which read as `unknown`); `callerctx.Attach` copies the layer's ids; `LookupAuth` never prints its token or client secret (`%v`, `%#v`, slog JSON and text, JSON).
+  - The caller methods (D30) for every running-example request, a nil caller, and empty or unrecognised types and sources (which read as `unknown` / `none` in Go, CEL, analytics, metrics, spans and Python); `callerctx.Attach` copies the layer's ids; `LookupAuth` never prints its token or client secret (`%v`, `%#v`, slog JSON and text, JSON).
   - `SetObserver` is one-shot.
   - Decisions: a recorded challenge or deny plus its fault gives one decision (no double record), while a recorded allow plus a fault gives both; a fault alone gives a deny, including a 401 with a step-up `WWW-Authenticate` header; a throttling fault gives nothing; a bare 401 or 403 without a fault gives nothing; a configuration fault gives nothing whatever its text, and with the policy's recorded `caller_config_invalid` deny gives exactly that one; an auth policy's 5xx is not a decision; decisions recorded in a response phase are dropped; long reasons and details are clipped; reasons outside the regex or past 32 per policy become `other`; span attributes and Metadata keys are set; no detail key gets a Metadata key of its own.
 - **Decisions.** A policy's recorded deny or challenge and the fault it returns give one decision; a derived decision is always a deny; a D14 refusal is the policy's own `caller_config_invalid` deny, in `jwt-auth`, `mcp-auth` and `opaque-token-auth`, and rewording a fault's text changes no decision; decisions over the SDK limit are dropped and warned once per policy; a later decision replaces every single-value `authorization_*` Metadata key of an earlier one; the decision list keeps every decision in order with its details, replaces a foreign value, keeps at most 16 entries, and drops details before entries to stay within 16 KiB; 16 allows then a deny keep the deny in the single-value keys and set `authorization_decisions_omitted` to 1, as do decisions over the SDK limit, and a complete list has no count; OTel, Moesif and the traffic-log variable export it.

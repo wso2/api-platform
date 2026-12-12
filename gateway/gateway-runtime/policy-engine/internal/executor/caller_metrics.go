@@ -125,22 +125,10 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 }
 
 // closedType is the metric and span label for a type: one of the four values, never free text.
-func closedType(t policy.CallerType) string {
-	switch t {
-	case policy.CallerTypeUser, policy.CallerTypeAgent, policy.CallerTypeApplication:
-		return string(t)
-	}
-	return string(policy.CallerTypeUnknown)
-}
+func closedType(t policy.CallerType) string { return string(t.Known()) }
 
 // closedSource is the metric and span label for a type source.
-func closedSource(s policy.TypeSource) string {
-	switch s {
-	case policy.TypeSourceClaim, policy.TypeSourceLookup, policy.TypeSourceLookupNotFound:
-		return string(s)
-	}
-	return string(policy.TypeSourceNone)
-}
+func closedSource(s policy.TypeSource) string { return string(s.Known()) }
 
 func annotateCallerSpan(span trace.Span, c policy.CallerContext) {
 	if span == nil || !span.IsRecording() {

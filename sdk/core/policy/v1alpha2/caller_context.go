@@ -30,6 +30,16 @@ const (
 	CallerTypeUnknown     CallerType = "unknown"
 )
 
+// Known returns t when it is one of the four caller types, otherwise CallerTypeUnknown. An empty
+// or unrecognised value never reaches a condition, a metric or a policy decision as free text.
+func (t CallerType) Known() CallerType {
+	switch t {
+	case CallerTypeUser, CallerTypeAgent, CallerTypeApplication:
+		return t
+	}
+	return CallerTypeUnknown
+}
+
 // TypeSource says where a party's CallerType came from. It says where, not how far to trust it.
 type TypeSource string
 
@@ -40,6 +50,15 @@ const (
 	TypeSourceLookupNotFound TypeSource = "lookup_not_found" // the registry answered 404; notFoundMeans was applied
 	TypeSourceNone           TypeSource = "none"             // nothing typed the party
 )
+
+// Known returns s when it is one of the four type sources, otherwise TypeSourceNone.
+func (s TypeSource) Known() TypeSource {
+	switch s {
+	case TypeSourceClaim, TypeSourceLookup, TypeSourceLookupNotFound:
+		return s
+	}
+	return TypeSourceNone
+}
 
 // MaxDelegationDepth caps the act chain walk. Deeper chains are truncated.
 const MaxDelegationDepth = 10
@@ -127,15 +146,15 @@ func (c *CallerContext) Delegation() Delegation {
 
 // ActingType is the type of the party making the call: the actor's type when someone acts for
 // the subject, otherwise the subject's. It is always one of the four CallerType values: a nil
-// caller, or an empty type, reads as CallerTypeUnknown.
+// caller, or an empty or unrecognised type, reads as CallerTypeUnknown.
 func (c *CallerContext) ActingType() CallerType {
 	if c == nil {
 		return CallerTypeUnknown
 	}
 	if c.Actor != nil {
-		return known(c.Actor.Type)
+		return c.Actor.Type.Known()
 	}
-	return known(c.SubjectType)
+	return c.SubjectType.Known()
 }
 
 // Agent is the id of the agent in the request, or "": the actor's id when the actor is an agent,
@@ -183,13 +202,6 @@ func (c *CallerContext) Clone() *CallerContext {
 		out.ActorChain = append([]ActorInfo(nil), c.ActorChain...)
 	}
 	return &out
-}
-
-func known(t CallerType) CallerType {
-	if t == "" {
-		return CallerTypeUnknown
-	}
-	return t
 }
 
 // UnknownCaller returns the all-unknown caller: no subject, no actor, depth 0, no tier.

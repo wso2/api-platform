@@ -1681,3 +1681,24 @@ func TestPopulateAuthAnalyticsMetadata_LaterLayerWithoutCallerKeepsCaller(t *tes
 		t.Errorf("%s = %v, want absent (no layer carries a caller)", CallerSubjectTypeMetadataKey, v)
 	}
 }
+
+// Types and sources outside the closed sets are reported as unknown / none, the same values
+// conditions, Python, metrics and spans use.
+func TestPopulateAuthAnalyticsMetadata_UnrecognisedTypesReadAsUnknown(t *testing.T) {
+	metadata := make(map[string]any)
+	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{
+		Authenticated: true, Subject: "r2", AuthType: "jwt",
+		Caller: &policy.CallerContext{
+			Subject: "r2", SubjectType: "robot", SubjectTypeSource: "guess",
+			Actor: &policy.ActorInfo{Subject: "r3", Type: "robot", TypeSource: "guess"},
+		},
+	})
+	for key, want := range map[string]string{
+		CallerSubjectTypeMetadataKey: "unknown", CallerSubjectSourceMetadataKey: "none",
+		CallerActorTypeMetadataKey: "unknown", CallerActorSourceMetadataKey: "none",
+	} {
+		if got, ok := metadata[key].(string); !ok || got != want {
+			t.Errorf("%s = %#v, want %q", key, metadata[key], want)
+		}
+	}
+}

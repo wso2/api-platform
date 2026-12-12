@@ -38,6 +38,26 @@ func TestCallerContextDelegation(t *testing.T) {
 }
 
 // The worked-out values, for the running example's requests.
+// Known keeps the closed values and turns anything else, including "", into unknown / none.
+func TestKnown(t *testing.T) {
+	for in, want := range map[CallerType]CallerType{
+		CallerTypeUser: CallerTypeUser, CallerTypeAgent: CallerTypeAgent, CallerTypeApplication: CallerTypeApplication,
+		CallerTypeUnknown: CallerTypeUnknown, "": CallerTypeUnknown, "robot": CallerTypeUnknown, "Agent": CallerTypeUnknown,
+	} {
+		if got := in.Known(); got != want {
+			t.Errorf("CallerType(%q).Known() = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[TypeSource]TypeSource{
+		TypeSourceClaim: TypeSourceClaim, TypeSourceLookup: TypeSourceLookup, TypeSourceLookupNotFound: TypeSourceLookupNotFound,
+		TypeSourceNone: TypeSourceNone, "": TypeSourceNone, "guess": TypeSourceNone,
+	} {
+		if got := in.Known(); got != want {
+			t.Errorf("TypeSource(%q).Known() = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestCallerContextMethods(t *testing.T) {
 	agent := func(id string) *ActorInfo { return &ActorInfo{Subject: id, Type: CallerTypeAgent} }
 	for _, tc := range []struct {
@@ -57,6 +77,8 @@ func TestCallerContextMethods(t *testing.T) {
 		{"untyped actor", &CallerContext{Subject: "alice", SubjectType: CallerTypeUser, Actor: &ActorInfo{Subject: "mystery-bot", Type: CallerTypeUnknown}}, CallerTypeUnknown, "", "alice", false},
 		{"actor with an empty type", &CallerContext{Subject: "alice", SubjectType: CallerTypeUser, Actor: &ActorInfo{Subject: "x"}}, CallerTypeUnknown, "", "alice", false},
 		{"another IdP's agent", &CallerContext{Subject: "alice", SubjectType: CallerTypeUser, Actor: &ActorInfo{Subject: "booking-bot", Type: CallerTypeAgent, External: true}}, CallerTypeAgent, "booking-bot", "alice", true},
+		{"unrecognised subject type reads as unknown", &CallerContext{Subject: "r2", SubjectType: "robot"}, CallerTypeUnknown, "", "", false},
+		{"unrecognised actor type reads as unknown", &CallerContext{Subject: "alice", SubjectType: CallerTypeUser, Actor: &ActorInfo{Subject: "r2", Type: "robot"}}, CallerTypeUnknown, "", "alice", false},
 		{"a user acts for an agent subject", &CallerContext{Subject: "agent-travel-42", SubjectType: CallerTypeAgent, Actor: &ActorInfo{Subject: "bob", Type: CallerTypeUser}}, CallerTypeUser, "agent-travel-42", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

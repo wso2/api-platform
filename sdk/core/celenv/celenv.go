@@ -115,21 +115,16 @@ var callerVars = []Var{
 // Without a caller every value is the unknown/zero value. Types are plain strings for CEL.
 func CallerActivation(ac *policy.AuthContext) map[string]any {
 	c, _ := policy.ResolveCaller(ac)
-	subjectType := c.SubjectType
-	if subjectType == "" {
-		subjectType = policy.CallerTypeUnknown
-	}
+	// Types and sources are always one of their closed values ("" only for a direct call's
+	// actor), the same values Python, metrics, spans and analytics report.
 	var actorType policy.CallerType
 	var actorSource policy.TypeSource
 	if c.Actor != nil {
-		actorType, actorSource = c.Actor.Type, c.Actor.TypeSource
-		if actorType == "" {
-			actorType = policy.CallerTypeUnknown
-		}
+		actorType, actorSource = c.Actor.Type.Known(), c.Actor.TypeSource.Known()
 	}
 	return map[string]any{
-		callerPrefix + "SubjectType":     string(subjectType),
-		callerPrefix + "SubjectSource":   string(c.SubjectTypeSource),
+		callerPrefix + "SubjectType":     string(c.SubjectType.Known()),
+		callerPrefix + "SubjectSource":   string(c.SubjectTypeSource.Known()),
 		callerPrefix + "ActorType":       string(actorType),
 		callerPrefix + "ActorSource":     string(actorSource),
 		callerPrefix + "Agent":           c.Agent(),
