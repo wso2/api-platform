@@ -141,8 +141,9 @@ type SyncRequest struct {
 	Counters map[string]Counter `json:"counters"`
 }
 
-// MaxAdd is the largest amount one request adds to one counter: far above any spend or
-// request count, and low enough that a total stays finite.
+// MaxAdd is the largest amount one sync request adds to one counter, which is the sum of the
+// engine's Add calls since its last sync request: far above any spend or request count, and
+// low enough that a total stays finite.
 const MaxAdd = 1e12
 
 // Counter is what a request says about one counter.
