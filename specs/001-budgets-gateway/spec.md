@@ -210,7 +210,7 @@ A budget can cover everything, or only requests matching filters: an LLM provide
 
 ### User Story 7 - The gateway's own budget API (Priority: P2)
 
-An operator creates, lists, reads, updates and deletes budgets with the gateway's management API (JSON or YAML) and sees current-period spend, per limit, on each. These budgets stay on their gateway.
+An operator creates, lists, reads, updates and deletes budgets with the gateway's management API (JSON or YAML) and sees the current period's spend on each, and per limit at `/budgets/{name}/usage`. These budgets stay on their gateway.
 
 **Independent Test**: create a budget from YAML, read it back with spend, update its amount, try to change its period (rejected), delete it, create it again and check the spend continues.
 
@@ -285,7 +285,7 @@ Gateway budget API
 
 - **FR-007**: The gateway MUST let an operator create, list, read, update and delete budgets at `/api/management/v1/budgets` (JSON or YAML; admin role; at most 64 KiB, else 413), and read per-limit spend at `/budgets/{name}/usage` (paged, highest spend first). Budgets can also be loaded from gateway files.
 - **FR-007a**: A budget MUST be `apiVersion: gateway.choreolabs.com/v1`, `kind: Budget`, with `metadata` (`name`, up to 10 `labels`, `annotations`) and `spec` (`budgetKey`, `status`, `limit` with `amount`, `period`, `action`, `blockAt` and `splitBy`, up to 20 `filters`, up to 100 `exemptions`).
-- **FR-008**: Validation MUST report every field error at once, each as a short generic message with the field in `errors[].field`; unknown fields are rejected.
+- **FR-008**: Validation MUST report each field error as a short generic message with the field in `errors[].field`; unknown fields are rejected. The schema errors are reported together; the checks after it (block point, label keys, the shape of filters, split and exemptions, expressions) run in that order, and the errors of the first one to fail are reported.
 - **FR-009**: After creation only status, amount, action, block point, exemptions and labels MUST change; the artifact-id annotation, `spec.budgetKey`, period, separate-limit type and filters are fixed. An omitted `filters` equals an empty list.
 - **FR-010**: `blockAt` (1 to 100, default 100) MUST apply only to `block`; with `allow` it is an error.
 - **FR-011**: The gateway MUST refuse `displayName`, `description` and `warnings`, from its API, its files and the control plane.
@@ -316,7 +316,7 @@ Counting
 - **FR-025**: A request without a calculated cost, or whose response carried no token usage, MUST be charged $0 and counted as unpriced (missing price, or usage unavailable).
 - **FR-026**: Budget spend MUST be counted in a store shared by all gateways of a budget (Redis), written by the policy engines, or in the controller's memory when Redis is not configured.
 - **FR-026a**: AI cost MUST be kept as running totals per (month, project, agent, API key, user, provider, model, environment), in Redis when it is configured, otherwise in the gateway-controller's memory, and never in the controller database. A model name is kept to at most 128 characters. In Redis a total expires 40 days after its last add; in memory a sent total is forgotten 32 days, and any total 93 days, after its month starts. With both switches off, no counter service runs.
-- **FR-027**: Counting MUST be in memory on the request path, synced about once a second; a resent report MUST apply once (per source and report ID, remembered for 10 minutes).
+- **FR-027**: Counting MUST be in memory on the request path, synced about once a second; a resent report MUST apply once while its ID is remembered (per source and report ID, 10 minutes); one resent after a longer outage, whose first send was applied, is applied again.
 - **FR-028**: With Redis configured, while it is unreachable the policy engine MUST keep counting on top of the totals last read, try again after 1 s doubling to 30 s, and add what it counted once Redis returns. Nothing goes through the controller. The gateway MUST start and serve while Redis is down.
 - **FR-029**: Budget counters MUST expire 40 days after their last add. Deleting, editing, disabling or enabling a budget MUST NOT remove spend. A budget counts under `spec.budgetKey` (1 to 64 of letters, digits, `.`, `_`, `-`), else its name; no two budgets of a gateway share a key. The counter timings are not configurable.
 
@@ -343,11 +343,11 @@ Analytics
 
 Kubernetes
 
-- **FR-035**: The gateway operator MUST turn a `Budget` resource (`gateway.choreolabs.com/v1`, with `spec.budgetKey`) into calls to the budget API of the first gateway whose `apiSelector` accepts its namespace (the default scope `Cluster` accepts every namespace), and delete the budget with the resource.
+- **FR-035**: The gateway operator MUST turn a `Budget` resource (`gateway.choreolabs.com/v1`, with `spec.budgetKey`) into calls to the budget API of the first gateway whose `apiSelector` accepts it (scope `Cluster`, the default, accepts every `Budget`; `Namespaced`, one in a listed namespace; `LabelSelector`, one whose labels match), and delete the budget with the resource.
 
 Logs
 
-- **FR-036**: Budget and cost code MUST NOT log header values, bodies, tokens, keys or end-user identifiers, or text a remote server sent.
+- **FR-036**: Budget and cost code MUST NOT log header values, bodies, tokens, keys or end-user identifiers, or text a remote server sent; the ID of a budget is logged.
 
 ### Key Entities
 
@@ -363,7 +363,7 @@ Logs
 
 Targets for the gateway.
 
-- **SC-001**: With the Redis store, a used-up limit is refused on another gateway within 2 seconds.
+- **SC-001**: With the Redis store, a used-up limit is refused on another gateway within 2 seconds, apart from the first request that gateway has on that limit (FR-022).
 - **SC-002**: A budget change from the control plane is enforced within 5 seconds.
 - **SC-003**: Admission makes no network call; budget matching adds at most 10 ms at p99.
 - **SC-004**: A repeated spend report, usage message or cost total never changes a total (checked by tests, including dropped connections and a control-plane stub that applies the source rule).
