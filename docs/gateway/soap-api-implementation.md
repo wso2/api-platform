@@ -181,7 +181,7 @@ migrating a version 5 one, so an existing SQLite database gains the table on sta
 | Area | Location |
 |---|---|
 | Spec + generated types | `api/management-openapi.yaml` (`/soap-apis*`, `SoapAPIRequest` / `SoapAPI` / `SoapAPIData`), `pkg/api/management/generated.go` |
-| Handlers | `pkg/api/handlers/soap_api_handler.go` (CRUD + api-keys on `*APIServer`, mirroring `graphql_api_handler.go`); list/search envelope `soapApis` in `handlers.go`; `resource_response.go` |
+| Handlers | `pkg/api/handlers/soap_api_handler.go` (CRUD + api-keys on `*APIServer`, mirroring `graphql_api_handler.go`); list/search envelope `soapApis` in `handlers.go`; `resource_response.go`. Audit records use the `soap_api` resource type: create and update through the generic deploy path (`auditResourceTypes` in `pkg/utils/api_deployment.go`, with the handler's `Actor`), delete in the handler; API-key operations are recorded by the shared key service |
 | Deployment + validation | `pkg/utils/soap_deployment.go`; `pkg/config/policy_validator.go` (`ValidateSoapAPIPolicies`) |
 | Transformer | `pkg/transform/soapapi.go` (routes, policy/fault chains, WSDL-rewrite attachment); `registry.go` (`NewRegistry` takes the SOAP transformer) |
 | WSDL rewrite | `gateway/system-policies/soap` (`soap.go` policy, `wsdl.go` rewrite); registered in `system-build-lock.yaml` and `go.work`; name/params in `pkg/constants` |
