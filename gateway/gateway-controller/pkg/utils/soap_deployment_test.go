@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -215,4 +216,48 @@ spec:
 			assert.Equal(t, tc.want, stored.DesiredState)
 		})
 	}
+}
+
+// A SoapApi create and update through the generic deployment path are recorded in the audit
+// log under the soap_api resource type, with the acting user.
+func TestDeploySoapAPI_IsAudited(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	service := newTestAPIDeploymentService(storage.NewConfigStore(), newTestMockDB(), nil, config.NewAPIValidator(), nil)
+	auditService, rows := newRecordingAuditService(t)
+	service.SetAuditService(auditService)
+	body := []byte(`apiVersion: gateway.api-platform.wso2.com/v1
+kind: SoapApi
+metadata:
+  name: stockquote
+spec:
+  displayName: StockQuote API
+  version: v1.0
+  context: /stockquote/$version
+  upstream:
+    main:
+      url: http://backend:8080/ws
+`)
+	deploy := func(apiID string) *APIDeploymentResult {
+		result, err := service.DeployAPIConfiguration(APIDeploymentParams{
+			APIID:         apiID,
+			Data:          body,
+			ContentType:   "application/yaml",
+			Kind:          string(api.SoapAPIKindSoapApi),
+			Origin:        models.OriginGatewayAPI,
+			CorrelationID: "corr-1",
+			Logger:        logger,
+			Actor:         "alice",
+		})
+		require.NoError(t, err)
+		return result
+	}
+
+	created := deploy("")
+	deploy(created.StoredConfig.UUID)
+
+	id := created.StoredConfig.UUID
+	assert.Equal(t, [][]string{
+		{"CREATE", id, "stockquote", "soap_api", audit.OutcomeSucceeded, "alice", "corr-1"},
+		{"UPDATE", id, "stockquote", "soap_api", audit.OutcomeSucceeded, "alice", "corr-1"},
+	}, rows.read(t))
 }

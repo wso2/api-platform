@@ -297,6 +297,8 @@ func (c *StoredConfig) GetContextTemplate() (string, error) {
 		}
 	case api.GraphQLAPI:
 		raw = sc.Spec.Context
+	case api.SoapAPI:
+		raw = sc.Spec.Context
 	default:
 		return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
 	}

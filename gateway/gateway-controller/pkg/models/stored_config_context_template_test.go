@@ -36,6 +36,7 @@ func TestGetContextTemplate_KeepsThePlaceholderForEveryKind(t *testing.T) {
 	}{
 		{"rest api", api.RestAPI{Spec: api.APIConfigData{Context: ctx}}, "/shop/{version}"},
 		{"graphql api", api.GraphQLAPI{Spec: api.GraphQLAPIConfigData{Context: ctx}}, "/shop/{version}"},
+		{"soap api", api.SoapAPI{Spec: api.SoapAPIData{Context: ctx}}, "/shop/{version}"},
 		{"llm provider", api.LLMProviderConfiguration{Spec: api.LLMProviderConfigData{Context: &ctx}}, "/shop/{version}"},
 		{"llm proxy", api.LLMProxyConfiguration{Spec: api.LLMProxyConfigData{Context: &ctx}}, "/shop/{version}"},
 		{"mcp proxy", api.MCPProxyConfiguration{Spec: api.MCPProxyConfigData{Context: &ctx}}, "/shop/{version}"},
