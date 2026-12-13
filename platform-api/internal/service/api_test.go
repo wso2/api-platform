@@ -412,6 +412,20 @@ func TestValidateCreateAPIRequest(t *testing.T) {
 			expectedErr: apperror.ValidationFailed,
 		},
 		{
+			name: "context with the version placeholder",
+			req: &api.CreateRESTAPIRequest{
+				DisplayName: "Test API",
+				Context:     "/orders/$version",
+				Version:     "1.0.0",
+				ProjectId:   projectID,
+				Upstream:    api.Upstream{},
+			},
+			mockNameVersionExists:    false,
+			wantErr:                  false,
+			verifyExcludeHandleEmpty: true,
+			expectedExcludeHandle:    "",
+		},
+		{
 			name: "invalid version",
 			req: &api.CreateRESTAPIRequest{
 				DisplayName: "Test API",
