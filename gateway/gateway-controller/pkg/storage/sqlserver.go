@@ -25,8 +25,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,7 +66,10 @@ type SQLServerConnectionConfig struct {
 
 // SQLServerStorage implements the Storage interface using Microsoft SQL Server.
 type SQLServerStorage struct {
-	db     *sql.DB
+	db *sql.DB
+	// lockDB is a one-connection pool for the route lock (route_lock.go), so the lock never
+	// holds a connection the work it protects needs from db.
+	lockDB *sql.DB
 	logger *slog.Logger
 }
 
@@ -87,6 +90,7 @@ func newSQLServerStorage(cfg SQLServerConnectionConfig, window *observe.Window, 
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
+		_ = storage.lockDB.Close()
 		return nil, fmt.Errorf("failed to ping sqlserver database: %w", err)
 	}
 
@@ -131,8 +135,12 @@ func openSQLServerStorage(cfg SQLServerConnectionConfig, window *observe.Window,
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 
+	lockDB := sql.OpenDB(connector)
+	lockDB.SetMaxOpenConns(1)
+
 	storage := &SQLServerStorage{
 		db:     db,
+		lockDB: lockDB,
 		logger: logger,
 	}
 	return storage, dsn, nil

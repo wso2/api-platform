@@ -43,6 +43,7 @@ var dataMinorVersions = map[ArtifactKind]int{
 	KindWebBrokerApi:  0,
 	KindMcp:           0,
 	KindGraphQLApi:    0,
+	KindSoapApi:       0,
 	KindLlmProxy:      0,
 	KindLlmProvider:   1, // 1.1: spec.exposure and spec.upstream.apiVersion
 	KindAgent:         0,

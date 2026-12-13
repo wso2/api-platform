@@ -432,6 +432,7 @@ func TestCanonicalResourceTemplates(t *testing.T) {
 		"model-endpoint.yaml":          "ModelEndpoint",
 		"model.yaml":                   "Model",
 		"rest-api.yaml":                "RestApi",
+		"soap-api.yaml":                "SoapApi",
 		"subscription.yaml":            "Subscription",
 	}
 	// Control-plane and API Portal templates are publisher-API payloads, which carry no gateway

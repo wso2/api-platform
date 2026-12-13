@@ -1275,6 +1275,7 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	g.registerMTLSObservabilitySteps(sc)
 	g.registerA2AClientSteps(sc)
 	g.registerAgentSteps(sc)
+	g.registerAPIKeySteps(sc)
 	// Request state is runner-scoped, so clear it before each scenario.
 	sc.Before(func(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
 		if err := tcontext.Set(ctx, keyGatewaySpecVersion, gatewaySpecVersionForVersion(gatewayVersion(g.topo))); err != nil {
@@ -1308,12 +1309,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.createResource)
 	sc.Step(`^I create API with JSON configuration:$`, g.createJSONAPI)
 	g.registerResourceTemplateSteps(sc)
-	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint) "([^"]*)"$`,
+	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|SOAP API|Model|model endpoint) "([^"]*)"$`,
 		g.getResource)
 	sc.Step(`^I list all (LLM providers|LLM provider templates|MCP proxies|LLM proxies)$`,
 		g.listResources)
 	sc.Step(`^I update the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|Budget) "([^"]*)" with configuration:$`, g.updateResource)
-	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)"$`, g.deleteResource)
+	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|SOAP API|Model|model endpoint|Budget) "([^"]*)"$`, g.deleteResource)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)"$`, g.serviceRequest)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" with body:$`, g.serviceRequestWithBody)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until status (\d+)$`,
@@ -1668,6 +1669,7 @@ var resourceKinds = map[string]struct{ declared, collection string }{
 	"Model":                 {"Model", collModels},
 	"model endpoint":        {"ModelEndpoint", collEndpoints},
 	"Budget":                {"Budget", collBudgets},
+	"SOAP API":              {"SoapApi", collSoapAPIs},
 }
 
 // kindFromDefinition returns the top-level kind a definition declares.
@@ -3121,6 +3123,7 @@ const (
 	collModels       = "/models"
 	collEndpoints    = "/model-endpoints"
 	collBudgets      = "/budgets"
+	collSoapAPIs     = "/soap-apis"
 )
 
 // mutateResource creates, replaces or removes a controller resource and waits for the change
@@ -3313,6 +3316,8 @@ func cleanupKindForCollection(collection string) (cleanup.Kind, bool) {
 		return cleanup.KindModelEndpoint, true
 	case collBudgets:
 		return cleanup.KindBudget, true
+	case collSoapAPIs:
+		return cleanup.KindSoapAPI, true
 	default:
 		return cleanup.Kind{}, false
 	}

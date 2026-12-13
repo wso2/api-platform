@@ -290,7 +290,15 @@ func (s *MCPDeploymentService) DeployMCPConfiguration(params MCPDeploymentParams
 	if isUpdate {
 		action = "UPDATE"
 	}
+	// The route lock and check keep an MCP proxy off routes a deployed SoapApi publishes.
+	// MCP proxies take their vhosts from the spec, not the router defaults, so no router
+	// configuration is passed.
+	releaseRoutes, err := GuardRoutesForUpsert(s.db, nil, s.secretResolver, storedCfg, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		s.auditService.Record(action, apiID, storedCfg.Handle, "mcp_proxy", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, err

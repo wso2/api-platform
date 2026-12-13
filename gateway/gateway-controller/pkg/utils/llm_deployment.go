@@ -436,7 +436,13 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	if isUpdate {
 		action = "UPDATE"
 	}
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		params.Logger.Error("Failed to save or update LLM provider configuration",
 			slog.String("handle", storedCfg.Handle),
@@ -628,7 +634,13 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	if isUpdate {
 		action = "UPDATE"
 	}
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		s.auditService.Record(action, apiID, storedCfg.Handle, "llm_proxy", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update LLM proxy configuration: %w", err)

@@ -614,7 +614,7 @@ func TestModelGateway_TransformerDispatch(t *testing.T) {
 	f := newModelGatewayFixture(t)
 	f.addModel("gpt", "gpt-4o", []api.ModelTarget{directTarget("openai", "gpt-4o")}, nil)
 
-	registry := NewRegistry(nil, f.llm, nil, nil)
+	registry := NewRegistry(nil, f.llm, nil, nil, nil)
 	// Without a compiler wired, an endpoint serves nothing rather than failing.
 	rdc, err := registry.Transform(f.endpoint)
 	require.NoError(t, err)
@@ -667,7 +667,7 @@ func TestModelGateway_TranslatesOnBothXDSPaths(t *testing.T) {
 	require.NoError(t, err)
 
 	restT := NewRestAPITransformer(routerCfg, f.sysCfg, modelGatewayPolicyDefinitions())
-	registry := NewRegistry(restT, f.llm, agentTransformer(), NewGraphQLAPITransformer(routerCfg, f.sysCfg, nil))
+	registry := NewRegistry(restT, f.llm, agentTransformer(), NewGraphQLAPITransformer(routerCfg, f.sysCfg, nil), nil)
 	registry.SetModelEndpointTransformer(NewModelEndpointTransformer(f.compiler))
 	transformers := map[string]models.ConfigTransformer{}
 	for _, kind := range EnvoyTranslatorKinds() {
