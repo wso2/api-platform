@@ -149,6 +149,11 @@ roles:
       - dp:api_key:update
       - dp:api_key:manage
       - dp:api_key:revoke
+      - dp:mcp_server_key:create
+      - dp:mcp_server_key:read
+      - dp:mcp_server_key:update
+      - dp:mcp_server_key:manage
+      - dp:mcp_server_key:revoke
       - dp:application:create
       - dp:application:read
       - dp:application:update

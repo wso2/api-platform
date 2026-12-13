@@ -322,13 +322,17 @@ func TestPortalDeleterAsActorUsesEachResourcesOwnActor(t *testing.T) {
 	}
 }
 
-// TestPortalAPIKeyRevokerRejectsAnIDWithoutAPIAndKey checks that an id not shaped "api/key" is
-// refused before any request is sent.
-func TestPortalAPIKeyRevokerRejectsAnIDWithoutAPIAndKey(t *testing.T) {
-	revoke := portalAPIKeyRevoker(&apiPortalAuth{})
-	for _, id := range []string{"", "only-api", "/key", "api/"} {
-		if err := revoke(context.Background(), cleanup.Resource{ID: id}); err == nil {
-			t.Fatalf("portalAPIKeyRevoker() accepted id %q", id)
+// TestPortalKeyRevokersRejectAnIDWithoutResourceAndKey checks that an id not shaped
+// "resource/key" is refused before any request is sent, for API and MCP server keys alike.
+func TestPortalKeyRevokersRejectAnIDWithoutResourceAndKey(t *testing.T) {
+	for name, revoker := range map[string]func(*apiPortalAuth) cleanup.Deleter{
+		"portalAPIKeyRevoker": portalAPIKeyRevoker, "portalMCPKeyRevoker": portalMCPKeyRevoker,
+	} {
+		revoke := revoker(&apiPortalAuth{})
+		for _, id := range []string{"", "only-resource", "/key", "resource/"} {
+			if err := revoke(context.Background(), cleanup.Resource{ID: id}); err == nil {
+				t.Fatalf("%s() accepted id %q", name, id)
+			}
 		}
 	}
 }
@@ -483,6 +487,8 @@ func registerUIDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) 
 		func(auth *apiPortalAuth) cleanup.Deleter { return portalAPIDeleter(auth, "applications") }))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalApplicationKey, portalAPIApplicationKeyDeleter(portalAuth))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalKeyManager, portalAPIDeleter(portalAuth, "key-managers"))
+	reg.RegisterDeleter(apiportalsteps.KindAPIPortalOAuth2Key, portalDeleterAsActor(byActor, developerAuth,
+		func(auth *apiPortalAuth) cleanup.Deleter { return portalAPIDeleter(auth, "oauth2-keys") }))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalView, portalAPIDeleter(portalAuth, "views"))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalLabel, portalAPIDeleter(portalAuth, "labels"))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalWorkflow, portalAPIWorkflowDeleter(portalAuth))
@@ -500,6 +506,7 @@ func registerUIDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) 
 			return portalAPIPathDeleter(auth, func(id string) string { return "/subscriptions/" + url.PathEscape(id) })
 		}))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAPIKey, portalDeleterAsActor(byActor, developerAuth, portalAPIKeyRevoker))
+	reg.RegisterDeleter(apiportalsteps.KindAPIPortalMCPKey, portalDeleterAsActor(byActor, developerAuth, portalMCPKeyRevoker))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalWebhook, portalAPIDeleter(portalAuth, "webhook-subscribers"))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalWebhookByName, portalWebhookByNameDeleter(portalAuth))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalOrganization, portalOrganizationRestorer(portalAuth))
@@ -916,19 +923,29 @@ func portalDeleterAsActor(byActor map[string]*apiPortalAuth, fallback *apiPortal
 }
 
 // portalAPIKeyRevoker revokes an API key, identified as "apiId/keyId", as the developer that
-// generated it. An already revoked or deleted key is success for a sweep.
-func portalAPIKeyRevoker(auth *apiPortalAuth) cleanup.Deleter {
-	return func(ctx context.Context, res cleanup.Resource) error {
-		apiID, keyID, ok := strings.Cut(res.ID, "/")
-		if !ok || apiID == "" || keyID == "" {
-			return fmt.Errorf("cleanup: API Portal API key resource id %q is not \"api/key\"", res.ID)
+// generated it.
+var portalAPIKeyRevoker = portalKeyRevoker("apis")
+
+// portalMCPKeyRevoker revokes an MCP server key, identified as "mcpServerId/keyId", as the
+// developer that generated it.
+var portalMCPKeyRevoker = portalKeyRevoker("mcp-servers")
+
+// portalKeyRevoker returns a revoker for the API keys of collection's resources, each identified
+// as "resourceId/keyId". An already revoked or deleted key is success for a sweep.
+func portalKeyRevoker(collection string) func(*apiPortalAuth) cleanup.Deleter {
+	return func(auth *apiPortalAuth) cleanup.Deleter {
+		return func(ctx context.Context, res cleanup.Resource) error {
+			resourceID, keyID, ok := strings.Cut(res.ID, "/")
+			if !ok || resourceID == "" || keyID == "" {
+				return fmt.Errorf("cleanup: API Portal %s key resource id %q is not \"resource/key\"", collection, res.ID)
+			}
+			body, err := json.Marshal(map[string]string{"keyId": keyID})
+			if err != nil {
+				return err
+			}
+			return portalMutation(ctx, auth, http.MethodPost, "/"+collection+"/"+url.PathEscape(resourceID)+"/api-keys/revoke", body,
+				http.StatusNotFound, http.StatusConflict)
 		}
-		body, err := json.Marshal(map[string]string{"keyId": keyID})
-		if err != nil {
-			return err
-		}
-		return portalMutation(ctx, auth, http.MethodPost, "/apis/"+url.PathEscape(apiID)+"/api-keys/revoke", body,
-			http.StatusNotFound, http.StatusConflict)
 	}
 }
 

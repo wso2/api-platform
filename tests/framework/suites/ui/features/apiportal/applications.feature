@@ -23,6 +23,9 @@ Feature: API Portal applications, subscriptions and API keys
   Journey APIPUI-013: a developer subscribes to an API and manages the subscription: its token,
   suspension, plan and unsubscription.
   Journey APIPUI-014: a developer generates and manages API keys for an API.
+  Journey APIPUI-021: a developer imports an OAuth2 client, gets tokens with it, links it to an
+  application and deletes it.
+  Journey APIPUI-022: a developer manages an MCP server's API key from the Keys overview.
   Calling an API with the token or key needs a gateway, which this stack does not run.
 
   Background:
@@ -64,3 +67,29 @@ Feature: API Portal applications, subscriptions and API keys
     Then the Keys overview lists the API key with its API
     When the developer revokes the API key
     Then the API key is listed as revoked, without regenerate or revoke actions
+
+  @APIP-016
+  Scenario: Journey: a developer imports an OAuth2 client, gets a token with it, links it to an application and deletes it
+    Given the API Portal has a key manager that issues tokens from the test identity provider
+    And the developer signs in to the API Portal
+    And the API Portal has an application fixture
+    When the developer imports the test identity provider's client on the OAuth2 Keys page
+    Then the OAuth2 key is listed with its key manager and no application
+    And the OAuth2 key's details open read-only and show no secret
+    And a token request for the OAuth2 key with a wrong consumer secret is refused
+    When the developer gets an access token for the OAuth2 key with its consumer secret
+    And the developer links the OAuth2 key to the application, and the key is listed with it
+    And the developer unlinks the OAuth2 key, and the key is listed with no application
+    And the developer deletes the OAuth2 key, and the OAuth2 Keys page no longer lists it
+
+  @APIP-018
+  Scenario: Journey: a developer regenerates, links and revokes an MCP server key from the Keys overview
+    Given the API Portal has an MCP server the developer can get API keys for
+    And the developer signs in to the API Portal
+    And the API Portal has an application fixture
+    And the developer has an API key for that MCP server
+    When the developer regenerates the MCP server key with an expiry on the Keys overview and sees a new key once
+    Then the Keys overview lists the MCP server key with its MCP server, its expiry and no application
+    And the developer links the MCP server key to the application on the Keys overview, and the key is listed with it
+    And the developer unlinks the MCP server key on the Keys overview, and the key is listed with no application
+    And the developer revokes the MCP server key on the Keys overview, and it is listed as revoked without regenerate or revoke actions

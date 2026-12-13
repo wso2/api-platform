@@ -237,7 +237,10 @@ scenarios:
     title: "OAuth2 keys and tokens, through to the gateway"
     priority: P1
     ui:
-      status: planned
+      status: automated
+      refs:
+        - feature: suites/ui/features/apiportal/applications.feature
+          scenario: "Journey: a developer imports an OAuth2 client, gets a token with it, links it to an application and deletes it"
     it:
       status: automated
       refs:
@@ -264,7 +267,10 @@ scenarios:
     title: "MCP server keys, subscriptions and gateway calls"
     priority: P0
     ui:
-      status: planned
+      status: automated
+      refs:
+        - feature: suites/ui/features/apiportal/applications.feature
+          scenario: "Journey: a developer regenerates, links and revokes an MCP server key from the Keys overview"
     it:
       status: automated
       refs:
