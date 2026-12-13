@@ -139,6 +139,9 @@ Feature: ap CLI budget commands
       | spec.budgetKey | ${CTX:budgetName}-key                                                                       |
     Then the CLI command should fail
     And the CLI error output should contain "Budget key is already in use"
+    When I run ap with arguments "gateway budget get --id ${CTX:budgetName}"
+    Then the CLI command should succeed
+    And the CLI output should contain "${CTX:budgetName}"
     When I run ap with arguments "gateway budget get --id ${CTX:otherName}"
     Then the CLI command should fail
     And the CLI error output should contain "Budget not found"
