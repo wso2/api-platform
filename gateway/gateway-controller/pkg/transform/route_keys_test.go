@@ -127,3 +127,20 @@ func TestNewArtifactRouteKeys_KindsOutsideTheTransformers(t *testing.T) {
 		assert.Equal(t, map[string]bool{"POST|/events/*|main.local": true}, keys, kind)
 	}
 }
+
+// A Model is compiled into its model endpoints' routes and publishes none of its own, so it
+// has no keys and is no error: a deployed Model must not block a SoapApi deployment. Its
+// endpoints are counted on their own.
+func TestNewArtifactRouteKeys_ModelPublishesNoRoutes(t *testing.T) {
+	routerCfg := testRouterCfg()
+	sysCfg := &config.Config{}
+	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
+		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry,
+		storage.NewRuntimeConfigStore(), nil)
+
+	keys, err := keysOf(&models.StoredConfig{UUID: "model-1", Kind: models.KindModel, Handle: "gpt",
+		DesiredState: models.StateDeployed}, true)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+}

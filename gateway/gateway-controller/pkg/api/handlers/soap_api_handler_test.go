@@ -20,13 +20,18 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	commonmodels "github.com/wso2/api-platform/common/models"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
@@ -80,4 +85,35 @@ func TestCreateSubscription_UnrelatedBrokenTemplateDoesNotFailThePlanCheck(t *te
 	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{
 		ApiId: gold.UUID, SubscriptionToken: "tok-b", SubscriptionPlanId: api.Ptr("plan-gold-x")})
 	assert.Equal(t, http.StatusCreated, code, "an enabled plan")
+}
+
+// Deleting a SOAP API records the deletion in the audit log under the soap_api resource type,
+// with the authenticated user; a handle that does not exist records nothing.
+func TestDeleteSoapAPI_IsAudited(t *testing.T) {
+	server, _ := newSubscriptionTestServer(t)
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, server.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	server.SetAuditService(auditService)
+	asAlice := func(r *http.Request) *http.Request {
+		return withAuthContext(r, commonmodels.AuthContext{UserID: "alice", Roles: []string{"admin"}})
+	}
+	seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d030", "soap-audit", nil)
+
+	w, r := createTestContext("DELETE", "/soap-apis/soap-missing", nil)
+	server.DeleteSoapAPI(w, asAlice(r), "soap-missing")
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+
+	w, r = createTestContext("DELETE", "/soap-apis/soap-audit", nil)
+	server.DeleteSoapAPI(w, asAlice(r), "soap-audit")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	assert.Equal(t, [][]string{
+		{"DELETE", "soap-audit", "soap_api", audit.OutcomeSucceeded, "alice"},
+	}, planAuditRows(t, auditPath))
 }
