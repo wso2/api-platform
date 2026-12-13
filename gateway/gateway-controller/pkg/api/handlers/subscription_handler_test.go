@@ -921,3 +921,59 @@ func mustJSON(t *testing.T, v interface{}) []byte {
 	require.NoError(t, err)
 	return b
 }
+
+// seedSoapAPI stores a SoapApi with the given handle, optionally restricted to plans.
+func seedSoapAPI(t *testing.T, server *APIServer, id, handle string, plans []string) *models.StoredConfig {
+	t.Helper()
+	spec := api.SoapAPIData{DisplayName: handle, Version: "v1.0", Context: "/" + handle}
+	spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:8080/ws")}
+	if plans != nil {
+		spec.SubscriptionPlans = &plans
+	}
+	cfg := &models.StoredConfig{
+		UUID: id, Kind: models.KindSoapApi, Handle: handle, DisplayName: handle, Version: "v1.0",
+		DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		Configuration: api.SoapAPI{Kind: api.SoapAPIKindSoapApi, Metadata: api.Metadata{Name: handle}, Spec: spec},
+	}
+	cfg.SourceConfiguration = cfg.Configuration
+	require.NoError(t, server.db.SaveConfig(cfg))
+	return cfg
+}
+
+// A subscription to a SOAP API is accepted by the API's ID and by its handle, and its
+// subscriptionPlans restriction is enforced; a REST API still resolves (positive control).
+func TestCreateSubscription_SoapAPI(t *testing.T) {
+	server, restCfg := newSubscriptionTestServer(t)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d001", "soap-subs", nil)
+
+	code, _ := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.UUID, SubscriptionToken: "soap-token-1"})
+	assert.Equal(t, http.StatusCreated, code, "by ID")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.Handle, SubscriptionToken: "soap-token-2"})
+	assert.Equal(t, http.StatusCreated, code, "by handle")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: restCfg.UUID, SubscriptionToken: "rest-token-1"})
+	assert.Equal(t, http.StatusCreated, code, "REST API")
+
+	restricted := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d002", "soap-gold", []string{"Gold"})
+	seedNamedSubscriptionPlan(t, server, "plan-gold", "Gold", models.SubscriptionPlanStatusActive)
+	seedNamedSubscriptionPlan(t, server, "plan-silver", "Silver", models.SubscriptionPlanStatusActive)
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{
+		ApiId: restricted.UUID, SubscriptionToken: "soap-token-3", SubscriptionPlanId: api.Ptr("plan-silver")})
+	assert.Equal(t, http.StatusBadRequest, code, "a plan the SOAP API does not enable")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{
+		ApiId: restricted.UUID, SubscriptionToken: "soap-token-4", SubscriptionPlanId: api.Ptr("plan-gold")})
+	assert.Equal(t, http.StatusCreated, code, "a plan the SOAP API enables")
+}
+
+// A configuration of a kind that takes no subscriptions is refused by ID.
+func TestCreateSubscription_RefusesAKindWithoutSubscriptions(t *testing.T) {
+	server, _ := newSubscriptionTestServer(t)
+	cfg := &models.StoredConfig{
+		UUID: "0199a1b2-0000-7000-8000-00000000d003", Kind: models.KindGraphQLApi, Handle: "gql",
+		DisplayName: "gql", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		Configuration: api.GraphQLAPI{},
+	}
+	cfg.SourceConfiguration = cfg.Configuration
+	require.NoError(t, server.db.SaveConfig(cfg))
+	code, _ := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: cfg.UUID, SubscriptionToken: "gql-token"})
+	assert.Equal(t, http.StatusBadRequest, code)
+}

@@ -1,0 +1,13 @@
+module github.com/wso2/api-platform/gateway/system-policies/soap
+
+go 1.26.11
+
+// Pinned to the version the policy engine itself requires, never ahead of it:
+// the gateway builder compiles this module into the engine's plugin registry,
+// so a higher requirement here would raise the engine's own SDK version as a
+// side effect of adding a policy.
+require github.com/wso2/api-platform/sdk/core v0.5.5
+
+// Direct dependency for golang.org/x/text/encoding/charmap, which decodes WSDLs declared
+// in a single-byte code page. The engine resolves its own (higher) version.
+require golang.org/x/text v0.43.0

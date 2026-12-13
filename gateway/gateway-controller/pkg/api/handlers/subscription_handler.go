@@ -33,6 +33,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
@@ -376,27 +378,61 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	if cfg.Kind == string(api.RestAPIKindRestApi) {
-		if restAPI, ok := cfg.Configuration.(api.RestAPI); ok {
-			if restAPI.Spec.SubscriptionPlans != nil && len(*restAPI.Spec.SubscriptionPlans) > 0 {
-				enabled := false
-				for _, name := range *restAPI.Spec.SubscriptionPlans {
-					if strings.EqualFold(name, plan.PlanName) {
-						enabled = true
-						break
-					}
-				}
-				if !enabled {
-					httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-						Status:  "error",
-						Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
-					})
-					return false
-				}
+	// The stored configuration keeps templates as written. Only the plan names are rendered —
+	// a broken template elsewhere in the spec, say a policy param naming a deleted secret, must
+	// not fail a subscription — and an empty list, which allows any active plan, renders nothing.
+	var resolver funcs.SecretResolver
+	if s.secretService != nil {
+		resolver = s.secretService
+	}
+	rawPlans := apiSubscriptionPlans(cfg)
+	plans := make([]string, 0, len(rawPlans))
+	for _, raw := range rawPlans {
+		name, err := templateengine.RenderString(raw, resolver, log)
+		if err != nil {
+			log.Error("Failed to render a subscription plan name for subscription plan validation",
+				slog.String("api_id", apiID), slog.Any("error", err))
+			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+				Status:  "error",
+				Message: "Failed to validate subscription plan",
+			})
+			return false
+		}
+		plans = append(plans, name)
+	}
+	if len(plans) > 0 {
+		enabled := false
+		for _, name := range plans {
+			if strings.EqualFold(name, plan.PlanName) {
+				enabled = true
+				break
 			}
+		}
+		if !enabled {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+				Status:  "error",
+				Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
+			})
+			return false
 		}
 	}
 	return true
+}
+
+// apiSubscriptionPlans returns the subscription plans an API restricts its subscriptions to,
+// for the kinds that declare spec.subscriptionPlans. Empty means any active plan.
+func apiSubscriptionPlans(cfg *models.StoredConfig) []string {
+	var plans *[]string
+	switch c := cfg.Configuration.(type) {
+	case api.RestAPI:
+		plans = c.Spec.SubscriptionPlans
+	case api.SoapAPI:
+		plans = c.Spec.SubscriptionPlans
+	}
+	if plans == nil {
+		return nil
+	}
+	return *plans
 }
 
 // bindSubscriptionUpdateBody binds the update body into req and reports whether subscriptionPlanId

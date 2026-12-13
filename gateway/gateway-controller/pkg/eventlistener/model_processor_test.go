@@ -64,7 +64,7 @@ func newModelReplica(t *testing.T, db storage.Storage) *modelReplica {
 	store := storage.NewConfigStore()
 	runtimeStore := storage.NewRuntimeConfigStore()
 	llm := transform.NewLLMTransformer(store, db, routerConfig, systemConfig, defs, utils.NewLoadedPolicyVersionResolver(defs))
-	registry := transform.NewRegistry(transform.NewRestAPITransformer(routerConfig, systemConfig, defs), llm, nil, nil)
+	registry := transform.NewRegistry(transform.NewRestAPITransformer(routerConfig, systemConfig, defs), llm, nil, nil, nil)
 	registry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(transform.NewModelGatewayCompiler(
 		store, routerConfig, systemConfig, defs, llm.ProviderTransformer(), stubSecretResolver{value: "secret"})))
 
