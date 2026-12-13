@@ -63,13 +63,22 @@ func (c *ttlLRU[V]) get(key string) (V, bool) {
 }
 
 func (c *ttlLRU[V]) set(key string, val V, ttl time.Duration) {
+	// onEvict is called after the lock is released, so a listener that uses this cache, or
+	// is slow, neither deadlocks nor holds up other requests.
+	if evicted := c.store(key, val, ttl); evicted > 0 && c.onEvict != nil {
+		c.onEvict(evicted)
+	}
+}
+
+// store adds or updates key under the lock and returns how many live entries it pushed out.
+func (c *ttlLRU[V]) store(key string, val V, ttl time.Duration) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
 		e := el.Value.(*lruEntry[V])
 		e.val, e.expires = val, time.Now().Add(ttl)
 		c.ll.MoveToFront(el)
-		return
+		return 0
 	}
 	c.items[key] = c.ll.PushFront(&lruEntry[V]{key: key, val: val, expires: time.Now().Add(ttl)})
 	now, evicted := time.Now(), 0
@@ -82,9 +91,7 @@ func (c *ttlLRU[V]) set(key string, val V, ttl time.Duration) {
 			evicted++
 		}
 	}
-	if evicted > 0 && c.onEvict != nil {
-		c.onEvict(evicted)
-	}
+	return evicted
 }
 
 func (c *ttlLRU[V]) len() int {

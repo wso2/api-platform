@@ -239,6 +239,8 @@ func translateRequestActionsCore(result *executor.RequestExecutionResult, execCt
 					shortCircuitAnalyticsData[analytics.RequestHeadersKey] = finalizeAnalyticsHeaders(dropAction, originalHeaders)
 				}
 			}
+			// Who was refused, as on every other early ending (see fillCallerAnalytics).
+			fillCallerAnalytics(shortCircuitAnalyticsData, execCtx)
 			if immResp.AnalyticsMetadata != nil {
 				for key, value := range immResp.AnalyticsMetadata {
 					shortCircuitAnalyticsData[key] = value
@@ -522,6 +524,9 @@ func collectShortCircuitAnalytics(
 			mergePolicyAnalytics(execCtx, out, mods.AnalyticsMetadata, mods.AnalyticsHeaderFilter)
 		}
 	}
+
+	// Who was refused (see fillCallerAnalytics).
+	fillCallerAnalytics(out, execCtx)
 
 	// The rejecting policy wins on any key it also sets.
 	maps.Copy(out, immResp.AnalyticsMetadata)

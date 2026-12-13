@@ -480,8 +480,8 @@ func (pv *PolicyValidator) validateLLMPolicyRefs(globalPolicies *[]api.Policy, o
 		}
 	}
 
-	// Operation-level fault policies: name + version, matching how operationPolicies is
-	// validated below. Both are OperationPolicy, so both get the same treatment.
+	// Operation-level fault policies: name + version and executionCondition, matching how
+	// operationPolicies is validated below. Both are OperationPolicy, so both get the same treatment.
 	if operationFaultPolicies != nil {
 		for i, policy := range *operationFaultPolicies {
 			fieldPath := fmt.Sprintf("spec.operationFaultPolicies[%d]", i)
@@ -491,6 +491,9 @@ func (pv *PolicyValidator) validateLLMPolicyRefs(globalPolicies *[]api.Policy, o
 			}
 			_, errs := pv.validatePolicyRef(policy.Name, policy.Version, fieldPath)
 			errors = append(errors, errs...)
+			if len(errs) == 0 {
+				errors = append(errors, validateExecutionCondition(policy.ExecutionCondition, fieldPath+".executionCondition")...)
+			}
 		}
 	}
 
@@ -506,7 +509,8 @@ func (pv *PolicyValidator) validateLLMPolicyRefs(globalPolicies *[]api.Policy, o
 		}
 	}
 
-	// Operation-level policies: name + version existence, then each path's params.
+	// Operation-level policies: name + version existence, executionCondition (D20), then each
+	// path's params.
 	if operationPolicies != nil {
 		for i, policy := range *operationPolicies {
 			fieldPath := fmt.Sprintf("spec.operationPolicies[%d]", i)
@@ -519,6 +523,7 @@ func (pv *PolicyValidator) validateLLMPolicyRefs(globalPolicies *[]api.Policy, o
 				errors = append(errors, errs...)
 				continue
 			}
+			errors = append(errors, validateExecutionCondition(policy.ExecutionCondition, fieldPath+".executionCondition")...)
 			for j := range policy.Paths {
 				errors = append(errors, pv.validateAttachedPolicyParams(policyDef, policy.Paths[j].Params,
 					fmt.Sprintf("%s.paths[%d]", fieldPath, j))...)

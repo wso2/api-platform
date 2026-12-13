@@ -36,7 +36,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 - G4. An operator can define trust tiers from token claims. The matched tier is part of the caller context.
 - G5. The same caller context is produced for JWTs (jwt-auth), for opaque tokens through introspection (opaque-token-auth), and for MCP traffic (mcp-auth).
 - G6. Later policies can use the context without reimplementing token parsing, from Go, Python, `executionCondition`, analytics, the traffic log and traces.
-- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The deliberate exceptions, all announced in §6.4, are: the parameter isolation in D3; jwt-auth key managers tried in configuration order; mcp-auth accepting a key manager without `issuer` (left out of the advertised authorization servers); `executionCondition` validated at deploy time (D20); and analytics taking `auth.*` from the newest authenticated layer that carries the caller context. Analytics also gains the new caller fields, including `actor_id` and `actor_chain` (whether these two are exported by default is pending, §6.4).
+- G7. With no new configuration, every request behaves as it does today. The new context is filled with structural facts and `unknown` types. The deliberate exceptions, all announced in §6.4, are: the parameter isolation in D3; jwt-auth key managers tried in configuration order; `executionCondition` validated at deploy time (D20); and analytics taking `auth.*` from the newest authenticated layer that carries the caller context. Analytics also gains the new caller fields, including `actor_id` and `actor_chain` (whether these two are exported by default is pending, §6.4).
 
 ### 1.2 Non-goals (this increment)
 
@@ -120,7 +120,7 @@ The rationale for each decision, including what was rejected and why, is in Appe
 | The engine's shared HTTP client has timeouts. It follows redirects, caps responses at 10 MiB by default, and checks schemes only when the destination guard is on (off by default). | `api-platform/httpkit/httpclient/client.go:268-291,368-397`; `api-platform/sdk/core/utils/httpclient.go:48-75`; `api-platform/gateway/gateway-controller/pkg/config/config.go:1440-1463` | The lookup wraps it per call: no redirects, 64 KiB cap, its own scheme and URL checks (§3.3.3, S5). |
 | `executionCondition` is compiled lazily on the request path; compile failures are not cached. The controller does no CEL validation. | `.../internal/pkg/cel/evaluator.go:607-627`; `.../internal/executor/chain.go:115-124`; `.../internal/kernel/execution_context.go:1026-1036` | D20 adds deploy-time validation and caches compile failures. |
 | mcp-auth authenticates in the request-*body* phase on legacy routes (no operation resolver). | `mcp-auth.go:532-546,567-628` | Header-phase consumers there see `unknown` (§3.5). |
-| mcp-auth's own `parseKeyManagers`, used for the protected-resource metadata (PRM), requires `issuer`. | `mcp-auth.go:347-372` | It must skip issuer-less key managers once `issuer` becomes optional (§3.4.5). |
+| mcp-auth's own `parseKeyManagers`, used for the protected-resource metadata (PRM), requires `issuer`. | `mcp-auth.go:347-372` | Unchanged: `issuer` stays required for mcp-auth (§3.4.5). |
 | Policies can set span attributes. They cannot register metrics. | `gateway-controllers/policies/mtls-auth/mtlsauth.go:759-790`; `.../internal/metrics/metrics.go:30,103-500` | D16. |
 | Analytics exports fixed auth keys. The traffic-log `$ctx:auth.*` variables are read from analytics event properties. | `api-platform/gateway/system-policies/analytics/analytics.go:44-52,632-680`; `.../internal/analytics/publishers/global_properties.go:212-221,384-394` | Every new traffic-log variable needs an analytics key (§3.7). |
 | The Python bridge translates every `AuthContext` field and fails closed. | `.../internal/pythonbridge/translator.go:357-405` | `Caller` is added (S14). |
@@ -538,8 +538,8 @@ The critical path is gateway builder → SDK → engine → jwt-auth → mcp-aut
 #### 3.4.5 mcp-auth v1.6.0
 
 1. **Version note.** The build already links mcp-auth with the newest jwt-auth v1 (MVS). Classification therefore reaches MCP routes as soon as jwt-auth v1.8.0 is built, even with mcp-auth v1.5.x (§6.2). The `go.mod` bump to jwt-auth v1.8.0 documents the dependency.
-2. **Schema.** `keyManagers.items` gains `caller`, `scopeClaim`, `scopeClaimSeparator` and `applicationIdClaim`, and `issuer` becomes optional.
-3. **PRM parser.** `parseKeyManagers` (`mcp-auth.go:347-372`) skips issuer-less key managers for the PRM `authorization_servers` list instead of failing.
+2. **Schema.** `keyManagers.items` gains `caller`, `scopeClaim`, `scopeClaimSeparator` and `applicationIdClaim`. `issuer` stays required: jwt-auth treats a key manager without one as a catch-all that accepts any `iss`, and that must not reach MCP routes.
+3. **PRM parser.** Unchanged: `parseKeyManagers` (`mcp-auth.go:347-372`) still refuses a key manager without `issuer`.
 4. **Forwarding to jwt-auth.** mcp-auth forwards to jwt-auth only an explicit allowlist of params: its declared `parameters` plus the system parameters it resolves. It declares jwt-auth's cache system parameters (`tokenCaching`, `tokenCacheTtl`, `negativeCacheTtl`, `cacheMaxSize`) against the same `jwtauth_v1.*` keys, so the shared cache is never rebuilt with defaults or with API-supplied sizes.
 5. PRM content and the 401 challenges are unchanged.
 
@@ -734,6 +734,8 @@ policies:
     executionCondition: "caller.ActingType != 'user'"
 ```
 
+When a key manager sets `notFoundMeans = "user"`, a party the registry did not find is typed `user` with source `lookup_not_found`, so the condition above skips it. Such a type is the operator's assumption, not a fact about the caller: a protection that must also cover unregistered agents excludes it, `caller.ActingType != 'user' || caller.SubjectSource == 'lookup_not_found' || caller.ActorSource == 'lookup_not_found'`.
+
 ### 5.5 Helm and operator
 
 No new values.
@@ -780,7 +782,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 - **Compatibility note (D3), for the release notes.** An API whose YAML sets a param that the policy does not declare in `parameters` now has it dropped, with a warn log and a metric. For jwt-auth this includes `keyManagers`, `onFailureStatusCode`, `errorMessageFormat`, `errorMessage` and `authHeaderScheme`. For mcp-auth it includes `gatewayUrl` and `gatewayHost`.
   - Responses of such APIs follow the operator's settings after the upgrade.
   - M0 provides a pre-upgrade scan over the controller's stored API YAML that lists affected APIs.
-- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. mcp-auth uses a key manager without `issuer` for verification but leaves it out of the advertised authorization servers. An API whose `executionCondition` does not compile is rejected at deploy time (D20). opaque-token-auth puts the provider's configured `issuer` on the auth context when the introspection response has no `iss`, the issuer it already classifies with, so `auth.issuer` in analytics is no longer empty for such tokens. Analytics takes all `auth.*` fields from the newest authenticated layer that carries the caller context, even when a later policy such as basic-auth also authenticated, and leaves a missing subject absent instead of taking another layer's.
+- **Other default changes, for the release notes.** jwt-auth key managers are tried in configuration order. An API whose `executionCondition` does not compile is rejected at deploy time (D20). opaque-token-auth puts the provider's configured `issuer` on the auth context when the introspection response has no `iss`, the issuer it already classifies with, so `auth.issuer` in analytics is no longer empty for such tokens. Analytics takes all `auth.*` fields from the newest authenticated layer that carries the caller context, even when a later policy such as basic-auth also authenticated, and leaves a missing subject absent instead of taking another layer's.
 - **New analytics fields, for the release notes.** Analytics events gain the caller and authorization fields (§3.7), with no configuration change. Among them `actor_id` and `actor_chain` carry agent ids, and the chain can hold another organisation's ids and IdP addresses. The notice names these fields and every analytics destination, Moesif included. Whether they are exported by default is an open question for the team.
 - **Downgrade** restores today's behaviour, including its gaps. There is no stored decision to corrupt. `caller.*` conditions must be removed first (§6.3).
 
@@ -915,7 +917,7 @@ The policies need the SDK. Isolation must ship before any policy offers a lookup
 
 - On a resolver route, a `tools/call` with an on-behalf-of token is visible to a later header-phase condition.
 - On a legacy route, it is visible to a body-phase consumer, and a header-phase consumer sees `unknown` (§3.5).
-- The PRM document is byte-identical, and an issuer-less key manager no longer breaks it (§3.4.5).
+- The PRM document is byte-identical (§3.4.5).
 - With `jwtauth_v1.cachemaxsize = 5000`, an MCP request does not rebuild the shared cache, and an API param `cacheMaxSize: 1` on the MCP proxy is dropped (S2).
 
 ### 8.6 Story: API author uses `caller.*`

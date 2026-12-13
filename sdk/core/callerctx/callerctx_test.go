@@ -281,6 +281,8 @@ func TestCompileRefusals(t *testing.T) {
 		"id twice":             `{"lookup":{"enabled":true,"url":"https://r.example/{id}/{id}","foundMeans":"agent","actor":{}}}`,
 		"id partial":           `{"lookup":{"enabled":true,"url":"https://r.example/a-{id}","foundMeans":"agent","actor":{}}}`,
 		"id in host":           `{"lookup":{"enabled":true,"url":"https://{id}.r.example/a","foundMeans":"agent","actor":{}}}`,
+		"id as host, /ID path": `{"lookup":{"enabled":true,"url":"https://{id}/ID","foundMeans":"agent","actor":{}}}`,
+		"id as host, /a/ID":    `{"lookup":{"enabled":true,"url":"https://{id}/a/ID","foundMeans":"agent","actor":{}}}`,
 		"no id":                `{"lookup":{"enabled":true,"url":"https://r.example/a","foundMeans":"agent","actor":{}}}`,
 		"bearer empty":         `{"lookup":{"enabled":true,"url":"https://r.example/a/{id}","foundMeans":"agent","actor":{},"auth":{"type":"bearer","token":" "}}}`,
 		"bad resource":         `{"lookup":{"enabled":true,"url":"https://r.example/a/{id}","foundMeans":"agent","actor":{},"auth":{"type":"client_credentials","tokenUrl":"https://r.example/t","clientId":"i","clientSecret":"s","resource":"not-a-uri"}}}`,

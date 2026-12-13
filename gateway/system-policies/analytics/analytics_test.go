@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1573,6 +1574,9 @@ func TestOnResponseBodyChunk_GraphQL_ExtractsErrorPropertiesAtEndOfStream(t *tes
 }
 
 // The caller keys come from the newest layer that carries a caller; with none, none is stamped.
+// The policy engine writes the same fields itself when a policy ends the request early
+// (callerAnalyticsFields in gateway-runtime/policy-engine/internal/kernel), and its
+// TestCallerAnalyticsFields uses this caller and these expected values. Change both together.
 func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 	authCtx := &policy.AuthContext{
 		Authenticated: true,
@@ -1613,6 +1617,52 @@ func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 	for k := range want {
 		if _, ok := none[k]; ok {
 			t.Errorf("%s stamped for a layer without a caller", k)
+		}
+	}
+
+	// Exact field sets, so neither copy can add or drop a key unnoticed: the golden caller
+	// above, a direct call and an act claim the gateway could not read. The engine's
+	// TestCallerAnalyticsFields asserts the same sets.
+	for name, tc := range map[string]struct {
+		auth *policy.AuthContext
+		want map[string]any
+	}{
+		"golden": {&policy.AuthContext{Previous: authCtx}, func() map[string]any {
+			m := map[string]any{}
+			for k, v := range want {
+				m[k] = v
+			}
+			return m
+		}()},
+		"direct": {&policy.AuthContext{Authenticated: true, Subject: "alice",
+			Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user", SubjectTypeSource: "claim"}},
+			map[string]any{
+				CallerSubjectTypeMetadataKey:     "user",
+				CallerSubjectSourceMetadataKey:   "claim",
+				CallerDelegationDepthMetadataKey: "0",
+				CallerExternalInChainMetadataKey: "false",
+				CallerDelegationMetadataKey:      "direct",
+			}},
+		"malformed actor": {&policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{
+			Subject: "u-alice", SubjectType: "unknown", SubjectTypeSource: "none", Delegated: true, DelegationDepth: 1,
+			Actor: &policy.ActorInfo{Type: "unknown", TypeSource: "none", Malformed: true},
+		}}, map[string]any{
+			CallerSubjectTypeMetadataKey:      "unknown",
+			CallerSubjectSourceMetadataKey:    "none",
+			CallerActorTypeMetadataKey:        "unknown",
+			CallerActorSourceMetadataKey:      "none",
+			CallerActorExternalMetadataKey:    "false",
+			CallerActorSynthesisedMetadataKey: "false",
+			CallerActorChainMetadataKey:       `[{"sub":""}]`,
+			CallerDelegationDepthMetadataKey:  "1",
+			CallerExternalInChainMetadataKey:  "false",
+			CallerDelegationMetadataKey:       "malformed",
+		}},
+	} {
+		got := map[string]any{}
+		populateCallerAnalyticsMetadata(got, tc.auth)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: caller fields\n got  %v\n want %v", name, got, tc.want)
 		}
 	}
 }

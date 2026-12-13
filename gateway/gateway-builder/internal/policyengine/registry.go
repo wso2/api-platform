@@ -49,10 +49,43 @@ func declaredNames(p *types.DiscoveredPolicy, system bool) []string {
 	if p.Definition == nil {
 		return []string{}
 	}
+	schema, kind := p.Definition.Parameters, "parameters"
 	if system {
-		return policy.PropertyNames(p.Definition.SystemParameters)
+		schema, kind = p.Definition.SystemParameters, "systemParameters"
 	}
-	return policy.PropertyNames(p.Definition.Parameters)
+	if externalRef(schema, 0) != "" {
+		// Parameter isolation follows only references within the schema itself. Names declared
+		// in another document are not seen, so an API can't set them. The reference itself is
+		// not logged: a URI can carry credentials or a query.
+		slog.Warn("Policy parameter schema refers to another document; parameters declared there are not passed from APIs",
+			"policy", p.Name, "version", p.Version, "schema", kind)
+	}
+	return policy.PropertyNames(schema)
+}
+
+// externalRef returns the first $ref in schema that points outside it, or "".
+func externalRef(v interface{}, depth int) string {
+	if depth > 32 {
+		return ""
+	}
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if ref, ok := x["$ref"].(string); ok && !strings.HasPrefix(ref, "#") {
+			return ref
+		}
+		for _, child := range x {
+			if ref := externalRef(child, depth+1); ref != "" {
+				return ref
+			}
+		}
+	case []interface{}:
+		for _, child := range x {
+			if ref := externalRef(child, depth+1); ref != "" {
+				return ref
+			}
+		}
+	}
+	return ""
 }
 
 // GeneratePluginRegistry generates the plugin_registry.go file

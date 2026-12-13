@@ -595,8 +595,10 @@ func (c *compiler) validateEndpoint(field, s string, wantID bool) error {
 	if strings.Contains(before, "{") || strings.Contains(after, "{") {
 		return c.fail(field, "unexpected template")
 	}
-	// {id} must be in the path, not the host.
-	if !strings.Contains(u.EscapedPath(), "/ID") {
+	// {id} must be in the path, never the host: the host ends at the first "/" after the scheme.
+	// Judge the template itself, not the parsed URL, where a literal "/ID" would pass for it.
+	rest := strings.TrimPrefix(s, "https://")
+	if slash := strings.Index(rest, "/"); slash < 0 || strings.Index(rest, "{id}") < slash {
 		return c.fail(field, "{id} must be in the path")
 	}
 	return nil

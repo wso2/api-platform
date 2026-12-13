@@ -135,6 +135,12 @@ policies:
 
 `jsonPath: "$"` masks the whole JSON body; without it, `pii-masking-regex` looks only at the last message of an LLM chat request. The masking runs for agents, applications, callers the gateway couldn't type (`unknown`) and requests with no caller context. Compare `caller.ActingType == 'agent'`, which would skip masking for an agent the gateway didn't recognise.
 
+If a key manager's registry lookup sets `notFoundMeans = "user"`, a party the registry doesn't know is typed `user`, so an agent that isn't registered yet would skip this protection too (see [the warning](look-up-callers.md#configure-it)). To protect those callers as well, treat a type learnt from a 404 as not known:
+
+```yaml
+executionCondition: "caller.ActingType != 'user' || caller.SubjectSource == 'lookup_not_found' || caller.ActorSource == 'lookup_not_found'"
+```
+
 More conditions in the same style:
 
 | Protect… | Condition |

@@ -17,7 +17,12 @@
 
 package policyv1alpha2
 
-import "sort"
+import (
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
 
 // PolicyParameters holds policy configuration with type-safe validated values
 type PolicyParameters struct {
@@ -57,11 +62,14 @@ type PolicyDefinition struct {
 
 // PropertyNames returns the sorted property names of a JSON-schema object, or an empty
 // (non-nil) slice when it declares none. Names declared inside allOf, anyOf or oneOf
-// branches count too, so a schema that declares its fields only in a combinator does not
-// have every parameter dropped by parameter isolation.
+// branches, or behind a local $ref ("#/..."), count too, so a schema that declares its
+// fields there does not have every parameter dropped by parameter isolation. References
+// are read as the controller's validator (gojsonschema) reads them when it checks an API's
+// params: a $ref is resolved against schema itself, its percent-encoded fragment decoded,
+// and the keywords beside it are ignored. A reference to another document is not followed.
 func PropertyNames(schema map[string]interface{}) []string {
 	seen := map[string]bool{}
-	collectPropertyNames(schema, seen, 0)
+	collectPropertyNames(schema, schema, seen, map[string]bool{}, 0)
 	names := make([]string, 0, len(seen))
 	for k := range seen {
 		names = append(names, k)
@@ -70,11 +78,24 @@ func PropertyNames(schema map[string]interface{}) []string {
 	return names
 }
 
-// maxSchemaCombinatorDepth bounds the walk through nested combinators.
+// maxSchemaCombinatorDepth bounds the walk through nested combinators and references.
 const maxSchemaCombinatorDepth = 8
 
-func collectPropertyNames(schema map[string]interface{}, seen map[string]bool, depth int) {
+// collectPropertyNames adds the names schema declares to seen. root is the document local
+// references resolve against; following tracks the references on the current path, so a
+// reference cycle ends instead of looping.
+func collectPropertyNames(root, schema map[string]interface{}, seen, following map[string]bool, depth int) {
 	if schema == nil || depth > maxSchemaCombinatorDepth {
+		return
+	}
+	// The validator follows a $ref and ignores every keyword beside it, so names written
+	// there are never checked and are not declared parameters either.
+	if ref, ok := schema["$ref"].(string); ok {
+		if target, ok := resolveLocalRef(root, ref); ok && !following[ref] {
+			following[ref] = true
+			collectPropertyNames(root, target, seen, following, depth+1)
+			delete(following, ref)
+		}
 		return
 	}
 	props, _ := schema["properties"].(map[string]interface{})
@@ -85,10 +106,52 @@ func collectPropertyNames(schema map[string]interface{}, seen map[string]bool, d
 		branches, _ := schema[key].([]interface{})
 		for _, b := range branches {
 			if m, ok := b.(map[string]interface{}); ok {
-				collectPropertyNames(m, seen, depth+1)
+				collectPropertyNames(root, m, seen, following, depth+1)
 			}
 		}
 	}
+}
+
+// resolveLocalRef resolves a same-document reference ("#" or "#/a/b") as a JSON pointer
+// (RFC 6901) into root, taking the pointer from the URI's decoded fragment as gojsonreference
+// does. It reports false for any other reference or a missing target.
+func resolveLocalRef(root map[string]interface{}, ref string) (map[string]interface{}, bool) {
+	if !strings.HasPrefix(ref, "#") {
+		return nil, false
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		return nil, false
+	}
+	ptr := u.Fragment
+	if ptr == "" {
+		return root, true
+	}
+	if !strings.HasPrefix(ptr, "/") {
+		return nil, false
+	}
+	var cur interface{} = root
+	for _, tok := range strings.Split(ptr[1:], "/") {
+		tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		switch c := cur.(type) {
+		case map[string]interface{}:
+			next, ok := c[tok]
+			if !ok {
+				return nil, false
+			}
+			cur = next
+		case []interface{}:
+			i, err := strconv.Atoi(tok)
+			if err != nil || i < 0 || i >= len(c) {
+				return nil, false
+			}
+			cur = c[i]
+		default:
+			return nil, false
+		}
+	}
+	m, ok := cur.(map[string]interface{})
+	return m, ok
 }
 
 // PolicySpec is a configuration instance specifying how to use a policy

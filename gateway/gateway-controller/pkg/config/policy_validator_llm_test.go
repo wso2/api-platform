@@ -455,3 +455,39 @@ func TestPolicyValidator_ValidateModelPolicies_RoutingParams(t *testing.T) {
 	require.NotEmpty(t, errs)
 	assert.Equal(t, "spec.routing.policy.version", errs[0].Field)
 }
+
+// D20 covers every attachment: an operation policy or operation fault policy with a
+// condition that does not compile is refused at deploy time, as a global policy is.
+func TestPolicyValidator_LLMOperationPolicyExecutionCondition(t *testing.T) {
+	validator := NewPolicyValidator(ratelimitDefs(), nil)
+	broken, good := "request.Method ==", "caller.ActingType != 'user'"
+
+	for _, tc := range []struct {
+		name      string
+		cond      string
+		wantField string
+	}{
+		{"valid condition", good, ""},
+		{"broken condition", broken, "executionCondition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.cond
+			cfg := &api.LLMProviderConfiguration{
+				Spec: api.LLMProviderConfigData{
+					OperationPolicies:      &[]api.OperationPolicy{{Name: "token-based-ratelimit", Version: "v1", ExecutionCondition: &c}},
+					OperationFaultPolicies: &[]api.OperationPolicy{{Name: "basic-ratelimit", Version: "v1", ExecutionCondition: &c}},
+				},
+			}
+			errs := validator.ValidateLLMProviderPolicies(cfg)
+			if tc.wantField == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			if assert.Len(t, errs, 2) {
+				assert.Equal(t, "spec.operationFaultPolicies[0].executionCondition", errs[0].Field)
+				assert.Equal(t, "spec.operationPolicies[0].executionCondition", errs[1].Field)
+				assert.Contains(t, errs[0].Message, "executionCondition is not a valid expression")
+			}
+		})
+	}
+}

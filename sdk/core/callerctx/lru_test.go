@@ -66,3 +66,24 @@ func TestLookupRuntimeReportsEvictionsToObserver(t *testing.T) {
 		t.Fatalf("observer got %v, want thunderid=1", got)
 	}
 }
+
+// The eviction listener runs without the cache's lock held: a listener that reads the cache
+// must not deadlock (#4673 review).
+func TestTTLLRUOnEvictRunsUnlocked(t *testing.T) {
+	c := newTTLLRU[int](1)
+	c.onEvict = func(int) {
+		c.get("a")
+		_ = c.len()
+	}
+	done := make(chan struct{})
+	go func() {
+		c.set("a", 1, time.Hour)
+		c.set("b", 2, time.Hour) // evicts a, calls onEvict
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onEvict deadlocked on the cache lock")
+	}
+}

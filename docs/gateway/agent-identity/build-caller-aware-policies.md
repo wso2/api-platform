@@ -161,16 +161,14 @@ func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHead
 		}
 	}
 
-	// 2. Tell the backend which agent is acting. Always remove the header first,
-	//    so a client can't send its own value. Set it only when the acting party is an
-	//    agent: when a person acts for an agent subject, Agent() is that subject.
-	mods := policy.UpstreamRequestHeaderModifications{HeadersToRemove: []string{"x-acting-agent"}}
-	if caller.ActingType() == policy.CallerTypeAgent {
-		if agent := caller.Agent(); agent != "" {
-			mods.HeadersToSet = map[string]string{"x-acting-agent": agent}
-		}
+	// 2. Tell the backend which agent is acting. Set the header only when the acting
+	//    party is an agent (when a person acts for an agent subject, Agent() is that
+	//    subject); setting replaces any value the client sent. Otherwise remove it, so a
+	//    client can't send its own. Never list the header in both: removal is applied last.
+	if agent := caller.Agent(); caller.ActingType() == policy.CallerTypeAgent && agent != "" {
+		return policy.UpstreamRequestHeaderModifications{HeadersToSet: map[string]string{"x-acting-agent": agent}}
 	}
-	return mods
+	return policy.UpstreamRequestHeaderModifications{HeadersToRemove: []string{"x-acting-agent"}}
 }
 ```
 
@@ -183,6 +181,8 @@ func (p *AgentGuard) OnRequestHeaders(_ context.Context, req *policy.RequestHead
 | Bob, a person, acts for the agent `automation` (subject typed `agent`, actor typed `user`) | Forwarded without `x-acting-agent`: the acting party is a person |
 | A person, or an actor the gateway couldn't type, vouched for by Acme's IdP | 403 with reason `external_actor`, like an external agent |
 | The API uses `api-key-auth` | `ok` is `false`; forwarded without `x-acting-agent` |
+
+A header named in both `HeadersToSet` and `HeadersToRemove` of one result is removed: the gateway applies removals last. That is why the example sets the header or removes it, never both.
 
 To also refuse when another organisation's agent appears earlier in the chain, test `caller.ExternalInChain`; that looks at the delegation history, a gateway extension beyond RFC 8693 (see [Use the chain only as a gateway extension](classify-callers.md#use-the-chain-only-as-a-gateway-extension)).
 
@@ -222,6 +222,8 @@ Keep these in mind:
 
 The gateway passes your policy only the parameters its policy definition declares under `parameters`. A key an API sets that your definition doesn't declare is dropped, with a warning naming your policy and the key. Add every parameter your policy reads to `policy-definition.yaml`, and bound it in the schema.
 
+A parameter counts as declared when it is listed under `properties`, inside `allOf`, `anyOf` or `oneOf`, or behind a `$ref` to another part of the same `parameters` schema (such as `#/$defs/params`). Keywords written beside a `$ref` don't count, because the gateway ignores them when it validates an API's parameters too. A `$ref` to another file is not followed: the gateway builder logs a warning, and parameters declared only there are dropped.
+
 For example, suppose `agent-guard` also refuses delegation chains deeper than a limit each API sets:
 
 ```yaml
@@ -253,7 +255,7 @@ if !ok || caller.ChainTruncated || caller.DelegationDepth > maxDepth {
 }
 ```
 
-Don't make an identity header's name a parameter. The example removes `x-acting-agent` from every request before it sets it; with a configurable name, a route configured with another header would let a client's own `x-acting-agent` reach the backend.
+Don't make an identity header's name a parameter. The example sets or removes `x-acting-agent` on every request, so a client's own value never gets through; with a configurable name, a route configured with another header would let a client's own `x-acting-agent` reach the backend.
 
 ## Read the caller context in Python
 
@@ -281,10 +283,10 @@ def on_request_headers(self, execution_ctx, ctx, params):
                 message="Callers acting from other organisations can't use this API.",
             ),
         )
-    mods = UpstreamRequestHeaderModifications(headers_to_remove=["x-acting-agent"])
+    # Set replaces a client's value; remove it otherwise. Never both: removal is applied last.
     if caller.acting_type is CallerType.AGENT and caller.agent:
-        mods.headers_to_set["x-acting-agent"] = caller.agent
-    return mods
+        return UpstreamRequestHeaderModifications(headers_to_set={"x-acting-agent": caller.agent})
+    return UpstreamRequestHeaderModifications(headers_to_remove=["x-acting-agent"])
 ```
 
 Python policies can't report decisions with `RecordDecision`. A 401 or 403 they return with an authentication or authorization `fault`, as above, is recorded as a `deny` whose reason is the fault code (`900908` here). Without the `fault`, the rejection isn't recorded. The gateway writes the error body from the fault, in the caller's format, so the example sets no body of its own.

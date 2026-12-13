@@ -130,7 +130,7 @@ When analytics is enabled (`[analytics] enabled = true`), every API call's analy
 | `trust_tier` | The tier's name |
 | `key_manager` | The key manager or introspection provider that verified the token |
 
-The subject's id is reported in the existing user id field, as before.
+The subject's id is reported in the existing user id field, as before. A request that a policy refused before it reached the backend (for example a 401 or 403) carries these fields too.
 
 ### Decision fields
 
