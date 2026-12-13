@@ -218,7 +218,7 @@ An `act` claim whose value is `null` counts as no `act`: the call is direct.
 
 ## Trust tiers
 
-A **trust tier** names a class of callers. Each tier has a `name` and a `match` list of 1 to 8 conditions; the first tier whose conditions all hold is the caller's tier. If none holds, the caller has no tier (an empty string).
+A **trust tier** names a class of callers. Each tier has a `name` and a `match` list of 1 to 8 conditions; the first tier whose conditions all hold is the caller's tier. If none holds, the caller has no tier (an empty string). Metrics and decisions show "no tier" as `none`, so `none` can't be a tier's name.
 
 ```toml
   [[policy_configurations.jwtauth_v1.keymanagers.caller.trustTiers]]
@@ -363,7 +363,7 @@ A table is refused when, for example:
 - a `pattern` is not valid RE2, or is longer than 256 characters;
 - a `type` is not `user`, `agent` or `application`;
 - a block has more than 32 rules or tiers, or a rule has more than 8 conditions;
-- a tier name is repeated or uses characters other than `a-z`, `0-9` and `-`;
+- a tier name is repeated, uses characters other than `a-z`, `0-9` and `-`, or is `none` (reserved for callers that match no tier);
 - `actorFromClaims` lacks `claim` or `match`;
 - a number in the table is not finite;
 - two key managers have the same `name` and either has a `caller` table;
@@ -372,7 +372,7 @@ A table is refused when, for example:
 **Roll out `caller` changes carefully.** The gateway compiles the `caller` tables when the authentication policy handles its first token (in `jwt-auth`, the first token whose signature verifies), so until then `policy_engine_caller_config_invalid` reports nothing, and a mistake reaches every replica in a rolling deployment. When you change a `caller` table:
 
 - apply the change to one gateway (a canary) first;
-- send one request with a representative token for each key manager and introspection provider you changed;
+- send one request with a representative token for each key manager and introspection provider you changed. For `opaque-token-auth`, make sure each request reaches the provider you mean: providers are tried in order, and a refused provider stops the ones after it;
 - alert on `policy_engine_caller_config_invalid` greater than 0, and on the `caller_config_invalid` decision reason.
 
 ### Two key managers for the same issuer

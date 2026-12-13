@@ -326,6 +326,10 @@ func scalarString(v any) (string, bool) {
 // Attach puts the caller on the auth layer the policy authenticated, copying the layer's Subject
 // and Issuer into it, so the caller's ids always match what the layer (and analytics) report.
 // Call it once the caller is final (after Finish). A nil layer or caller does nothing.
+//
+// Attach writes to c, so c must belong to this request alone: pass the copy Finish returns, never
+// a caller held in a cache or shared between requests. Set the layer's Subject and Issuer before
+// calling Attach, and don't change them afterwards, or the caller's copies go stale.
 func Attach(layer *policy.AuthContext, c *policy.CallerContext) {
 	if layer == nil || c == nil {
 		return

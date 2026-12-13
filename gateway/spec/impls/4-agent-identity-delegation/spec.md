@@ -315,7 +315,7 @@ user        = ["user"]
 
 `caller.subjectType` types the subject and `caller.actorType` the acting party. The mapping is tried before the rules of the same party; the rules run only when it gives no type. A scalar is compared in the same string form as a condition (case-sensitive; numbers in shortest decimal form, booleans as `true` / `false`). A list claim gives a type only when every listed element it holds maps to the same type: `["agent", "beta"]` gives `agent`, `["agent", "user"]` is ambiguous and gives none. An unlisted value, a missing claim or an object gives none. A party typed by a mapping has source `claim`.
 
-A **trust tier** is `{ name = "^[a-z0-9-]{1,64}$", match = [ <condition>… ] }`. Names are unique within a key manager.
+A **trust tier** is `{ name = "^[a-z0-9-]{1,64}$", match = [ <condition>… ] }`. Names are unique within a key manager, and `none` is reserved: metrics and decisions use it for a caller that matched no tier.
 
 #### 3.3.2 Other `caller` keys
 
@@ -459,7 +459,7 @@ In both cases the policy logs at error once per digest, with the key manager and
 | `pattern` invalid in RE2, or longer than 256 characters | Bounded and predictable. |
 | `type` or `notFoundMeans` outside its enum; `unknown` as a rule `type` | Closed enums. |
 | More than 32 rules or tiers; more than 8 conditions | Bounded cost (S11). |
-| Duplicate tier name, or a name outside `^[a-z0-9-]{1,64}$` | Names are metric labels. |
+| Duplicate tier name, a name outside `^[a-z0-9-]{1,64}$`, or the reserved name `none` | Names are metric labels, and `none` is the label for "no tier". |
 | `in` on any rule, tier or condition (an unknown key) | Every path reads from the token root (D23); a config written for the old base-object form would otherwise be read differently. |
 | `actorFromClaims` without `claim` or without `match` | It would turn every token into a delegated one. |
 | `lookup.enabled` with neither `subject` nor `actor`, or without `foundMeans`; `typeField` or `typeValues` anywhere (unknown keys, D25) | Lookup does nothing, or relies on a removed form. |

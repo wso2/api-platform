@@ -268,6 +268,7 @@ func TestCompileRefusals(t *testing.T) {
 		"map bad path":         `{"actorType":{"claim":"$.act[0]","agent":["a"]}}`,
 		"dup tier":             `{"trustTiers":[{"name":"t","match":[{"externalActor":true}]},{"name":"t","match":[{"externalActor":true}]}]}`,
 		"bad tier name":        `{"trustTiers":[{"name":"T T","match":[{"externalActor":true}]}]}`,
+		"reserved tier name":   `{"trustTiers":[{"name":"none","match":[{"externalActor":true}]}]}`,
 		"actorFromClaims half": `{"actorFromClaims":{"claim":"$.azp"}}`,
 		"actorIssuer removed":  `{"actorIssuer":"unknown"}`,
 		"lookup no party":      `{"lookup":{"enabled":true,"url":"https://r.example/a/{id}","foundMeans":"agent"}}`,
@@ -1056,5 +1057,20 @@ func TestPathErrorDoesNotQuoteValue(t *testing.T) {
 	var ce *ConfigError
 	if !errors.As(err, &ce) || ce.Field != "caller.subject[0].match[0].claim" || strings.Contains(err.Error(), "secret-looking-value") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// "none" is what metrics and decisions report for "no tier", so a tier can't use it; names that only
+// contain it are fine.
+func TestReservedTierName(t *testing.T) {
+	_, err := Compile("km", parse(t, `{"trustTiers":[{"name":"none","match":[{"externalActor":true}]}]}`))
+	var ce *ConfigError
+	if !errors.As(err, &ce) || ce.Field != "caller.trustTiers[0].name" || !strings.Contains(ce.Reason, "reserved") {
+		t.Fatalf("want a reserved-name error on caller.trustTiers[0].name, got %v", err)
+	}
+	for _, name := range []string{"none-1", "nonexternal", "no-tier"} {
+		if _, err := Compile("km", parse(t, `{"trustTiers":[{"name":"`+name+`","match":[{"externalActor":true}]}]}`)); err != nil {
+			t.Fatalf("tier %q: %v", name, err)
+		}
 	}
 }

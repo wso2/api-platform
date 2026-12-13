@@ -48,6 +48,10 @@ const (
 
 var tierNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
+// reservedTierName is what metrics and decisions report when no tier matched, so no tier may use it:
+// a tier with this name would be counted together with "no tier".
+const reservedTierName = "none"
+
 // Condition is one test on one claim path, or a structural test (tiers only).
 type Condition struct {
 	Path            []string // from the token root
@@ -350,6 +354,9 @@ func (c *compiler) tiers(field string, raw any) ([]Tier, error) {
 		name, _ := m["name"].(string)
 		if !tierNamePattern.MatchString(name) {
 			return nil, c.fail(f+".name", "must match %s", tierNamePattern)
+		}
+		if name == reservedTierName {
+			return nil, c.fail(f+".name", "%q is reserved: metrics and decisions use it for a caller that matched no tier", reservedTierName)
 		}
 		if seen[name] {
 			return nil, c.fail(f+".name", "duplicate tier name")

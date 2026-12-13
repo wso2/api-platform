@@ -66,6 +66,39 @@ In this guide, the **caller** means the parties behind a request: the subject, a
 
 For each authenticated request, the gateway puts all of this together into the **caller context**: the subject's id and issuer, the subject's type, the actor's id and type, delegation depth and chain, whether any actor is external, the trust tier and the key manager that verified the token. Everything else in this guide reads from it.
 
+### The same value on each surface
+
+Each fact in the caller context appears under a name that suits each place you read it. The names differ by design (conditions are short, Go and Python follow their own style), so use this table to move between them. "—" means that surface doesn't carry the fact.
+
+| Fact | Condition (`caller.*`) | Go | Python | Metric label | Analytics field | Traffic-log variable |
+|---|---|---|---|---|---|---|
+| Type of the party making the call | `ActingType` | `ActingType()` | `acting_type` | — | — | — |
+| Subject's id | — | `Subject` | `subject` | — | user id (`auth.*`) | — |
+| Subject's type | `SubjectType` | `SubjectType` | `subject_type` | `subject_type` | `subject_type` | `caller.subject_type` |
+| How the subject's type was learnt | `SubjectSource` | `SubjectTypeSource` | `subject_type_source` | `subject_source` | `subject_source` | `caller.subject_source` |
+| Actor's id | — | `Actor.Subject` | `actor.subject` | — | `actor_id` | `caller.actor_id` |
+| Actor's type | `ActorType` | `Actor.Type` | `actor.type` | `actor_type` | `actor_type` | `caller.actor_type` |
+| How the actor's type was learnt | `ActorSource` | `Actor.TypeSource` | `actor.type_source` | `actor_source` | `actor_source` | `caller.actor_source` |
+| Agent's id | `Agent` | `Agent()` | `agent` | — | — | — |
+| User's id | `User` | `User()` | `user` | — | — | — |
+| Delegated | `Delegated` | `Delegated` | `delegated` | — | — | — |
+| Kind of delegation | — | `Delegation()` | `delegation` | `delegation` | `delegation` | `caller.delegation` |
+| Delegation depth | `Depth` | `DelegationDepth` | `delegation_depth` | — | `delegation_depth` | `caller.delegation_depth` |
+| Chain was cut | `Truncated` | `ChainTruncated` | `chain_truncated` | `delegation` = `truncated` | `delegation` = `truncated` | `caller.delegation` = `truncated` |
+| Acting party is external | `ExternalActor` | `ExternalActor()` | `external_actor` | — | `actor_external` | — |
+| An actor in the chain is external | `ExternalInChain` | `ExternalInChain` | `external_in_chain` | `external_in_chain` | `external_in_chain` | `caller.external_in_chain` |
+| Trust tier | `Tier` | `TrustTier` | `trust_tier` | `trust_tier` | `trust_tier` | `caller.trust_tier` |
+| Key manager | — | `KeyManager` | `key_manager` | — | `key_manager` | `caller.key_manager` |
+
+Some cases have no value, and each surface shows that its own way:
+
+| Case | Conditions, Go and Python | Metric labels | Analytics | Traffic log |
+|---|---|---|---|---|
+| No caller context (not authenticated, or only by a policy that doesn't build one) | `ResolveCaller` returns `ok == false`. Types are `unknown`, sources `none`, other strings `""`, booleans `false`, depth 0 | Not counted as a classification; a decision on the request is labelled `subject_type` `unknown`, `actor_type` `none`, `trust_tier` `none` | No caller fields | Empty values |
+| Direct call (no actor) | Conditions: `ActorType` and `ActorSource` are `""`. Go and Python: `Actor` is `nil` (`None`) | `actor_type` `none`, `actor_source` `n/a` | No actor fields | Empty actor values |
+| Actor the gateway couldn't type | Type `unknown`, source `none` | `unknown`, `none` | `unknown`, `none` | `unknown`, `none` |
+| No trust tier matched | `""` | `none` | No `trust_tier` field | Empty |
+
 ## What the gateway does with it
 
 ```

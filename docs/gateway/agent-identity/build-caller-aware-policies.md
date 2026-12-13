@@ -6,6 +6,14 @@ If you only need to switch an existing policy on or off by caller, you don't nee
 
 To build a custom policy into a gateway image, see [Customizing the gateway by adding and removing policies](../../cli/customizing-gateway-policies.md).
 
+**Go or Python.** Both read the same caller context. Only Go policies can [report decisions](#report-decisions) of their own (`allow`, `deny` or `challenge`, with your own reason). A Python policy's rejection is recorded only when it returns a 401 or 403 with an authentication or authorization fault, as a `deny` whose reason is the fault code. Choose Go if your decisions must appear in metrics, traces and analytics with their own reasons.
+
+The path this page follows, and that the SDK supports:
+
+1. An authentication policy (`jwt-auth`, `mcp-auth` or `opaque-token-auth`) runs first and attaches the caller context to the request.
+2. Your policy reads it with `ResolveCaller` (Python `resolve_caller`) in its request handler, and handles the case where there is none.
+3. In Go, your policy reports what it decided with `RecordDecision`; your unit tests read those decisions back with `TakeDecisions`.
+
 ## Where the caller context comes from
 
 An authentication policy (`jwt-auth`, `mcp-auth` or `opaque-token-auth`) builds the caller context and attaches it to the request's authentication context. Your policy reads it there:
@@ -39,7 +47,7 @@ caller, ok := policy.ResolveCaller(req.AuthContext)
 
 | Result | Meaning |
 |---|---|
-| `ok == true` | The request was authenticated by a policy that builds a caller context. `caller` describes it. |
+| `ok == true` | A policy that builds a caller context authenticated the request, and `caller` describes it. It doesn't mean every check on the request passed: an authentication check that ran later and failed is still a failure, and the gateway handles it as one. |
 | `ok == false` | There is none: the request wasn't authenticated, or only by policies that don't build one (`api-key-auth`, `basic-auth`, `mtls-auth`). `caller` is the all-`unknown` caller: subject type `unknown`, no subject id, no actor, depth 0. |
 
 ### Types
@@ -212,21 +220,40 @@ Keep these in mind:
 
 ## Declare every parameter you read
 
-The gateway passes your policy only the parameters its policy definition declares under `parameters`. A key an API sets that your definition doesn't declare is dropped, with a warning naming your policy and the key. Add every parameter your policy reads to `policy-definition.yaml`, for example:
+The gateway passes your policy only the parameters its policy definition declares under `parameters`. A key an API sets that your definition doesn't declare is dropped, with a warning naming your policy and the key. Add every parameter your policy reads to `policy-definition.yaml`, and bound it in the schema.
+
+For example, suppose `agent-guard` also refuses delegation chains deeper than a limit each API sets:
 
 ```yaml
 name: agent-guard
 version: v1.0.0
-description: Refuses agents from other organisations and names the acting agent for the backend.
+description: Refuses callers acting from other organisations, and delegation chains deeper than a limit; names the acting agent for the backend.
 parameters:
   type: object
   additionalProperties: false
   properties:
-    headerName:
-      type: string
-      description: Header that carries the acting agent's id to the backend.
-      default: x-acting-agent
+    maxDelegationDepth:
+      type: integer
+      minimum: 0
+      maximum: 10
+      default: 1
+      description: The deepest delegation chain the API accepts. 0 accepts only direct calls.
 ```
+
+Parameter values arrive as JSON numbers (`float64` in Go). The policy reads the value, and decides the two cases the depth alone can't: a chain longer than 10 is cut (`ChainTruncated`), so its real depth is unknown, and a request with no caller context has no depth at all:
+
+```go
+maxDepth := 1
+if v, ok := params["maxDelegationDepth"].(float64); ok {
+	maxDepth = int(v)
+}
+caller, ok := policy.ResolveCaller(req.AuthContext)
+if !ok || caller.ChainTruncated || caller.DelegationDepth > maxDepth {
+	// Refuse, and report the decision as in the example above.
+}
+```
+
+Don't make an identity header's name a parameter. The example removes `x-acting-agent` from every request before it sets it; with a configurable name, a route configured with another header would let a client's own `x-acting-agent` reach the backend.
 
 ## Read the caller context in Python
 

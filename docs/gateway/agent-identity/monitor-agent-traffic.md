@@ -50,7 +50,7 @@ Label values:
 |---|---|
 | `subject_type`, `actor_type` | `user`, `agent`, `application`, `unknown`; `actor_type` is `none` for a direct call |
 | `subject_source`, `actor_source` | `claim`, `lookup`, `lookup_not_found`, `none`; `actor_source` is `n/a` for a direct call |
-| `trust_tier` | Your tier names, or `none` |
+| `trust_tier` | Your tier names, or `none` when no tier matched (no tier can be named `none`) |
 | `delegation` | `direct`, `delegated`, `synthesised` (actor from `actorFromClaims`), `truncated` (chain longer than 10), `malformed` (unreadable `act`) |
 | `external_in_chain` | `true` when an actor in the chain was issued by another IdP |
 
