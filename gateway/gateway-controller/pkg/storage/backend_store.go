@@ -90,7 +90,7 @@ func (s *sqlStore) SaveBackend(backend *models.StoredBackend) error {
 	if _, err := tx.ExecQ(`
 		INSERT INTO backends (uuid, gateway_id, handle, configuration, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, backend.UUID, s.gatewayId, handle, string(configJSON), now, now); err != nil {
+	`, backend.UUID, s.gatewayId, handle, configJSON, now, now); err != nil {
 		if s.isUniqueViolation(err) {
 			return fmt.Errorf("%w: backend with name '%s' already exists", ErrConflict, handle)
 		}
@@ -171,7 +171,7 @@ func (s *sqlStore) UpdateBackend(backend *models.StoredBackend) error {
 	result, err := tx.ExecQ(`
 		UPDATE backends SET configuration = ?, updated_at = ?
 		WHERE uuid = ? AND gateway_id = ?
-	`, string(configJSON), now, backend.UUID, s.gatewayId)
+	`, configJSON, now, backend.UUID, s.gatewayId)
 	if err != nil {
 		return fmt.Errorf("failed to update backend: %w", err)
 	}
@@ -292,7 +292,7 @@ type rowScanner interface {
 
 func scanBackend(row rowScanner) (*models.StoredBackend, error) {
 	var backend models.StoredBackend
-	var configJSON string
+	var configJSON []byte
 	var origin sql.NullString
 	if err := row.Scan(&backend.UUID, &configJSON, &backend.CreatedAt, &backend.UpdatedAt, &origin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -300,7 +300,7 @@ func scanBackend(row rowScanner) (*models.StoredBackend, error) {
 		}
 		return nil, fmt.Errorf("failed to scan backend: %w", err)
 	}
-	if err := json.Unmarshal([]byte(configJSON), &backend.Configuration); err != nil {
+	if err := json.Unmarshal(configJSON, &backend.Configuration); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal backend configuration: %w", err)
 	}
 	backend.Origin = models.OriginGatewayAPI

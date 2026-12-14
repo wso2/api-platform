@@ -222,12 +222,14 @@ CREATE TABLE dbo.llm_provider_templates (
 );
 
 -- Global Backends table (gateway-wide backends routed to by dynamic-endpoint)
+-- uuid and gateway_id keep dbo.artifacts' NVARCHAR(64): SQL Server requires a foreign key's
+-- columns to have the same type and length as the columns they reference.
 IF OBJECT_ID(N'dbo.backends', N'U') IS NULL
 CREATE TABLE dbo.backends (
     uuid NVARCHAR(64) NOT NULL,
     gateway_id NVARCHAR(64) NOT NULL,
-    handle NVARCHAR(255) NOT NULL,
-    configuration NVARCHAR(MAX) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    configuration VARBINARY(MAX) NOT NULL,
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     PRIMARY KEY (gateway_id, uuid),

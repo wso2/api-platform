@@ -211,12 +211,12 @@ func migrateSchemaV6ToV7(tx *sql.Tx) error {
 		return fmt.Errorf("failed to create budgets table: %w", err)
 	}
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS backends (
-    uuid TEXT NOT NULL,
-    gateway_id TEXT NOT NULL,
-    handle TEXT NOT NULL,
-    configuration TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    configuration BLOB NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE(gateway_id, handle),
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
