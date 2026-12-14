@@ -2684,6 +2684,11 @@ paths:
       responses:
         '201':
           description: Backend created successfully
+          headers:
+            Location:
+              description: Path of the created Backend, `/backends/{name}` under the management API's base path.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -2708,6 +2713,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Global Backends are not available on this gateway, because its storage cannot hold them
           content:
             application/json:
               schema:
@@ -2744,6 +2755,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Global Backends are not available on this gateway, because its storage cannot hold them
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /backends/{id}:
     get:
@@ -2776,6 +2793,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Global Backends are not available on this gateway, because its storage cannot hold them
           content:
             application/json:
               schema:
@@ -2850,6 +2873,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Global Backends are not available on this gateway, because its storage cannot hold them
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
     delete:
       summary: Delete a global backend
@@ -2908,6 +2937,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Global Backends are not available on this gateway, because its storage cannot hold them
           content:
             application/json:
               schema:

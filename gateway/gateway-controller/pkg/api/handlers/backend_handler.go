@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
@@ -80,6 +81,8 @@ func (s *APIServer) CreateBackend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditBackend(r, "CREATE", stored.UUID, stored.GetHandle(), audit.OutcomeSucceeded)
 	log.Info("Backend created", slog.String("name", stored.GetHandle()), slog.String("uuid", stored.UUID))
+	// The created Backend's path, beside the collection the request was posted to.
+	w.Header().Set("Location", strings.TrimSuffix(r.URL.Path, "/")+"/"+url.PathEscape(stored.GetHandle()))
 	httputil.WriteJSON(w, http.StatusCreated, s.backendResponseWithWarnings(log, stored))
 }
 
