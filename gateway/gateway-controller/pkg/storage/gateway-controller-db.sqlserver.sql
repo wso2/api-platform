@@ -221,7 +221,7 @@ CREATE TABLE dbo.llm_provider_templates (
     UNIQUE(gateway_id, handle)
 );
 
--- Global Backends table (gateway-wide backends routed to by dynamic-endpoint)
+-- Global Backends table (gateway-wide backends that APIs reach through an upstream ref or a policy)
 -- uuid and gateway_id keep dbo.artifacts' NVARCHAR(64): SQL Server requires a foreign key's
 -- columns to have the same type and length as the columns they reference.
 IF OBJECT_ID(N'dbo.backends', N'U') IS NULL
