@@ -107,7 +107,9 @@
       first.setAttribute('aria-label', full);
     } else {
       first.removeAttribute('title');
-      first.removeAttribute('tabindex');
+      // A chip that has the focus (moved here from a "+N" this refit removed) keeps it; the next
+      // refit clears its tabindex once the focus has moved on.
+      if (document.activeElement !== first) first.removeAttribute('tabindex');
       first.removeAttribute('aria-label');
     }
   }
@@ -158,12 +160,21 @@
     }
   });
 
+  // While a deprecation is being sent, the dialog can't be dismissed: the reload it ends with would
+  // discard whatever was started meanwhile.
+  var deprecating = false;
   document.getElementById('cfg-del-plan-cancel').addEventListener('click', function() {
+    if (deprecating) return;
     document.getElementById('cfg-delete-plan-modal').style.display = 'none';
   });
-  document.getElementById('cfg-delete-plan-modal').addEventListener('click', function(e){ if(e.target===this) this.style.display='none'; });
+  document.getElementById('cfg-delete-plan-modal').addEventListener('click', function(e){
+    if (e.target===this && !deprecating) this.style.display='none';
+  });
   document.getElementById('cfg-del-plan-confirm').addEventListener('click', function() {
     if (!pendingDelPlanId) return;
+    var cancel = document.getElementById('cfg-del-plan-cancel');
+    deprecating = true;
+    cancel.disabled = true;
     withButtonBusy(this, 'Deprecating…', async function() {
       try {
         var res = await fetch(window.apiPortalApi.root('/subscription-plans/'+encodeURIComponent(pendingDelPlanId)), {
@@ -178,6 +189,8 @@
         var err = await res.json().catch(function(){ return {}; });
         await showAlert('Plan could not be deprecated: '+(err.message||err.description||res.statusText), 'error');
       } catch(e) { await showAlert('The portal could not be reached. Check your connection and try again.', 'error'); }
+      deprecating = false;
+      cancel.disabled = false;
       document.getElementById('cfg-delete-plan-modal').style.display = 'none';
       pendingDelPlanId = null;
     });

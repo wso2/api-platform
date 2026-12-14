@@ -52,8 +52,11 @@ test('built-in conditions get their fixed ids and defaults', () => {
 });
 
 test('custom conditions keep their id and get their params keys sorted', () => {
-    assert.deepEqual(normalizeConditions([{ id: 'region', type: 'custom', params: { z: { b: 1, a: 2 }, a: [1] } }]),
-        [{ id: 'region', type: 'custom', params: { a: [1], z: { a: 2, b: 1 } } }]);
+    const result = normalizeConditions([{ id: 'region', type: 'custom', params: { z: { b: 1, a: 2 }, a: [1] } }]);
+    assert.deepEqual(result, [{ id: 'region', type: 'custom', params: { a: [1], z: { a: 2, b: 1 } } }]);
+    // deepEqual ignores key order: check it at both levels.
+    assert.deepEqual(Object.keys(result[0].params), ['a', 'z']);
+    assert.deepEqual(Object.keys(result[0].params.z), ['a', 'b']);
     assert.deepEqual(normalizeConditions([{ id: 'empty', type: 'custom', params: {} }])[0].params, {});
 });
 

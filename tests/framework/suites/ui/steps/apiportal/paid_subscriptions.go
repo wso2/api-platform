@@ -1030,6 +1030,11 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	if err := u.expect.Locator(headerPlanPicker(page)).ToContainText("Subscribe"); err != nil {
 		return fmt.Errorf("the plans should be offered again: %w", err)
 	}
+	// The header picker is hidden while subscribed (Switch plan is in the popup): once unsubscribed it
+	// must be shown again, as the one visible way to subscribe.
+	if err := u.expect.Locator(headerPlanPicker(page)).ToBeVisible(); err != nil {
+		return fmt.Errorf("Subscribe should be shown again: %w", err)
+	}
 	if err := u.expect.Locator(page.Locator(`.paid-subscribe-btn[data-plan-id="` + planID + `"]`)).ToBeAttached(); err != nil {
 		return fmt.Errorf("the plan should be offered again: %w", err)
 	}

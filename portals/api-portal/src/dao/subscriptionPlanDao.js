@@ -505,9 +505,26 @@ const countPlanSubscriptions = async (orgId, planUuid, t) => {
 };
 
 /** JSON with object keys sorted, so two conditions with the same values compare equal. */
+// Keys are defined, not assigned, so a key such as __proto__ stays a key of its own.
 const stableJson = (value) => JSON.stringify(value, (key, v) => (v && typeof v === 'object' && !Array.isArray(v)
-  ? Object.keys(v).sort().reduce((out, k) => { out[k] = v[k]; return out; }, {})
+  ? Object.keys(v).sort().reduce((out, k) => {
+    Object.defineProperty(out, k, { value: v[k], enumerable: true, writable: true, configurable: true });
+    return out;
+  }, {})
   : v));
+
+/**
+ * The saved conditions in the form an update is compared with. Conditions saved before a rule they
+ * now break (more than ten windows, say) can't be normalized; they are compared as stored, so an
+ * update that replaces them reads as a change, not as an error.
+ */
+const storedConditions = (conditions) => {
+  try {
+    return planConditions.normalizeConditions(conditions);
+  } catch (e) {
+    return conditions;
+  }
+};
 
 /**
  * What an update (`plan`, as update() takes it) would change on the saved plan (`current`, from
@@ -525,8 +542,7 @@ const changedBeyondDescription = (current, plan) => {
     next = planConditions.normalizeConditions(
       planConditions.conditionsFromLimits(current.conditions || [], normalizeLimits(plan.limits), { strict: true }));
   }
-  if (next !== undefined
-      && stableJson(next) !== stableJson(planConditions.normalizeConditions(current.conditions || []))) {
+  if (next !== undefined && stableJson(next) !== stableJson(storedConditions(current.conditions || []))) {
     changed.push('conditions');
   }
   return changed;
