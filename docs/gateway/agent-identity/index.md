@@ -92,7 +92,7 @@ Some cases have no value, and each surface shows that its own way:
 
 | Case | Conditions, Go and Python | Metric labels | Analytics | Traffic log |
 |---|---|---|---|---|
-| No caller context (not authenticated, or only by a policy that doesn't build one) | `ResolveCaller` returns `ok == false`. Types are `unknown`, other strings `""`, booleans `false`, depth 0 | Not counted as a classification; a decision on the request is labelled `subject_type` `unknown`, `actor_type` `none`, `trust_tier` `none` | No caller fields | Empty values |
+| No caller context (not authenticated, or only by a policy that doesn't build one) | `ResolveCaller` returns `ok == false`. In conditions, `SubjectType` and `ActingType` are `unknown`, but `ActorType` is `""`. In Go `Actor` is `nil`; in Python `actor` is `None`. Other strings are `""`, booleans `false`, depth 0 | Not counted as a classification; a decision on the request is labelled `subject_type` `unknown`, `actor_type` `none`, `trust_tier` `none` | No caller fields | Empty values |
 | Direct call (no actor) | Conditions: `ActorType` is `""`. Go and Python: `Actor` is `nil` (`None`) | `actor_type` `none` | No actor fields | Empty actor values |
 | Actor the gateway couldn't type | `unknown` | `unknown` | `unknown` | `unknown` |
 | No trust tier matched | `""` | `none` | No `trust_tier` field | Empty |

@@ -209,6 +209,9 @@ func TestActorWithoutIssuerAndNoTokenIssuer(t *testing.T) {
 
 // ReportConfig reaches the engine's observer; a second SetObserver does not replace the first.
 func TestReportConfig(t *testing.T) {
+	// Start from no observer and put back whatever was there, so repeated runs stay independent.
+	prev := observer.Swap(nil)
+	t.Cleanup(func() { observer.Store(prev) })
 	var got []string
 	SetObserver(Observer{ConfigInvalid: func(p, km string, invalid bool) { got = append(got, fmt.Sprintf("%s/%s/%t", p, km, invalid)) }})
 	SetObserver(Observer{})

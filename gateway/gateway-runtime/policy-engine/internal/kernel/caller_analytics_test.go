@@ -126,13 +126,50 @@ func TestShortCircuitAnalytics_CarriesTheCaller(t *testing.T) {
 	}
 }
 
+func TestShortCircuitAnalytics_RefusedIdentity(t *testing.T) {
+	auth := &policy.AuthContext{Authenticated: true, AuthType: "jwt", Subject: "alice",
+		Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user", Delegated: true, DelegationDepth: 1,
+			Actor: &policy.ActorInfo{Subject: "travel-42", Type: "agent"}}}
+	// A newer API key must not displace the caller's subject or auth type.
+	chain := &policy.AuthContext{Authenticated: true, Subject: "key-1", AuthType: "apikey", Previous: auth}
+	ec := shortCircuitContext(t, chain)
+	refusal := policy.ImmediateResponse{StatusCode: 403}
+	got := collectShortCircuitAnalytics(ec, nil, nil, refusal)
+	assert.Equal(t, "alice", got[dto.PropKeyAuthUserID])
+	assert.Equal(t, "jwt", got[dto.PropKeyAuthType])
+	assert.Equal(t, "travel-42", got[dto.PropKeyCallerActorID])
+	assert.Equal(t, "agent", got[dto.PropKeyCallerActorType])
+
+	ec.analyticsMetadata = map[string]any{dto.PropKeyAuthUserID: "masked", dto.PropKeyAuthType: "custom"}
+	got = collectShortCircuitAnalytics(ec, nil, nil, refusal)
+	assert.Equal(t, "masked", got[dto.PropKeyAuthUserID])
+	assert.Equal(t, "custom", got[dto.PropKeyAuthType])
+
+	direct := &policy.AuthContext{Authenticated: true, Subject: "travel-42", AuthType: "jwt",
+		Caller: &policy.CallerContext{Subject: "travel-42", SubjectType: "agent"}}
+	got = collectShortCircuitAnalytics(shortCircuitContext(t, direct), nil, nil, refusal)
+	assert.Equal(t, "travel-42", got[dto.PropKeyAuthUserID])
+	assert.NotContains(t, got, dto.PropKeyCallerActorID)
+}
+
+func TestShortCircuitAnalytics_SubjectlessCaller(t *testing.T) {
+	auth := &policy.AuthContext{Authenticated: true, AuthType: "jwt", Caller: &policy.CallerContext{},
+		Previous: &policy.AuthContext{Authenticated: true, Subject: "unrelated"}}
+	got := collectShortCircuitAnalytics(shortCircuitContext(t, auth), nil, nil, policy.ImmediateResponse{StatusCode: 403})
+	assert.NotContains(t, got, dto.PropKeyAuthUserID)
+	assert.Equal(t, "jwt", got[dto.PropKeyAuthType])
+}
+
 func TestShortCircuitAnalytics_NoCallerAddsNothing(t *testing.T) {
 	for name, auth := range map[string]*policy.AuthContext{
 		"unauthenticated":   nil,
+		"unverified":        {Subject: "alice", AuthType: "jwt", Caller: &policy.CallerContext{Subject: "alice"}},
 		"api-key-auth only": {Authenticated: true, Subject: "key-1", AuthType: "apikey"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := collectShortCircuitAnalytics(shortCircuitContext(t, auth), nil, nil, policy.ImmediateResponse{StatusCode: 401})
+			assert.NotContains(t, got, dto.PropKeyAuthUserID)
+			assert.NotContains(t, got, dto.PropKeyAuthType)
 			for k := range goldenCallerFields {
 				assert.NotContains(t, got, k)
 			}
@@ -145,8 +182,9 @@ func TestShortCircuitAnalytics_PolicyValueWins(t *testing.T) {
 	ec := shortCircuitContext(t, goldenCaller())
 	got := collectShortCircuitAnalytics(ec, nil, nil, policy.ImmediateResponse{
 		StatusCode:        403,
-		AnalyticsMetadata: map[string]any{dto.PropKeyCallerTrustTier: "set-by-policy"},
+		AnalyticsMetadata: map[string]any{dto.PropKeyCallerTrustTier: "set-by-policy", dto.PropKeyAuthUserID: "policy-id"},
 	})
+	assert.Equal(t, "policy-id", got[dto.PropKeyAuthUserID])
 	assert.Equal(t, "set-by-policy", got[dto.PropKeyCallerTrustTier])
 	assert.Equal(t, "ag-travel", got[dto.PropKeyCallerActorID])
 }
@@ -168,6 +206,7 @@ func TestBodyPhaseShortCircuit_CarriesTheCaller(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rsl.ImmediateResp)
 	got := analyticsFromResponse(t, rsl.ImmediateResp)
+	assert.Equal(t, "u-alice", got[dto.PropKeyAuthUserID])
 	for k, v := range goldenCallerFields {
 		if k == dto.PropKeyCallerTrustTier {
 			continue
@@ -183,6 +222,8 @@ func TestBodyPhaseShortCircuit_CarriesTheCaller(t *testing.T) {
 	}, none)
 	require.NoError(t, err)
 	got = analyticsFromResponse(t, rsl.ImmediateResp)
+	assert.NotContains(t, got, dto.PropKeyAuthUserID)
+	assert.NotContains(t, got, dto.PropKeyAuthType)
 	for k := range goldenCallerFields {
 		assert.NotContains(t, got, k)
 	}

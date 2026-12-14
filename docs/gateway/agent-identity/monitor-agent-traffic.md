@@ -116,7 +116,7 @@ When analytics is enabled (`[analytics] enabled = true`), every API call's analy
 | `trust_tier` | The tier's name |
 | `key_manager` | The key manager or introspection provider that verified the token |
 
-The subject's id is reported in the existing user id field, as before. A request that a policy refused before it reached the backend (for example a 401 or 403) carries these fields too.
+The subject's id is reported in the user id field. A request that a policy refused before it reached the backend (for example a 401 or 403) carries the caller fields above, and its user id is the caller's subject, the same as a request that reached the backend. A refusal with no caller, such as api-key authentication alone, has no user id.
 
 ### Decision fields
 
@@ -202,7 +202,7 @@ Analytics and the traffic log have one record per request. For an audit trail, e
 
 | Question | Analytics field | Traffic-log variable |
 |---|---|---|
-| Who acted, and for whom | `actor_id`, `actor_type`, the user id, `delegation`, `actor_chain` | `caller.actor_id`, `caller.actor_type`, `caller.delegation`, `caller.actor_chain`; the subject is `auth.subject` |
+| Who acted, and for whom | `actor_id`, `actor_type`, the user id, `delegation`, `actor_chain`. A request a policy refused before the backend records the subject id in the user id field too | `caller.actor_id`, `caller.actor_type`, `caller.delegation`, `caller.actor_chain`; the subject is `auth.subject`. A request a policy refused before the backend records that same subject id in `auth.subject` |
 | On what | The API, operation and method fields | The line's `api` and `operation` |
 | When | The event's timestamp | The line's `timestamp` |
 | What was decided, by which policy, and why | `decisions` (every decision, with details), `decisions_omitted`, `decision`, `reason`, `policy` | `authorization.decisions`, `authorization.decisions_omitted`, `authorization.decision`, `authorization.reason`, `authorization.policy` |

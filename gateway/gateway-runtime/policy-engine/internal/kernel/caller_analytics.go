@@ -86,7 +86,20 @@ func fillCallerAnalytics(out map[string]any, execCtx *PolicyExecutionContext) {
 	if execCtx == nil || execCtx.sharedCtx == nil {
 		return
 	}
-	for k, v := range callerAnalyticsFields(execCtx.sharedCtx.AuthContext) {
+	// Match the response-phase principal for a classified caller. Never borrow a
+	// subject from another layer. Auth type also signals successful authentication
+	// to traffic logs when the issuer omitted the subject.
+	layer := policy.CallerLayer(execCtx.sharedCtx.AuthContext)
+	if layer == nil {
+		return
+	}
+	if _, set := out[dto.PropKeyAuthUserID]; !set && layer.Subject != "" {
+		out[dto.PropKeyAuthUserID] = layer.Subject
+	}
+	if _, set := out[dto.PropKeyAuthType]; !set && layer.AuthType != "" {
+		out[dto.PropKeyAuthType] = layer.AuthType
+	}
+	for k, v := range callerAnalyticsFields(layer) {
 		if _, set := out[k]; !set {
 			out[k] = v
 		}
