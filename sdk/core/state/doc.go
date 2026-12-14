@@ -48,8 +48,8 @@
 //     offers SetIfAbsent for exclusive leases. It keeps its own copy of every value
 //     it stores and returns a copy on every read. In redis mode it is shared by
 //     every replica of the gateway.
-//   - Counters (State.Counters) count within fixed windows aligned to the Unix
-//     epoch, either strictly (every increment applied at once) or batched
+//   - Counters (State.Counters) count within fixed windows aligned with
+//     time.Truncate, either strictly (every increment applied at once) or batched
 //     (increments accumulated locally and flushed at a fixed interval).
 //
 // Keys are made of parts (NewKey). Each part is encoded on its own, so parts never

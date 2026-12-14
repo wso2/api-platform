@@ -123,7 +123,9 @@ const (
 	Batched
 )
 
-// Window is a fixed counting window aligned to the Unix epoch.
+// Window is a fixed counting window. Windows are aligned with time.Truncate, counted
+// from 00:00 UTC on 1 January of year 1: a size that divides a day starts on the
+// minute, hour or midnight UTC, and a 168-hour window starts on Monday at 00:00 UTC.
 type Window struct {
 	Size time.Duration
 }
