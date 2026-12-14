@@ -214,14 +214,15 @@ func (s *Service) checkCatalogSize(candidate *models.StoredBackend) error {
 		}
 	}
 	after = append(after, candidate)
-	afterBytes, err := catalogBytes(after)
+	hostRule := s.hostRule()
+	afterBytes, err := catalogBytes(after, hostRule)
 	if err != nil {
 		return err
 	}
 	if afterBytes <= s.maxCatalogBytes {
 		return nil
 	}
-	beforeBytes, err := catalogBytes(all)
+	beforeBytes, err := catalogBytes(all, hostRule)
 	if err != nil {
 		return err
 	}
@@ -233,12 +234,21 @@ func (s *Service) checkCatalogSize(candidate *models.StoredBackend) error {
 			"delete Backends that are no longer used, or shorten basePath and labels", afterBytes, s.maxCatalogBytes)}}}
 }
 
+// hostRule is the access control's hostname rule the publisher adds to each templated Backend's
+// record, so the size check measures the records as they are published.
+func (s *Service) hostRule() map[string]interface{} {
+	if s.syncer == nil {
+		return nil
+	}
+	return s.syncer.publisher.HostRule()
+}
+
 // catalogBytes is the encoded size of the Backends' records as the lazy-resource response carries
 // them: JSON turned into a protobuf Struct.
-func catalogBytes(backends []*models.StoredBackend) (int, error) {
+func catalogBytes(backends []*models.StoredBackend, hostRule map[string]interface{}) (int, error) {
 	records := make([]interface{}, 0, len(backends))
 	for _, backend := range backends {
-		resource := Resource(backend)
+		resource := publishedResource(backend, hostRule)
 		records = append(records, map[string]interface{}{
 			"id": resource.ID, "resource_type": resource.ResourceType, "resource": resource.Resource})
 	}

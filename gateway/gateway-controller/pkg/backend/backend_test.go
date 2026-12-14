@@ -338,7 +338,7 @@ func TestService_CatalogSizeIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	all, err := f.db.GetAllBackends()
 	require.NoError(t, err)
-	oneBackend, err := catalogBytes(all)
+	oneBackend, err := catalogBytes(all, nil)
 	require.NoError(t, err)
 	f.svc.maxCatalogBytes = oneBackend + 10
 	f.rec.take()
@@ -370,6 +370,61 @@ func TestService_CatalogSizeIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.svc.Update("tenant-a", yamlReq(tenantA))
 	require.ErrorAs(t, err, &invalid)
+}
+
+// The size check counts the access control's hostname rule each templated Backend's record carries,
+// so it measures what the policy engine receives; a plain Backend's record carries no rule.
+func TestService_CatalogSizeCountsTheHostRule(t *testing.T) {
+	f := newFixture(t)
+	envRouter := `apiVersion: gateway.choreolabs.com/v1
+kind: Backend
+metadata:
+  name: env-router
+spec:
+  endpoints:
+    - url: http://env-{env}.example.com
+`
+	_, err := f.svc.Create(yamlReq(envRouter))
+	require.NoError(t, err)
+	all, err := f.db.GetAllBackends()
+	require.NoError(t, err)
+
+	hostnames := make([]string, 64)
+	for i := range hostnames {
+		hostnames[i] = fmt.Sprintf(`tenant-%02d\.%s\.internal`, i, strings.Repeat("x", 200))
+	}
+	f.svc.syncer.publisher.SetHostRule("deny", hostnames)
+	without, err := catalogBytes(all, nil)
+	require.NoError(t, err)
+	with, err := catalogBytes(all, f.svc.hostRule())
+	require.NoError(t, err)
+	assert.Greater(t, with-without, 64*200, "the templated record is measured with the rule")
+
+	// A budget the records fit without the rule but not with it refuses the create.
+	_, err = f.svc.Delete("env-router", "corr-del")
+	require.NoError(t, err)
+	f.svc.maxCatalogBytes = (without + with) / 2
+	_, err = f.svc.Create(yamlReq(envRouter))
+	var invalid *ValidationError
+	require.ErrorAs(t, err, &invalid)
+	assert.Contains(t, invalid.Errors[0].Message, fmt.Sprintf("take %d bytes", with))
+
+	f.svc.syncer.publisher.SetHostRule("deny", nil)
+	_, err = f.svc.Create(yamlReq(envRouter))
+	require.NoError(t, err, "with no rule the same records fit")
+
+	f.svc.maxCatalogBytes = maxBackendCatalogBytes
+	f.svc.syncer.publisher.SetHostRule("deny", hostnames)
+	_, err = f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	tenant, err := f.svc.Get("tenant-a")
+	require.NoError(t, err)
+	plain := []*models.StoredBackend{tenant}
+	plainWithout, err := catalogBytes(plain, nil)
+	require.NoError(t, err)
+	plainWith, err := catalogBytes(plain, f.svc.hostRule())
+	require.NoError(t, err)
+	assert.Equal(t, plainWithout, plainWith, "a plain Backend's record carries no rule")
 }
 
 func TestService_DuplicateNameConflicts(t *testing.T) {
