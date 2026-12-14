@@ -257,8 +257,9 @@ func (u *Steps) openPaidPage(ctx context.Context, query string) (playwright.Page
 	return u.page(ctx)
 }
 
-// headerPlanPicker is the page header's Subscribe (or Switch plan) button, which opens the plan
-// picker. Plan cards show only the plan's name and description; their buttons are hidden.
+// headerPlanPicker is the page header's Subscribe button, which opens the plan picker. Once
+// subscribed it is hidden: Switch plan is in the View subscription popup (see openSwitchPlan). Plan
+// cards show only the plan's name and description; their buttons are hidden.
 func headerPlanPicker(page playwright.Page) playwright.Locator {
 	return page.Locator(".aov-hero-actions [data-plan-picker]")
 }
@@ -266,6 +267,15 @@ func headerPlanPicker(page playwright.Page) playwright.Locator {
 // viewSubscriptionButton is the page header's View subscription button for the plan.
 func viewSubscriptionButton(page playwright.Page, planID string) playwright.Locator {
 	return page.Locator(`.aov-hero-actions [data-view-subscription="` + planID + `"]`)
+}
+
+// openSwitchPlan opens the View subscription popup of the subscribed plan and its Switch plan
+// button, which opens the plan picker.
+func openSwitchPlan(page playwright.Page, currentPlanID string) error {
+	if err := viewSubscriptionButton(page, currentPlanID).Click(); err != nil {
+		return err
+	}
+	return page.Locator("#apiManageSwitchBtn").Click()
 }
 
 // choosePlan opens the header's plan picker, picks the plan and confirms. The confirmation clicks

@@ -446,7 +446,8 @@ func (u *Steps) currentSubscription(page playwright.Page, apiID string) (string,
 }
 
 // offersSwitchPlan checks that, with a Bronze subscription, the header offers View subscription for
-// Bronze, and Switch plan, whose picker offers Silver but not the current plan.
+// Bronze and no Subscribe, and that the popup's Switch plan opens a picker offering Silver but not
+// the current plan; closing the picker goes back to the popup.
 func (u *Steps) offersSwitchPlan(ctx context.Context) error {
 	api, err := developerAPI(ctx)
 	if err != nil {
@@ -459,10 +460,10 @@ func (u *Steps) offersSwitchPlan(ctx context.Context) error {
 	if err := u.expect.Locator(viewSubscriptionButton(page, "Bronze")).ToContainText("View subscription"); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(headerPlanPicker(page)).ToContainText("Switch plan"); err != nil {
+	if err := u.expect.Locator(headerPlanPicker(page)).ToBeHidden(); err != nil {
 		return err
 	}
-	if err := headerPlanPicker(page).Click(); err != nil {
+	if err := openSwitchPlan(page, "Bronze"); err != nil {
 		return err
 	}
 	picker := page.Locator(".plan-picker")
@@ -472,7 +473,13 @@ func (u *Steps) offersSwitchPlan(ctx context.Context) error {
 	if err := u.expect.Locator(picker.Locator(`input[value="Bronze"]`)).ToBeDisabled(); err != nil {
 		return fmt.Errorf("the current plan should not be offered: %w", err)
 	}
-	return page.Keyboard().Press("Escape")
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#apiManageModal")).ToBeVisible(); err != nil {
+		return fmt.Errorf("closing the plan picker should go back to View subscription: %w", err)
+	}
+	return page.Locator("#apiManageClose").Click()
 }
 
 // openSubscriptionManage opens the Manage dialog of the subscription on the Subscriptions page.
@@ -593,17 +600,21 @@ func (u *Steps) switchPlan(ctx context.Context) error {
 		return err
 	}
 	if err := wizardAll(
-		func() error { return choosePlan(page, "Silver") },
-		u.wizardVisible(page, "#apiUnsubDialog"),
-		u.wizardContains(page, "#apiUnsubTitle", "Switch to Silver plan?"),
-		u.wizardContains(page, "#apiUnsubDesc", "Your subscription token will remain the same."),
-		wizardClick(page, "#apiUnsubConfirmBtn"),
-		u.wizardHidden(page, "#apiUnsubDialog"),
-		// The page refreshes the plans after the switch; wait for it to settle on Silver.
-		u.wizardContains(page, `.aov-plan-card[data-policy-name="Silver"] .api-view-sub-btn`, "View subscription"),
+		// Switch plan is in the View subscription popup; choosing a plan in its picker switches at
+		// once, with no second question, and the popup comes back on the new plan.
+		func() error { return openSwitchPlan(page, "Bronze") },
 		func() error {
-			return page.WaitForLoadState(playwright.PageWaitForLoadStateOptions{State: playwright.LoadStateLoad})
+			picker := page.Locator(".plan-picker")
+			if err := picker.Locator(`.plan-picker-option:has(input[value="Silver"])`).Click(); err != nil {
+				return err
+			}
+			return picker.Locator(".plan-picker-confirm").Click()
 		},
+		u.wizardHidden(page, "#apiUnsubDialog"),
+		u.wizardVisible(page, "#apiManageModal"),
+		u.wizardContains(page, "#apiManagePlanName", "Silver"),
+		wizardClick(page, "#apiManageClose"),
+		u.wizardContains(page, `.aov-plan-card[data-policy-name="Silver"] .api-view-sub-btn`, "View subscription"),
 	); err != nil {
 		return err
 	}
