@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS llm_provider_templates (
     UNIQUE(gateway_id, handle)
 );
 
--- Global Backends table (gateway-wide backends routed to by dynamic-endpoint)
+-- Global Backends table (gateway-wide backends that APIs reach through an upstream ref or a policy)
 CREATE TABLE IF NOT EXISTS backends (
     uuid VARCHAR(40) NOT NULL,
     gateway_id VARCHAR(64) NOT NULL,
