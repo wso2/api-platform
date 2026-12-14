@@ -184,10 +184,10 @@ CREATE TABLE IF NOT EXISTS llm_provider_templates (
 
 -- Global Backends table (gateway-wide backends routed to by dynamic-endpoint)
 CREATE TABLE IF NOT EXISTS backends (
-    uuid TEXT NOT NULL,
-    gateway_id TEXT NOT NULL,
-    handle TEXT NOT NULL,
-    configuration TEXT NOT NULL,
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(255) NOT NULL,
+    configuration BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (gateway_id, uuid),

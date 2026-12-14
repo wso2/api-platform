@@ -223,20 +223,20 @@ CREATE TABLE IF NOT EXISTS llm_provider_templates (
 -- dynamic-endpoint policy. Each row also has an artifacts row (kind 'Backend').
 CREATE TABLE IF NOT EXISTS backends (
     -- Primary identifier (UUID)
-    uuid TEXT NOT NULL,
+    uuid VARCHAR(40) NOT NULL,
 
     -- Gateway identifier
-    gateway_id TEXT NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
 
     -- Backend name (metadata.name), unique within a gateway
-    handle TEXT NOT NULL,
+    handle VARCHAR(255) NOT NULL,
 
     -- Full Backend configuration as JSON
-    configuration TEXT NOT NULL,
+    configuration BLOB NOT NULL,
 
     -- Timestamps
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE(gateway_id, handle),
