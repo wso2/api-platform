@@ -108,6 +108,13 @@ Required roles: `admin`
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - a Backend with the same name already exists|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |413|[Payload Too Large](https://tools.ietf.org/html/rfc7231#section-6.5.11)|Request body exceeds the maximum allowed size (256 KiB)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|503|[Service Unavailable](https://tools.ietf.org/html/rfc7231#section-6.6.4)|Global Backends are not available on this gateway, because its storage cannot hold them|[ErrorResponse](schemas.md#schemaerrorresponse)|
+
+### Response Headers
+
+|Status|Header|Type|Format|Description|
+|---|---|---|---|---|
+|201|Location|string||Path of the created Backend, `/backends/{name}` under the management API's base path.|
 
 ## List global backends
 
@@ -183,6 +190,7 @@ Required roles: `admin`, `developer`
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|List of Backends|Inline|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|503|[Service Unavailable](https://tools.ietf.org/html/rfc7231#section-6.6.4)|Global Backends are not available on this gateway, because its storage cannot hold them|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="list-global-backends-responseschema">Response Schema</h3>
 
@@ -329,6 +337,7 @@ Required roles: `admin`, `developer`
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Backend details|[Backend](schemas.md#schemabackend)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Backend not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|503|[Service Unavailable](https://tools.ietf.org/html/rfc7231#section-6.6.4)|Global Backends are not available on this gateway, because its storage cannot hold them|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ## Update a global backend
 
@@ -437,6 +446,7 @@ Required roles: `admin`
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Backend not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |413|[Payload Too Large](https://tools.ietf.org/html/rfc7231#section-6.5.11)|Request body exceeds the maximum allowed size (256 KiB)|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|503|[Service Unavailable](https://tools.ietf.org/html/rfc7231#section-6.6.4)|Global Backends are not available on this gateway, because its storage cannot hold them|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ## Delete a global backend
 
@@ -491,6 +501,7 @@ Required roles: `admin`
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Backend not found|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|Conflict - the Backend is the fixed target of deployed APIs|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|503|[Service Unavailable](https://tools.ietf.org/html/rfc7231#section-6.6.4)|Global Backends are not available on this gateway, because its storage cannot hold them|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="delete-a-global-backend-responseschema">Response Schema</h3>
 

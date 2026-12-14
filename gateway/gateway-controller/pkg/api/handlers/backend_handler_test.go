@@ -87,11 +87,12 @@ func TestBackendHandlers_StatusCodes(t *testing.T) {
 	s := newBackendTestServer(t)
 
 	w := httptest.NewRecorder()
-	s.CreateBackend(w, backendRequest(http.MethodPost, "/backends", backendYAML))
+	s.CreateBackend(w, backendRequest(http.MethodPost, "/api/management/v1/backends", backendYAML))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	var created api.Backend
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
 	assert.Equal(t, "tenant-a", *created.Status.Id)
+	assert.Equal(t, "/api/management/v1/backends/tenant-a", w.Header().Get("Location"))
 
 	w = httptest.NewRecorder()
 	s.CreateBackend(w, backendRequest(http.MethodPost, "/backends", backendYAML))
