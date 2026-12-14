@@ -96,18 +96,26 @@ developers can do depends on the key manager:
   registration endpoint**, ThunderID's agent API. The token endpoint and the portal's credential are shared; only where
   the client is registered differs. Other types can't make agent keys.
 - **Applications managed in the identity server (Provision):** developers **link** agents that already exist (made in
-  ThunderID or Agent Manager), as existing applications are imported. The portal records the client ID and checks
-  nothing; it never changes a linked agent in the identity server.
+  ThunderID or Agent Manager), as existing applications are imported: the same `client_name` and `consumerKey`
+  properties, with `subjectType: AGENT`. The portal records the client ID and checks nothing; it never changes a linked
+  agent in the identity server.
 
-`supportsAgents` is a top-level field, and the endpoint is `agentRegistrationEndpoint` in the provisioning block:
+`supportsAgents` is a top-level field, and the endpoint is `agentRegistrationEndpoint` in the provisioning block, sent
+as JSON to `POST /key-managers` (or `PUT /key-managers/{kmId}`):
 
-```yaml
-supportsAgents: true
-provisioning:
-  type: thunderid
-  registrationEndpoint: https://thunder.example.com/oauth2/dcr/register
-  agentRegistrationEndpoint: https://thunder.example.com/agents
-  auth: { method: client_credentials, clientId: <provisioner>, clientSecret: <secret>, scopes: [system] }
+```json
+{
+  "id": "thunder",
+  "displayName": "ThunderID",
+  "tokenEndpoint": "https://thunder.example.com/oauth2/token",
+  "supportsAgents": true,
+  "provisioning": {
+    "type": "thunderid",
+    "registrationEndpoint": "https://thunder.example.com/oauth2/dcr/register",
+    "agentRegistrationEndpoint": "https://thunder.example.com/agents",
+    "auth": { "method": "client_credentials", "clientId": "<provisioner>", "clientSecret": "<secret>", "scopes": ["system"] }
+  }
+}
 ```
 
 A key manager declared in `config.toml` sets both in an optional settings table, with the same checks:
@@ -132,9 +140,11 @@ key manager (`409`); delete those keys first.
 
 `supported_grant_types` (or `supportedGrantTypes` through the API) limits agent keys as it limits application keys. With
 agents supported it may also name token exchange, `urn:ietf:params:oauth:grant-type:token-exchange`, which only agent
-keys use; leave it out and agents can't use token exchange. Leave out `refresh_token` and authorization code brings
-agents no refresh tokens. An agent's own client credentials grant is always kept, and the list must leave application
-keys at least one grant.
+keys use; a list that leaves it out means agents can't use token exchange. A list that leaves out `refresh_token` means
+authorization code brings agents no refresh tokens. With no list (or an empty one) nothing is restricted, token exchange
+and refresh tokens included. An agent's own client credentials grant is always kept, and the list must leave
+application keys at least one grant. A change to the list applies to keys created or updated afterwards; an agent
+keeps the grants it already holds until its key is updated.
 
 The same key manager still issues application keys on the OAuth2 Keys page, which doesn't list agent keys.
 
@@ -150,7 +160,8 @@ Creating an agent key creates a ThunderID **agent** through ThunderID's `/agents
   `sub` and `sub_type: agent`, so gateways and logs can tell its calls apart;
 - updating the key changes the agent's grants and callback URLs in ThunderID, keeping its ID, client and secret;
 - rotating the secret (`POST /oauth2-keys/{keyId}/rotate-secret`) asks ThunderID to regenerate the agent's secret: the
-  new one is shown once, and the old one and the tokens it issued stop working;
+  new one is shown once and the old one stops working. ThunderID also revokes the tokens the old secret issued; if it
+  reports that it couldn't revoke them all, the portal logs a warning and still returns the new secret;
 - deleting the key deletes the agent in ThunderID first. If ThunderID can't be reached, the key stays, so no working
   credential is left behind that the portal can't see;
 - an agent deployed to ThunderID by a control plane can only be changed there: updating, rotating or deleting it is

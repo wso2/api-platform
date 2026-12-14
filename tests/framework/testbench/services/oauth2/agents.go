@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -147,10 +148,11 @@ func (s *Service) createAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	p.agents[created.ID] = created
 	view := created.view()
+	issuedSecret := created.ClientSecret
 	p.mu.Unlock()
 	// The secret is returned once, on create, and the client id sits in the OAuth configuration.
 	config := view["inboundAuthConfig"].([]map[string]any)[0]["config"].(map[string]any)
-	config["clientSecret"] = created.ClientSecret
+	config["clientSecret"] = issuedSecret
 	delete(view, "clientId")
 	p.finishAgentCall(w, r, http.StatusCreated, view)
 }
@@ -220,12 +222,20 @@ func (s *Service) replaceAgent(w http.ResponseWriter, r *http.Request) {
 		p.finishAgentCall(w, r, http.StatusBadRequest, map[string]string{"code": "AGT-1001"})
 		return
 	}
+	name := strings.TrimSpace(body.Attributes.Name)
+	for _, other := range p.agents {
+		if other != found && other.Name == name {
+			p.mu.Unlock()
+			p.finishAgentCall(w, r, http.StatusConflict, map[string]string{"code": "AGT-1014"})
+			return
+		}
+	}
 	config := body.InboundAuthConfig[0].Config
 	if config.ClientSecret != "" {
 		found.ClientSecret = config.ClientSecret
 	}
 	// A full replace: what the body leaves out is gone.
-	found.Name = strings.TrimSpace(body.Attributes.Name)
+	found.Name = name
 	found.Description = body.Description
 	found.Delegated = body.Delegated
 	found.GrantTypes = config.GrantTypes
@@ -281,11 +291,26 @@ func (s *Service) agentCall(w http.ResponseWriter, r *http.Request) (*partition,
 		http.Error(w, "oauth2: missing partition", http.StatusInternalServerError)
 		return nil, false
 	}
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer mock-token-") {
+	if !p.issuedToken(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
 		p.finishAgentCall(w, r, http.StatusUnauthorized, map[string]string{"code": "AUTH-401"})
 		return nil, false
 	}
 	return p, true
+}
+
+// issuedToken reports whether this partition's token endpoint issued token.
+func (p *partition) issuedToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, rec := range p.history {
+		if rec.Outcome == "issued" && rec.Token == token {
+			return true
+		}
+	}
+	return false
 }
 
 // readAgentBody decodes a bounded agent document, answering 400 or 413 itself on failure.
@@ -335,7 +360,7 @@ func (p *partition) agentClient(id, secret string) bool {
 	defer p.mu.Unlock()
 	for _, held := range p.agents {
 		if held.ClientID == id {
-			return secret != "" && held.ClientSecret == secret
+			return secret != "" && held.ClientSecret == secret && slices.Contains(held.GrantTypes, "client_credentials")
 		}
 	}
 	return false

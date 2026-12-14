@@ -24,7 +24,7 @@
  * this runs during configLoader's bootstrap.
  */
 
-const { getDriver, declaresAgentKeys } = require('./registry');
+const { getDriver, declaresAgentKeys, registeredTypeOptions } = require('./registry');
 
 const SETTINGS_KEYS = Object.freeze(['supportedGrantTypes', 'agentRegistrationEndpoint', 'supportsAgents']);
 
@@ -58,8 +58,19 @@ function agentOnlyGrantTypes(type) {
     }
 }
 
+// A type whose clients are created in the identity server links existing agents: no endpoint.
+function recordsExistingClients(type) {
+    const option = registeredTypeOptions().find((o) => o.value === type);
+    return Boolean(option && option.keyCreation === 'provide');
+}
+
 // For a key manager that registers clients: the agent endpoint goes with the switch, both ways.
 function checkAgentSupport(type, supportsAgents, agentRegistrationEndpoint, name = (key) => key) {
+    if (recordsExistingClients(type)) {
+        return agentRegistrationEndpoint
+            ? `${name('agentRegistrationEndpoint')} is not available for this key manager type: it links existing agents.`
+            : null;
+    }
     if (supportsAgents && !declaresAgentKeys(type)) {
         return `${name('supportsAgents')} is not available for this key manager type: it can't make agent keys.`;
     }

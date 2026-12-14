@@ -88,7 +88,7 @@ function _checkAgentGrants(offered, properties) {
         } catch {
             parsed = null;
         }
-        if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.hash) {
+        if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || uri.includes('#')) {
             return { error: 'Each callback URL must be an absolute http or https URL without a fragment.' };
         }
     }
@@ -102,8 +102,25 @@ function _refreshTokensAllowed(metadata) {
     return !grants || !Array.isArray(grants.options) || grants.options.some((o) => o.value === 'refresh_token');
 }
 
+// On a key manager that records existing clients an agent key is linked, as an application key is imported there.
 const createAgentKey = async (req, res) => {
-    if (req.body && req.body.link !== undefined) return linkAgentKey(req, res);
+    let linkKm = null;
+    try {
+        const km = await kmRegistry.resolveDriver(req.orgId, req.body.keyManagerId);
+        if (agentKeys.isLinkKeyManager(km)) linkKm = km;
+    } catch (error) {
+        if (sendKeyManagerError(res, error, constants.ERROR_MESSAGE.OAUTH2_KEY_CREATE_ERROR,
+            { orgId: req.orgId, keyManagerId: req.body.keyManagerId, operation: 'createAgent' })) {
+            return undefined;
+        }
+        logger.error(constants.ERROR_MESSAGE.OAUTH2_KEY_CREATE_ERROR, { error });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.OAUTH2_KEY_CREATE_ERROR);
+    }
+    if (linkKm) return linkAgentKey(req, res, linkKm);
+    return makeAgentKey(req, res);
+};
+
+const makeAgentKey = async (req, res) => {
     const orgId = req.orgId;
     const actor = util.resolveActor(req);
     const { keyManagerId } = req.body;
@@ -183,7 +200,8 @@ const createAgentKey = async (req, res) => {
         });
         res.setHeader('Location', `${req.baseUrl}${req.path}/${encodeURIComponent(record.keyId)}`);
         const agent = { agentId: created.agentId, actsForUsers };
-        const keyProperties = { client_name: keyName, grant_types: checked.grants };
+        const keyProperties = { client_name: keyName,
+            grant_types: Array.isArray(created.grantTypes) ? created.grantTypes : checked.grants };
         if (checked.redirectUris.length) keyProperties.redirect_uris = checked.redirectUris;
         return res.status(201).json(toDetailDto(record, km, {
             secret: created.consumerSecret,
@@ -200,34 +218,26 @@ const createAgentKey = async (req, res) => {
     }
 };
 
-// Links an existing agent as an imported application key is recorded: client ID only, nothing checked upstream.
+// Links an existing agent as an application key is imported: the same properties (client_name, consumerKey),
+// the client ID recorded, nothing checked upstream.
 const LINK_FIELD = /^[^\s]{1,255}$/;
 
-const linkAgentKey = async (req, res) => {
+const linkAgentKey = async (req, res, km) => {
     const orgId = req.orgId;
     const actor = util.resolveActor(req);
-    const { keyManagerId, link } = req.body;
+    const { keyManagerId } = req.body;
     const properties = req.body.properties && typeof req.body.properties === 'object' ? req.body.properties : {};
-    const keyName = typeof properties.client_name === 'string' ? properties.client_name.trim() : '';
     try {
-        const extra = Object.keys(properties).filter((k) => k !== 'client_name');
-        if (extra.length) {
-            return util.sendError(res, 400, 'A linked agent key takes only a name (client_name): its settings are '
-                + 'the agent\'s own.');
-        }
+        const propertyError = oauth2KeyService._validateProperties(km.metadata(), properties);
+        if (propertyError) return util.sendError(res, 400, propertyError);
         // Only a label in the portal, as for an imported application: nothing is sent to the key manager.
+        const keyName = typeof properties.client_name === 'string' ? properties.client_name.trim() : '';
         if (!keyName || keyName.length > MAX_LINK_NAME_LENGTH) {
             return util.sendError(res, 400, `Give the linked agent key a name of up to ${MAX_LINK_NAME_LENGTH} characters.`);
         }
-        const { clientId } = link && typeof link === 'object' ? link : {};
-        if (typeof clientId !== 'string' || !LINK_FIELD.test(clientId)) {
-            return util.sendError(res, 400, 'Give the consumer key (client ID) of the agent\'s OAuth client ("link.clientId").');
-        }
-        const km = await kmRegistry.resolveDriver(orgId, keyManagerId);
-        if (!km) return util.sendError(res, 404, constants.ERROR_MESSAGE.KEY_MANAGER_NOT_FOUND);
-        if (!agentKeys.isLinkKeyManager(km)) {
-            return util.sendError(res, 400, 'Existing agents are linked on a key manager that records existing '
-                + 'clients (keyCreation "provide"), as existing applications are imported.');
+        const clientId = typeof properties.consumerKey === 'string' ? properties.consumerKey.trim() : '';
+        if (!LINK_FIELD.test(clientId)) {
+            return util.sendError(res, 400, 'Give the consumer key (client ID) of the agent\'s OAuth client ("consumerKey").');
         }
         if (!km.agentLinksEnabled()) {
             return util.sendError(res, 400, 'This key manager does not support AI agents.');
@@ -292,13 +302,13 @@ const rotateOAuth2KeySecret = async (req, res) => {
         if (!agent) {
             return util.sendError(res, 409, 'Only an AI agent key can have its secret rotated here.');
         }
+        if (agentKeys.isLinked(agent)) {
+            return util.sendError(res, 409, 'This agent was linked, not created by the portal: rotate its secret '
+                + 'where it is managed.');
+        }
         const km = await kmRegistry.resolveDriver(orgId, record.keyManagerId);
         if (!km) {
             return util.sendError(res, 409, constants.ERROR_MESSAGE.OAUTH2_KEY_OPERATION_UNSUPPORTED);
-        }
-        if (agentKeys.isLinkKeyManager(km)) {
-            return util.sendError(res, 409, 'This agent was linked, not created by the portal: rotate its secret '
-                + 'where it is managed.');
         }
         if (!km.agentKeysEnabled()) {
             return util.sendError(res, 409, constants.ERROR_MESSAGE.AGENT_KEYS_TURNED_OFF);
@@ -319,11 +329,15 @@ const rotateOAuth2KeySecret = async (req, res) => {
         const app = await keyAppMappingDao.getByKey(keyId)
             .then((appUuid) => (appUuid ? applicationDao.get(orgId, appUuid, actor) : null))
             .catch(() => null);
+        // Grants read back decide whether the agent acts for users, as on GET; otherwise the stored flag.
+        const shown = properties && Array.isArray(properties.grant_types)
+            ? { ...agent, actsForUsers: agentKeys.actsForUsersWith(km, properties.grant_types) }
+            : agent;
         return res.status(200).json(toDetailDto(record, km, {
             secret: consumerSecret,
             properties: properties || agentKeys.clientProperties(record),
             application: app ? { id: app.handle, displayName: app.display_name } : undefined,
-            agent,
+            agent: shown,
         }));
     } catch (error) {
         if (sendKeyManagerError(res, error, constants.ERROR_MESSAGE.OAUTH2_KEY_UPDATE_ERROR,
@@ -352,13 +366,13 @@ async function updateAgentKey(req, res, record, agent) {
             return util.sendError(res, 400, 'An agent key\'s name can\'t be changed: it is the agent\'s name in the '
                 + 'key manager.');
         }
+        if (agentKeys.isLinked(agent)) {
+            return util.sendError(res, 409, 'This agent was linked, not created by the portal: change it where it is '
+                + 'managed.');
+        }
         const km = await kmRegistry.resolveDriver(orgId, record.keyManagerId);
         if (!km) {
             return util.sendError(res, 409, constants.ERROR_MESSAGE.OAUTH2_KEY_OPERATION_UNSUPPORTED);
-        }
-        if (agentKeys.isLinkKeyManager(km)) {
-            return util.sendError(res, 409, 'This agent was linked, not created by the portal: change it where it is '
-                + 'managed.');
         }
         if (!km.agentKeysEnabled()) {
             return util.sendError(res, 409, constants.ERROR_MESSAGE.AGENT_KEYS_TURNED_OFF);
@@ -374,13 +388,12 @@ async function updateAgentKey(req, res, record, agent) {
         const updated = await km.updateAgent(agent.agentId,
             { grantTypes: checked.grants, redirectUris: checked.redirectUris,
                 refreshTokens: _refreshTokensAllowed(metadata) });
-        // The change is made at the key manager: what follows must not fail the response.
-        if (checked.forUsers !== agent.actsForUsers) {
-            await keyAgentMappingDao.setActsForUsers(keyId, checked.forUsers).catch((error) => {
-                logger.warn('Agent key updated, but its on-behalf-of-users flag was not saved',
-                    { orgId, keyId, error: error.message });
-            });
-        }
+        // The change is made at the key manager: what follows must not fail the response. Written every time, so
+        // an earlier failed or overtaken write doesn't stay; reading the key takes the flag from its live grants.
+        await keyAgentMappingDao.setActsForUsers(keyId, checked.forUsers).catch((error) => {
+            logger.warn('Agent key updated, but its on-behalf-of-users flag was not saved',
+                { orgId, keyId, error: error.message });
+        });
         logUserAction('OAUTH2_KEY_UPDATED', req, {
             orgId, keyId, keyManagerId: km.id, subjectType: SUBJECT.AGENT, agentId: agent.agentId,
             resourceUuid: keyId, resourceType: 'oauth2_key',

@@ -109,7 +109,7 @@ test('one key manager, two endpoints: applications over DCR, agents over the age
 test('createAgent: one POST /agents, named as given in attributes.name, no OU and no owner (as DCR)', async () => {
     const { km, calls } = driver([CREATED], AGENT_CFG);
     const out = await km.createAgent({ name: 'invoice-bot', description: 'API Portal key invoice-bot' });
-    assert.deepEqual(out, { agentId: 'agent-1', consumerKey: 'cid', consumerSecret: 'sec' });
+    assert.deepEqual(out, { agentId: 'agent-1', consumerKey: 'cid', consumerSecret: 'sec', grantTypes: ['client_credentials'] });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].method, 'POST');
     assert.equal(calls[0].url, 'https://idp.example.com/agents');
@@ -131,7 +131,7 @@ test('createAgent: a token exchange grant makes the agent delegated, nothing els
 
 test('createAgent: authorization code is set up as Thunder sets it up for delegated agents', async () => {
     const { km, calls } = driver([CREATED], AGENT_CFG);
-    await km.createAgent({ name: 'web-bot', grantTypes: ['client_credentials', 'authorization_code'],
+    const out = await km.createAgent({ name: 'web-bot', grantTypes: ['client_credentials', 'authorization_code'],
         redirectUris: ['https://bot.example.com/callback'] });
     const body = JSON.parse(calls[0].data);
     assert.equal(body.delegated, true);
@@ -140,6 +140,8 @@ test('createAgent: authorization code is set up as Thunder sets it up for delega
         tokenEndpointAuthMethod: 'client_secret_basic',
         redirectUris: ['https://bot.example.com/callback'], responseTypes: ['code'], pkceRequired: true,
     });
+    // The grants as registered, refresh_token included, for the create response.
+    assert.deepEqual(out.grantTypes, ['client_credentials', 'authorization_code', 'refresh_token']);
 });
 
 test('createAgent and updateAgent: no refresh tokens when the administrator left them out', async () => {

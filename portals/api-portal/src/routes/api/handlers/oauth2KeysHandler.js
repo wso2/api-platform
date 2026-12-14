@@ -26,18 +26,13 @@ const oauth2KeyService = require('../../../services/oauth2KeyService');
 const agentKeyService = require('../../../services/agentKeyService');
 const { SUBJECT } = require('../../../services/agentKeys');
 const { requireCsrfForMutatingApi } = require('../../../middlewares/csrfProtection');
-const { sendError } = require('../../../utils/util');
 const { compose } = require('./compose');
 
 module.exports = {
-    createOAuth2Key: compose(requireCsrfForMutatingApi, (req, res) => {
-        const body = req.body || {};
-        if (body.subjectType === SUBJECT.AGENT) return agentKeyService.createAgentKey(req, res);
-        if (body.link !== undefined) {
-            return sendError(res, 400, '"link" is used only for an AI agent key (subjectType AGENT).');
-        }
-        return oauth2KeyService.createOAuth2Key(req, res);
-    }),
+    createOAuth2Key: compose(requireCsrfForMutatingApi, (req, res) => (
+        req.body && req.body.subjectType === SUBJECT.AGENT
+            ? agentKeyService.createAgentKey(req, res)
+            : oauth2KeyService.createOAuth2Key(req, res))),
     listOAuth2Keys: oauth2KeyService.listOAuth2Keys,
     getOAuth2Key: oauth2KeyService.getOAuth2Key,
     updateOAuth2Key: compose(requireCsrfForMutatingApi, agentKeyService.updateOAuth2Key),

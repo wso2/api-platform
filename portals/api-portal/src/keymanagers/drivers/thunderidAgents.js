@@ -97,7 +97,8 @@ class AgentOperations {
             }
             throw new KeyManagerCallError('upstream_error', 'thunderid: agent created without client credentials', null);
         }
-        return { agentId: created.id, consumerKey: config.clientId, consumerSecret: config.clientSecret };
+        // The grants as registered, refresh_token included when authorization code brings one.
+        return { agentId: created.id, consumerKey: config.clientId, consumerSecret: config.clientSecret, grantTypes: grants };
     }
 
     async getAgent(agentId) {

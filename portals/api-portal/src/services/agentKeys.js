@@ -25,18 +25,16 @@ const keyAgentMappingDao = require('../dao/oauth2KeyAgentMappingDao');
 
 const SUBJECT = Object.freeze({ APPLICATION: 'APPLICATION', AGENT: 'AGENT' });
 
-// Linked vs created is the key manager's to say, as imported vs registered is for app keys.
+// A new agent key is linked on a key manager that records existing clients, as an application key is imported there.
 const isLinkKeyManager = (km) => Boolean(km && km.keyCreation === 'provide');
 
-async function linkKeyManagerIds(orgId, keyManagerIds) {
-    // Lazy: the unit test loads this module without the registry's configuration.
-    const kmRegistry = require('./keyManagerRegistry');
-    const result = new Set();
-    for (const id of new Set(keyManagerIds)) {
-        const km = await kmRegistry.resolveDriver(orgId, id, { allowDisabled: true }).catch(() => null);
-        if (isLinkKeyManager(km)) result.add(id);
-    }
-    return result;
+// A stored agent key is linked when the portal holds no agent ID for it, whatever its key manager is now.
+const isLinked = (agent) => Boolean(agent) && !agent.agentId;
+
+// Whether these grants let the agent act for users, by the driver's own grant list.
+function actsForUsersWith(km, grants) {
+    const offered = (km && km.agentKeys && km.agentKeys.grantTypes) || [];
+    return grants.some((g) => (offered.find((o) => o.value === g) || {}).forUsers === true);
 }
 
 const findByKey = (keyId) => keyAgentMappingDao.getByKey(keyId);
@@ -45,27 +43,28 @@ const findByKeys = (keyIds) => keyAgentMappingDao.getByKeys(keyIds);
 
 const findByClient = (orgId, clientId) => keyAgentMappingDao.listByClient(orgId, clientId);
 
-function markSubject(dto, agent, km) {
+function markSubject(dto, agent) {
     dto.subjectType = agent ? SUBJECT.AGENT : SUBJECT.APPLICATION;
     if (!agent) return dto;
     if (agent.agentId) dto.agentId = agent.agentId;
     if (agent.actsForUsers) dto.actsForUsers = true;
-    if (isLinkKeyManager(km)) dto.linked = true;
+    if (isLinked(agent)) dto.linked = true;
     return dto;
 }
 
-// Fallback when the identity server can't be asked.
+// When the identity server can't be asked: the name only, since its grants aren't known here.
 function clientProperties(record) {
-    return { client_name: record.name || '', grant_types: ['client_credentials'] };
+    return { client_name: record.name || '' };
 }
 
 // What the identity server holds for the agent. Not asked for a linked agent, which the portal
 // doesn't manage, nor on a key manager that no longer makes agent keys.
 async function readClient(km, agent, record) {
-    if (isLinkKeyManager(km) || !km.agentKeysEnabled()) return { properties: clientProperties(record) };
+    if (isLinked(agent) || !km.agentKeysEnabled()) return { properties: clientProperties(record) };
     return km.getAgent(agent.agentId);
 }
 
 module.exports = {
-    SUBJECT, isLinkKeyManager, linkKeyManagerIds, findByKey, findByKeys, findByClient, markSubject, clientProperties, readClient,
+    SUBJECT, isLinkKeyManager, isLinked, actsForUsersWith, findByKey, findByKeys, findByClient, markSubject,
+    clientProperties, readClient,
 };

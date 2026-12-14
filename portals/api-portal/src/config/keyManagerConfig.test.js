@@ -412,6 +412,14 @@ test('settings: supports_agents and the agent registration endpoint go together'
         /settings\.supports_agents is not available for this key manager type/);
 });
 
+test('settings: a key manager that records existing clients links agents with supports_agents alone', () => {
+    const [km] = validateKeyManagerConfig(cfg(entry({ type: 'provision', settings: { supportsAgents: true } })));
+    assert.strictEqual(km.supportsAgents, true);
+    assert.throws(() => validateKeyManagerConfig(cfg(entry({ type: 'provision', settings: {
+        supportsAgents: true, agentRegistrationEndpoint: 'https://idp.example.com/agents' } }))),
+    /settings\.agent_registration_endpoint is not available for this key manager type/);
+});
+
 test('settings refuses what the REST API refuses', () => {
     assert.throws(() => validateKeyManagerConfig(cfg(entry({ settings: { agentRegistrationEndpoint: 42 } }))),
         /settings\.agent_registration_endpoint must be a URL/);

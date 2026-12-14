@@ -31,7 +31,7 @@ const path = require('node:path');
 const daoPath = path.join(__dirname, '..', 'dao', 'oauth2KeyAgentMappingDao.js');
 require.cache[daoPath] = { id: daoPath, filename: daoPath, loaded: true, exports: {} };
 
-const { markSubject, readClient } = require('./agentKeys');
+const { markSubject, readClient, actsForUsersWith } = require('./agentKeys');
 
 test('markSubject: application by default; an agent with its ID and on-behalf-of flag', () => {
     assert.deepEqual(markSubject({}, null), { subjectType: 'APPLICATION' });
@@ -40,23 +40,27 @@ test('markSubject: application by default; an agent with its ID and on-behalf-of
         { subjectType: 'AGENT', agentId: 'a1', actsForUsers: true });
 });
 
-test('markSubject: an agent key on a key manager that records existing clients is linked', () => {
-    assert.deepEqual(markSubject({}, { agentId: 'a1' }, { keyCreation: 'provide' }),
-        { subjectType: 'AGENT', agentId: 'a1', linked: true });
-    assert.deepEqual(markSubject({}, { agentId: 'a1' }, { keyCreation: 'register' }),
-        { subjectType: 'AGENT', agentId: 'a1' });
-    // An application key on such a key manager is just an imported application.
-    assert.deepEqual(markSubject({}, null, { keyCreation: 'provide' }), { subjectType: 'APPLICATION' });
+test('markSubject: an agent key with no agent ID is linked, whatever its key manager is now', () => {
+    assert.deepEqual(markSubject({}, { agentId: null }), { subjectType: 'AGENT', linked: true });
+    assert.deepEqual(markSubject({}, { agentId: 'a1' }), { subjectType: 'AGENT', agentId: 'a1' });
+});
+
+test('actsForUsersWith: by the driver\'s own grant list', () => {
+    const km = { agentKeys: { grantTypes: [{ value: 'client_credentials', forUsers: false },
+        { value: 'authorization_code', forUsers: true }] } };
+    assert.strictEqual(actsForUsersWith(km, ['client_credentials']), false);
+    assert.strictEqual(actsForUsersWith(km, ['client_credentials', 'authorization_code', 'refresh_token']), true);
+    assert.strictEqual(actsForUsersWith({}, ['authorization_code']), false);
 });
 
 test('readClient: asks the identity server only for an agent the portal can still manage', async () => {
     const record = { name: 'bot' };
-    const fallback = { properties: { client_name: 'bot', grant_types: ['client_credentials'] } };
+    const fallback = { properties: { client_name: 'bot' } };
     const km = (extra) => ({
         keyCreation: 'register', agentKeysEnabled: () => true,
         getAgent: async (agentId) => ({ properties: { client_name: agentId } }), ...extra,
     });
     assert.deepEqual(await readClient(km(), { agentId: 'a1' }, record), { properties: { client_name: 'a1' } });
     assert.deepEqual(await readClient(km({ agentKeysEnabled: () => false }), { agentId: 'a1' }, record), fallback);
-    assert.deepEqual(await readClient(km({ keyCreation: 'provide' }), { agentId: null }, record), fallback);
+    assert.deepEqual(await readClient(km(), { agentId: null }, record), fallback);
 });

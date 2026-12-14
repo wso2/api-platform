@@ -135,6 +135,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     Then the API Portal key manager mock should hold the agent "agent-1"
     When I send an authenticated API Portal "DELETE" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 204
+    And I deregister API Portal resource "${CTX:keyId}" at "/oauth2-keys" from cleanup
     And the API Portal key manager mock should not hold the agent "agent-1"
     When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 404
@@ -194,12 +195,6 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
       | properties   | {"client_name":"y-bot","grant_types":["authorization_code"]} |
     Then the response status code should be 400
     And the JSON response field "message" should match pattern "^The authorization code grant needs at least one callback URL \(.redirect_uris.\)\.$"
-    # A link is only for an agent: without the subject type nothing is registered
-    When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
-      | keyManagerId | ${CTX:kmId}                |
-      | properties   | {"client_name":"z-bot"}    |
-      | link         | {"clientId":"test-client"} |
-    Then the response status code should be 400
     And the API Portal key manager mock should have received 1 agent registration
 
     # Agent support can't be turned off while a developer holds an agent key there
@@ -268,6 +263,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     And the API Portal key manager mock agent "agent-1" should have "inboundAuthConfig[0].config.grantTypes" equal to '["client_credentials","authorization_code"]'
     When I send an authenticated API Portal "DELETE" request to "/oauth2-keys/${CTX:codeKeyId}" as "developer"
     Then the response status code should be 204
+    And I deregister API Portal resource "${CTX:codeKeyId}" at "/oauth2-keys" from cleanup
 
     # Named in the list, agents can use it; application keys are never offered it
     When I send an authenticated API Portal "PUT" request to "/key-managers/${CTX:kmId}" as "admin" with JSON body:
@@ -292,6 +288,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     # With no agent keys left, agent support goes off, with its endpoint and its grant, and comes back
     When I send an authenticated API Portal "DELETE" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 204
+    And I deregister API Portal resource "${CTX:keyId}" at "/oauth2-keys" from cleanup
     When I send an authenticated API Portal "PUT" request to "/key-managers/${CTX:kmId}" as "admin" with JSON body:
       """
       {"supportsAgents": false}
@@ -329,8 +326,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
       | keyManagerId | ${CTX:importKmId}                     |
       | subjectType  | AGENT                                 |
-      | properties   | {"client_name":"switched-off"}        |
-      | link         | {"clientId":"${CTX:outsideClientId}"} |
+      | properties   | {"client_name":"switched-off","consumerKey":"${CTX:outsideClientId}"} |
     Then the response status code should be 400
     And the JSON response field "message" should be "This key manager does not support AI agents."
     When I send an authenticated API Portal "PUT" request to "/key-managers/${CTX:importKmId}" as "admin" with JSON body:
@@ -342,28 +338,32 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     When I send an authenticated API Portal "GET" request to "/key-managers/metadata?subjectType=AGENT" as "developer"
     Then the JSON response array "list" item with "id" equal to "${CTX:importKmId}" should have "keyCreation" equal to "provide"
 
-    # Linking is refused on the key manager that creates agents, and with a secret
+    # Linking takes what an application import takes: no consumer key on the key manager that creates agents,
+    # no secret, and a consumer key
     When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
-      | keyManagerId | ${CTX:kmId}                                  |
-      | subjectType  | AGENT                                        |
-      | properties   | {"client_name":"on-creator"}                 |
-      | link         | {"clientId":"${CTX:outsideClientId}"}        |
+      | keyManagerId | ${CTX:kmId}                                                       |
+      | subjectType  | AGENT                                                             |
+      | properties   | {"client_name":"on-creator","consumerKey":"${CTX:outsideClientId}"} |
     Then the response status code should be 400
-    And the JSON response field "message" should match pattern "^Existing agents are linked on a key manager that records existing clients \(keyCreation .provide.\), as existing applications are imported\.$"
+    And the JSON response field "message" should be "An AI agent key does not take: consumerKey. It takes client_name, grant_types, redirect_uris."
     When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
-      | keyManagerId | ${CTX:importKmId}                                                                  |
-      | subjectType  | AGENT                                                                              |
-      | properties   | {"client_name":"old-shape"}                                                        |
-      | link         | {"clientId":"${CTX:outsideClientId}","clientSecret":"${CTX:outsideClientSecret}"} |
+      | keyManagerId | ${CTX:importKmId}                                                                                      |
+      | subjectType  | AGENT                                                                                                  |
+      | properties   | {"client_name":"old-shape","consumerKey":"${CTX:outsideClientId}","clientSecret":"${CTX:outsideClientSecret}"} |
     Then the response status code should be 400
-    And the JSON response field "message" should be "clientSecret is not a known field"
+    And the JSON response field "message" should be "This key manager does not accept the property: clientSecret."
+    When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
+      | keyManagerId | ${CTX:importKmId}         |
+      | subjectType  | AGENT                     |
+      | properties   | {"client_name":"no-key"}  |
+    Then the response status code should be 400
+    And the JSON response field "message" should be "Missing required property: consumerKey."
 
     # Linking by client ID sends nothing upstream, and the agent's own secret gets a token
     When a unique API Portal resource is created at "/oauth2-keys" as "developer" with values and stored as "keyId":
       | keyManagerId | ${CTX:importKmId}                     |
       | subjectType  | AGENT                                 |
-      | properties   | {"client_name":"outside-bot"}         |
-      | link         | {"clientId":"${CTX:outsideClientId}"} |
+      | properties   | {"client_name":"outside-bot","consumerKey":"${CTX:outsideClientId}"} |
     Then the response status code should be 201
     And the JSON response field "linked" should be true
     And the JSON response field "agentId" should not exist
@@ -375,8 +375,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
       | keyManagerId | ${CTX:importKmId}                     |
       | subjectType  | AGENT                                 |
-      | properties   | {"client_name":"again"}               |
-      | link         | {"clientId":"${CTX:outsideClientId}"} |
+      | properties   | {"client_name":"again","consumerKey":"${CTX:outsideClientId}"} |
     Then the response status code should be 409
     And the JSON response field "message" should be "You have already linked this agent."
 
@@ -391,6 +390,7 @@ Feature: Developers get keys for their AI agents from a ThunderID key manager
     And the JSON response field "message" should be "This agent was linked, not created by the portal: rotate its secret where it is managed."
     When I send an authenticated API Portal "DELETE" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 204
+    And I deregister API Portal resource "${CTX:keyId}" at "/oauth2-keys" from cleanup
     And the API Portal key manager mock should hold the agent "${CTX:outsideAgentId}"
 
   @APIP-067 @type:negative

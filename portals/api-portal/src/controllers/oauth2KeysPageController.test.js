@@ -46,6 +46,7 @@ let keyToApp;        // keyId -> application uuid
 let appsByUuid;      // application uuid -> row
 let appList;         // what applicationDao.list returns
 let captured;        // the model handed to the template
+let agentMappings = new Map(); // keyId -> agent mapping (agent keys)
 
 stub(local('../config/logger.js'), {
     warn: () => {}, error: () => {}, info: () => {}, debug: () => {},
@@ -59,7 +60,7 @@ stub(local('../dao/organizationDao.js'), { get: async () => ({ uuid: 'org-1' }) 
 stub(local('../services/keyManagerRegistry.js'), { list: async () => [] });
 stub(local('../dao/oauth2ConsumerKeyDao.js'), { listByCreator: async () => { if (keyRecords instanceof Error) throw keyRecords; return keyRecords; } });
 stub(local('../dao/oauth2KeyAppMappingDao.js'), { getByKeys: async () => keyToApp });
-stub(local('../dao/oauth2KeyAgentMappingDao.js'), { getByKeys: async () => new Map() });
+stub(local('../dao/oauth2KeyAgentMappingDao.js'), { getByKeys: async () => agentMappings });
 stub(local('../dao/applicationDao.js'), {
     get: async (_orgId, uuid) => appsByUuid.get(uuid) || null,
     list: async () => appList,
@@ -164,4 +165,28 @@ test('a failed key load degrades the page instead of failing it', async () => {
     assert.equal(captured.keysLoadError, true);
     assert.deepEqual(captured.oauth2Keys, []);
     assert.deepEqual(captured.applications, []);
+});
+
+test('the page lists application keys only, yet an agent key on an application still takes its slot', async () => {
+    // A created agent (with an agent ID) and a linked one (without) are both agent keys.
+    agentMappings = new Map([
+        ['agent-created', { agentId: 'agent-1', actsForUsers: false }],
+        ['agent-linked', { agentId: null, actsForUsers: false }],
+    ]);
+    try {
+        const apps = await pickerApplications({
+            keys: [
+                { keyId: 'app-key', keyType: 'SANDBOX' },
+                { keyId: 'agent-created', keyType: 'PRODUCTION' },
+                { keyId: 'agent-linked', keyType: 'SANDBOX' },
+            ],
+            mappings: { 'agent-created': 'uuid-checkout' },
+            applications: [CHECKOUT],
+        });
+        assert.deepEqual(captured.oauth2Keys.map((k) => k.keyId), ['app-key']);
+        // The hidden agent key still holds the application's production slot: the server refuses a second one.
+        assert.deepEqual(apps.get('checkout-app').takenTypes, ['PRODUCTION']);
+    } finally {
+        agentMappings = new Map();
+    }
 });

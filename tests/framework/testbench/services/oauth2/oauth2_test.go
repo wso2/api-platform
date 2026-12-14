@@ -534,8 +534,10 @@ func TestAgentAPICreatesReadsReplacesAndDeletesAgents(t *testing.T) {
 	if got := agentAPICall(t, h, http.MethodPost, "/agents", "", `{"type":"default","attributes":{"name":"bot"}}`); got.Code != http.StatusUnauthorized {
 		t.Fatalf("create without a token = %d, want 401", got.Code)
 	}
-	if got := agentAPICall(t, h, http.MethodPost, "/agents", "forged", `{"type":"default","attributes":{"name":"bot"}}`); got.Code != http.StatusUnauthorized {
-		t.Fatalf("create with a token this service did not issue = %d, want 401", got.Code)
+	for _, forged := range []string{"forged", "mock-token-forged", "mock-token-1-issued-1"} {
+		if got := agentAPICall(t, h, http.MethodPost, "/agents", forged, `{"type":"default","attributes":{"name":"bot"}}`); got.Code != http.StatusUnauthorized {
+			t.Fatalf("create with token %q, which this service did not issue = %d, want 401", forged, got.Code)
+		}
 	}
 	if got := agentAPICall(t, h, http.MethodPost, "/agents", token, `{"type":"other","attributes":{"name":"bot"}}`); got.Code != http.StatusBadRequest {
 		t.Fatalf("create with another type = %d, want 400", got.Code)
@@ -639,7 +641,8 @@ func TestAgentAPICreatesReadsReplacesAndDeletesAgents(t *testing.T) {
 
 	listing := httptest.NewRecorder()
 	h.ServeHTTP(listing, httptest.NewRequest(http.MethodGet, "/block-a/debug/agents", nil))
-	if !strings.Contains(listing.Body.String(), `"id":"agent-1"`) || strings.Contains(listing.Body.String(), "rotated") {
+	if listing.Code != http.StatusOK || !strings.Contains(listing.Body.String(), `"id":"agent-1"`) ||
+		strings.Contains(listing.Body.String(), fresh.ClientSecret) || strings.Contains(listing.Body.String(), `"clientSecret"`) {
 		t.Fatalf("debug listing = %q", listing.Body.String())
 	}
 	other := httptest.NewRecorder()
@@ -654,7 +657,7 @@ func TestAgentAPICreatesReadsReplacesAndDeletesAgents(t *testing.T) {
 	if got := agentAPICall(t, h, http.MethodDelete, "/agents/agent-1", token, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("second delete = %d, want 404", got.Code)
 	}
-	if code := clientToken("rotated"); code != http.StatusUnauthorized {
+	if code := clientToken(fresh.ClientSecret); code != http.StatusUnauthorized {
 		t.Fatalf("token of a deleted agent = %d, want 401", code)
 	}
 }

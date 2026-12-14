@@ -2947,8 +2947,10 @@ paths:
       description: >-
         Returns one entry per key manager the caller may generate OAuth2 keys on, together with the properties that
         key manager accepts. An entry's `properties` list is the authority on what `POST /oauth2-keys` will accept
-        for that key manager: a property absent from the list is rejected, and one marked `required` must be
-        supplied. Carries no key manager credentials. Returns an empty list when the organization has no enabled key
+        for an application key on that key manager: a property absent from the list is rejected, and one marked
+        `required` must be supplied. An AI agent key made on a key manager takes the fields its `agentKeys` describes
+        instead (see `subjectType` on `POST /oauth2-keys`); one linked on a key manager that records existing
+        clients takes the same `properties` as an application key there. Carries no key manager credentials. Returns an empty list when the organization has no enabled key
         manager configured.
       operationId: getKeyManagerMetadata
       parameters:
@@ -3270,7 +3272,8 @@ paths:
       summary: Delete an OAuth2 key
       description: >-
         Deletes the OAuth2 application at the key manager and removes the portal's own record of it. Not every key
-        manager offers a delete operation; one that does not is answered with `409`.
+        manager offers a delete operation; one that does not is answered with `409`. An AI agent key the portal
+        created deletes its agent in the identity server; a linked one is only unlinked.
       operationId: deleteOAuth2Key
       responses:
         "204":
@@ -3293,9 +3296,11 @@ paths:
         - OAuth2 Keys
       summary: Rotate an AI agent key's secret
       description: >-
-        AI agent keys only (`subjectType: AGENT`). Sets a new client secret on the agent in the identity server and
-        returns it once, in `consumerSecret`; the old secret stops working at once. Any other key, a linked agent,
-        or a key manager whose `agentKeys.rotate` is not `true` is answered with `409`.
+        AI agent keys the portal created only (`subjectType: AGENT`, no `linked`). Sets a new client secret on the
+        agent in the identity server and returns it once, in `consumerSecret`; the old secret stops working at once.
+        The identity server is asked to revoke the tokens the old secret issued; the response does not confirm that
+        it did. Any other key, a linked agent, or a key manager whose `agentKeys.rotate` is not `true` is answered
+        with `409`.
       operationId: rotateOAuth2KeySecret
       responses:
         "200":
@@ -5836,7 +5841,8 @@ components:
               offset: 0
     OAuth2KeyResponse:
       description: >-
-        OAuth2 key with its full property set. `consumerSecret` is an empty string outside the create response —
+        OAuth2 key with its full property set. `consumerSecret` is an empty string outside the create and
+        rotate-secret responses —
         see the schema for how to tell a public client from a secret that cannot be read back.
       content:
         application/json:
@@ -9061,27 +9067,20 @@ components:
             `AGENT` generates a key for an AI agent: the portal creates an agent in the identity server (on a
             key manager that carries `agentKeys`) instead of registering an application, named with the
             key name (as DCR names a client). `properties` then takes `client_name` (letters, digits, `.`, `_`,
-            `-`; up to 63), `grant_types` (from `agentKeys.grantTypes`; `client_credentials` is always included)
+            `-`, starting with a letter or digit; up to 63), `grant_types` (from `agentKeys.grantTypes`; `client_credentials` is always included)
             and, with `authorization_code`, `redirect_uris` (required then, refused otherwise; absolute http(s)
             URLs, up to 10). A grant marked `forUsers` lets the agent act on behalf of users. The response
             carries the secret once and the `agentId`.
+
+
+            On a key manager that records existing clients (`keyCreation: provide`) and supports AI agents, `AGENT`
+            links an agent that already exists in the identity server, exactly as an existing application is
+            imported there: `properties` takes the same `client_name` (a portal label of up to 255 characters) and
+            `consumerKey` (the agent's client ID), which is recorded; nothing is checked or created upstream. Get
+            token asks for the secret, as for an imported application. A client the portal created an agent for, or
+            one the caller already linked, is `409`. Deleting the key only unlinks it, its secret can't be rotated
+            here, and it has no `agentId`.
           example: APPLICATION
-        link:
-          type: object
-          description: >-
-            `subjectType: AGENT` only (`400` otherwise): link an agent that already exists in the identity server
-            instead of creating one, exactly as an existing application is imported: on a key manager that records existing clients
-            (`keyCreation: provide`) and supports AI agents (`400` otherwise), the agent's client ID is
-            recorded and nothing is checked or created upstream.
-            `properties` then takes only `client_name`, any name of up to 255 characters (a portal label, as for an
-            imported application). Get token asks for the secret, as for an imported
-            application. A client the portal created an agent for, or one the caller already linked, is `409`.
-            Deleting the key later only unlinks it, and its secret can't be rotated here. A linked key has no
-            `agentId`.
-          required: [clientId]
-          properties:
-            clientId: { type: string, maxLength: 255 }
-          additionalProperties: false
       additionalProperties: false
     OAuth2KeyUpdateRequest:
       type: object
@@ -9162,8 +9161,8 @@ components:
         consumerSecret:
           type: string
           description: >-
-            The OAuth2 client secret. Populated on the create response only; an empty string everywhere else,
-            because the key manager does not hand it back.
+            The OAuth2 client secret. Populated on the create response, and on an AI agent key's
+            `rotate-secret` response; an empty string everywhere else, because the key manager does not hand it back.
 
 
             Empty together with `token_endpoint_auth_method: none` means the key is a public client and never had a
@@ -9174,8 +9173,9 @@ components:
           enum: [APPLICATION, AGENT]
           description: >-
             Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
-            created on a key manager that supports AI agents. Its secret is rotated with
-            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+            created on a key manager that supports AI agents, or linked (`linked`). For one the portal created, where the
+            key manager offers it (`agentKeys`), `POST /oauth2-keys/{keyId}/rotate-secret` rotates its secret and
+            `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs; a linked one takes neither (`409`).
           example: APPLICATION
         agentId:
           type: string
@@ -9265,8 +9265,9 @@ components:
           enum: [APPLICATION, AGENT]
           description: >-
             Who the key is for. `AGENT`: an AI agent key, an identity server agent with a `client_credentials` client,
-            created on a key manager that supports AI agents. Its secret is rotated with
-            `POST /oauth2-keys/{keyId}/rotate-secret`; `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs.
+            created on a key manager that supports AI agents, or linked (`linked`). For one the portal created, where the
+            key manager offers it (`agentKeys`), `POST /oauth2-keys/{keyId}/rotate-secret` rotates its secret and
+            `PUT /oauth2-keys/{keyId}` changes its grants and callback URLs; a linked one takes neither (`409`).
           example: APPLICATION
         agentId:
           type: string

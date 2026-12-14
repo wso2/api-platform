@@ -35,7 +35,6 @@ stub('../../../services/oauth2KeyService', { createOAuth2Key: () => reached.push
 stub('../../../services/agentKeyService', { createAgentKey: () => reached.push('agent') });
 stub('../../../services/agentKeys', { SUBJECT: { APPLICATION: 'APPLICATION', AGENT: 'AGENT' } });
 stub('../../../middlewares/csrfProtection', { requireCsrfForMutatingApi: (req, res, next) => next() });
-stub('../../../utils/util', { sendError: (res, status, message) => { res.sent = { status, message }; } });
 
 const { createOAuth2Key } = require('./oauth2KeysHandler');
 
@@ -43,20 +42,11 @@ async function post(body) {
     reached.length = 0;
     const res = {};
     await createOAuth2Key({ body }, res, (error) => { if (error) throw error; });
-    return { reached: [...reached], sent: res.sent };
+    return { reached: [...reached] };
 }
 
 test('subjectType decides whether a key is an application\'s or an agent\'s', async () => {
     assert.deepStrictEqual((await post({ subjectType: 'AGENT' })).reached, ['agent']);
-    assert.deepStrictEqual((await post({ subjectType: 'AGENT', link: { clientId: 'c' } })).reached, ['agent']);
     assert.deepStrictEqual((await post({ subjectType: 'APPLICATION' })).reached, ['application']);
     assert.deepStrictEqual((await post({})).reached, ['application']);
-});
-
-test('link without subjectType AGENT is refused, not registered as an application', async () => {
-    const result = await post({ link: { clientId: 'c' } });
-    assert.deepStrictEqual(result.reached, []);
-    assert.deepStrictEqual(result.sent, {
-        status: 400, message: '"link" is used only for an AI agent key (subjectType AGENT).',
-    });
 });

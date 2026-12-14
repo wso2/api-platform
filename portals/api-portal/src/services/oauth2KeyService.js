@@ -118,7 +118,7 @@ function _toDetailDto(record, km, { secret = '', properties = {}, application, a
     // a real state, not missing data. Assigned conditionally so it is omitted
     // rather than sent as null.
     if (application) dto.application = application;
-    return agentKeys.markSubject(dto, agent, km);
+    return agentKeys.markSubject(dto, agent);
 }
 
 function _toListItemDto(record, km, application, agent) {
@@ -135,7 +135,7 @@ function _toListItemDto(record, km, application, agent) {
         updatedAt: record.updatedAt,
     };
     if (application) dto.application = application;
-    return agentKeys.markSubject(dto, agent, km);
+    return agentKeys.markSubject(dto, agent);
 }
 
 /**
@@ -714,23 +714,14 @@ const listOAuth2Keys = async (req, res) => {
             const app = await applicationDao.get(orgId, appUuid, actor);
             if (app) apps.set(appUuid, _toApplicationDto(app));
         }
-        const linking = await agentKeys.linkKeyManagerIds(orgId,
-            records.filter((r) => agentByKey.has(r.keyId)).map((r) => r.keyManagerId));
         const { subjectType } = req.query;
         const list = [];
         for (const record of records) {
             if (subjectType && subjectType !== (agentByKey.has(record.keyId)
                 ? agentKeys.SUBJECT.AGENT : agentKeys.SUBJECT.APPLICATION)) continue;
             const name = names.get(record.keyManagerId);
-            list.push(_toListItemDto(
-                record,
-                name || linking.has(record.keyManagerId)
-                    ? { displayName: name || record.keyManagerId,
-                        keyCreation: linking.has(record.keyManagerId) ? 'provide' : undefined }
-                    : null,
-                apps.get(appByKey.get(record.keyId)),
-                agentByKey.get(record.keyId)
-            ));
+            list.push(_toListItemDto(record, name ? { displayName: name } : null,
+                apps.get(appByKey.get(record.keyId)), agentByKey.get(record.keyId)));
         }
         return res.status(200).json(util.toPaginatedList(list, req));
     } catch (error) {
@@ -760,7 +751,7 @@ const getOAuth2Key = async (req, res) => {
         // A key already issued stays readable even if its key manager was disabled;
             // the list shows it, so opening it must not 409.
         const km = await _resolveKeyManager(orgId, record.keyManagerId, { allowDisabled: true });
-        const agent = await agentKeys.findByKey(keyId);
+        let agent = await agentKeys.findByKey(keyId);
         // The metadata lives at the key manager, so it is read from there. Two
         // cases yield an empty set instead of failing: a key manager removed
         // from config since the key was issued, and one whose driver implements
@@ -779,6 +770,10 @@ const getOAuth2Key = async (req, res) => {
                     throw err;
                 }
             }
+        }
+        // The agent's grants as just read decide whether it acts for users, not the flag stored with the key.
+        if (agent && km && Array.isArray(properties.grant_types)) {
+            agent = { ...agent, actsForUsers: agentKeys.actsForUsersWith(km, properties.grant_types) };
         }
         const appUuid = await keyAppMappingDao.getByKey(keyId);
         const application = appUuid
@@ -916,12 +911,12 @@ const deleteOAuth2Key = async (req, res) => {
         // leave a live OAuth client that nothing here can reach or delete. A linked
         // agent is not the portal's, so only its record goes.
         const agent = await agentKeys.findByKey(keyId);
-        if (agent && !agentKeys.isLinkKeyManager(km) && !km.agentKeysEnabled()) {
+        if (agent && !agentKeys.isLinked(agent) && !km.agentKeysEnabled()) {
             return util.sendError(res, 409, constants.ERROR_MESSAGE.AGENT_KEYS_TURNED_OFF);
         }
         try {
             if (agent) {
-                if (!agentKeys.isLinkKeyManager(km)) await km.deleteAgent(agent.agentId);
+                if (!agentKeys.isLinked(agent)) await km.deleteAgent(agent.agentId);
             } else {
                 await _withRegistration(
                     { orgId, keyId, actor },
@@ -1247,13 +1242,17 @@ const listApplicationOAuth2Keys = async (req, res) => {
         // association alone is not authority to see it.
         const app = _toApplicationDto(await applicationDao.get(orgId, idRow.uuid, actor));
         const names = await _keyManagerNames(orgId);
-        const list = [];
+        const records = [];
         for (const id of keyIds) {
             const record = await oauth2KeyDao.get(orgId, id, actor);
-            if (!record) continue;
-            const name = names.get(record.keyManagerId);
-            list.push(_toListItemDto(record, name ? { displayName: name } : null, app));
+            if (record) records.push(record);
         }
+        // An application may hold agent keys too, marked as in GET /oauth2-keys.
+        const agentByKey = await agentKeys.findByKeys(records.map((r) => r.keyId));
+        const list = records.map((record) => {
+            const name = names.get(record.keyManagerId);
+            return _toListItemDto(record, name ? { displayName: name } : null, app, agentByKey.get(record.keyId));
+        });
         return res.status(200).json(util.toPaginatedList(list, req));
     } catch (error) {
         logger.error(constants.ERROR_MESSAGE.OAUTH2_KEY_RETRIEVE_ERROR, {

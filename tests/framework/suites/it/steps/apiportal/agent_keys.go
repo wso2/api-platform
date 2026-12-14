@@ -195,6 +195,10 @@ func (s *Steps) registerMockAgent(ctx context.Context, name, key string) error {
 	if err != nil {
 		return err
 	}
+	// Nothing is created unless it can be registered for clean-up.
+	if _, err := cleanup.Of(ctx); err != nil {
+		return err
+	}
 	base, err := s.mockBase(ctx)
 	if err != nil {
 		return err
@@ -229,11 +233,14 @@ func (s *Steps) registerMockAgent(ctx context.Context, name, key string) error {
 			} `json:"config"`
 		} `json:"inboundAuthConfig"`
 	}
-	if err := json.Unmarshal(response.Body, &created); err != nil || created.ID == "" || len(created.InboundAuthConfig) == 0 {
-		return fmt.Errorf("the key manager mock answered an agent registration without credentials: %s", response.Describe())
+	if err := json.Unmarshal(response.Body, &created); err != nil || created.ID == "" {
+		return fmt.Errorf("the key manager mock answered an agent registration without an id: %s", response.Describe())
 	}
 	if err := s.registerMockAgentCleanup(ctx, created.ID); err != nil {
 		return err
+	}
+	if len(created.InboundAuthConfig) == 0 {
+		return fmt.Errorf("the key manager mock answered an agent registration without credentials: %s", response.Describe())
 	}
 	config := created.InboundAuthConfig[0].Config
 	return errors.Join(

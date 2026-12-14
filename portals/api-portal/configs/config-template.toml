@@ -736,9 +736,9 @@ max_response_bytes = 5242880   # 5 MiB
 # #                                application and agent keys (default: all of them).
 # #                                With supports_agents it may also name token exchange
 # #                                (urn:ietf:params:oauth:grant-type:token-exchange).
-# #   supports_agents              developers also get AI agent keys here. Only for a
-# #                                driver that can make them (thunderid); needs the
-# #                                endpoint.
+# #   supports_agents              developers also get AI agent keys here: made here
+# #                                (thunderid, with the endpoint) or, on a provision
+# #                                key manager, linked from existing agents.
 # #   agent_registration_endpoint  where AI agents are registered; only with
 # #                                supports_agents = true.
 #   [api_portal.key_manager.settings]

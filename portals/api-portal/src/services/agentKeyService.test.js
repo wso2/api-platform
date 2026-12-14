@@ -78,6 +78,8 @@ const db = require(path.join(root, 'src/db/driver'));
 const calls = [];
 let nextCreate = null;
 let nextDelete = null;
+// The grants each agent holds upstream, as the identity server would read them back.
+const heldGrants = new Map();
 let n = 0;
 const TX = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const GRANTS = [
@@ -102,17 +104,22 @@ const thunder = {
         }
         if (agentId === 'missing-agent') throw new KeyManagerCallError('client_not_found', 'gone', 404);
         return { clientId: 'cid-' + agentId.replace('agent-', ''),
-            properties: { client_name: 'read-from-thunder', grant_types: ['client_credentials'] } };
+            properties: { client_name: 'read-from-thunder', grant_types: heldGrants.get(agentId) || ['client_credentials'] } };
     },
     async createAgent(args) {
         calls.push(['createAgent', args]);
         if (nextCreate) { const e = nextCreate; nextCreate = null; throw e; }
         n += 1;
-        return { agentId: 'agent-' + n, consumerKey: 'cid-' + n, consumerSecret: 'secret-' + n };
+        heldGrants.set('agent-' + n, args.grantTypes);
+        // As the driver reports them: authorization code brings refresh_token unless the list leaves it out.
+        const registered = args.grantTypes.includes('authorization_code') && args.refreshTokens !== false
+            ? [...args.grantTypes, 'refresh_token'] : args.grantTypes;
+        return { agentId: 'agent-' + n, consumerKey: 'cid-' + n, consumerSecret: 'secret-' + n, grantTypes: registered };
     },
     async rotateAgentSecret(agentId) { calls.push(['rotateAgentSecret', agentId]); return { consumerSecret: 'rotated' }; },
     async updateAgent(agentId, args) {
         calls.push(['updateAgent', agentId, args]);
+        heldGrants.set(agentId, args.grantTypes);
         return { properties: { client_name: 'from-thunder', grant_types: args.grantTypes } };
     },
     async deleteAgent(agentId) {
@@ -140,6 +147,11 @@ const linker = {
     tokenEndpoint: 'https://thunder/oauth2/token',
     agentKeysEnabled() { return false; },
     agentLinksEnabled() { return true; },
+    // As the provision driver declares it: an imported key's form.
+    metadata() {
+        return { id: this.id, displayName: this.displayName, type: 'provision', keyCreation: 'provide', properties: [
+            { name: 'client_name', type: 'string', required: true }, { name: 'consumerKey', type: 'string', required: true }] };
+    },
     async requestToken(consumerKey) { calls.push(['requestToken', consumerKey]); return { accessToken: 't' }; },
     async getAgent() { throw new KeyManagerCallError('unsupported_operation', 'provision', null); },
     async rotateAgentSecret() { calls.push(['rotateAgentSecret']); throw new Error('must not rotate'); },
@@ -193,6 +205,7 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
 
     out.list = await call(svc.listOAuth2Keys, as());
     out.get = await call(svc.getOAuth2Key, as({ params: { keyId } }));
+    out.readGetKeyCalls = calls.filter((c) => c[0] === 'getKey').length;
     out.update = await call(agentSvc.updateOAuth2Key, as({ params: { keyId }, body: { properties: { client_name: 'y' } } }));
     out.updateGrants = await call(agentSvc.updateOAuth2Key, as({ params: { keyId },
         body: { properties: { grant_types: ['${TX}'] } } }));
@@ -270,28 +283,35 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
 
     // Linking an agent that exists elsewhere.
     const linkBody = (name, link, km) => ({ body: { keyManagerId: km || 'link-km', subjectType: 'AGENT',
-        properties: { client_name: name }, link } });
-    const ext = { clientId: 'ext-client' };
+        properties: { client_name: name, ...link } } });
+    const ext = { consumerKey: 'ext-client' };
     calls.length = 0;
     out.linked = await call(create, as(linkBody('ext-bot', ext)));
     out.linkCalls = calls.map((c) => c[0]);
     out.linkedTwice = await call(create, as(linkBody('ext-bot-2', ext)));
     out.linkNoClient = await call(create, as(linkBody('x1', {})));
     // A linked key's name is only a portal label, as for an imported application.
-    out.linkFreeName = await call(create, as(linkBody('Invoice bot (prod)', { clientId: 'free-client' })));
-    out.linkNoName = await call(create, as(linkBody('  ', { clientId: 'free-client-2' })));
-    out.linkOldShape = await call(create, as(linkBody('x2', { agentId: 'a', clientSecret: 's' })));
+    out.linkFreeName = await call(create, as(linkBody('Invoice bot (prod)', { consumerKey: 'free-client' })));
+    out.linkNoName = await call(create, as(linkBody('  ', { consumerKey: 'free-client-2' })));
+    out.linkOldShape = await call(create, as(linkBody('x2', { consumerKey: 'old-shape', clientSecret: 's' })));
     // The client of an agent the portal created.
-    out.linkPortalAgent = await call(create, as(linkBody('x4', { clientId: out.obo.body.consumerKey })));
+    out.linkPortalAgent = await call(create, as(linkBody('x4', { consumerKey: out.obo.body.consumerKey })));
     // Linking is on a key manager that records existing clients, not one that creates agents.
     out.linkNoLinking = await call(create, as(linkBody('x5', ext, 'thunder-km')));
     // A key manager that records existing clients but does not support AI agents.
     out.linkSwitchedOff = await call(create, as(linkBody('x7', ext, 'offlink-km')));
     out.linkExtraProps = await call(create, as({ body: { keyManagerId: 'link-km', subjectType: 'AGENT',
-        properties: { client_name: 'x6', grant_types: [TX] }, link: ext } }));
+        properties: { client_name: 'x6', grant_types: [TX], ...ext } } }));
     out.linkedRotate = await call(agentSvc.rotateOAuth2KeySecret, as({ params: { keyId: out.linked.body.keyId } }));
     out.linkedRotateCalls = calls.map((c) => c[0]);
     out.linkedList = await call(svc.listOAuth2Keys, as({ query: { subjectType: 'AGENT' } }));
+    // An application holding an agent key lists it as one.
+    const actor = require(path.join(root, 'src/utils/util')).resolveActor(as({}));
+    await db.execute(\`INSERT INTO applications (uuid, org_uuid, portal_id, created_by, display_name, handle, updated_by)
+        VALUES (?,?,?,?,?,?,?)\`, ['app-1', ${JSON.stringify(ORG)}, 'test-portal', actor, 'Bot app', 'bot-app', actor]);
+    out.associateLinked = await call(svc.associateOAuth2KeyApplication,
+        as({ params: { keyId: out.linked.body.keyId }, body: { applicationId: 'bot-app' } }));
+    out.appKeys = await call(svc.listApplicationOAuth2Keys, as({ params: { applicationId: 'bot-app' } }));
     calls.length = 0;
     out.linkedDelete = await call(svc.deleteOAuth2Key, as({ params: { keyId: out.linked.body.keyId } }));
     out.linkedDeleteCalls = calls.map((c) => c[0]);
@@ -317,6 +337,10 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
     asOverride(Object.assign({}, thunder, {
         async rotateAgentSecret() { return { consumerSecret: 'rotated-2', revocationIncomplete: true }; } }));
     out.edgeRotateIncomplete = await rotateEdge();
+    // A rotate that reads the grants back takes the on-behalf-of flag from them, not from the stored row.
+    asOverride(Object.assign({}, thunder, {
+        async rotateAgentSecret() { return { consumerSecret: 'rotated-3', properties: { client_name: 'edge', grant_types: ['client_credentials', TX] } }; } }));
+    out.edgeRotateReadBack = await rotateEdge();
     asOverride(Object.assign({}, thunder, {
         async rotateAgentSecret() { throw new KeyManagerCallError('client_not_found', 'gone', 404); },
         async updateAgent() { throw new KeyManagerCallError('client_not_found', 'gone', 404); } }));
@@ -334,6 +358,8 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
     agentDao.setActsForUsers = async () => { throw new Error('db down'); };
     out.edgeUpdateFlagNotSaved = await updateEdge({ grant_types: [TX] });
     agentDao.setActsForUsers = realSetActs;
+    // Reading the key then takes the flag from the grants the identity server holds.
+    out.edgeGetAfterFlagNotSaved = await call(svc.getOAuth2Key, as({ params: { keyId: edgeId } }));
     // A failure reading the key is a 500 that names no detail.
     const realGetByKey = agentDao.getByKey;
     agentDao.getByKey = async () => { throw new Error('db down'); };
@@ -348,7 +374,7 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
     const realCreateMapping = agentDao.create;
     agentDao.create = async () => { throw new Error('db down'); };
     out.linkCrash = await call(create, as({ body: { keyManagerId: 'link-km', subjectType: 'AGENT',
-        properties: { client_name: 'crash-link' }, link: { clientId: 'crash-client' } } }));
+        properties: { client_name: 'crash-link', consumerKey: 'crash-client' } } }));
     agentDao.create = realCreateMapping;
 
     // ---- the administrator's grant list ----------------------------------------------
@@ -373,6 +399,8 @@ const agentBody = (name, extra) => ({ body: Object.assign({ keyManagerId: 'thund
     out.urisTooMany = await code('uris-b', Array.from({ length: 11 }, (_, i) => 'https://bot.example.com/cb' + i));
     out.uriTooLong = await code('uris-c', ['https://bot.example.com/' + 'a'.repeat(2100)]);
     out.uriNotUrl = await code('uris-d', ['not a url']);
+    out.uriEmptyFragment = await code('uris-e', ['https://bot.example.com/cb#']);
+    out.uriEncodedHash = await code('uris-f', ['https://bot.example.com/c%23b']);
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
@@ -448,6 +476,7 @@ test('list and read mark agent keys and never use DCR for them', () => {
     // Read back from the identity server's agent, never through DCR.
     assert.equal(r.get.body.properties.client_name, 'read-from-thunder');
     assert.equal(r.getKeyCalls, 0);
+    assert.equal(r.readGetKeyCalls, 0);
 });
 
 test('an agent key\'s grants are updated and its secret rotated, by its owner only; its name stays', () => {
@@ -533,6 +562,8 @@ test('authorization code needs valid callback URLs, and callback URLs need autho
     assert.deepStrictEqual(r.codeCreateCall[1].redirectUris, ['https://bot.example.com/cb']);
     assert.strictEqual(r.code.body.actsForUsers, true);
     assert.deepStrictEqual(r.code.body.properties.redirect_uris, ['https://bot.example.com/cb']);
+    // The create response lists the grants as registered, refresh_token included, as a later read does.
+    assert.deepStrictEqual(r.code.body.properties.grant_types, ['client_credentials', 'authorization_code', 'refresh_token']);
 });
 
 test('an existing agent is linked as an application is imported: its client ID recorded, nothing upstream', () => {
@@ -561,14 +592,18 @@ test('a link needs a key manager marked "Supports AI agents"', () => {
     assert.match(JSON.stringify(r.linkSwitchedOff.body), /does not support AI agents/);
 });
 
-test('a link needs a client ID, on a key manager that records existing clients', () => {
+test('a link takes an imported application\'s properties, on a key manager that records existing clients', () => {
     const r = results();
-    for (const failed of [r.linkNoClient, r.linkOldShape]) {
-        assert.strictEqual(failed.status, 400);
-        assert.match(JSON.stringify(failed.body), /client ID/);
+    const message = (name) => JSON.stringify(r[name].body);
+    for (const name of ['linkNoClient', 'linkOldShape', 'linkExtraProps', 'linkNoLinking']) {
+        assert.strictEqual(r[name].status, 400, name);
     }
-    assert.strictEqual(r.linkExtraProps.status, 400);
-    assert.strictEqual(r.linkNoLinking.status, 400);
+    // The same messages as an application import on that key manager.
+    assert.match(message('linkNoClient'), /Missing required property: consumerKey/);
+    assert.match(message('linkOldShape'), /does not accept the property: clientSecret/);
+    assert.match(message('linkExtraProps'), /does not accept the property: grant_types/);
+    // A key manager that creates agents takes no consumer key.
+    assert.match(message('linkNoLinking'), /does not take: consumerKey/);
 });
 
 test('an agent the portal created, or one already linked, is not linked again', () => {
@@ -600,10 +635,19 @@ test('rotate and update are refused when the key manager can no longer do them',
         assert.strictEqual(r[name].status, 409, name);
         assert.strictEqual(msg(r[name]), expected, name);
     }
-    assert.strictEqual(r.edgeRotateLinker.status, 409);
-    assert.match(msg(r.edgeRotateLinker), /rotate its secret where it is managed/);
-    assert.strictEqual(r.edgeUpdateLinker.status, 409);
-    assert.match(msg(r.edgeUpdateLinker), /change it where it is managed/);
+    // An agent the portal created stays one, even if its key manager is replaced by one that links: no
+    // agent calls on a manager that can't make them, and it isn't treated as linked.
+    for (const name of ['edgeRotateLinker', 'edgeUpdateLinker']) {
+        assert.strictEqual(r[name].status, 409, name);
+        assert.strictEqual(msg(r[name]), OFF, name);
+    }
+});
+
+test('a rotate that reads the grants back shows whether the agent acts for users from them', () => {
+    const r = results().edgeRotateReadBack;
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.body.consumerSecret, 'rotated-3');
+    assert.strictEqual(r.body.actsForUsers, true);
 });
 
 test('a rotate the key manager reports as not revoking every old token still returns the new secret', () => {
@@ -629,8 +673,11 @@ test('an update takes only the agent key properties', () => {
     assert.match(msg(r), /^An AI agent key does not take: scope\./);
 });
 
-test('an update whose on-behalf-of flag is not saved still succeeds', () => {
-    assert.strictEqual(results().edgeUpdateFlagNotSaved.status, 200);
+test('an update whose on-behalf-of flag is not saved still succeeds, and reading the key shows the live grants', () => {
+    const r = results();
+    assert.strictEqual(r.edgeUpdateFlagNotSaved.status, 200);
+    assert.strictEqual(r.edgeGetAfterFlagNotSaved.status, 200);
+    assert.strictEqual(r.edgeGetAfterFlagNotSaved.body.actsForUsers, true);
 });
 
 test('a create the key manager rejects is passed on; a failure in the portal is a 500', () => {
@@ -649,6 +696,9 @@ test('callback URLs must be a list of at most 10 http(s) URLs of a sane length',
     assert.match(msg(r.urisTooMany), /at most 10 callback URLs/);
     assert.strictEqual(r.uriTooLong.status, 400);
     assert.strictEqual(r.uriNotUrl.status, 400);
+    // A fragment, even an empty one, is refused; an encoded # in the path is not a fragment.
+    assert.strictEqual(r.uriEmptyFragment.status, 400);
+    assert.strictEqual(r.uriEncodedHash.status, 201, JSON.stringify(r.uriEncodedHash.body));
 });
 
 test('refresh tokens and token exchange follow the administrator\'s grant list', () => {
@@ -659,4 +709,14 @@ test('refresh tokens and token exchange follow the administrator\'s grant list',
     assert.deepStrictEqual(r.withRefreshCalls, [true, true]);
     assert.strictEqual(r.restrictedTx.status, 400);
     assert.match(msg(r.restrictedTx), /does not accept: urn:ietf:params:oauth:grant-type:token-exchange/);
+});
+
+test('an application\'s key list marks an agent key as one, as GET /oauth2-keys does', () => {
+    const r = results();
+    assert.ok([200, 201, 204].includes(r.associateLinked.status), JSON.stringify(r.associateLinked.body));
+    assert.strictEqual(r.appKeys.status, 200, JSON.stringify(r.appKeys.body));
+    const listed = r.appKeys.body.list.find((k) => k.keyId === r.linked.body.keyId);
+    assert.strictEqual(listed.subjectType, 'AGENT');
+    assert.strictEqual(listed.linked, true);
+    assert.strictEqual(listed.application.id, 'bot-app');
 });
